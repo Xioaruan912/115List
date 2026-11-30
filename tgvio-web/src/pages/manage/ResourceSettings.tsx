@@ -117,7 +117,7 @@ export function ResourceSettings() {
             <label className="block">
               <span className="mb-1 block text-[12px] text-faint">TG 频道列表（逗号分隔，留空用默认频道）</span>
               <input className="field h-9 font-mono text-[12px]" value={channelsText}
-                placeholder="Lsp115, QukanMovie, vip115hot, Channel_Shares_115"
+                placeholder="Lsp115, QukanMovie, vip115hot, Channel_Shares_115, gimy100"
                 onChange={event => setDraft({ ...draft, pansou_channels: event.target.value.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean) })} />
             </label>
             <label className="block">

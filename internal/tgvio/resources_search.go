@@ -56,6 +56,7 @@ var DefaultPanSouChannels = []string{
 	"QukanMovie",
 	"vip115hot",
 	"Channel_Shares_115",
+	"gimy100",
 }
 
 type cachedSearch struct {
@@ -85,6 +86,10 @@ var (
 	reSizeInline        = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(TB|GB|MB|KB|TiB|GiB|MiB|KiB|T|G|M)\b`)
 	reTitlePrefix       = regexp.MustCompile(`^(?:名称|片名|标题|资源名称|电影|剧集)\s*[:：]\s*`)
 	reSplitTokens       = regexp.MustCompile(`[^\p{L}\p{N}]+`)
+	reQuerySeasonSuffix = regexp.MustCompile(`(?i)[\s._·\-]*(?:第\s*([0-9一二三四五六七八九十]{1,3})\s*季|season\s*(\d{1,2})|\bS(\d{1,2}))\s*$`)
+	reQueryTrailingNum  = regexp.MustCompile(`^(\p{Han}{2,})\s*([1-9]|1[0-9]|20)$`)
+	reMultiSeasonRange  = regexp.MustCompile(`(?i)\bS(\d{1,2})\s*[-~至到]\s*S?(\d{1,2})\b|第?\s*([0-9一二三四五六七八九十]{1,3})\s*季?\s*[-~至到]\s*第?\s*([0-9一二三四五六七八九十]{1,3})\s*季`)
+	reAllSeasonsPack    = regexp.MustCompile(`(?i)全\s*([0-9一二三四五六七八九十两]{1,3})\s*季|([0-9一二三四五六七八九十两]{1,3})\s*季全|全集|合集|complete|多季`)
 )
 
 // Search runs all enabled direct-search engines concurrently.
@@ -130,6 +135,7 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 	} else if hasASCIIWord(alt) {
 		asciiQuery = alt
 	}
+	baseQ, wantSeason := splitSeasonQuery(q)
 
 	type task struct {
 		id   string
@@ -146,11 +152,21 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 			name: "内置盘搜",
 			fn: func(c context.Context) ([]ResourceHit, error) {
 				hits, err := r.searchPanSou(c, q, channels, extURL)
+				if err == nil {
+					hits = filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason)
+				}
+				// When searching a season-specific query ("庆余年 第二季", "花儿与少年5"),
+				// TG posts often use "S01-S02" or "全1-6季" under the base title.
+				if baseQ != "" && len(hits) < 3 {
+					if baseHits, berr := r.searchPanSou(c, baseQ, channels, extURL); berr == nil {
+						hits = append(hits, filterRelevantHitsForSeason(baseHits, q, alt, baseQ, wantSeason)...)
+						err = nil
+					}
+				}
 				if err != nil {
 					return nil, err
 				}
-				hits = filterRelevantHits(hits, q, alt)
-				hits = r.verify115Shares(c, hits, q, alt)
+				hits = r.verify115Shares(c, hits, q, alt, baseQ, wantSeason)
 				return hits, nil
 			},
 		})
@@ -162,16 +178,16 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 				if err != nil {
 					return nil, err
 				}
-				return filterRelevantHits(hits, q, alt), nil
+				return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
 			}},
 			task{id: "nyaa", name: "Nyaa", fn: func(c context.Context) ([]ResourceHit, error) {
 				hits, err := r.searchNyaa(c, q)
 				if err == nil {
-					hits = filterRelevantHits(hits, q, alt)
+					hits = filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason)
 				}
 				if len(hits) == 0 && asciiQuery != "" && !strings.EqualFold(asciiQuery, q) {
 					if altHits, altErr := r.searchNyaa(c, asciiQuery); altErr == nil {
-						hits = filterRelevantHits(altHits, q, alt)
+						hits = filterRelevantHitsForSeason(altHits, q, alt, baseQ, wantSeason)
 						err = nil
 					}
 				}
@@ -180,11 +196,17 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 			task{id: "bitsearch", name: "BitSearch", fn: func(c context.Context) ([]ResourceHit, error) {
 				hits, err := r.searchBitSearch(c, q)
 				if err == nil {
-					hits = filterRelevantHits(hits, q, alt)
+					hits = filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason)
+				}
+				if baseQ != "" && len(hits) < 5 {
+					if baseHits, berr := r.searchBitSearch(c, baseQ); berr == nil {
+						hits = append(hits, filterRelevantHitsForSeason(baseHits, q, alt, baseQ, wantSeason)...)
+						err = nil
+					}
 				}
 				if len(hits) < 5 && asciiQuery != "" && !strings.EqualFold(asciiQuery, q) {
 					if altHits, altErr := r.searchBitSearch(c, asciiQuery); altErr == nil {
-						hits = append(hits, filterRelevantHits(altHits, q, alt)...)
+						hits = append(hits, filterRelevantHitsForSeason(altHits, q, alt, baseQ, wantSeason)...)
 						err = nil
 					}
 				}
@@ -199,7 +221,7 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 				if err != nil {
 					return nil, err
 				}
-				return filterRelevantHits(hits, q, alt), nil
+				return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
 			}},
 		)
 	}
@@ -214,7 +236,7 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 					if err != nil {
 						return nil, err
 					}
-					return filterRelevantHits(hits, q, alt), nil
+					return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
 				},
 			})
 		}
@@ -232,6 +254,8 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 			taskTimeout := 5 * time.Second
 			if t.id == "pansou" {
 				taskTimeout = 7 * time.Second
+			} else if t.id == "apibay" {
+				taskTimeout = 3 * time.Second
 			}
 			tctx, tcancel := context.WithTimeout(searchCtx, taskTimeout)
 			defer tcancel()
@@ -533,7 +557,7 @@ func parse115CodePass(rawURL string) (code, pass string, ok bool) {
 // verify115Shares checks candidate 115 share links via 115's public unauthenticated
 // share/snap endpoint (never touching the user's 115 cookie/account), dropping cancelled,
 // expired, wrong-password, or unrelated shares while enriching file sizes.
-func (r *Resources) verify115Shares(ctx context.Context, hits []ResourceHit, query, altQuery string) []ResourceHit {
+func (r *Resources) verify115Shares(ctx context.Context, hits []ResourceHit, query, altQuery, baseQuery string, wantSeason int) []ResourceHit {
 	if len(hits) == 0 {
 		return hits
 	}
@@ -623,7 +647,7 @@ func (r *Resources) verify115Shares(ctx context.Context, hits []ResourceHit, que
 				h.shareTitle = snap.title
 				// If the actual 115 share has a concrete non-generic title that contradicts
 				// the search query (e.g. a multi-movie TG digest post), drop it.
-				if isConcreteTitle(snap.title) && !matchesAnyQuery(snap.title, query, altQuery) {
+				if isConcreteTitle(snap.title) && !matchesForSeason(snap.title, query, altQuery, baseQuery, wantSeason) {
 					continue
 				}
 			}
@@ -812,16 +836,110 @@ func IsLatinTitle(s string) bool {
 }
 
 func filterRelevantHits(hits []ResourceHit, query, altQuery string) []ResourceHit {
+	return filterRelevantHitsForSeason(hits, query, altQuery, "", 0)
+}
+
+// splitSeasonQuery splits season-specific queries ("庆余年 第二季", "花儿与少年5", "怪奇物语 S04")
+// into their base series name and season number so TG/BT can also match multi-season packs.
+func splitSeasonQuery(q string) (base string, season int) {
+	s := strings.TrimSpace(q)
+	if m := reQuerySeasonSuffix.FindStringSubmatchIndex(s); m != nil && m[0] > 0 {
+		base = strings.TrimSpace(s[:m[0]])
+		numStr := ""
+		for _, pair := range [][2]int{{m[2], m[3]}, {m[4], m[5]}, {m[6], m[7]}} {
+			if pair[0] >= 0 {
+				numStr = s[pair[0]:pair[1]]
+				break
+			}
+		}
+		season = parseSeasonNum(numStr)
+		if base != "" && season > 0 {
+			return base, season
+		}
+	}
+	if m := reQueryTrailingNum.FindStringSubmatch(s); m != nil {
+		n, _ := strconv.Atoi(m[2])
+		if n > 0 && n <= 20 {
+			return strings.TrimSpace(m[1]), n
+		}
+	}
+	return "", 0
+}
+
+func parseSeasonNum(s string) int {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	if s == "两" {
+		return 2
+	}
+	return cnNumber(s)
+}
+
+func filterRelevantHitsForSeason(hits []ResourceHit, query, altQuery, baseQuery string, wantSeason int) []ResourceHit {
 	if len(hits) == 0 {
 		return hits
 	}
 	out := make([]ResourceHit, 0, len(hits))
 	for _, h := range hits {
-		if matchesAnyQuery(h.Title, query, altQuery) {
+		if matchesForSeason(h.Title, query, altQuery, baseQuery, wantSeason) {
 			out = append(out, h)
 		}
 	}
 	return out
+}
+
+func matchesForSeason(title, query, altQuery, baseQuery string, wantSeason int) bool {
+	if matchesAnyQuery(title, query, altQuery) {
+		return true
+	}
+	if baseQuery == "" || wantSeason <= 0 {
+		return false
+	}
+	if !matchesQuery(title, baseQuery) && (altQuery == "" || !matchesQuery(title, altQuery)) {
+		return false
+	}
+	return titleCoversSeason(title, baseQuery, wantSeason)
+}
+
+// titleCoversSeason reports whether a series/variety release title matches wantSeason
+// directly (e.g. "第二季", "S02", "庆余年2") or is a multi-season collection that includes it ("S01-S02", "全三季").
+func titleCoversSeason(title, baseQuery string, wantSeason int) bool {
+	if m := reMultiSeasonRange.FindStringSubmatch(title); m != nil {
+		lo, hi := 0, 0
+		if m[1] != "" {
+			lo, _ = strconv.Atoi(m[1])
+			hi, _ = strconv.Atoi(m[2])
+		} else {
+			lo = parseSeasonNum(m[3])
+			hi = parseSeasonNum(m[4])
+		}
+		if lo > 0 && hi >= lo {
+			return wantSeason >= lo && wantSeason <= hi
+		}
+	}
+	if m := reAllSeasonsPack.FindStringSubmatch(title); m != nil {
+		if m[1] != "" || m[2] != "" {
+			total := parseSeasonNum(m[1] + m[2])
+			if total > 0 {
+				return wantSeason <= total
+			}
+		}
+		return true
+	}
+	if s := SeasonOf(title); s > 0 {
+		return s == wantSeason
+	}
+	// Standalone season numeral token ("庆余年 2") or glued CJK+digit token ("庆余年2", not "庆余年2019").
+	wantStr := strconv.Itoa(wantSeason)
+	baseNorm := normalizeTitle(baseQuery)
+	for _, tok := range reSplitTokens.Split(strings.ToLower(title), -1) {
+		if tok == wantStr || (baseNorm != "" && tok == baseNorm+wantStr) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchesAnyQuery(title, query, altQuery string) bool {

@@ -29,7 +29,8 @@ const SUBS = /中字|中文字幕|简中|繁中|简繁|繁简|简体|繁體|繁�
 const BILINGUAL = /双语|雙語|中英|中日|中韩|双字/i;
 const MANDARIN = /国语|國語|普通话|国配|國配|\bmandarin\b/i;
 const CANTONESE = /粤语|粵語|国粤|國粵|\bcantonese\b/i;
-const COLLECTION = /合集|\bE[Pp]?\d{1,3}\s*[-~]\s*E?[Pp]?\d{1,3}\b|全\s*\d+\s*[集话話季]|全集|\bcomplete\b|\bS\d{1,2}\s*[-~]\s*S?\d{1,2}\b|第\s*[\d一二三四五六七八九十]+\s*[-~至到]\s*[\d一二三四五六七八九十]+\s*季|\b(S\d{1,2})\b(?![\s._-]*E\d)|第\s*[\d一二三四五六七八九十]+\s*季(?![\s._-]*第?\s*\d+\s*[集话話])/i;
+const COLLECTION = /合集|\bE[Pp]?\d{1,3}\s*[-~]\s*E?[Pp]?\d{1,3}\b|全\s*[\d一二三四五六七八九十两]+\s*[集话話季期]|[\d一二三四五六七八九十两]+\s*季全|全集|\bcomplete\b|\bS\d{1,2}\s*[-~至到]\s*S?\d{1,2}\b|第?\s*[\d一二三四五六七八九十]+\s*[-~至到]\s*[\d一二三四五六七八九十]+\s*季|\b(S\d{1,2})\b(?![\s._-]*E\d)|第\s*[\d一二三四五六七八九十]+\s*季(?![\s._-]*第?\s*\d+\s*[集话話])/i;
+const MULTI_SEASON = /\bS\d{1,2}\s*[-~至到]\s*S?\d{1,2}\b|\bseason\s*\d{1,2}\s*[-~to]+\s*\d{1,2}\b|第\s*[\d一二三四五六七八九十]+\s*季?\s*[-~至到]\s*第?\s*[\d一二三四五六七八九十]+\s*季|(?<!\d)\d{1,2}\s*[-~至到]\s*\d{1,2}\s*季|全\s*[\d一二三四五六七八九十两]+\s*季|[\d一二三四五六七八九十两]+\s*季全|多季合集/i;
 const SINGLE_EPISODE = /\bS\d{1,2}\s*E\d{1,4}\b(?!\s*[-~]\s*E?\d)|第\s*\d+\s*[集话話](?!\s*[-~])/i;
 
 /** "12.3 GB", "800MB", "1.2T" → bytes. */
@@ -157,8 +158,9 @@ export function rank(items: Magnet[]): Magnet[] {
 const CN_DIGIT: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
 const CN_NAME = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
 
-/** "第四季", "第十二季", "Season 2", "S03": the season a title names, 0 when none. */
+/** "第四季", "第十二季", "Season 2", "S03": the single season a title names; 0 for multi-season packs or none. */
 export function seasonOfTitle(title: string): number {
+  if (MULTI_SEASON.test(title)) return 0;
   const cn = title.match(/第\s*([一二三四五六七八九十]+|\d+)\s*季/);
   if (cn) {
     const text = cn[1];

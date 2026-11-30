@@ -88,6 +88,14 @@ group("seasonOfTitle", () => {
     expect(seasonOfTitle("Season 2")).toBe(2);
     expect(seasonOfTitle("This.Is.Us.S04E01.mkv")).toBe(0);
     expect(seasonOfTitle("我们这一天")).toBe(0);
+    // Multi-season packs belong in the series root folder, never "第一季".
+    expect(seasonOfTitle("电视剧｜庆余年 (2019) S01-S02 4K")).toBe(0);
+    expect(seasonOfTitle("权力的游戏 S01-S08 全集 4K")).toBe(0);
+    expect(seasonOfTitle("明星大侦探 第1-9季 合集")).toBe(0);
+    expect(seasonOfTitle("唐朝诡事录 两季全 4K 已刮削")).toBe(0);
+    expect(seasonOfTitle("地球脉动 全三季 4K")).toBe(0);
+    expect(describe("唐朝诡事录 两季全 4K").collection).toBe(true);
+    expect(describe("花儿与少年 (2014) 第7季 全22期 4K").collection).toBe(true);
     expect(seasonNumeral(4)).toBe("四");
     expect(seasonNumeral(12)).toBe("十二");
     expect(seasonNumeral(20)).toBe("二十");

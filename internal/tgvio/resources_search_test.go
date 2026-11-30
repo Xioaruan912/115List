@@ -94,6 +94,27 @@ func TestRelevanceFilteringAndLatinDetection(t *testing.T) {
 	if len(wf) != 2 || wf[0].ID != "a" || wf[1].ID != "b" {
 		t.Fatalf("expected only 流浪地球 hits, got %+v", wf)
 	}
+
+	// Multi-season query splitting and pack matching
+	if b, s := splitSeasonQuery("庆余年 第二季"); b != "庆余年" || s != 2 {
+		t.Fatalf("unexpected splitSeasonQuery(庆余年 第二季): %q %d", b, s)
+	}
+	if b, s := splitSeasonQuery("花儿与少年5"); b != "花儿与少年" || s != 5 {
+		t.Fatalf("unexpected splitSeasonQuery(花儿与少年5): %q %d", b, s)
+	}
+	if b, s := splitSeasonQuery("2012"); b != "" || s != 0 {
+		t.Fatalf("should not split year title 2012: %q %d", b, s)
+	}
+	seasonHits := []ResourceHit{
+		{ID: "s12", Title: "电视剧｜庆余年 (2019) S01-S02 4K"},
+		{ID: "s1", Title: "庆余年 第一季 1080P"},
+		{ID: "s2", Title: "庆余年2 4K高码"},
+		{ID: "other", Title: "风味人间5"},
+	}
+	sf := filterRelevantHitsForSeason(seasonHits, "庆余年 第二季", "", "庆余年", 2)
+	if len(sf) != 2 || sf[0].ID != "s12" || sf[1].ID != "s2" {
+		t.Fatalf("expected S01-S02 pack and 庆余年2, got %+v", sf)
+	}
 }
 
 func TestParseBTFeeds(t *testing.T) {
