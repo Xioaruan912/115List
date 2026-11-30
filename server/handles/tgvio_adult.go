@@ -479,7 +479,91 @@ func scanAdultPaths(ctx context.Context, paths []string) int {
 			log.Infof("tgvio adult auto-rename: standardized %d items", renamed)
 		}
 	}
+	go prewarmAdultStoryboards()
 	return scanned
+}
+
+var (
+	adultPrewarmMu      sync.Mutex
+	adultPrewarmRunning bool
+)
+
+// prewarmAdultStoryboards gently queues 9-frame scene storyboards in the background
+// for all adult library videos that do not yet have one cached, so opening any
+// movie detail sheet displays the 9-grid quick jump immediately.
+func prewarmAdultStoryboards() {
+	cfg := adultStore().Config()
+	if !cfg.Enabled || len(cfg.Paths) == 0 {
+		return
+	}
+	adultPrewarmMu.Lock()
+	if adultPrewarmRunning {
+		adultPrewarmMu.Unlock()
+		return
+	}
+	adultPrewarmRunning = true
+	adultPrewarmMu.Unlock()
+	defer func() {
+		adultPrewarmMu.Lock()
+		adultPrewarmRunning = false
+		adultPrewarmMu.Unlock()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	items := adultStore().Library()
+	dirCache := map[string][]model.Obj{}
+	sb := tgvio.Storyboards(flags.DataDir)
+	queued := 0
+	for _, it := range items {
+		if ctx.Err() != nil {
+			break
+		}
+		targetDir := it.Dir
+		if it.IsDir {
+			targetDir = stdpath.Join(it.Dir, it.Name)
+		}
+		storage, actual, err := op.GetStorageAndActualPath(targetDir)
+		cloud, isCloud := storage.(tgvio.CloudVideo)
+		if err != nil || !isCloud {
+			continue
+		}
+		objs, ok := dirCache[targetDir]
+		if !ok {
+			listed, err := op.List(ctx, storage, actual, model.ListArgs{})
+			if err != nil {
+				dirCache[targetDir] = nil
+				continue
+			}
+			objs = listed
+			dirCache[targetDir] = objs
+		}
+		var obj model.Obj
+		if it.IsDir {
+			for _, o := range objs {
+				if !o.IsDir() && tgvio.IsVideo(o.GetName()) && (obj == nil || o.GetSize() > obj.GetSize()) {
+					obj = o
+				}
+			}
+		} else {
+			for _, o := range objs {
+				if !o.IsDir() && o.GetName() == it.Name {
+					obj = o
+					break
+				}
+			}
+		}
+		if obj == nil || strings.HasSuffix(strings.ToLower(obj.GetName()), ".iso") {
+			continue
+		}
+		sbKey := tgvio.ThumbKey(storage.GetStorage().ID, stdpath.Join(actual, obj.GetName()), obj.GetSize(), obj.ModTime())
+		if meta, pending := sb.Want(sbKey, cloud, obj); meta == nil && pending {
+			queued++
+		}
+	}
+	if queued > 0 {
+		log.Infof("tgvio adult storyboard prewarm: queued %d videos", queued)
+	}
 }
 
 var adultRenameMu sync.Mutex
@@ -697,6 +781,10 @@ func autoScanAdultInitial() {
 	}
 	adultInitialScanDone = true
 	if adultStore().Stats().Total > 0 {
+		go func() {
+			time.Sleep(15 * time.Second)
+			prewarmAdultStoryboards()
+		}()
 		return
 	}
 	paths := append([]string(nil), cfg.Paths...)

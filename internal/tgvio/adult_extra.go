@@ -55,7 +55,7 @@ func Storyboards(dataDir string) *AdultStoryboards {
 	sbOnce.Do(func() {
 		sbInstance = &AdultStoryboards{
 			dir:    filepath.Join(dataDir, "tgvio", "adult_storyboards"),
-			queue:  make(chan sbJob, 64),
+			queue:  make(chan sbJob, 512),
 			queued: map[string]bool{},
 		}
 		go sbInstance.work()
@@ -115,6 +115,15 @@ func (sb *AdultStoryboards) Want(key string, cloud CloudVideo, file any) (*Story
 
 func (sb *AdultStoryboards) work() {
 	for job := range sb.queue {
+		if DriveBusy() {
+			time.Sleep(20 * time.Second)
+		}
+		if _, ok := sb.Get(job.key); ok {
+			sb.mu.Lock()
+			delete(sb.queued, job.key)
+			sb.mu.Unlock()
+			continue
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		err := sb.make(ctx, job)
 		cancel()
@@ -125,6 +134,8 @@ func (sb *AdultStoryboards) work() {
 			_ = os.MkdirAll(sb.folder(job.key), 0o700)
 			_ = os.WriteFile(filepath.Join(sb.folder(job.key), ".none"), nil, 0o600)
 		}
+		// Gentle pacing to stay 115-friendly during background pre-warming.
+		time.Sleep(3 * time.Second)
 	}
 }
 

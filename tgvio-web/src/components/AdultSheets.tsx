@@ -534,7 +534,6 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onCl
   const [bookmarks, setBookmarks] = useState<AdultBookmark[]>(item.bookmarks ?? []);
   const [bmTime, setBmTime] = useState("");
   const [bmLabel, setBmLabel] = useState("");
-  const [sbEnabled, setSbEnabled] = useState(false);
   const [subOpen, setSubOpen] = useState(false);
   const [subHits, setSubHits] = useState<AdultSubtitleHit[] | null>(null);
   const [subLoading, setSubLoading] = useState(false);
@@ -543,7 +542,6 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onCl
   const sbQuery = useQuery({
     queryKey: ["adult-storyboard", item.key],
     queryFn: () => adult.storyboard(item.key),
-    enabled: sbEnabled,
     staleTime: 10 * 60_000,
     refetchInterval: q => (q.state.data?.pending ? 3000 : false),
   });
@@ -681,24 +679,25 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onCl
         <p className="mt-2 text-[12.5px] text-muted"><span className="text-faint">演员：</span>{item.actors.join("、")}</p>
       )}
 
-      {/* Quick Action Bar: Storyboard + External Chinese Subtitles */}
-      <div className="mt-4 flex flex-wrap gap-2">
-        <button type="button" className="btn btn-line h-8 px-3 text-[12.5px]" onClick={() => setSbEnabled(true)}>
-          <FilmStripIcon size={14} />{sbEnabled ? "场景预览" : "9 宫格场景快跳"}
-        </button>
-        {item.code && (
+      {/* Quick Action Bar: External Chinese Subtitles */}
+      {item.code && (
+        <div className="mt-4 flex flex-wrap gap-2">
           <button type="button" className="btn btn-line h-8 px-3 text-[12.5px]" onClick={() => void searchSubs()} disabled={subLoading}>
             <SubtitlesIcon size={14} />{subLoading ? "搜字幕中…" : "搜外挂中文字幕"}
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* 9-frame Storyboard quick jump */}
-      {sbEnabled && (
-        <div className="mt-3 rounded-[12px] p-3 hairline">
-          <p className="text-[12px] font-medium text-muted">场景预览（点击直接跳转到对应时间点播放）</p>
+      {/* 9-frame Storyboard quick jump (auto-loaded, pre-warmed in background) */}
+      {(sbQuery.isPending || sbQuery.data?.pending || (sbQuery.data?.ready && sbQuery.data.frames.length > 0)) && (
+        <div className="mt-4 rounded-[12px] p-3 hairline">
+          <p className="flex items-center gap-1.5 text-[12px] font-medium text-muted">
+            <FilmStripIcon size={14} />场景预览快跳
+          </p>
           {(sbQuery.isPending || sbQuery.data?.pending) && (
-            <p className="mt-2 text-[12px] text-faint">正在从云端转码截取 9 张场景预览图，约需几秒钟…</p>
+            <div className="mt-2 grid grid-cols-3 gap-1.5">
+              {Array.from({ length: 9 }, (_, i) => <div key={i} className="skeleton aspect-[16/10] rounded-[8px]" />)}
+            </div>
           )}
           {sbQuery.data?.ready && sbQuery.data.frames.length > 0 && (
             <div className="mt-2 grid grid-cols-3 gap-1.5">
@@ -712,9 +711,6 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onCl
                 </button>
               ))}
             </div>
-          )}
-          {!sbQuery.isPending && sbQuery.data && !sbQuery.data.ready && !sbQuery.data.pending && (
-            <p className="mt-2 text-[12px] text-faint">暂无法为该视频生成场景预览（网盘可能未完成云端转码）。</p>
           )}
         </div>
       )}
