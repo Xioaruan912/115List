@@ -487,7 +487,7 @@ func toShortView(user *model.User, it tgvio.ShortItem) shortItemView {
 }
 
 var (
-	shortsThumbSem    = make(chan struct{}, 2)
+	shortsThumbSem    = make(chan struct{}, 4)
 	shortsThumbFlight = struct {
 		sync.Mutex
 		m map[string]chan struct{}
@@ -558,15 +558,23 @@ func TgvioShortsThumb(c *gin.Context) {
 		close(done)
 	}()
 
-	// Gentle 2-concurrency cap so scrolling doesn't burst 115
+	// Gentle 4-concurrency cap; if queue is busy for >10s return 503 so frontend retries cleanly instead of permanent 404.
+	waitTimer := time.NewTimer(10 * time.Second)
 	select {
 	case shortsThumbSem <- struct{}{}:
+		waitTimer.Stop()
 		defer func() { <-shortsThumbSem }()
+	case <-waitTimer.C:
+		c.Header("Retry-After", "2")
+		c.Status(http.StatusServiceUnavailable)
+		return
 	case <-c.Request.Context().Done():
+		waitTimer.Stop()
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+	// Use independent 20s context so disk cache still completes even if browser scrolls past.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		c.Status(http.StatusInternalServerError)
@@ -574,29 +582,32 @@ func TgvioShortsThumb(c *gin.Context) {
 	}
 
 	captured := false
-	// Strategy A: 115 Cloud HLS 0.ts segment (fast for large videos)
-	if cloud, ok := storage.(tgvio.CloudVideo); ok {
-		if obj, err := op.Get(ctx, storage, actual); err == nil && obj != nil {
-			if qs, err := cloud.CloudQualities(ctx, obj); err == nil && len(qs) > 0 {
-				smallest := qs[0]
-				for _, q := range qs {
-					if q.Height > 0 && (smallest.Height == 0 || q.Height < smallest.Height) {
-						smallest = q
-					}
-				}
-				if pl, err := cloud.CloudPlaylist(ctx, obj, smallest.ID); err == nil && len(pl.Segments) > 0 {
-					if resp, err := cloud.CloudSegmentGet(ctx, pl.Segments[0].URL, ""); err == nil {
-						if resp.StatusCode == 200 || resp.StatusCode == 206 {
-							if seg, err := os.CreateTemp(dir, "seg-*.ts"); err == nil {
-								_, copyErr := io.Copy(seg, io.LimitReader(resp.Body, 32<<20))
-								seg.Close()
-								if copyErr == nil && tgvio.Frame(ctx, seg.Name(), outPath) == nil {
-									captured = true
-								}
-								_ = os.Remove(seg.Name())
-							}
+	// Strategy A: For larger videos (>= 35MB), try 115 Cloud HLS 0.ts segment first (avoids large direct probe).
+	// For smaller clips (< 35MB), skip CloudQualities RTT and go straight to fast direct-link ffmpeg capture.
+	if it.Size >= 35<<20 {
+		if cloud, ok := storage.(tgvio.CloudVideo); ok {
+			if obj, err := op.Get(ctx, storage, actual); err == nil && obj != nil {
+				if qs, err := cloud.CloudQualities(ctx, obj); err == nil && len(qs) > 0 {
+					smallest := qs[0]
+					for _, q := range qs {
+						if q.Height > 0 && (smallest.Height == 0 || q.Height < smallest.Height) {
+							smallest = q
 						}
-						resp.Body.Close()
+					}
+					if pl, err := cloud.CloudPlaylist(ctx, obj, smallest.ID); err == nil && len(pl.Segments) > 0 {
+						if resp, err := cloud.CloudSegmentGet(ctx, pl.Segments[0].URL, ""); err == nil {
+							if resp.StatusCode == 200 || resp.StatusCode == 206 {
+								if seg, err := os.CreateTemp(dir, "seg-*.ts"); err == nil {
+									_, copyErr := io.Copy(seg, io.LimitReader(resp.Body, 32<<20))
+									seg.Close()
+									if copyErr == nil && tgvio.Frame(ctx, seg.Name(), outPath) == nil {
+										captured = true
+									}
+									_ = os.Remove(seg.Name())
+								}
+							}
+							resp.Body.Close()
+						}
 					}
 				}
 			}

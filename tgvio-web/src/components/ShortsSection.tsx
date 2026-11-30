@@ -31,6 +31,32 @@ const SORTS: [ShortsSort, string][] = [
   ["duration", "时长"],
 ];
 
+function ShortThumb({ src }: { src: string }) {
+  const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  if (!src || failed) {
+    return <span className="absolute inset-0 grid place-items-center text-faint"><FilmSlateIcon size={26} /></span>;
+  }
+  const url = attempt === 0 ? src : `${src}${src.includes("?") ? "&" : "?"}r=${attempt}`;
+  return (
+    <>
+      {!loaded && <span className="skeleton absolute inset-0" />}
+      <img src={url} alt="" loading="lazy" decoding="async"
+        onLoad={() => setLoaded(true)}
+        onError={() => {
+          if (attempt < 3) {
+            window.setTimeout(() => setAttempt(a => a + 1), 2200 * (attempt + 1));
+          } else {
+            setFailed(true);
+          }
+        }}
+        className={`thumb absolute inset-0 size-full object-cover transition-opacity duration-300 ${loaded ? "opacity-100" : "opacity-0"}`} />
+    </>
+  );
+}
+
 export function ShortsSection() {
   const client = useQueryClient();
   const [q, setQ] = useState("");
@@ -287,9 +313,7 @@ export function ShortsSection() {
                   initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.soft, delay: Math.min(idx, 16) * 0.015 }}>
                   <div className="relative aspect-[16/10] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 group-hover/card:-translate-y-0.5"
                     style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}>
-                    {thumb
-                      ? <img src={thumb} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
-                      : <span className="absolute inset-0 grid place-items-center text-faint"><FilmSlateIcon size={26} /></span>}
+                    <ShortThumb src={thumb} />
                     <span className="absolute inset-0 grid place-items-center bg-black/0 transition-colors group-hover/card:bg-black/25">
                       <span className="grid size-9 scale-90 place-items-center rounded-full bg-black/55 text-white opacity-0 backdrop-blur-md transition-all group-hover/card:scale-100 group-hover/card:opacity-100">
                         <PlayIcon size={16} weight="fill" className="translate-x-0.5" />
