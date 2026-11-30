@@ -1,5 +1,5 @@
 import {
-  ArrowLeftIcon, ArrowsClockwiseIcon, CheckIcon, CloudArrowDownIcon, EyeIcon, EyeSlashIcon, FilmSlateIcon, FolderOpenIcon, LockKeyIcon, LockSimpleIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, RectangleIcon, SparkleIcon, SquareHalfIcon, UserIcon,
+  ArrowLeftIcon, ArrowsClockwiseIcon, CheckIcon, CloudArrowDownIcon, FilmSlateIcon, FolderOpenIcon, LockKeyIcon, LockSimpleIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, RectangleIcon, SparkleIcon, SquareHalfIcon, UserIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
@@ -93,31 +93,23 @@ function VaultGate({ onUnlocked }: { onUnlocked: () => void }) {
   );
 }
 
-function AdultResourceThumb({ src, blur }: { src: string; blur: boolean }) {
+function AdultResourceThumb({ src }: { src: string }) {
   const [failed, setFailed] = useState(false);
-  const [peek, setPeek] = useState(false);
   if (!src || failed) return null;
-  const blurred = blur && !peek;
   return (
-    <div
-      className="relative aspect-[16/10] w-[92px] shrink-0 overflow-hidden rounded-[8px] bg-surface hairline sm:w-[116px]"
-      onMouseEnter={() => setPeek(true)}
-      onMouseLeave={() => setPeek(false)}
-      onTouchStart={() => setPeek(true)}
-      onTouchEnd={() => setPeek(false)}
-    >
+    <div className="relative aspect-[16/10] w-[92px] shrink-0 overflow-hidden rounded-[8px] bg-surface hairline sm:w-[116px]">
       <img
         src={adultImageSrc(src)}
         alt=""
         loading="lazy"
         onError={() => setFailed(true)}
-        className={`size-full object-cover transition-[filter,transform] duration-200 ${blurred ? "scale-110 blur-[14px]" : "scale-100 blur-0"}`}
+        className="size-full object-cover"
       />
     </div>
   );
 }
 
-function AdultResourceSheet({ defaultDir, blur, onClose }: { defaultDir: string; blur: boolean; onClose: () => void }) {
+function AdultResourceSheet({ defaultDir, onClose }: { defaultDir: string; onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [searched, setSearched] = useState("");
   const [saving, setSaving] = useState<Set<string>>(new Set());
@@ -189,7 +181,7 @@ function AdultResourceSheet({ defaultDir, blur, onClose }: { defaultDir: string;
               const isDone = done.has(item.id);
               return (
                 <li key={item.id} className="flex items-center gap-3 rounded-[12px] px-2.5 py-2 hover:bg-[var(--hover)]">
-                  {item.cover && <AdultResourceThumb src={item.cover} blur={blur} />}
+                  {item.cover && <AdultResourceThumb src={item.cover} />}
                   <div className="min-w-0 flex-1">
                     <p className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[13.5px] font-medium leading-snug text-ink">{item.title}</p>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-faint tabular">
@@ -275,8 +267,8 @@ function AdultRenameSheet({ onClose, onDone }: { onClose: () => void; onDone: ()
   );
 }
 
-function AdultDetailSheet({ item, blur, onClose, onUpdated }: {
-  item: AdultItem; blur: boolean; onClose: () => void; onUpdated: () => void;
+function AdultDetailSheet({ item, onClose, onUpdated }: {
+  item: AdultItem; onClose: () => void; onUpdated: () => void;
 }) {
   const [, navigate] = useLocation();
   const [scrapeQ, setScrapeQ] = useState(item.code || item.name);
@@ -324,13 +316,11 @@ function AdultDetailSheet({ item, blur, onClose, onUpdated }: {
           <PlayIcon size={15} weight="fill" />立即播放
         </button>
       </>}>
-      <div className={blur ? "cover-blur" : ""}>
-        {coverSrc && (
-          <div className="mb-4 overflow-hidden rounded-[12px] bg-surface hairline">
-            <img src={coverSrc} alt="" className="thumb max-h-[260px] w-full object-cover" />
-          </div>
-        )}
-      </div>
+      {coverSrc && (
+        <div className="mb-4 overflow-hidden rounded-[12px] bg-surface hairline">
+          <img src={coverSrc} alt="" className="thumb max-h-[260px] w-full object-cover" />
+        </div>
+      )}
       <h3 className="text-[15.5px] font-semibold leading-snug text-ink">{item.title || item.name}</h3>
       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] text-muted tabular">
         {item.code && <span className="rounded-[6px] bg-accent text-accent-ink px-1.5 py-px font-mono font-medium">{item.code}</span>}
@@ -405,7 +395,6 @@ export default function AdultLibrary() {
   const [actor, setActor] = useState("");
   const [sortBy, setSortBy] = useState<AdultSort>("recent");
   const [aspectOverride, setAspectOverride] = useState<"landscape" | "portrait" | null>(null);
-  const [blurOverride, setBlurOverride] = useState<boolean | null>(null);
   const [scanning, setScanning] = useState(false);
   const [activeItem, setActiveItem] = useState<AdultItem | null>(null);
   const [finderOpen, setFinderOpen] = useState(false);
@@ -414,7 +403,6 @@ export default function AdultLibrary() {
   useEffect(() => { document.title = "私密片库"; }, []);
 
   const items = libQuery.data?.items ?? [];
-  const blur = blurOverride ?? (libQuery.data?.blur ?? statusQuery.data?.blur ?? true);
   const aspect = aspectOverride ?? (libQuery.data?.aspect ?? statusQuery.data?.aspect ?? "landscape");
   const defaultDir = libQuery.data?.paths?.[0] ?? statusQuery.data?.paths?.[0] ?? "";
 
@@ -492,7 +480,7 @@ export default function AdultLibrary() {
   };
 
   return (
-    <div className={`min-h-dvh ${blur ? "cover-blur" : ""}`}>
+    <div className="min-h-dvh">
       {/* Sticky Top Bar */}
       <header className="glass sticky top-0 z-20 border-b border-line pt-[env(safe-area-inset-top)]">
         <div className="mx-auto flex h-[60px] max-w-[1400px] items-center gap-1.5 px-3 sm:gap-2 sm:px-8">
@@ -517,10 +505,6 @@ export default function AdultLibrary() {
           <button className="icon-btn max-sm:hidden" onClick={() => setAspectOverride(aspect === "landscape" ? "portrait" : "landscape")}
             title={aspect === "landscape" ? "切换竖版海报" : "切换横版封面"} aria-label="切换封面比例">
             {aspect === "landscape" ? <SquareHalfIcon size={16} /> : <RectangleIcon size={16} />}
-          </button>
-          <button className="icon-btn" onClick={() => setBlurOverride(!blur)}
-            title={blur ? "关闭防窥模糊" : "开启防窥模糊"} aria-label="切换防窥模糊">
-            {blur ? <EyeSlashIcon size={16} /> : <EyeIcon size={16} />}
           </button>
           {statusQuery.data?.has_password && (
             <button className="icon-btn text-accent-text" onClick={() => void lockNow()} title="立即上锁" aria-label="立即上锁">
@@ -644,10 +628,10 @@ export default function AdultLibrary() {
       </main>
 
       {activeItem && (
-        <AdultDetailSheet item={activeItem} blur={blur} onClose={() => setActiveItem(null)}
+        <AdultDetailSheet item={activeItem} onClose={() => setActiveItem(null)}
           onUpdated={() => void client.invalidateQueries({ queryKey: ["adult-library"] })} />
       )}
-      {finderOpen && <AdultResourceSheet defaultDir={defaultDir} blur={blur} onClose={() => setFinderOpen(false)} />}
+      {finderOpen && <AdultResourceSheet defaultDir={defaultDir} onClose={() => setFinderOpen(false)} />}
       {renameOpen && <AdultRenameSheet onClose={() => setRenameOpen(false)} onDone={() => void client.invalidateQueries({ queryKey: ["adult-library"] })} />}
     </div>
   );

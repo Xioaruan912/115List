@@ -1,5 +1,5 @@
 import {
-  BroomIcon, EyeSlashIcon, FolderPlusIcon, FolderSimpleIcon, KeyIcon, LockKeyIcon, XIcon,
+  BroomIcon, FolderPlusIcon, FolderSimpleIcon, KeyIcon, LockKeyIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
@@ -152,12 +152,6 @@ export default function AdultSettings() {
             onClick={() => void save({ hide_nav: !config.hide_nav }, config.hide_nav ? "已显示顶栏入口" : "已隐藏顶栏入口")} />
         </Row>
 
-        {/* Blur */}
-        <Row title="封面默认模糊防窥" hint="开启后所有私密封面默认高强度模糊，鼠标悬停或手机长按时才清晰显示。">
-          <button type="button" role="switch" aria-checked={config.blur} aria-label="封面默认模糊防窥" className="switch"
-            onClick={() => void save({ blur: !config.blur }, config.blur ? "已关闭默认模糊" : "已开启默认模糊")} />
-        </Row>
-
         {/* Aspect ratio */}
         <Row title="默认卡片比例" hint="横版 16:10 适合完整封面，竖版 2:3 适合竖版海报。">
           <div className="flex gap-1.5">
@@ -221,8 +215,6 @@ export default function AdultSettings() {
         <FolderPicker start="/" value={target} onChange={setTarget} />
         <p className="mt-2 font-mono text-[12px] text-faint">{target}</p>
       </Sheet>
-
-      <EyeSlashIcon className="hidden" />
     </div>
   );
 }

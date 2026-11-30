@@ -41,7 +41,7 @@ type AdultConfig struct {
 }
 
 func (c AdultConfig) BlurEnabled() bool {
-	return c.Blur == nil || *c.Blur
+	return false
 }
 
 func (c AdultConfig) AutoScrapeEnabled() bool {

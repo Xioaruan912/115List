@@ -112,7 +112,7 @@ func TgvioPosters(c *gin.Context) {
 				}
 			}
 		}
-		common.SuccessResp(c, gin.H{"items": items, "pending": 0, "enabled": len(items) > 0, "blur": adultStore().Config().BlurEnabled()})
+		common.SuccessResp(c, gin.H{"items": items, "pending": 0, "enabled": len(items) > 0, "blur": false})
 		return
 	}
 	found, pending := posters().Lookup(dir, req.Names)
