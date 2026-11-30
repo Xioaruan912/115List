@@ -39,6 +39,7 @@ export function ShortsSection() {
   const [dateFilter, setDateFilter] = useState("");
   const [sortBy, setSortBy] = useState<ShortsSort>("recent");
   const [randSeed, setRandSeed] = useState(1);
+  const [visibleCount, setVisibleCount] = useState(60);
   const [feedState, setFeedState] = useState<{ items: ShortItem[]; start: number } | null>(null);
   const [dupOpen, setDupOpen] = useState(false);
   const [deleting, setDeleting] = useState("");
@@ -249,50 +250,60 @@ export function ShortsSection() {
         </div>
       )}
 
-      {/* Cover Grid */}
+      {/* Cover Grid (progressively sliced for 60fps on 5,000+ clips) */}
       {filtered.length > 0 && (
-        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
-          {filtered.map((item, idx) => {
-            const thumb = item.thumb ? adultImageSrc(item.thumb) : "";
-            return (
-              <motion.div key={item.key} role="button" tabIndex={0}
-                onClick={() => setFeedState({ items: filtered, start: idx })}
-                onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setFeedState({ items: filtered, start: idx }); } }}
-                className="tile group/card cursor-pointer text-left"
-                initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.soft, delay: Math.min(idx, 16) * 0.015 }}>
-                <div className="relative aspect-[16/10] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 group-hover/card:-translate-y-0.5"
-                  style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}>
-                  {thumb
-                    ? <img src={thumb} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
-                    : <span className="absolute inset-0 grid place-items-center text-faint"><FilmSlateIcon size={26} /></span>}
-                  <span className="absolute inset-0 grid place-items-center bg-black/0 transition-colors group-hover/card:bg-black/25">
-                    <span className="grid size-9 scale-90 place-items-center rounded-full bg-black/55 text-white opacity-0 backdrop-blur-md transition-all group-hover/card:scale-100 group-hover/card:opacity-100">
-                      <PlayIcon size={16} weight="fill" className="translate-x-0.5" />
+        <>
+          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+            {filtered.slice(0, visibleCount).map((item, idx) => {
+              const thumb = item.thumb ? adultImageSrc(item.thumb) : "";
+              return (
+                <motion.div key={item.key} role="button" tabIndex={0}
+                  onClick={() => setFeedState({ items: filtered, start: idx })}
+                  onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setFeedState({ items: filtered, start: idx }); } }}
+                  className="tile group/card cursor-pointer text-left"
+                  initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.soft, delay: Math.min(idx, 16) * 0.015 }}>
+                  <div className="relative aspect-[16/10] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 group-hover/card:-translate-y-0.5"
+                    style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}>
+                    {thumb
+                      ? <img src={thumb} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
+                      : <span className="absolute inset-0 grid place-items-center text-faint"><FilmSlateIcon size={26} /></span>}
+                    <span className="absolute inset-0 grid place-items-center bg-black/0 transition-colors group-hover/card:bg-black/25">
+                      <span className="grid size-9 scale-90 place-items-center rounded-full bg-black/55 text-white opacity-0 backdrop-blur-md transition-all group-hover/card:scale-100 group-hover/card:opacity-100">
+                        <PlayIcon size={16} weight="fill" className="translate-x-0.5" />
+                      </span>
                     </span>
-                  </span>
-                  {item.batch_total && item.batch_total > 1 && (
-                    <span className="absolute left-2 top-2 inline-flex items-center gap-0.5 rounded-[6px] bg-black/65 px-1.5 py-0.5 font-mono text-[10.5px] text-white backdrop-blur-md tabular">
-                      <StackIcon size={11} />{item.batch_index}/{item.batch_total}
-                    </span>
-                  )}
-                  {item.duration ? (
-                    <span className="absolute bottom-2 left-2 rounded-[6px] bg-black/65 px-1.5 py-0.5 font-mono text-[10.5px] text-white backdrop-blur-md tabular">
-                      {formatClock(item.duration)}
-                    </span>
-                  ) : null}
-                  <button type="button" onClick={e => void quickStar(e, item)} aria-label={item.starred ? "取消收藏" : "收藏"}
-                    className={`absolute bottom-2 right-2 grid size-7 place-items-center rounded-full backdrop-blur-md transition-opacity ${item.starred ? "bg-accent text-accent-ink opacity-100" : "bg-black/50 text-white/85 opacity-0 group-hover/card:opacity-100"}`}>
-                    <HeartIcon size={13} weight={item.starred ? "fill" : "regular"} />
-                  </button>
-                </div>
-                <p className="mt-1.5 line-clamp-1 text-[13px] font-medium text-ink">{item.title || item.name}</p>
-                <p className="mt-0.5 truncate text-[11.5px] text-faint tabular">
-                  {[item.date, item.size ? formatBytes(item.size) : "", (item.tags ?? []).slice(0, 2).map(t => `#${t}`).join(" ")].filter(Boolean).join(" · ")}
-                </p>
-              </motion.div>
-            );
-          })}
-        </div>
+                    {item.batch_total && item.batch_total > 1 && (
+                      <span className="absolute left-2 top-2 inline-flex items-center gap-0.5 rounded-[6px] bg-black/65 px-1.5 py-0.5 font-mono text-[10.5px] text-white backdrop-blur-md tabular">
+                        <StackIcon size={11} />{item.batch_index}/{item.batch_total}
+                      </span>
+                    )}
+                    {item.duration ? (
+                      <span className="absolute bottom-2 left-2 rounded-[6px] bg-black/65 px-1.5 py-0.5 font-mono text-[10.5px] text-white backdrop-blur-md tabular">
+                        {formatClock(item.duration)}
+                      </span>
+                    ) : null}
+                    <button type="button" onClick={e => void quickStar(e, item)} aria-label={item.starred ? "取消收藏" : "收藏"}
+                      className={`absolute bottom-2 right-2 grid size-7 place-items-center rounded-full backdrop-blur-md transition-opacity ${item.starred ? "bg-accent text-accent-ink opacity-100" : "bg-black/50 text-white/85 opacity-0 group-hover/card:opacity-100"}`}>
+                      <HeartIcon size={13} weight={item.starred ? "fill" : "regular"} />
+                    </button>
+                  </div>
+                  <p className="mt-1.5 line-clamp-1 text-[13px] font-medium text-ink">{item.title || item.name}</p>
+                  <p className="mt-0.5 truncate text-[11.5px] text-faint tabular">
+                    {[item.date, item.size ? formatBytes(item.size) : "", (item.tags ?? []).slice(0, 2).map(t => `#${t}`).join(" ")].filter(Boolean).join(" · ")}
+                  </p>
+                </motion.div>
+              );
+            })}
+          </div>
+          {visibleCount < filtered.length && (
+            <div className="mt-6 flex justify-center">
+              <button type="button" className="btn btn-line h-10 px-6 text-[13px] tabular"
+                onClick={() => setVisibleCount(c => c + 60)}>
+                加载更多（已显示 {visibleCount} / {filtered.length}）
+              </button>
+            </div>
+          )}
+        </>
       )}
 
       {/* Full-Screen Immersive Shorts Feed */}
