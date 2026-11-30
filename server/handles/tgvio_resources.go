@@ -2,6 +2,7 @@ package handles
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,19 +65,23 @@ func TgvioResourceSearch(c *gin.Context) {
 	}
 	q := strings.TrimSpace(req.Query)
 	alt := strings.TrimSpace(req.Alt)
-	// When the user searches a Chinese title, resolve its Latin/English original title
-	// from TMDB so international BT engines (ApiBay, BitSearch, Nyaa) can search accurately.
-	if q != "" && alt == "" && !tgvio.IsLatinTitle(q) && posters().Enabled() {
+	var tmdbHits []*tgvio.Poster
+	// When the user searches a title, resolve TMDB metadata so international BT engines
+	// can search by English/Latin original title and we can detect existing library copies.
+	if q != "" && posters().Enabled() {
 		tctx, cancel := context.WithTimeout(c.Request.Context(), 2500*time.Millisecond)
 		clean, year, _, _ := tgvio.CleanName(q)
 		if clean == "" {
 			clean = q
 		}
 		if results, err := posters().Search(tctx, clean, year); err == nil {
-			for _, p := range results {
-				if p != nil && tgvio.IsLatinTitle(p.Original) {
-					alt = strings.TrimSpace(p.Original)
-					break
+			tmdbHits = results
+			if alt == "" && !tgvio.IsLatinTitle(q) {
+				for _, p := range results {
+					if p != nil && tgvio.IsLatinTitle(p.Original) {
+						alt = strings.TrimSpace(p.Original)
+						break
+					}
 				}
 			}
 		}
@@ -87,7 +92,107 @@ func TgvioResourceSearch(c *gin.Context) {
 		common.ErrorResp(c, err, 502)
 		return
 	}
+	res.InLibrary = findLibraryMatches(c, q, alt, tmdbHits)
 	common.SuccessResp(c, res)
+}
+
+// TgvioResourceDiscover: GET /api/tgvio/resources/discover — trending movies, TV shows,
+// and variety shows from TMDB for the empty-state discovery shelf in ResourceFinder.
+func TgvioResourceDiscover(c *gin.Context) {
+	if !posters().Enabled() {
+		common.SuccessResp(c, gin.H{"enabled": false, "movies": []*posterOut{}, "tv": []*posterOut{}, "variety": []*posterOut{}})
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 6*time.Second)
+	defer cancel()
+	shelf, err := posters().Discover(ctx)
+	if err != nil {
+		common.SuccessResp(c, gin.H{"enabled": false, "movies": []*posterOut{}, "tv": []*posterOut{}, "variety": []*posterOut{}})
+		return
+	}
+	pack := func(list []*tgvio.Poster) []*posterOut {
+		out := make([]*posterOut, 0, len(list))
+		for _, p := range list {
+			if o := toPosterOut(p); o != nil && o.Poster != "" {
+				out = append(out, o)
+			}
+		}
+		return out
+	}
+	common.SuccessResp(c, gin.H{
+		"enabled": true,
+		"movies":  pack(shelf.Movies),
+		"tv":      pack(shelf.TV),
+		"variety": pack(shelf.Variety),
+	})
+}
+
+func findLibraryMatches(c *gin.Context, q, alt string, tmdbHits []*tgvio.Poster) []tgvio.LibraryMatch {
+	if q == "" {
+		return nil
+	}
+	user, ok := c.Request.Context().Value(conf.UserKey).(*model.User)
+	if !ok {
+		return nil
+	}
+	wantIDs := map[string]bool{}
+	for i, p := range tmdbHits {
+		if i >= 2 || p == nil || p.ID <= 0 {
+			break
+		}
+		wantIDs[p.Kind+":"+strconv.Itoa(p.ID)] = true
+	}
+	qClean, _, _, _ := tgvio.CleanName(q)
+	if qClean == "" {
+		qClean = q
+	}
+	wantNorm := strings.ToLower(strings.TrimSpace(qClean))
+	altNorm := strings.ToLower(strings.TrimSpace(alt))
+
+	entries := posters().Library()
+	seen := map[string]bool{}
+	var out []tgvio.LibraryMatch
+	for _, entry := range entries {
+		if entry.None || entry.Dir == "" || entry.Name == "" {
+			continue
+		}
+		matched := false
+		if entry.ID > 0 && wantIDs[entry.Kind+":"+strconv.Itoa(entry.ID)] {
+			matched = true
+		} else {
+			tLow := strings.ToLower(strings.TrimSpace(entry.Title))
+			nLow := strings.ToLower(strings.TrimSpace(entry.Name))
+			oLow := strings.ToLower(strings.TrimSpace(entry.Original))
+			if wantNorm != "" && (tLow == wantNorm || strings.Contains(nLow, wantNorm)) {
+				matched = true
+			} else if altNorm != "" && (oLow == altNorm || tLow == altNorm) {
+				matched = true
+			}
+		}
+		if !matched {
+			continue
+		}
+		shownDir, visible := user.ShowPath(entry.Dir)
+		if !visible {
+			continue
+		}
+		key := shownDir + "/" + entry.Name
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, tgvio.LibraryMatch{
+			Name:   entry.Name,
+			Path:   shownDir,
+			Title:  entry.Title,
+			Year:   entry.Year,
+			Season: entry.Season,
+		})
+		if len(out) >= 5 {
+			break
+		}
+	}
+	return out
 }
 
 // TgvioResourcesAdmin: GET/POST /api/admin/tgvio/resources {enabled, sites}

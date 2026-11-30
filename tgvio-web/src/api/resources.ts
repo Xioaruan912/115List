@@ -1,4 +1,5 @@
 import { get, post } from "../lib/api";
+import type { Poster } from "./posters";
 
 /** A resource site: its search page, with {q} where the keywords go. */
 /** reader: how the server reads the site itself ("seedhub" | "torznab"); empty: the site only opens in the browser. */
@@ -18,7 +19,9 @@ export interface ResourceHit {
   tags?: string[];
 }
 export interface SourceStatus { id: string; name: string; count: number; error?: string }
-export interface ResourceSearchResult { items: ResourceHit[]; sources: SourceStatus[]; alt_query?: string }
+export interface LibraryMatch { name: string; path: string; title?: string; year?: number; season?: number }
+export interface ResourceSearchResult { items: ResourceHit[]; sources: SourceStatus[]; alt_query?: string; in_library?: LibraryMatch[] }
+export interface DiscoverShelf { enabled: boolean; movies: Poster[]; tv: Poster[]; variety: Poster[] }
 
 /** folder: where downloads go by default, each title in its own folder inside. */
 export interface ResourceConfig {
@@ -45,6 +48,7 @@ export const resources = {
     builtin_bt?: boolean;
   }>("/tgvio/resources"),
   search: (q: string) => post<ResourceSearchResult>("/tgvio/resources/search", { q }),
+  discover: () => get<DiscoverShelf>("/tgvio/resources/discover"),
   titles: (site: string, q: string) => post<{ items: ResourceTitle[] }>("/tgvio/resources/titles", { site, q }),
   seeds: (site: string, id: string) => post<{ items: ResourceSeed[] }>("/tgvio/resources/seeds", { site, id }),
   magnets: (site: string, seeds: string[]) => post<{ items: { seed: string; url?: string; error?: string }[] }>("/tgvio/resources/magnets", { site, seeds }),

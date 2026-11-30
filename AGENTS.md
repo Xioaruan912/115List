@@ -131,3 +131,9 @@ bash tgvio/build.sh
 
 - **多季搜索与频道扩充**：新增实测高命中剧集/综艺 115 频道 `gimy100`；新增 `splitSeasonQuery` 与 `titleCoversSeason`，当搜索带季号词（如 `庆余年 第二季`、`花儿与少年5`、`怪奇物语 第四季`）时自动按基础剧名兜底补搜并匹配覆盖该季的多季合集（如 `S01-S02`、`全三季`、`两季全`）；`ApiBay` 单源超时收紧至 3 秒避免拖慢整体响应。
 - **前端多季目录命名修复**：修复 `tgvio-web/src/lib/magnets.ts` 中 `seasonOfTitle` 将多季合集（如 `庆余年 (2019) S01-S02`、`权力的游戏 S01-S08`）误判为「第一季」导致建错子目录的缺陷；`COLLECTION` 标签同步识别 `两季全`、`全X季`、`全X期` 等综艺/剧集合集格式。
+
+### 2026-11-30 · 找资源全面增强：Knaben/动漫花园新源、115 挑文件选季、片库去重、片荒发现与追番联动
+
+- **数据源与净化**：新增 `Knaben` 聚合 API 与 `动漫花园 (DMHY)` RSS 免验证直搜源，补齐 `isSpamHit` 垃圾标题过滤（屏蔽 BitSearch 成人短剧/博彩垃圾）；保持默认 5 个高命中 TG 频道并加单频道 3.5 秒超时，防止突发请求触发 Telegram 限流。
+- **片荒发现与片库去重**：新增 `GET /api/tgvio/resources/discover`（TMDB 每周热门电影/剧集/热门综艺，内存缓存 2 小时）；`POST /api/tgvio/resources/search` 自动比对本地 `posters().Library()` 并返回用户可见的 `in_library` 已有记录，前端在结果页顶部温和提示避免重复秒存。
+- **前端体验升级**：[ResourceFinder.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/components/ResourceFinder.tsx) 新增空态横向「片荒发现」海报架、结果页 `综合 / 4K / 合集 / 小体积` 排序切换、以及 115 分享「挑文件 / 选季」内嵌浏览转存（支持逐级进目录勾选单季秒存）；[Follow.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/pages/manage/Follow.tsx) 新增一键「找资源」入口直连追番目录。

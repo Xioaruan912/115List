@@ -540,6 +540,92 @@ func (t *TMDB) FilmCollection(ctx context.Context, id int) (int, string) {
 	return p.Collection, p.CollectionName
 }
 
+// DiscoverShelf holds trending movies, TV shows, and variety shows for the
+// empty-state discovery shelf in ResourceFinder.
+type DiscoverShelf struct {
+	Movies  []*Poster `json:"movies"`
+	TV      []*Poster `json:"tv"`
+	Variety []*Poster `json:"variety"`
+}
+
+type cachedDiscover struct {
+	shelf DiscoverShelf
+	at    time.Time
+}
+
+var (
+	discoverMu    sync.Mutex
+	discoverCache cachedDiscover
+)
+
+// Discover returns weekly trending movies, TV shows, and popular variety shows
+// from TMDB, cached in memory for 2 hours so opening ResourceFinder costs nothing.
+func (t *TMDB) Discover(ctx context.Context) (DiscoverShelf, error) {
+	if !t.Enabled() {
+		return DiscoverShelf{}, errors.New("TMDB is not configured")
+	}
+	discoverMu.Lock()
+	if time.Since(discoverCache.at) < 2*time.Hour && (len(discoverCache.shelf.Movies) > 0 || len(discoverCache.shelf.TV) > 0) {
+		s := discoverCache.shelf
+		discoverMu.Unlock()
+		return s, nil
+	}
+	discoverMu.Unlock()
+
+	fetch := func(endpoint, kind string, params url.Values) []*Poster {
+		var r searchResult
+		if err := t.get(ctx, endpoint, params, &r); err != nil {
+			return nil
+		}
+		out := make([]*Poster, 0, 10)
+		seen := map[int]bool{}
+		for _, item := range r.Results {
+			if item.ID <= 0 || seen[item.ID] || item.PosterPath == "" {
+				continue
+			}
+			item.MediaType = kind
+			p := item.poster("")
+			if p.Title == "" {
+				continue
+			}
+			seen[item.ID] = true
+			out = append(out, p)
+			if len(out) >= 10 {
+				break
+			}
+		}
+		return out
+	}
+
+	var shelf DiscoverShelf
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		shelf.Movies = fetch("trending/movie/week", "movie", url.Values{"include_adult": {"false"}})
+	}()
+	go func() {
+		defer wg.Done()
+		shelf.TV = fetch("trending/tv/week", "tv", url.Values{"include_adult": {"false"}})
+	}()
+	go func() {
+		defer wg.Done()
+		shelf.Variety = fetch("discover/tv", "tv", url.Values{
+			"include_adult": {"false"},
+			"with_genres":   {"10764|10767"},
+			"sort_by":       {"popularity.desc"},
+		})
+	}()
+	wg.Wait()
+
+	if len(shelf.Movies) > 0 || len(shelf.TV) > 0 || len(shelf.Variety) > 0 {
+		discoverMu.Lock()
+		discoverCache = cachedDiscover{shelf: shelf, at: time.Now()}
+		discoverMu.Unlock()
+	}
+	return shelf, nil
+}
+
 // Details reads one film or series by its TMDB id.
 func (t *TMDB) Details(ctx context.Context, kind string, id int) (*Poster, error) {
 	var item tmdbItem

@@ -151,6 +151,7 @@ func Init(e *gin.Engine) {
 	auth.POST("/tgvio/115/share/save", middlewares.AuthNotGuest, handles.Tgvio115ShareSave)
 	auth.GET("/tgvio/subtitles/status", middlewares.AuthNotGuest, handles.TgvioSubtitlesStatus)
 	auth.GET("/tgvio/resources", middlewares.AuthNotGuest, handles.TgvioResources)
+	auth.GET("/tgvio/resources/discover", middlewares.AuthNotGuest, handles.TgvioResourceDiscover)
 	auth.GET("/tgvio/organize", middlewares.AuthNotGuest, handles.TgvioOrganizePending)
 	auth.POST("/tgvio/organize", middlewares.AuthNotGuest, handles.TgvioOrganizeMark)
 	auth.POST("/tgvio/organize/check", middlewares.AuthNotGuest, handles.TgvioOrganizeCheck)

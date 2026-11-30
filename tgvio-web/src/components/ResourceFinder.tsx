@@ -1,5 +1,5 @@
 import {
-  ArrowSquareOutIcon, BookmarkSimpleIcon, CaretDownIcon, CaretLeftIcon, CheckIcon, ClipboardTextIcon, CloudArrowDownIcon, DownloadSimpleIcon, FolderSimpleIcon, LightningIcon, MagnetIcon, MagnifyingGlassIcon,
+  ArrowSquareOutIcon, BookmarkSimpleIcon, CaretDownIcon, CaretLeftIcon, CaretRightIcon, CheckCircleIcon, CheckIcon, ClipboardTextIcon, CloudArrowDownIcon, DownloadSimpleIcon, FileIcon, FolderOpenIcon, FolderSimpleIcon, LightningIcon, MagnetIcon, MagnifyingGlassIcon,
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
@@ -8,6 +8,7 @@ import * as fs from "../api/fs";
 import { organize } from "../api/organize";
 import { posters, type Poster } from "../api/posters";
 import { resources, searchURL, type ResourceHit, type ResourceSite } from "../api/resources";
+import { share115, type ShareItem } from "../api/share115";
 import { useLibraryScope } from "../hooks/useLibraryScope";
 import { rawMessage } from "../lib/errors";
 import { formatBytes } from "../lib/format";
@@ -20,10 +21,11 @@ import { ErrorState } from "./ErrorState";
 import { Sheet } from "./Sheet";
 
 /**
- * 找资源: type a title → direct in-page search across built-in minimal PanSou
- * (115 share transfers + magnets), Cloudflare-free BT indexers (Mikan, Nyaa,
- * BitSearch, ApiBay), and optional Torznab sites → one click on 秒存 / 离线
- * creates the TMDB folder, binds its poster, and transfers or downloads.
+ * 找资源: type a title (or pick from the TMDB trending discovery shelf) →
+ * direct in-page search across built-in minimal PanSou (verified 115 shares +
+ * magnets), Cloudflare-free BT indexers (Mikan, DMHY, Nyaa, BitSearch, Knaben,
+ * ApiBay), and optional Torznab sites → one-click 秒存 / 离线 or drill into a
+ * 115 multi-season share to pick only the seasons/files you want.
  */
 
 const PASTED = "粘贴的磁力";
@@ -56,6 +58,8 @@ function plainTitle(release: string): string {
 type RankedHit = ResourceHit & {
   bytes?: number;
   computedTags: Tag[];
+  height?: number;
+  collection: boolean;
   score: number;
 };
 
@@ -64,10 +68,12 @@ function enrichHit(hit: ResourceHit): RankedHit {
   const bytes = hit.size && hit.size > 0 ? hit.size : (hit.size_str ? parseSize(hit.size_str) : undefined);
   // 115 instant transfers rank above magnets; within each kind, Chinese subs + quality + seeders lead.
   const bonus = hit.kind === "115" ? 200 : Math.min(hit.seeders ?? 0, 50) * 0.2;
-  return { ...hit, bytes, computedTags: desc.tags, score: desc.score + bonus };
+  return { ...hit, bytes, computedTags: desc.tags, height: desc.height, collection: desc.collection, score: desc.score + bonus };
 }
 
 type Filter = "all" | "115" | "subs" | "magnet";
+type SortMode = "best" | "4k" | "pack" | "small";
+type DiscoverTab = "movies" | "tv" | "variety";
 
 function Bookmarklet({ folder }: { folder: string }) {
   const ref = useRef<HTMLAnchorElement>(null);
@@ -87,9 +93,9 @@ function Bookmarklet({ folder }: { folder: string }) {
   );
 }
 
-function HitRow({ item, checked, saving, done, onToggle, onQuickSave }: {
+function HitRow({ item, checked, saving, done, onToggle, onQuickSave, onPeek }: {
   item: RankedHit; checked: boolean; saving: boolean; done: boolean;
-  onToggle: () => void; onQuickSave: () => void;
+  onToggle: () => void; onQuickSave: () => void; onPeek?: () => void;
 }) {
   const is115 = item.kind === "115";
   const sizeLabel = item.bytes ? formatBytes(item.bytes) : (item.size_str ?? "");
@@ -116,17 +122,31 @@ function HitRow({ item, checked, saving, done, onToggle, onQuickSave }: {
           </span>
         </div>
       </div>
-      <button
-        type="button"
-        disabled={saving || done}
-        onClick={onQuickSave}
-        className={`btn shrink-0 h-9 px-3 text-[12.5px] ${done ? "btn-line text-accent-text" : is115 ? "btn-primary" : "btn-line hover:border-[var(--accent)] hover:text-accent-text"}`}
-      >
-        {done ? <><CheckIcon size={14} weight="bold" />{is115 ? "已转存" : "已添加"}</>
-          : saving ? "处理中…"
-          : is115 ? <><LightningIcon size={14} weight="fill" />秒存</>
-          : <><CloudArrowDownIcon size={14} />离线</>}
-      </button>
+      <div className="flex shrink-0 items-center gap-1.5">
+        {is115 && onPeek && (
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onPeek}
+            title="展开挑文件 / 选季"
+            aria-label={`挑文件 ${item.title}`}
+            className="btn btn-line size-9 px-0 text-muted hover:border-[var(--accent)] hover:text-accent-text"
+          >
+            <FolderOpenIcon size={15} />
+          </button>
+        )}
+        <button
+          type="button"
+          disabled={saving || done}
+          onClick={onQuickSave}
+          className={`btn shrink-0 h-9 px-3 text-[12.5px] ${done ? "btn-line text-accent-text" : is115 ? "btn-primary" : "btn-line hover:border-[var(--accent)] hover:text-accent-text"}`}
+        >
+          {done ? <><CheckIcon size={14} weight="bold" />{is115 ? "已转存" : "已添加"}</>
+            : saving ? "处理中…"
+            : is115 ? <><LightningIcon size={14} weight="fill" />秒存</>
+            : <><CloudArrowDownIcon size={14} />离线</>}
+        </button>
+      </div>
     </li>
   );
 }
@@ -156,9 +176,20 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     retry: false,
   });
 
-  const submitSearch = (): void => {
-    const next = query.trim();
+  // Empty-state discovery shelf (cached 2h on server & 30m in React Query).
+  const discoverQuery = useQuery({
+    queryKey: ["resource-discover"],
+    queryFn: resources.discover,
+    enabled: !searched && directEnabled,
+    staleTime: 30 * 60_000,
+    retry: false,
+  });
+  const [discoverTab, setDiscoverTab] = useState<DiscoverTab>("movies");
+
+  const submitSearch = (override?: string): void => {
+    const next = (override ?? query).trim();
     if (!next) return;
+    if (override !== undefined) setQuery(next);
     if (next === searched) {
       void searchQuery.refetch();
     } else {
@@ -167,10 +198,18 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   };
 
   const [filter, setFilter] = useState<Filter>("all");
+  const [sortMode, setSortMode] = useState<SortMode>("best");
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [savingIds, setSavingIds] = useState<Set<string>>(new Set());
   const [doneIds, setDoneIds] = useState<Set<string>>(new Set());
   const [showAll, setShowAll] = useState(false);
+
+  // Selective 115 share file/season picker sub-view.
+  const [peekHit, setPeekHit] = useState<RankedHit | null>(null);
+  const [peekTrail, setPeekTrail] = useState<{ id: string; name: string }[]>([]);
+  const [peekSelected, setPeekSelected] = useState<Set<string>>(new Set());
+  const [peekSaving, setPeekSaving] = useState(false);
+  const peekDir = peekTrail.length ? peekTrail[peekTrail.length - 1].id : "";
 
   // Fallback pasted magnets (e.g. from bookmarklet or Ctrl+V).
   const [pastedGroup, setPastedGroup] = useState<Group | null>(() => initialItems?.length ? groupOf(initialItems) : null);
@@ -188,7 +227,18 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   const [batchBusy, setBatchBusy] = useState(false);
 
   // Reset per-query selection when query changes.
-  useEffect(() => { setFilter("all"); setCheckedIds(new Set()); setShowAll(false); }, [searched]);
+  useEffect(() => { setFilter("all"); setSortMode("best"); setCheckedIds(new Set()); setShowAll(false); setPeekHit(null); }, [searched]);
+
+  // Reset selection when drilling into another folder of a 115 share.
+  useEffect(() => { setPeekSelected(new Set()); }, [peekHit?.id, peekDir]);
+
+  const peekQuery = useQuery({
+    queryKey: ["resource-share-peek", peekHit?.url, base, peekDir],
+    queryFn: () => share115.peek(peekHit!.url, base, peekDir),
+    enabled: !!peekHit && !!base,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
 
   // Pre-match TMDB once for the searched title so 1-click saves get instant folder name + poster.
   const tmdbQuery = useQuery({
@@ -201,7 +251,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
 
   const enrichedHits = useMemo(() => {
     const raw = searchQuery.data?.items ?? [];
-    return raw.map(enrichHit).sort((a, b) => b.score - a.score || (a.bytes ?? Infinity) - (b.bytes ?? Infinity));
+    return raw.map(enrichHit);
   }, [searchQuery.data]);
 
   const counts = useMemo(() => ({
@@ -212,13 +262,32 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   }), [enrichedHits]);
 
   const filteredHits = useMemo(() => {
-    switch (filter) {
-      case "115": return enrichedHits.filter(h => h.kind === "115");
-      case "subs": return enrichedHits.filter(h => h.computedTags.includes("中字"));
-      case "magnet": return enrichedHits.filter(h => h.kind === "magnet");
-      default: return enrichedHits;
-    }
-  }, [enrichedHits, filter]);
+    const baseList = (() => {
+      switch (filter) {
+        case "115": return enrichedHits.filter(h => h.kind === "115");
+        case "subs": return enrichedHits.filter(h => h.computedTags.includes("中字"));
+        case "magnet": return enrichedHits.filter(h => h.kind === "magnet");
+        default: return enrichedHits;
+      }
+    })();
+    return [...baseList].sort((a, b) => {
+      switch (sortMode) {
+        case "4k": {
+          const ah = a.height ?? 0;
+          const bh = b.height ?? 0;
+          if (ah !== bh) return bh - ah;
+          return b.score - a.score;
+        }
+        case "pack":
+          if (a.collection !== b.collection) return a.collection ? -1 : 1;
+          return b.score - a.score;
+        case "small":
+          return (a.bytes ?? Infinity) - (b.bytes ?? Infinity) || b.score - a.score;
+        default:
+          return b.score - a.score || (a.bytes ?? Infinity) - (b.bytes ?? Infinity);
+      }
+    });
+  }, [enrichedHits, filter, sortMode]);
 
   const wantsFolder = ownFolder ?? true;
   const inSeries = !!fixedBase && !!fixedFolder;
@@ -239,11 +308,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   const previewFolder = resolvedFolderName(searched);
   const previewDest = wantsFolder && previewFolder ? join(base, previewFolder) : base;
 
-  const saveUrls = async (urls: string[], titleHint: string, label: string): Promise<boolean> => {
-    if (!urls.length || !base) {
-      toast.error("还没有设置保存位置", "点击下方「保存到」选一个 115 文件夹");
-      return false;
-    }
+  const prepareTarget = async (titleHint: string): Promise<{ target: string; folder: string; own: string | null; createdFolder: boolean }> => {
     const folder = resolvedFolderName(titleHint);
     const target = wantsFolder && folder ? join(base, folder) : base;
     let createdFolder = false;
@@ -260,6 +325,15 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     if (own && subject) {
       await posters.set(own, { kind: subject.kind, id: subject.id }, parent(target)).catch(() => undefined);
     }
+    return { target, folder, own, createdFolder };
+  };
+
+  const saveUrls = async (urls: string[], titleHint: string, label: string): Promise<boolean> => {
+    if (!urls.length || !base) {
+      toast.error("还没有设置保存位置", "点击下方「保存到」选一个 115 文件夹");
+      return false;
+    }
+    const { target, folder, own, createdFolder } = await prepareTarget(titleHint);
     try {
       const tools = await fs.offlineTools(target);
       const tool = tools.find(item => fs.nativeOfflineTools.includes(item)) ?? tools[0];
@@ -276,6 +350,37 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
       ? (sites.data?.auto_organize ? `已放进「${folder}」，完成后会自动整理命名` : `已放进「${folder}」`)
       : `已保存到 ${base}`);
     return true;
+  };
+
+  const savePeekedItems = async (): Promise<void> => {
+    if (!peekHit || !peekSelected.size) return;
+    if (!base) {
+      toast.error("还没有设置保存位置", "点击下方「保存到」选一个 115 文件夹");
+      return;
+    }
+    setPeekSaving(true);
+    try {
+      const chosenItems = (peekQuery.data?.items ?? []).filter(i => peekSelected.has(i.id));
+      const hint = chosenItems.length === 1 ? chosenItems[0].name : peekHit.title;
+      const { target, folder, own, createdFolder } = await prepareTarget(hint);
+      try {
+        await share115.save(peekHit.url, target, [...peekSelected]);
+      } catch (error) {
+        if (createdFolder && own) {
+          await fs.remove(parent(target), [own]).catch(() => undefined);
+        }
+        throw error;
+      }
+      if (own) await organize.mark([target], true).catch(() => undefined);
+      setDoneIds(s => new Set(s).add(peekHit.id));
+      toast.success(`已秒存所选 ${peekSelected.size} 项`, wantsFolder && folder ? `已放进「${folder}」` : `已保存到 ${base}`);
+      setPeekHit(null);
+      setPeekTrail([]);
+    } catch (error) {
+      toast.error("115 秒存没有成功", error);
+    } finally {
+      setPeekSaving(false);
+    }
   };
 
   const quickSaveHit = async (hit: RankedHit): Promise<void> => {
@@ -346,10 +451,25 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   const shortPath = (p: string) => p.split("/").filter(Boolean).slice(-2).join(" / ") || "/";
   const visibleHits = showAll ? filteredHits : filteredHits.slice(0, 20);
   const sources = searchQuery.data?.sources ?? [];
+  const inLibrary = searchQuery.data?.in_library ?? [];
+  const discoverItems = discoverQuery.data?.[discoverTab] ?? [];
+  const hasDiscover = !!discoverQuery.data?.enabled && (
+    (discoverQuery.data.movies?.length ?? 0) > 0 ||
+    (discoverQuery.data.tv?.length ?? 0) > 0 ||
+    (discoverQuery.data.variety?.length ?? 0) > 0
+  );
+  const peekItems: ShareItem[] = peekQuery.data?.items ?? [];
+  const allPeekSelected = peekItems.length > 0 && peekItems.every(i => peekSelected.has(i.id));
+
+  const subView = peekHit ? "peek" : pastedGroup ? "pasted" : "direct";
 
   return (
     <Sheet open onClose={onClose} width={720}
-      title={pastedGroup
+      title={subView === "peek" && peekHit
+        ? <button className="-ml-1.5 inline-flex items-center gap-1 rounded-[8px] py-0.5 pl-1 pr-2 hover:bg-[var(--hover)]" onClick={() => { setPeekHit(null); setPeekTrail([]); }} aria-label="返回搜索">
+            <CaretLeftIcon size={16} className="shrink-0" /><span className="max-w-[56vw] truncate sm:max-w-[460px]">挑文件 · {peekHit.title}</span>
+          </button>
+        : subView === "pasted" && pastedGroup
         ? <button className="-ml-1.5 inline-flex items-center gap-1 rounded-[8px] py-0.5 pl-1 pr-2 hover:bg-[var(--hover)]" onClick={() => setPastedGroup(null)} aria-label="返回搜索">
             <CaretLeftIcon size={16} className="shrink-0" /><span className="max-w-[50vw] truncate sm:max-w-[420px]">{pastedGroup.title}</span>
           </button>
@@ -361,7 +481,11 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
             <span className="min-w-0 truncate"><span className="text-faint">保存到 </span>{previewDest ? shortPath(previewDest) : "（选个文件夹）"}</span>
             <CaretDownIcon size={12} className={`shrink-0 text-faint transition-transform ${where ? "rotate-180" : ""}`} />
           </button>
-          {pastedGroup ? (
+          {subView === "peek" ? (
+            <button className="btn btn-primary" disabled={!peekSelected.size || !base || peekSaving} onClick={() => void savePeekedItems()}>
+              <LightningIcon size={15} weight="fill" />{peekSaving ? "转存中…" : `秒存所选 ${peekSelected.size} 项`}
+            </button>
+          ) : subView === "pasted" ? (
             <button className="btn btn-primary" disabled={!pastedTicked.size || !base || batchBusy} onClick={() => void submitPasted()}>
               <DownloadSimpleIcon size={16} />{batchBusy ? "添加中…" : pastedTicked.size > 1 ? `下载 ${pastedTicked.size} 个` : "下载"}
             </button>
@@ -374,7 +498,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
       }>
       <div onPaste={onPaste}>
         <AnimatePresence mode="popLayout" initial={false}>
-          {!pastedGroup ? (
+          {subView === "direct" ? (
             <motion.div key="direct" initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -16 }} transition={spring.snappy}>
               {/* Search bar */}
               <form className="relative flex items-center gap-2" onSubmit={event => { event.preventDefault(); submitSearch(); }}>
@@ -389,7 +513,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                 </button>
               </form>
 
-              {/* Filter bar & source status */}
+              {/* Filter & sort bar */}
               {searched && !searchQuery.isPending && !searchQuery.isError && enrichedHits.length > 0 && (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap gap-1.5">
@@ -405,13 +529,42 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                       </button>
                     ))}
                   </div>
+                  <div className="flex items-center gap-1 text-[12px]" role="group" aria-label="排序方式">
+                    {([
+                      ["best", "综合"],
+                      ["4k", "4K"],
+                      ["pack", "合集"],
+                      ["small", "小体积"],
+                    ] as const).map(([key, label]) => (
+                      <button key={key} type="button" onClick={() => setSortMode(key)}
+                        className={`rounded-[8px] px-2 py-0.5 transition-colors ${sortMode === key ? "bg-accent-soft font-medium text-accent-text" : "text-faint hover:text-ink"}`}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* TMDB match + In-library duplicate notice */}
+              {searched && !searchQuery.isPending && !searchQuery.isError && (tmdbQuery.data || searchQuery.data?.alt_query || inLibrary.length > 0) && (
+                <div className="mt-2 space-y-1.5">
                   {(tmdbQuery.data || searchQuery.data?.alt_query) && (
-                    <span className="text-[12px] text-faint">
+                    <p className="text-[12px] text-faint">
                       {tmdbQuery.data ? `已匹配 TMDB「${tmdbQuery.data.title}」` : ""}
                       {searchQuery.data?.alt_query && searchQuery.data.alt_query.toLowerCase() !== searched.toLowerCase()
                         ? `${tmdbQuery.data ? " · " : ""}已联动「${searchQuery.data.alt_query}」`
                         : ""}
-                    </span>
+                    </p>
+                  )}
+                  {inLibrary.length > 0 && (
+                    <div className="flex items-start gap-2 rounded-[10px] bg-accent-soft px-3 py-2 text-[12.5px] text-ink">
+                      <CheckCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-accent-text" />
+                      <p className="min-w-0 leading-snug">
+                        <span className="font-medium text-accent-text">片库已有：</span>
+                        {inLibrary.slice(0, 2).map(m => `${m.name}${m.path ? `（${shortPath(m.path)}）` : ""}`).join("、")}
+                        {inLibrary.length > 2 ? ` 等 ${inLibrary.length} 项` : ""}
+                      </p>
+                    </div>
                   )}
                 </div>
               )}
@@ -434,7 +587,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
               )}
 
               {visibleHits.length > 0 && (
-                <div className="mt-2 max-h-[50dvh] overflow-y-auto pr-0.5">
+                <div className="mt-2 max-h-[48dvh] overflow-y-auto pr-0.5">
                   <ul className="space-y-1">
                     {visibleHits.map(item => (
                       <HitRow
@@ -449,6 +602,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                           return next;
                         })}
                         onQuickSave={() => void quickSaveHit(item)}
+                        onPeek={item.kind === "115" ? () => { setPeekHit(item); setPeekTrail([]); } : undefined}
                       />
                     ))}
                   </ul>
@@ -471,11 +625,52 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                 </p>
               )}
 
-              {/* Empty initial state */}
+              {/* Empty initial state: TMDB discovery shelf or concise hint */}
               {!searched && (
-                <p className="mt-6 text-center text-[13px] leading-relaxed text-muted">
-                  输入电影、剧集或动漫名，内置盘搜与磁力源会直接列出结果，点右侧「秒存」或「离线」即可一键保存到 115。
-                </p>
+                hasDiscover ? (
+                  <div className="mt-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-medium text-muted">片荒发现</span>
+                      <div className="flex gap-1">
+                        {([
+                          ["movies", "热门电影"],
+                          ["tv", "热播剧集"],
+                          ["variety", "热门综艺"],
+                        ] as const).map(([key, label]) => (
+                          <button key={key} type="button" onClick={() => setDiscoverTab(key)}
+                            className={`rounded-full px-2.5 py-0.5 text-[12px] transition-colors ${discoverTab === key ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="mt-2.5 flex gap-2.5 overflow-x-auto pb-1.5">
+                      {discoverItems.map(item => (
+                        <button key={`${item.kind}-${item.id}`} type="button"
+                          onClick={() => submitSearch(item.title)}
+                          className="group w-[92px] shrink-0 text-left sm:w-[104px]">
+                          <div className="relative aspect-[2/3] overflow-hidden rounded-[10px] bg-surface hairline">
+                            {item.poster && (
+                              <img src={item.poster} alt={item.title} loading="lazy"
+                                className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.04]" />
+                            )}
+                            {item.rating ? (
+                              <span className="absolute right-1.5 top-1.5 rounded-[6px] bg-black/70 px-1.5 py-px text-[10.5px] font-medium text-white tabular">
+                                {item.rating.toFixed(1)}
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="mt-1.5 line-clamp-1 text-[12px] font-medium text-ink group-hover:text-accent-text">{item.title}</p>
+                          {item.year ? <p className="text-[11px] text-faint tabular">{item.year}</p> : null}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="mt-6 text-center text-[13px] leading-relaxed text-muted">
+                    输入电影、剧集、动漫或综艺名，内置盘搜与磁力源会直接列出结果，点右侧「秒存」或「离线」即可一键保存到 115。
+                  </p>
+                )
               )}
 
               {/* Folded fallback: external browser sites + manual magnet paste */}
@@ -508,11 +703,82 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                 )}
               </div>
             </motion.div>
+          ) : subView === "peek" ? (
+            <motion.div key="peek" initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring.snappy}>
+              {/* Breadcrumb + select all */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
+                <div className="flex flex-wrap items-center gap-1 text-[12.5px] text-muted">
+                  <button type="button" className="rounded-[6px] px-1.5 py-0.5 hover:bg-[var(--hover)] hover:text-ink" onClick={() => setPeekTrail([])}>
+                    分享根目录
+                  </button>
+                  {peekTrail.map((crumb, idx) => (
+                    <span key={crumb.id} className="inline-flex items-center gap-1">
+                      <CaretRightIcon size={11} className="text-faint" />
+                      <button type="button" className="max-w-[140px] truncate rounded-[6px] px-1.5 py-0.5 hover:bg-[var(--hover)] hover:text-ink"
+                        onClick={() => setPeekTrail(t => t.slice(0, idx + 1))}>
+                        {crumb.name}
+                      </button>
+                    </span>
+                  ))}
+                </div>
+                {peekItems.length > 0 && (
+                  <button type="button" className="text-[12px] text-accent-text hover:underline"
+                    onClick={() => setPeekSelected(allPeekSelected ? new Set() : new Set(peekItems.map(i => i.id)))}>
+                    {allPeekSelected ? "取消全选" : `全选 ${peekItems.length} 项`}
+                  </button>
+                )}
+              </div>
+
+              {peekQuery.isPending && (
+                <ul className="space-y-2">
+                  {Array.from({ length: 4 }, (_, i) => <li key={i} className="skeleton h-12 rounded-[10px]" style={{ opacity: 1 - i * 0.18 }} />)}
+                </ul>
+              )}
+              {peekQuery.isError && (
+                <ErrorState compact error={peekQuery.error} onRetry={() => peekQuery.refetch()} />
+              )}
+              {!peekQuery.isPending && !peekQuery.isError && peekItems.length === 0 && (
+                <p className="py-8 text-center text-[13px] text-muted">这个文件夹里没有内容。</p>
+              )}
+              {peekItems.length > 0 && (
+                <div className="max-h-[50dvh] overflow-y-auto pr-0.5">
+                  <ul className="space-y-1">
+                    {peekItems.map(item => {
+                      const on = peekSelected.has(item.id);
+                      return (
+                        <li key={item.id} className={`flex items-center gap-2 rounded-[10px] px-2 py-2 transition-colors ${on ? "bg-accent-soft" : "hover:bg-[var(--hover)]"}`}>
+                          <button type="button" className="grid size-8 shrink-0 place-items-center" aria-pressed={on} aria-label={`勾选 ${item.name}`}
+                            onClick={() => setPeekSelected(cur => { const n = new Set(cur); if (n.has(item.id)) n.delete(item.id); else n.add(item.id); return n; })}>
+                            <span className={`grid size-5 place-items-center rounded-[6px] ${on ? "bg-accent text-accent-ink" : ""}`} style={on ? undefined : { boxShadow: "inset 0 0 0 1.5px var(--line-strong)" }}>
+                              {on && <CheckIcon size={13} weight="bold" />}
+                            </span>
+                          </button>
+                          {item.is_dir ? (
+                            <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                              onClick={() => setPeekTrail(t => [...t, { id: item.id, name: item.name }])}>
+                              <FolderSimpleIcon size={18} weight="duotone" className="shrink-0 text-accent-text" />
+                              <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink">{item.name}</span>
+                              <CaretRightIcon size={14} className="shrink-0 text-faint" />
+                            </button>
+                          ) : (
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                              <FileIcon size={17} className="shrink-0 text-faint" />
+                              <span className="min-w-0 flex-1 truncate text-[13.5px] text-ink" title={item.name}>{item.name}</span>
+                              {item.size > 0 && <span className="shrink-0 text-[12px] text-faint tabular">{formatBytes(item.size)}</span>}
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </motion.div>
           ) : (
             <motion.div key="pasted" initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring.snappy}>
               <div className="max-h-[52dvh] overflow-y-auto">
                 <ul className="space-y-1">
-                  {pastedGroup.items.map(item => {
+                  {pastedGroup!.items.map(item => {
                     const on = pastedTicked.has(item.hash);
                     return (
                       <li key={item.hash}>
@@ -522,7 +788,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                             {on && <CheckIcon size={13} weight="bold" />}
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="block break-all text-[13.5px] leading-snug">{item.title}</span>
+                            <span className="block break-words [overflow-wrap:anywhere] text-[13.5px] leading-snug">{item.title}</span>
                             <span className="mt-1 flex flex-wrap gap-1">
                               {item.tags.map(tag => (
                                 <span key={tag} className={`rounded-[6px] px-1.5 py-px text-[11px] ${tag === "中字" ? "bg-accent text-accent-ink" : "text-muted hairline"}`}>{tag}</span>

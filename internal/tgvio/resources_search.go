@@ -43,14 +43,26 @@ type SourceStatus struct {
 	Error string `json:"error,omitempty"`
 }
 
+// LibraryMatch notes a title already present in the user's media library so
+// ResourceFinder can warn before saving a duplicate copy.
+type LibraryMatch struct {
+	Name   string `json:"name"`
+	Path   string `json:"path"`
+	Title  string `json:"title,omitempty"`
+	Year   int    `json:"year,omitempty"`
+	Season int    `json:"season,omitempty"`
+}
+
 // SearchResult is returned by POST /api/tgvio/resources/search.
 type SearchResult struct {
-	Items    []ResourceHit  `json:"items"`
-	Sources  []SourceStatus `json:"sources"`
-	AltQuery string         `json:"alt_query,omitempty"`
+	Items     []ResourceHit  `json:"items"`
+	Sources   []SourceStatus `json:"sources"`
+	AltQuery  string         `json:"alt_query,omitempty"`
+	InLibrary []LibraryMatch `json:"in_library,omitempty"`
 }
 
 // DefaultPanSouChannels are verified public Telegram channels sharing 115 links & magnets.
+// Kept to 5 high-ROI channels to stay well below Telegram's per-IP burst limit.
 var DefaultPanSouChannels = []string{
 	"Lsp115",
 	"QukanMovie",
@@ -90,6 +102,7 @@ var (
 	reQueryTrailingNum  = regexp.MustCompile(`^(\p{Han}{2,})\s*([1-9]|1[0-9]|20)$`)
 	reMultiSeasonRange  = regexp.MustCompile(`(?i)\bS(\d{1,2})\s*[-~至到]\s*S?(\d{1,2})\b|第?\s*([0-9一二三四五六七八九十]{1,3})\s*季?\s*[-~至到]\s*第?\s*([0-9一二三四五六七八九十]{1,3})\s*季`)
 	reAllSeasonsPack    = regexp.MustCompile(`(?i)全\s*([0-9一二三四五六七八九十两]{1,3})\s*季|([0-9一二三四五六七八九十两]{1,3})\s*季全|全集|合集|complete|多季`)
+	reSpamTitle         = regexp.MustCompile(`(?i)ai成人|成人短剧|无能的丈夫|澳门赌场|新葡京|威尼斯人|太阳城|博彩|棋牌|在线发牌|色情|av女优|\bxxx\b|\bporn\b`)
 )
 
 // Search runs all enabled direct-search engines concurrently.
@@ -223,6 +236,23 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 				}
 				return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
 			}},
+			task{id: "knaben", name: "Knaben", fn: func(c context.Context) ([]ResourceHit, error) {
+				if asciiQuery == "" {
+					return nil, nil
+				}
+				hits, err := r.searchKnaben(c, asciiQuery)
+				if err != nil {
+					return nil, err
+				}
+				return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
+			}},
+			task{id: "dmhy", name: "动漫花园", fn: func(c context.Context) ([]ResourceHit, error) {
+				hits, err := r.searchDMHY(c, q)
+				if err != nil {
+					return nil, err
+				}
+				return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
+			}},
 		)
 	}
 	for _, site := range cfg.Sites {
@@ -254,8 +284,8 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 			taskTimeout := 5 * time.Second
 			if t.id == "pansou" {
 				taskTimeout = 7 * time.Second
-			} else if t.id == "apibay" {
-				taskTimeout = 3 * time.Second
+			} else if t.id == "apibay" || t.id == "knaben" {
+				taskTimeout = 3500 * time.Millisecond
 			}
 			tctx, tcancel := context.WithTimeout(searchCtx, taskTimeout)
 			defer tcancel()
@@ -317,7 +347,7 @@ func (r *Resources) searchPanSou(ctx context.Context, query string, channels []s
 		lastErr error
 		wg      sync.WaitGroup
 	)
-	sem := make(chan struct{}, 5)
+	sem := make(chan struct{}, 6)
 
 	for _, ch := range channels {
 		ch = strings.TrimPrefix(strings.TrimSpace(ch), "@")
@@ -334,7 +364,9 @@ func (r *Resources) searchPanSou(ctx context.Context, query string, channels []s
 				return
 			}
 			target := fmt.Sprintf("https://t.me/s/%s?q=%s", url.PathEscape(channel), url.QueryEscape(query))
-			body, err := r.fetchBytes(ctx, target, 1<<20)
+			chCtx, chCancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+			body, err := r.fetchBytes(chCtx, target, 1<<20)
+			chCancel()
 			if err != nil {
 				mu.Lock()
 				lastErr = err
@@ -877,12 +909,22 @@ func parseSeasonNum(s string) int {
 	return cnNumber(s)
 }
 
+func isSpamHit(title, query string) bool {
+	if reSpamTitle.MatchString(query) {
+		return false
+	}
+	return reSpamTitle.MatchString(title)
+}
+
 func filterRelevantHitsForSeason(hits []ResourceHit, query, altQuery, baseQuery string, wantSeason int) []ResourceHit {
 	if len(hits) == 0 {
 		return hits
 	}
 	out := make([]ResourceHit, 0, len(hits))
 	for _, h := range hits {
+		if isSpamHit(h.Title, query) {
+			continue
+		}
 		if matchesForSeason(h.Title, query, altQuery, baseQuery, wantSeason) {
 			out = append(out, h)
 		}
@@ -1263,6 +1305,142 @@ func (r *Resources) searchMikan(ctx context.Context, query string) ([]ResourceHi
 		return nil, err
 	}
 	return parseMikanRSS(body)
+}
+
+func (r *Resources) searchKnaben(ctx context.Context, query string) ([]ResourceHit, error) {
+	payload, err := json.Marshal(map[string]any{
+		"search_type":     "100%",
+		"query":           query,
+		"size":            20,
+		"order_by":        "seeders",
+		"order_direction": "desc",
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.knaben.org/v1", strings.NewReader(string(payload)))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	resp, err := r.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return parseKnabenJSON(body)
+}
+
+func parseKnabenJSON(body []byte) ([]ResourceHit, error) {
+	var resp struct {
+		Hits []struct {
+			Title       string `json:"title"`
+			Hash        string `json:"hash"`
+			MagnetURL   string `json:"magnetUrl"`
+			Bytes       int64  `json:"bytes"`
+			Seeders     int    `json:"seeders"`
+			LiveSeeders int    `json:"liveSeeders"`
+			Date        string `json:"date"`
+			Origin      string `json:"cachedOrigin"`
+		} `json:"hits"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, err
+	}
+	var out []ResourceHit
+	for _, it := range resp.Hits {
+		mag := strings.TrimSpace(it.MagnetURL)
+		hash := strings.ToLower(strings.TrimSpace(it.Hash))
+		if mag == "" && hash != "" {
+			mag = buildMagnet(hash, it.Title)
+		}
+		if hash == "" && mag != "" {
+			hash = extractMagnetHash(mag)
+		}
+		if mag == "" || hash == "" {
+			continue
+		}
+		sd := it.LiveSeeders
+		if sd == 0 {
+			sd = it.Seeders
+		}
+		date := it.Date
+		if len(date) >= 10 {
+			date = date[:10]
+		}
+		src := "Knaben"
+		if it.Origin != "" {
+			src = "Knaben · " + it.Origin
+		}
+		out = append(out, ResourceHit{
+			ID:      "magnet:" + hash,
+			Kind:    "magnet",
+			Title:   strings.TrimSpace(it.Title),
+			URL:     mag,
+			Size:    it.Bytes,
+			Seeders: sd,
+			Source:  src,
+			Date:    date,
+		})
+		if len(out) >= 20 {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (r *Resources) searchDMHY(ctx context.Context, query string) ([]ResourceHit, error) {
+	body, err := r.fetchBytes(ctx, "https://share.dmhy.org/topics/rss/rss.xml?keyword="+url.QueryEscape(query), 1<<20)
+	if err != nil {
+		return nil, err
+	}
+	return parseDMHYRSS(body)
+}
+
+func parseDMHYRSS(body []byte) ([]ResourceHit, error) {
+	var rss struct {
+		Items []struct {
+			Title     string `xml:"title"`
+			PubDate   string `xml:"pubDate"`
+			Enclosure struct {
+				URL string `xml:"url,attr"`
+			} `xml:"enclosure"`
+		} `xml:"channel>item"`
+	}
+	if err := xml.Unmarshal(body, &rss); err != nil {
+		return nil, err
+	}
+	var out []ResourceHit
+	for _, it := range rss.Items {
+		mag := strings.TrimSpace(it.Enclosure.URL)
+		if !strings.HasPrefix(strings.ToLower(mag), "magnet:") {
+			continue
+		}
+		hash := extractMagnetHash(mag)
+		if hash == "" {
+			continue
+		}
+		out = append(out, ResourceHit{
+			ID:     "magnet:" + hash,
+			Kind:   "magnet",
+			Title:  strings.TrimSpace(it.Title),
+			URL:    mag,
+			Source: "动漫花园",
+			Date:   parseRSSDate(it.PubDate),
+		})
+		if len(out) >= 20 {
+			break
+		}
+	}
+	return out, nil
 }
 
 func parseMikanRSS(body []byte) ([]ResourceHit, error) {

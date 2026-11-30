@@ -153,6 +153,29 @@ func TestParseBTFeeds(t *testing.T) {
 		t.Fatalf("unexpected apibay result: err=%v hits=%+v", err, abHits)
 	}
 
+	knabenJSON := `{"hits":[{"title":"Oppenheimer.2023.1080p.BluRay","hash":"491AA0E19CBDB03B100961DB82315C08643A6139","magnetUrl":"magnet:?xt=urn:btih:491AA0E19CBDB03B100961DB82315C08643A6139&dn=Oppenheimer","bytes":2166271375,"liveSeeders":1029,"date":"2023-11-08T23:21:22+00:00","cachedOrigin":"The Pirate Bay"}]}`
+	knHits, err := parseKnabenJSON([]byte(knabenJSON))
+	if err != nil || len(knHits) != 1 || knHits[0].Seeders != 1029 || knHits[0].Source != "Knaben · The Pirate Bay" {
+		t.Fatalf("unexpected knaben result: err=%v hits=%+v", err, knHits)
+	}
+
+	dmhyXML := `<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><item>
+		<title><![CDATA[[字幕组] 鬼灭之刃 无限城篇 2160p 简繁中字]]></title>
+		<pubDate>Thu, 06 Aug 2026 03:29:02 +0800</pubDate>
+		<enclosure url="magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef02&amp;dn=test" type="application/x-bittorrent" />
+	</item></channel></rss>`
+	dmHits, err := parseDMHYRSS([]byte(dmhyXML))
+	if err != nil || len(dmHits) != 1 || dmHits[0].Source != "动漫花园" || dmHits[0].Date != "2026-08-06" {
+		t.Fatalf("unexpected dmhy result: err=%v hits=%+v", err, dmHits)
+	}
+
+	if !isSpamHit("【AI成人短剧】再见爱人之无能的丈夫-第一集", "再见爱人") {
+		t.Fatal("expected AI成人短剧 to be flagged as spam")
+	}
+	if isSpamHit("再见爱人 第四季 4K 纯享版", "再见爱人") {
+		t.Fatal("expected clean variety title not to be flagged as spam")
+	}
+
 	merged := dedupeHits([][]ResourceHit{abHits, bitHits, {{ID: "115:abc", Kind: "115", Title: "115秒存", URL: "https://115cdn.com/s/abc"}}})
 	if len(merged) != 3 || merged[0].Kind != "115" || merged[1].Seeders != 759 {
 		t.Fatalf("expected 115 first then highest seeders, got %+v", merged)

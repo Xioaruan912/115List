@@ -1,10 +1,12 @@
-import { ArrowsClockwiseIcon, FolderOpenIcon, TrashIcon } from "@phosphor-icons/react";
+import { ArrowsClockwiseIcon, FolderOpenIcon, MagnifyingGlassIcon, TrashIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useLocation } from "wouter";
 import { follow } from "../../api/follow";
-import { encodePath } from "../../lib/path";
+import { seasonNumeral } from "../../lib/magnets";
+import { basename, encodePath, parent } from "../../lib/path";
 import { toast } from "../../stores/toast";
+import { useUi } from "../../stores/ui";
 
 const day = (at: number): string => {
   const d = new Date(at * 1000);
@@ -71,6 +73,14 @@ export default function Follow() {
                 </p>
               </div>
               <div className="flex gap-2">
+                <button className="btn btn-ghost h-9 px-2.5 text-[13px] text-accent-text" onClick={() => useUi.getState().openDialog({
+                  kind: "resources",
+                  query: item.season > 0 ? `${item.title} 第${seasonNumeral(item.season)}季` : item.title,
+                  base: parent(item.path),
+                  folder: basename(item.path),
+                })}>
+                  <MagnifyingGlassIcon size={15} />找资源
+                </button>
                 <button className="btn btn-ghost h-9 px-2.5 text-[13px]" onClick={() => navigate(encodePath(item.path))}>
                   <FolderOpenIcon size={15} />打开
                 </button>

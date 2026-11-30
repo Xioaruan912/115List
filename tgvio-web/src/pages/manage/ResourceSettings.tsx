@@ -131,7 +131,7 @@ export function ResourceSettings() {
         <div className="flex items-center justify-between gap-4 border-t border-line pt-2.5">
           <div className="min-w-0">
             <p className="text-[13.5px] font-medium">内置免验证磁力直搜</p>
-            <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">直接聚合 Mikan 蜜柑、Nyaa、BitSearch 与 ApiBay，免人机验证，页内搜完一键离线。</p>
+            <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">直接聚合 Mikan 蜜柑、动漫花园、Nyaa、BitSearch、Knaben 与 ApiBay，免人机验证，页内搜完一键离线。</p>
           </div>
           <button type="button" role="switch" aria-checked={btOn} aria-label="启用内置磁力直搜" className="switch shrink-0"
             onClick={() => setDraft({ ...draft, builtin_bt: !btOn })} />
