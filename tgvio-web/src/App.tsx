@@ -19,6 +19,7 @@ import { measureDevice, useLite } from "./lib/lite";
 
 const Manage = lazy(() => import("./pages/manage/Manage"));
 const Library = lazy(() => import("./pages/Library"));
+const AdultLibrary = lazy(() => import("./pages/AdultLibrary"));
 // A share link's page (with its video player): only share links need it.
 const SharePage = lazy(() => import("./pages/SharePage").then(m => ({ default: m.SharePage })));
 
@@ -54,6 +55,7 @@ function Routes() {
   }
   if (status !== "ready") return <Redirect to={`/@login?redirect=${encodeURIComponent(location)}`} replace />;
   if (location === "/@library" || location.startsWith("/@library?")) return <Suspense fallback={<Splash />}><Library /></Suspense>;
+  if (location === "/@private" || location.startsWith("/@private?")) return <Suspense fallback={<Splash />}><AdultLibrary /></Suspense>;
   if (location.startsWith("/@manage")) {
     if (!isAdmin(me)) return <Redirect to="/" replace />;
     return <Suspense fallback={<Splash />}><Manage /></Suspense>;

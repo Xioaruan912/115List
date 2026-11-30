@@ -1,0 +1,1202 @@
+package tgvio
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	stdpath "path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/PuerkitoBio/goquery"
+	"golang.org/x/time/rate"
+)
+
+// AdultConfig configures the isolated private adult media library.
+type AdultConfig struct {
+	Enabled       bool     `json:"enabled"`
+	Paths         []string `json:"paths"`
+	PasswordHash  string   `json:"password_hash,omitempty"`
+	HideNav       bool     `json:"hide_nav,omitempty"`
+	Blur          *bool    `json:"blur,omitempty"`
+	Aspect        string   `json:"aspect,omitempty"` // "landscape" | "portrait"
+	AutoScrape    *bool    `json:"auto_scrape,omitempty"`
+	MetaTubeURL   string   `json:"metatube_url,omitempty"`
+	MetaTubeToken string   `json:"metatube_token,omitempty"`
+}
+
+func (c AdultConfig) BlurEnabled() bool {
+	return c.Blur == nil || *c.Blur
+}
+
+func (c AdultConfig) AutoScrapeEnabled() bool {
+	return c.AutoScrape == nil || *c.AutoScrape
+}
+
+func (c AdultConfig) EffectiveAspect() string {
+	if c.Aspect == "portrait" {
+		return "portrait"
+	}
+	return "landscape"
+}
+
+// AdultItem is one indexed entry in the private adult library.
+type AdultItem struct {
+	Key        string   `json:"key"`
+	Code       string   `json:"code"`
+	Name       string   `json:"name"`
+	Dir        string   `json:"dir"`
+	IsDir      bool     `json:"is_dir,omitempty"`
+	Size       int64    `json:"size,omitempty"`
+	Title      string   `json:"title,omitempty"`
+	Date       string   `json:"date,omitempty"`
+	Year       int      `json:"year,omitempty"`
+	Runtime    int      `json:"runtime,omitempty"`
+	Studio     string   `json:"studio,omitempty"`
+	Series     string   `json:"series,omitempty"`
+	Actors     []string `json:"actors,omitempty"`
+	Genres     []string `json:"genres,omitempty"`
+	FileTags   []string `json:"file_tags,omitempty"` // 中字, 4K, 无码, 破解, VR
+	CoverFile  string   `json:"cover_file,omitempty"`
+	ThumbFile  string   `json:"thumb_file,omitempty"`
+	CoverURL   string   `json:"cover_url,omitempty"`
+	ThumbURL   string   `json:"thumb_url,omitempty"`
+	Source     string   `json:"source,omitempty"` // "r18dev" | "javbus" | "metatube" | "nfo" | "filename"
+	Scraped    bool     `json:"scraped,omitempty"`
+	None       bool     `json:"none,omitempty"`
+	Manual     bool     `json:"manual,omitempty"`
+	At         int64    `json:"at"`
+}
+
+// AdultMeta is a metadata candidate returned by Scrape/Search.
+type AdultMeta struct {
+	Code     string   `json:"code"`
+	Title    string   `json:"title"`
+	Date     string   `json:"date,omitempty"`
+	Year     int      `json:"year,omitempty"`
+	Runtime  int      `json:"runtime,omitempty"`
+	Studio   string   `json:"studio,omitempty"`
+	Series   string   `json:"series,omitempty"`
+	Actors   []string `json:"actors,omitempty"`
+	Genres   []string `json:"genres,omitempty"`
+	CoverURL string   `json:"cover_url,omitempty"`
+	ThumbURL string   `json:"thumb_url,omitempty"`
+	Source   string   `json:"source"`
+}
+
+// AdultStats summarizes the private library for the admin settings page.
+type AdultStats struct {
+	Total   int `json:"total"`
+	Scraped int `json:"scraped"`
+	Actors  int `json:"actors"`
+	Pending int `json:"pending"`
+}
+
+type adultUnlockSession struct {
+	userID   int64
+	lastSeen time.Time
+}
+
+type adultJob struct {
+	key  string
+	code string
+}
+
+// AdultStore manages the isolated private adult library, password vault sessions,
+// background rate-limited metadata scraping, and authenticated cover image caching.
+type AdultStore struct {
+	dir        string
+	cfgPath    string
+	dataPath   string
+	posterDir  string
+	http       *http.Client
+	limiter    *rate.Limiter
+	mu         sync.Mutex
+	cfg        AdultConfig
+	items      map[string]*AdultItem
+	saveAt     *time.Timer
+	queue      chan adultJob
+	queued     map[string]bool
+	sessionMu  sync.Mutex
+	sessions   map[string]*adultUnlockSession // token -> session
+}
+
+var (
+	adultOnce     sync.Once
+	adultInstance *AdultStore
+
+	reFC2Code      = regexp.MustCompile(`(?i)\bFC2[-_\s]*(?:PPV[-_\s]*)?(\d{5,8})\b`)
+	reStdAdultCode = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(\d{2,3}[a-z]{2,5}|[a-z]{2,6})[-_\s]?(\d{3,5})(?:[^a-z0-9]|$)`)
+	reCodeNoise    = regexp.MustCompile(`(?i)(?:https?://)?(?:[\w-]+\.)+(?:com|net|org|cc|me|tv|xyz|top|vip)@?`)
+	reResSkip      = regexp.MustCompile(`(?i)^(2160p|1080p|720p|480p|x264|x265|h264|h265|hevc|avc|aac|mp4|mkv|avi|wmv|ts|web|hd|sd|bd|uhd|hdr)$`)
+	reTagSub       = regexp.MustCompile(`(?i)(?:[-_.\s\[]c(?:h)?(?:[-_.\s\]]|$)|中字|中文字幕|中文|字幕|\bchs\b|\bcht\b)`)
+	reTagUncens    = regexp.MustCompile(`(?i)(?:无码|無碼|uncensored|[-_.\s\[]u(?:[-_.\s\]]|$))`)
+	reTagCrack     = regexp.MustCompile(`(?i)(?:破解|流出|leak|[-_.\s\[]uc(?:[-_.\s\]]|$))`)
+	reTag4K        = regexp.MustCompile(`(?i)(?:\b4k\b|2160p|\buhd\b)`)
+	reTagVR        = regexp.MustCompile(`(?i)(?:\bvr\b|\b8k\b)`)
+	reJavBusDate   = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})`)
+	reJavBusMin    = regexp.MustCompile(`(\d{2,3})\s*(?:分鐘|分钟|min)`)
+)
+
+// Adult returns the process-wide AdultStore rooted in dataDir/tgvio.
+func Adult(dataDir string) *AdultStore {
+	adultOnce.Do(func() {
+		adultInstance = newAdultStore(filepath.Join(dataDir, "tgvio"))
+	})
+	return adultInstance
+}
+
+func newAdultStore(dir string) *AdultStore {
+	s := &AdultStore{
+		dir:       dir,
+		cfgPath:   filepath.Join(dir, "adult_config.json"),
+		dataPath:  filepath.Join(dir, "adult.json"),
+		posterDir: filepath.Join(dir, "adult_posters"),
+		http:      &http.Client{Timeout: 12 * time.Second},
+		limiter:   rate.NewLimiter(2, 2),
+		items:     map[string]*AdultItem{},
+		queue:     make(chan adultJob, 2048),
+		queued:    map[string]bool{},
+		sessions:  map[string]*adultUnlockSession{},
+	}
+	if raw, err := os.ReadFile(s.cfgPath); err == nil {
+		_ = json.Unmarshal(raw, &s.cfg)
+	}
+	if raw, err := os.ReadFile(s.dataPath); err == nil {
+		_ = json.Unmarshal(raw, &s.items)
+	}
+	go s.work()
+	return s
+}
+
+// ParseAdultCode extracts a normalized release code (e.g. "SSIS-001", "FC2-PPV-1234567")
+// and filename tags (中字, 4K, 无码, 破解, VR) from a video or folder name.
+func ParseAdultCode(name string) (code string, tags []string) {
+	stem := extension.ReplaceAllString(strings.TrimSpace(name), "")
+	cleaned := reCodeNoise.ReplaceAllString(stem, " ")
+
+	if m := reFC2Code.FindStringSubmatch(cleaned); m != nil {
+		code = "FC2-PPV-" + m[1]
+	} else {
+		for _, m := range reStdAdultCode.FindAllStringSubmatch(cleaned, -1) {
+			prefix := strings.ToUpper(m[1])
+			num := m[2]
+			if reResSkip.MatchString(prefix + num) || reResSkip.MatchString(prefix) {
+				continue
+			}
+			// Skip 4-digit years like "2024" preceded by random text if prefix is purely numeric
+			if len(prefix) < 2 {
+				continue
+			}
+			code = prefix + "-" + num
+			break
+		}
+	}
+
+	if reTagSub.MatchString(stem) {
+		tags = append(tags, "中字")
+	}
+	if reTag4K.MatchString(stem) {
+		tags = append(tags, "4K")
+	}
+	if reTagCrack.MatchString(stem) {
+		tags = append(tags, "破解")
+	}
+	if reTagUncens.MatchString(stem) {
+		tags = append(tags, "无码")
+	}
+	if reTagVR.MatchString(stem) {
+		tags = append(tags, "VR")
+	}
+	return code, tags
+}
+
+// --- Password & Vault Session Management ---
+
+func hashAdultPassword(plain string) string {
+	salt := make([]byte, 16)
+	_, _ = rand.Read(salt)
+	sum := sha256.Sum256(append(salt, []byte(plain)...))
+	return hex.EncodeToString(salt) + "$" + hex.EncodeToString(sum[:])
+}
+
+func verifyAdultPassword(stored, plain string) bool {
+	parts := strings.SplitN(stored, "$", 2)
+	if len(parts) != 2 {
+		return false
+	}
+	salt, err := hex.DecodeString(parts[0])
+	if err != nil {
+		return false
+	}
+	want, err := hex.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	got := sha256.Sum256(append(salt, []byte(plain)...))
+	return subtle.ConstantTimeCompare(got[:], want) == 1
+}
+
+// HasPassword reports whether an independent vault password is set.
+func (s *AdultStore) HasPassword() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.PasswordHash != ""
+}
+
+// SetPassword sets a new independent password (empty string clears it) and revokes active unlock tokens.
+func (s *AdultStore) SetPassword(plain string) error {
+	s.mu.Lock()
+	cfg := s.cfg
+	if strings.TrimSpace(plain) == "" {
+		cfg.PasswordHash = ""
+	} else {
+		cfg.PasswordHash = hashAdultPassword(plain)
+	}
+	s.mu.Unlock()
+	if err := s.SaveConfig(cfg); err != nil {
+		return err
+	}
+	s.sessionMu.Lock()
+	s.sessions = map[string]*adultUnlockSession{}
+	s.sessionMu.Unlock()
+	return nil
+}
+
+// Unlock verifies the independent password and issues a 30-minute idle-timeout token for this user.
+func (s *AdultStore) Unlock(userID int64, password string) (string, bool) {
+	s.mu.Lock()
+	hash := s.cfg.PasswordHash
+	s.mu.Unlock()
+	if hash != "" && !verifyAdultPassword(hash, password) {
+		return "", false
+	}
+	raw := make([]byte, 24)
+	_, _ = rand.Read(raw)
+	tok := hex.EncodeToString(raw)
+	s.sessionMu.Lock()
+	s.sessions[tok] = &adultUnlockSession{userID: userID, lastSeen: time.Now()}
+	s.sessionMu.Unlock()
+	return tok, true
+}
+
+// Lock revokes the unlock token immediately.
+func (s *AdultStore) Lock(tok string) {
+	if tok == "" {
+		return
+	}
+	s.sessionMu.Lock()
+	delete(s.sessions, tok)
+	s.sessionMu.Unlock()
+}
+
+// IsUnlocked checks whether this user + token may access the private vault.
+func (s *AdultStore) IsUnlocked(userID int64, tok string) bool {
+	s.mu.Lock()
+	hasPwd := s.cfg.PasswordHash != ""
+	s.mu.Unlock()
+	if !hasPwd {
+		return true
+	}
+	if tok == "" {
+		return false
+	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	sess, ok := s.sessions[tok]
+	if !ok || sess.userID != userID {
+		return false
+	}
+	if time.Since(sess.lastSeen) > 30*time.Minute {
+		delete(s.sessions, tok)
+		return false
+	}
+	sess.lastSeen = time.Now()
+	return true
+}
+
+// --- Configuration & Path Isolation ---
+
+func (s *AdultStore) Config() AdultConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg := s.cfg
+	cfg.Paths = append([]string(nil), s.cfg.Paths...)
+	return cfg
+}
+
+func (s *AdultStore) SaveConfig(cfg AdultConfig) error {
+	clean := make([]string, 0, len(cfg.Paths))
+	seen := map[string]bool{}
+	for _, p := range cfg.Paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if !strings.HasPrefix(p, "/") {
+			p = "/" + p
+		}
+		p = stdpath.Clean(p)
+		if !seen[p] {
+			seen[p] = true
+			clean = append(clean, p)
+		}
+	}
+	cfg.Paths = clean
+	if cfg.Aspect != "portrait" {
+		cfg.Aspect = "landscape"
+	}
+	cfg.MetaTubeURL = strings.TrimRight(strings.TrimSpace(cfg.MetaTubeURL), "/")
+	cfg.MetaTubeToken = strings.TrimSpace(cfg.MetaTubeToken)
+
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	raw, _ := json.MarshalIndent(cfg, "", "  ")
+	if err := os.WriteFile(s.cfgPath, raw, 0o600); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.cfg = cfg
+	s.mu.Unlock()
+	return nil
+}
+
+// Covers reports whether realPath is inside any configured adult library path.
+// Used both by AdultLibrary and by regular 影视库 to guarantee 100% isolation.
+func (s *AdultStore) Covers(realPath string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.cfg.Enabled || len(s.cfg.Paths) == 0 {
+		return false
+	}
+	clean := stdpath.Clean(realPath)
+	for _, root := range s.cfg.Paths {
+		r := stdpath.Clean(root)
+		if r == "/" || clean == r || strings.HasPrefix(clean, r+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// --- Indexing, Library Listing & Background Auto-Scraping ---
+
+func adultKey(dir, name string) string {
+	return stdpath.Clean(dir) + "/" + name
+}
+
+// IndexFile registers a video/folder inside an adult path and enqueues auto-scraping if needed.
+func (s *AdultStore) IndexFile(dir, name string, isDir bool, size int64) *AdultItem {
+	code, tags := ParseAdultCode(name)
+	key := adultKey(dir, name)
+	s.mu.Lock()
+	existing, ok := s.items[key]
+	if ok {
+		existing.Size = size
+		existing.IsDir = isDir
+		if len(tags) > 0 {
+			existing.FileTags = tags
+		}
+		if existing.Code == "" && code != "" {
+			existing.Code = code
+		}
+		needScrape := s.cfg.AutoScrapeEnabled() && !existing.Scraped && !existing.None && existing.Code != ""
+		itemCopy := *existing
+		s.mu.Unlock()
+		if needScrape {
+			s.enqueue(key, itemCopy.Code)
+		}
+		return &itemCopy
+	}
+	item := &AdultItem{
+		Key:      key,
+		Code:     code,
+		Name:     name,
+		Dir:      stdpath.Clean(dir),
+		IsDir:    isDir,
+		Size:     size,
+		Title:    extension.ReplaceAllString(name, ""),
+		FileTags: tags,
+		Source:   "filename",
+		At:       time.Now().Unix(),
+	}
+	s.items[key] = item
+	needScrape := s.cfg.AutoScrapeEnabled() && code != ""
+	itemCopy := *item
+	s.scheduleSaveLocked()
+	s.mu.Unlock()
+	if needScrape {
+		s.enqueue(key, code)
+	}
+	return &itemCopy
+}
+
+// Library returns all indexed items currently inside configured adult paths.
+func (s *AdultStore) Library() []AdultItem {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]AdultItem, 0, len(s.items))
+	for _, it := range s.items {
+		if it == nil || !s.coversLocked(it.Dir) {
+			continue
+		}
+		out = append(out, *it)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].At > out[j].At })
+	return out
+}
+
+func (s *AdultStore) coversLocked(dir string) bool {
+	if !s.cfg.Enabled || len(s.cfg.Paths) == 0 {
+		return false
+	}
+	clean := stdpath.Clean(dir)
+	for _, root := range s.cfg.Paths {
+		r := stdpath.Clean(root)
+		if r == "/" || clean == r || strings.HasPrefix(clean, r+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// Stats returns counts for the admin settings screen.
+func (s *AdultStore) Stats() AdultStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	actors := map[string]bool{}
+	st := AdultStats{Pending: len(s.queued)}
+	for _, it := range s.items {
+		if it == nil || !s.coversLocked(it.Dir) {
+			continue
+		}
+		st.Total++
+		if it.Scraped {
+			st.Scraped++
+		}
+		for _, a := range it.Actors {
+			if a != "" {
+				actors[a] = true
+			}
+		}
+	}
+	st.Actors = len(actors)
+	return st
+}
+
+// Reset clears indexed entries (and optionally cached images).
+func (s *AdultStore) Reset() int {
+	s.mu.Lock()
+	n := len(s.items)
+	s.items = map[string]*AdultItem{}
+	s.queued = map[string]bool{}
+	s.scheduleSaveLocked()
+	s.mu.Unlock()
+	_ = os.RemoveAll(s.posterDir)
+	return n
+}
+
+// ApplyMeta binds a metadata record (manual or scraped) to an item and caches its cover locally.
+func (s *AdultStore) ApplyMeta(ctx context.Context, key string, meta AdultMeta, manual bool) (*AdultItem, error) {
+	coverFile := ""
+	if meta.CoverURL != "" {
+		if f, err := s.cacheImage(ctx, meta.CoverURL); err == nil {
+			coverFile = f
+		}
+	}
+	thumbFile := ""
+	if meta.ThumbURL != "" && meta.ThumbURL != meta.CoverURL {
+		if f, err := s.cacheImage(ctx, meta.ThumbURL); err == nil {
+			thumbFile = f
+		}
+	}
+	s.mu.Lock()
+	it, ok := s.items[key]
+	if !ok {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("item not found")
+	}
+	if meta.Code != "" {
+		it.Code = meta.Code
+	}
+	if meta.Title != "" {
+		it.Title = meta.Title
+	}
+	it.Date = meta.Date
+	it.Year = meta.Year
+	it.Runtime = meta.Runtime
+	it.Studio = meta.Studio
+	it.Series = meta.Series
+	it.Actors = meta.Actors
+	it.Genres = meta.Genres
+	it.CoverURL = meta.CoverURL
+	it.ThumbURL = meta.ThumbURL
+	if coverFile != "" {
+		it.CoverFile = coverFile
+	}
+	if thumbFile != "" {
+		it.ThumbFile = thumbFile
+	}
+	it.Source = meta.Source
+	it.Scraped = true
+	it.None = false
+	it.Manual = manual
+	cp := *it
+	s.scheduleSaveLocked()
+	s.mu.Unlock()
+	return &cp, nil
+}
+
+// Renamed updates the stored key/name after a file rename.
+func (s *AdultStore) Renamed(dir, oldName, newName string) {
+	oldKey := adultKey(dir, oldName)
+	newKey := adultKey(dir, newName)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if it, ok := s.items[oldKey]; ok {
+		delete(s.items, oldKey)
+		it.Key = newKey
+		it.Name = newName
+		s.items[newKey] = it
+		s.scheduleSaveLocked()
+	}
+}
+
+func (s *AdultStore) enqueue(key, code string) {
+	s.mu.Lock()
+	if s.queued[key] {
+		s.mu.Unlock()
+		return
+	}
+	s.queued[key] = true
+	s.mu.Unlock()
+	select {
+	case s.queue <- adultJob{key: key, code: code}:
+	default:
+	}
+}
+
+func (s *AdultStore) work() {
+	for job := range s.queue {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_ = s.limiter.Wait(ctx)
+		metas, err := s.ScrapeCode(ctx, job.code)
+		if err == nil && len(metas) > 0 {
+			_, _ = s.ApplyMeta(ctx, job.key, metas[0], false)
+		} else {
+			s.mu.Lock()
+			if it, ok := s.items[job.key]; ok && !it.Manual {
+				it.None = true
+				s.scheduleSaveLocked()
+			}
+			s.mu.Unlock()
+		}
+		cancel()
+		s.mu.Lock()
+		delete(s.queued, job.key)
+		s.mu.Unlock()
+	}
+}
+
+func (s *AdultStore) scheduleSaveLocked() {
+	if s.saveAt != nil {
+		s.saveAt.Reset(1500 * time.Millisecond)
+		return
+	}
+	s.saveAt = time.AfterFunc(1500*time.Millisecond, s.save)
+}
+
+func (s *AdultStore) save() {
+	s.mu.Lock()
+	raw, err := json.MarshalIndent(s.items, "", "  ")
+	s.mu.Unlock()
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(s.dir, 0o700)
+	_ = os.WriteFile(s.dataPath, raw, 0o600)
+}
+
+// --- Local Authenticated Cover Image Cache ---
+
+func (s *AdultStore) ImagePath(file string) (string, bool) {
+	clean := filepath.Base(file)
+	if clean == "." || clean == "/" || strings.Contains(clean, "..") {
+		return "", false
+	}
+	p := filepath.Join(s.posterDir, clean)
+	if _, err := os.Stat(p); err != nil {
+		return "", false
+	}
+	return p, true
+}
+
+func (s *AdultStore) cacheImage(ctx context.Context, rawURL string) (string, error) {
+	sum := sha256.Sum256([]byte(rawURL))
+	name := hex.EncodeToString(sum[:10]) + ".jpg"
+	dst := filepath.Join(s.posterDir, name)
+	if _, err := os.Stat(dst); err == nil {
+		return name, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	if strings.Contains(rawURL, "javbus.com") {
+		req.Header.Set("Referer", "https://www.javbus.com/")
+	} else if strings.Contains(rawURL, "dmm.co.jp") {
+		req.Header.Set("Referer", "https://www.dmm.co.jp/")
+	}
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("image HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 5<<20))
+	if err != nil || len(body) < 256 {
+		return "", fmt.Errorf("image too small")
+	}
+	if err := os.MkdirAll(s.posterDir, 0o700); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(dst, body, 0o600); err != nil {
+		return "", err
+	}
+	return name, nil
+}
+
+// --- Built-in Auto-Scrapers (MetaTube optional -> r18.dev JSON -> JavBus HTML) ---
+
+// ScrapeCode looks up metadata for a release code across configured & built-in providers.
+func (s *AdultStore) ScrapeCode(ctx context.Context, rawQuery string) ([]AdultMeta, error) {
+	code, _ := ParseAdultCode(rawQuery)
+	if code == "" {
+		code = strings.ToUpper(strings.TrimSpace(rawQuery))
+	}
+	if code == "" {
+		return nil, nil
+	}
+	cfg := s.Config()
+	var out []AdultMeta
+
+	// 1. Optional self-hosted MetaTube API
+	if cfg.MetaTubeURL != "" {
+		if m, err := s.scrapeMetaTube(ctx, cfg.MetaTubeURL, cfg.MetaTubeToken, code); err == nil && len(m) > 0 {
+			out = append(out, m...)
+		}
+	}
+	// 2. Built-in r18.dev JSON API (fast, structured JSON)
+	if len(out) == 0 {
+		if m, err := s.scrapeR18Dev(ctx, code); err == nil && m != nil {
+			out = append(out, *m)
+		}
+	}
+	// 3. Built-in JavBus HTML fallback (Chinese titles + broad catalog)
+	if len(out) == 0 {
+		if m, err := s.scrapeJavBus(ctx, code); err == nil && m != nil {
+			out = append(out, *m)
+		}
+	}
+	return out, nil
+}
+
+func (s *AdultStore) scrapeMetaTube(ctx context.Context, baseURL, token, code string) ([]AdultMeta, error) {
+	u := baseURL + "/v1/movies/search?q=" + url.QueryEscape(code)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("metatube HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	return parseMetaTubeJSON(body)
+}
+
+func parseMetaTubeJSON(body []byte) ([]AdultMeta, error) {
+	var resp struct {
+		Data []struct {
+			Number      string   `json:"number"`
+			Title       string   `json:"title"`
+			ReleaseDate string   `json:"release_date"`
+			Runtime     int      `json:"runtime"`
+			Maker       string   `json:"maker"`
+			Series      string   `json:"series"`
+			Actors      []string `json:"actors"`
+			Genres      []string `json:"genres"`
+			CoverURL    string   `json:"cover_url"`
+			ThumbURL    string   `json:"thumb_url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, err
+	}
+	out := make([]AdultMeta, 0, len(resp.Data))
+	for _, it := range resp.Data {
+		date := it.ReleaseDate
+		if len(date) >= 10 {
+			date = date[:10]
+		}
+		yr := 0
+		if len(date) >= 4 {
+			yr, _ = strconv.Atoi(date[:4])
+		}
+		out = append(out, AdultMeta{
+			Code:     strings.ToUpper(strings.TrimSpace(it.Number)),
+			Title:    strings.TrimSpace(it.Title),
+			Date:     date,
+			Year:     yr,
+			Runtime:  it.Runtime,
+			Studio:   strings.TrimSpace(it.Maker),
+			Series:   strings.TrimSpace(it.Series),
+			Actors:   it.Actors,
+			Genres:   it.Genres,
+			CoverURL: strings.TrimSpace(it.CoverURL),
+			ThumbURL: strings.TrimSpace(it.ThumbURL),
+			Source:   "metatube",
+		})
+	}
+	return out, nil
+}
+
+func (s *AdultStore) scrapeR18Dev(ctx context.Context, code string) (*AdultMeta, error) {
+	parts := strings.SplitN(strings.ToLower(code), "-", 2)
+	if len(parts) != 2 {
+		return nil, fmt.Errorf("not standard code")
+	}
+	num, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return nil, err
+	}
+	candidates := []string{
+		fmt.Sprintf("https://r18.dev/videos/vod/movies/detail/-/combined=%s%05d/json", parts[0], num),
+		fmt.Sprintf("https://r18.dev/videos/vod/movies/detail/-/dvd_id=%s/json", url.PathEscape(strings.ToUpper(code))),
+	}
+	for _, target := range candidates {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+		req.Header.Set("Accept", "application/json, */*")
+		req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,ja;q=0.8,en;q=0.7")
+		resp, err := s.http.Do(req)
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			continue
+		}
+		if m, err := parseR18DevJSON(body); err == nil && m != nil {
+			return m, nil
+		}
+	}
+	return nil, fmt.Errorf("not found on r18.dev")
+}
+
+func parseR18DevJSON(body []byte) (*AdultMeta, error) {
+	var d struct {
+		DVDID          string `json:"dvd_id"`
+		TitleJA        string `json:"title_ja"`
+		TitleEN        string `json:"title_en"`
+		ReleaseDate    string `json:"release_date"`
+		RuntimeMins    int    `json:"runtime_mins"`
+		MakerNameJA    string `json:"maker_name_ja"`
+		MakerNameEN    string `json:"maker_name_en"`
+		SeriesNameJA   string `json:"series_name_ja"`
+		SeriesNameEN   string `json:"series_name_en"`
+		JacketFullURL  string `json:"jacket_full_url"`
+		JacketThumbURL string `json:"jacket_thumb_url"`
+		Actresses      []struct {
+			NameKanji  string `json:"name_kanji"`
+			NameRomaji string `json:"name_romaji"`
+		} `json:"actresses"`
+		Categories []struct {
+			NameJA string `json:"name_ja"`
+			NameEN string `json:"name_en"`
+		} `json:"categories"`
+	}
+	if err := json.Unmarshal(body, &d); err != nil {
+		return nil, err
+	}
+	title := strings.TrimSpace(d.TitleJA)
+	if title == "" {
+		title = strings.TrimSpace(d.TitleEN)
+	}
+	if d.DVDID == "" && title == "" {
+		return nil, fmt.Errorf("empty r18.dev payload")
+	}
+	date := strings.TrimSpace(d.ReleaseDate)
+	if len(date) >= 10 {
+		date = date[:10]
+	}
+	yr := 0
+	if len(date) >= 4 {
+		yr, _ = strconv.Atoi(date[:4])
+	}
+	studio := strings.TrimSpace(d.MakerNameJA)
+	if studio == "" {
+		studio = strings.TrimSpace(d.MakerNameEN)
+	}
+	series := strings.TrimSpace(d.SeriesNameJA)
+	if series == "" {
+		series = strings.TrimSpace(d.SeriesNameEN)
+	}
+	var actors []string
+	for _, a := range d.Actresses {
+		n := strings.TrimSpace(a.NameKanji)
+		if n == "" {
+			n = strings.TrimSpace(a.NameRomaji)
+		}
+		if n != "" {
+			actors = append(actors, n)
+		}
+	}
+	var genres []string
+	for _, c := range d.Categories {
+		n := strings.TrimSpace(c.NameJA)
+		if n == "" {
+			n = strings.TrimSpace(c.NameEN)
+		}
+		if n != "" {
+			genres = append(genres, n)
+		}
+	}
+	return &AdultMeta{
+		Code:     strings.ToUpper(strings.TrimSpace(d.DVDID)),
+		Title:    title,
+		Date:     date,
+		Year:     yr,
+		Runtime:  d.RuntimeMins,
+		Studio:   studio,
+		Series:   series,
+		Actors:   actors,
+		Genres:   genres,
+		CoverURL: strings.TrimSpace(d.JacketFullURL),
+		ThumbURL: strings.TrimSpace(d.JacketThumbURL),
+		Source:   "r18dev",
+	}, nil
+}
+
+func (s *AdultStore) scrapeJavBus(ctx context.Context, code string) (*AdultMeta, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.javbus.com/"+url.PathEscape(strings.ToUpper(code)), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9")
+	req.Header.Set("Cookie", "existmag=mag")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("javbus HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if err != nil {
+		return nil, err
+	}
+	return parseJavBusHTML(code, body)
+}
+
+func parseJavBusHTML(code string, body []byte) (*AdultMeta, error) {
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(string(body)))
+	if err != nil {
+		return nil, err
+	}
+	title := strings.TrimSpace(doc.Find("h3").First().Text())
+	if title == "" {
+		return nil, fmt.Errorf("javbus title not found")
+	}
+	// Strip leading code from JavBus h3 title ("SSIS-001 标题" -> "标题").
+	upperCode := strings.ToUpper(strings.TrimSpace(code))
+	if strings.HasPrefix(strings.ToUpper(title), upperCode) {
+		title = strings.TrimSpace(title[len(upperCode):])
+	}
+	cover, _ := doc.Find("a.bigImage").First().Attr("href")
+	if strings.HasPrefix(cover, "/") {
+		cover = "https://www.javbus.com" + cover
+	}
+	infoText := doc.Find(".info").First().Text()
+	date := ""
+	if m := reJavBusDate.FindStringSubmatch(infoText); m != nil {
+		date = m[1]
+	}
+	yr := 0
+	if len(date) >= 4 {
+		yr, _ = strconv.Atoi(date[:4])
+	}
+	runtime := 0
+	if m := reJavBusMin.FindStringSubmatch(infoText); m != nil {
+		runtime, _ = strconv.Atoi(m[1])
+	}
+	studio := ""
+	series := ""
+	doc.Find(".info p").Each(func(_ int, p *goquery.Selection) {
+		txt := strings.TrimSpace(p.Text())
+		if strings.Contains(txt, "製作商") || strings.Contains(txt, "制作商") {
+			studio = strings.TrimSpace(p.Find("a").First().Text())
+		} else if strings.Contains(txt, "系列") {
+			series = strings.TrimSpace(p.Find("a").First().Text())
+		}
+	})
+	var actors []string
+	seenActor := map[string]bool{}
+	doc.Find(".star-name a").Each(func(_ int, a *goquery.Selection) {
+		n := strings.TrimSpace(a.Text())
+		if n != "" && !seenActor[n] {
+			seenActor[n] = true
+			actors = append(actors, n)
+		}
+	})
+	var genres []string
+	seenGenre := map[string]bool{}
+	doc.Find("span.genre label a").Each(func(_ int, a *goquery.Selection) {
+		n := strings.TrimSpace(a.Text())
+		if n != "" && !seenGenre[n] {
+			seenGenre[n] = true
+			genres = append(genres, n)
+		}
+	})
+	return &AdultMeta{
+		Code:     upperCode,
+		Title:    title,
+		Date:     date,
+		Year:     yr,
+		Runtime:  runtime,
+		Studio:   studio,
+		Series:   series,
+		Actors:   actors,
+		Genres:   genres,
+		CoverURL: cover,
+		Source:   "javbus",
+	}, nil
+}
+
+// --- Optional NFO Parser (Jellyfin / Emby / MDCx compatible) ---
+
+// ParseAdultNFO parses a standard Kodi/Jellyfin/MDCx .nfo XML file into AdultMeta.
+func ParseAdultNFO(body []byte) (*AdultMeta, error) {
+	var nfo struct {
+		Num       string `xml:"num"`
+		Title     string `xml:"title"`
+		Premiered string `xml:"premiered"`
+		Release   string `xml:"release"`
+		Year      int    `xml:"year"`
+		Runtime   int    `xml:"runtime"`
+		Studio    string `xml:"studio"`
+		Maker     string `xml:"maker"`
+		Set       string `xml:"set"`
+		Actors    []struct {
+			Name string `xml:"name"`
+		} `xml:"actor"`
+		Genres []string `xml:"genre"`
+		Tags   []string `xml:"tag"`
+	}
+	if err := xml.Unmarshal(body, &nfo); err != nil {
+		return nil, err
+	}
+	if nfo.Num == "" && nfo.Title == "" {
+		return nil, fmt.Errorf("empty nfo")
+	}
+	date := strings.TrimSpace(nfo.Premiered)
+	if date == "" {
+		date = strings.TrimSpace(nfo.Release)
+	}
+	yr := nfo.Year
+	if yr == 0 && len(date) >= 4 {
+		yr, _ = strconv.Atoi(date[:4])
+	}
+	studio := strings.TrimSpace(nfo.Studio)
+	if studio == "" {
+		studio = strings.TrimSpace(nfo.Maker)
+	}
+	var actors []string
+	for _, a := range nfo.Actors {
+		if n := strings.TrimSpace(a.Name); n != "" {
+			actors = append(actors, n)
+		}
+	}
+	genres := append([]string(nil), nfo.Genres...)
+	if len(genres) == 0 {
+		genres = append([]string(nil), nfo.Tags...)
+	}
+	return &AdultMeta{
+		Code:    strings.ToUpper(strings.TrimSpace(nfo.Num)),
+		Title:   strings.TrimSpace(nfo.Title),
+		Date:    date,
+		Year:    yr,
+		Runtime: nfo.Runtime,
+		Studio:  studio,
+		Series:  strings.TrimSpace(nfo.Set),
+		Actors:  actors,
+		Genres:  genres,
+		Source:  "nfo",
+	}, nil
+}
+
+// --- Dedicated Adult Resource Search (Isolated from Normal ResourceFinder) ---
+
+// SearchAdultResources searches Sukebei Nyaa + BitSearch + Knaben for a code or actress.
+func (s *AdultStore) SearchAdultResources(ctx context.Context, query string) (SearchResult, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return SearchResult{Items: []ResourceHit{}, Sources: []SourceStatus{}}, nil
+	}
+	searchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+
+	helper := &Resources{http: s.http}
+	type task struct {
+		id   string
+		name string
+		fn   func(context.Context) ([]ResourceHit, error)
+	}
+	tasks := []task{
+		{id: "sukebei", name: "Sukebei", fn: func(c context.Context) ([]ResourceHit, error) {
+			return s.searchSukebei(c, q)
+		}},
+		{id: "bitsearch", name: "BitSearch", fn: func(c context.Context) ([]ResourceHit, error) {
+			hits, err := helper.searchBitSearch(c, q)
+			if err != nil {
+				return nil, err
+			}
+			return filterRelevantHits(hits, q, ""), nil
+		}},
+		{id: "knaben", name: "Knaben", fn: func(c context.Context) ([]ResourceHit, error) {
+			if !hasASCIIWord(q) {
+				return nil, nil
+			}
+			hits, err := helper.searchKnaben(c, q)
+			if err != nil {
+				return nil, err
+			}
+			return filterRelevantHits(hits, q, ""), nil
+		}},
+	}
+
+	statuses := make([]SourceStatus, len(tasks))
+	batches := make([][]ResourceHit, len(tasks))
+	var wg sync.WaitGroup
+	for i, t := range tasks {
+		wg.Add(1)
+		go func(idx int, t task) {
+			defer wg.Done()
+			tctx, tc := context.WithTimeout(searchCtx, 5*time.Second)
+			defer tc()
+			items, err := t.fn(tctx)
+			st := SourceStatus{ID: t.id, Name: t.name, Count: len(items)}
+			if err != nil {
+				st.Error = shortError(err)
+			}
+			statuses[idx] = st
+			batches[idx] = items
+		}(i, t)
+	}
+	wg.Wait()
+
+	merged := dedupeHits(batches)
+	// Attach parsed adult release tags (中字, 4K, 破解, 无码) to each hit.
+	for i := range merged {
+		_, tags := ParseAdultCode(merged[i].Title)
+		merged[i].Tags = tags
+	}
+	return SearchResult{Items: merged, Sources: statuses}, nil
+}
+
+func (s *AdultStore) searchSukebei(ctx context.Context, query string) ([]ResourceHit, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://sukebei.nyaa.si/?page=rss&q="+url.QueryEscape(query), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	hits, err := parseNyaaRSS(body)
+	if err != nil {
+		return nil, err
+	}
+	for i := range hits {
+		hits[i].Source = "Sukebei"
+	}
+	return hits, nil
+}
+
+// --- Code-Based Rename Plan ---
+
+// AdultRenameStep describes one proposed file rename.
+type AdultRenameStep struct {
+	Dir     string `json:"dir"`
+	OldName string `json:"old_name"`
+	NewName string `json:"new_name"`
+	Code    string `json:"code"`
+}
+
+// BuildAdultRenameName builds a clean standardized filename: "SSIS-001 [中字].mp4" or "[演员] SSIS-001 [中字].mp4".
+func BuildAdultRenameName(item AdultItem, withActor bool) string {
+	if item.Code == "" {
+		return item.Name
+	}
+	ext := ""
+	if !item.IsDir {
+		ext = filepath.Ext(item.Name)
+	}
+	var b strings.Builder
+	if withActor && len(item.Actors) > 0 && item.Actors[0] != "" {
+		b.WriteString("[")
+		b.WriteString(SafeName(item.Actors[0]))
+		b.WriteString("] ")
+	}
+	b.WriteString(item.Code)
+	if len(item.FileTags) > 0 {
+		b.WriteString(" [")
+		b.WriteString(strings.Join(item.FileTags, " "))
+		b.WriteString("]")
+	}
+	b.WriteString(ext)
+	return strings.TrimSpace(b.String())
+}

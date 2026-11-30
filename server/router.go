@@ -177,6 +177,18 @@ func Init(e *gin.Engine) {
 	api.GET("/tgvio/trakt/callback", handles.TgvioTraktCallback)
 	auth.POST("/tgvio/thumbs", middlewares.AuthNotGuest, handles.TgvioThumbs)
 	g.GET("/tgvio/thumb/:file", handles.TgvioThumbImage)
+	// Private adult library: strictly authenticated + vault-unlocked routes (never public).
+	auth.GET("/tgvio/adult/status", middlewares.AuthNotGuest, handles.TgvioAdultStatus)
+	auth.POST("/tgvio/adult/unlock", middlewares.AuthNotGuest, handles.TgvioAdultUnlock)
+	auth.POST("/tgvio/adult/lock", middlewares.AuthNotGuest, handles.TgvioAdultLock)
+	auth.GET("/tgvio/adult/library", middlewares.AuthNotGuest, handles.TgvioAdultLibrary)
+	auth.POST("/tgvio/adult/scan", middlewares.AuthNotGuest, handles.TgvioAdultScan)
+	auth.POST("/tgvio/adult/search", middlewares.AuthNotGuest, handles.TgvioAdultSearch)
+	auth.POST("/tgvio/adult/set", middlewares.AuthNotGuest, handles.TgvioAdultSet)
+	auth.GET("/tgvio/adult/image/:file", middlewares.AuthNotGuest, handles.TgvioAdultImage)
+	auth.POST("/tgvio/adult/resources/search", middlewares.AuthNotGuest, handles.TgvioAdultResourceSearch)
+	auth.POST("/tgvio/adult/rename/plan", middlewares.AuthNotGuest, handles.TgvioAdultRenamePlan)
+	auth.POST("/tgvio/adult/rename/apply", middlewares.AuthNotGuest, handles.TgvioAdultRenameApply)
 	if flags.Debug || flags.Dev {
 		debug(g.Group("/debug"))
 	}
@@ -197,6 +209,8 @@ func admin(g *gin.RouterGroup) {
 	tgvioAdmin.Any("/posters", handles.TgvioPosterSettings)
 	tgvioAdmin.POST("/posters/test", handles.TgvioPosterTest)
 	tgvioAdmin.POST("/posters/reset", handles.TgvioPosterReset)
+	tgvioAdmin.Any("/adult", handles.TgvioAdultAdmin)
+	tgvioAdmin.POST("/adult/reset", handles.TgvioAdultAdminReset)
 	tgvioAdmin.GET("/115/sources", handles.TgvioMountSources)
 	tgvioAdmin.GET("/115/folders", handles.TgvioMountFolders)
 	tgvioAdmin.POST("/115/mount", handles.TgvioMount)

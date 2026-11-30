@@ -1,0 +1,448 @@
+package handles
+
+import (
+	"context"
+	"net/http"
+	stdpath "path"
+	"strings"
+	"time"
+
+	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/fs"
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
+	"github.com/OpenListTeam/OpenList/v4/server/common"
+	"github.com/gin-gonic/gin"
+)
+
+func adultStore() *tgvio.AdultStore { return tgvio.Adult(flags.DataDir) }
+
+func adultTokenFrom(c *gin.Context) string {
+	if tok := strings.TrimSpace(c.GetHeader("X-Adult-Token")); tok != "" {
+		return tok
+	}
+	return strings.TrimSpace(c.Query("at"))
+}
+
+func requireAdultUnlocked(c *gin.Context) (*model.User, bool) {
+	user, ok := c.Request.Context().Value(conf.UserKey).(*model.User)
+	if !ok || user == nil {
+		common.ErrorStrResp(c, "unauthorized", 401)
+		return nil, false
+	}
+	if !adultStore().Config().Enabled {
+		common.ErrorStrResp(c, "adult library is disabled", 404)
+		return nil, false
+	}
+	if !adultStore().IsUnlocked(int64(user.ID), adultTokenFrom(c)) {
+		common.ErrorStrResp(c, "adult vault is locked", 403)
+		return nil, false
+	}
+	return user, true
+}
+
+type adultItemView struct {
+	Key      string   `json:"key"`
+	Code     string   `json:"code"`
+	Name     string   `json:"name"`
+	Path     string   `json:"path"`
+	Dir      string   `json:"dir"`
+	IsDir    bool     `json:"is_dir,omitempty"`
+	Size     int64    `json:"size,omitempty"`
+	Title    string   `json:"title,omitempty"`
+	Date     string   `json:"date,omitempty"`
+	Year     int      `json:"year,omitempty"`
+	Runtime  int      `json:"runtime,omitempty"`
+	Studio   string   `json:"studio,omitempty"`
+	Series   string   `json:"series,omitempty"`
+	Actors   []string `json:"actors,omitempty"`
+	Genres   []string `json:"genres,omitempty"`
+	FileTags []string `json:"file_tags,omitempty"`
+	Cover    string   `json:"cover,omitempty"`
+	Thumb    string   `json:"thumb,omitempty"`
+	Source   string   `json:"source,omitempty"`
+	Scraped  bool     `json:"scraped,omitempty"`
+	At       int64    `json:"at"`
+}
+
+func toAdultView(user *model.User, it tgvio.AdultItem) *adultItemView {
+	shownDir, visible := user.ShowPath(it.Dir)
+	if !visible {
+		return nil
+	}
+	v := &adultItemView{
+		Key:      it.Key,
+		Code:     it.Code,
+		Name:     it.Name,
+		Path:     stdpath.Join(shownDir, it.Name),
+		Dir:      shownDir,
+		IsDir:    it.IsDir,
+		Size:     it.Size,
+		Title:    it.Title,
+		Date:     it.Date,
+		Year:     it.Year,
+		Runtime:  it.Runtime,
+		Studio:   it.Studio,
+		Series:   it.Series,
+		Actors:   it.Actors,
+		Genres:   it.Genres,
+		FileTags: it.FileTags,
+		Source:   it.Source,
+		Scraped:  it.Scraped,
+		At:       it.At,
+	}
+	if it.CoverFile != "" {
+		v.Cover = "/api/tgvio/adult/image/" + it.CoverFile
+	}
+	if it.ThumbFile != "" {
+		v.Thumb = "/api/tgvio/adult/image/" + it.ThumbFile
+	}
+	return v
+}
+
+// TgvioAdultStatus: GET /api/tgvio/adult/status — safe status check (exposes no titles or covers when locked).
+func TgvioAdultStatus(c *gin.Context) {
+	cfg := adultStore().Config()
+	user, _ := c.Request.Context().Value(conf.UserKey).(*model.User)
+	unlocked := false
+	shownPaths := []string{}
+	if user != nil {
+		unlocked = adultStore().IsUnlocked(int64(user.ID), adultTokenFrom(c))
+		if unlocked {
+			for _, p := range cfg.Paths {
+				if shown, ok := user.ShowPath(p); ok {
+					shownPaths = append(shownPaths, shown)
+				}
+			}
+		}
+	}
+	common.SuccessResp(c, gin.H{
+		"enabled":      cfg.Enabled,
+		"hide_nav":     cfg.HideNav,
+		"has_password": cfg.PasswordHash != "",
+		"unlocked":     unlocked,
+		"blur":         cfg.BlurEnabled(),
+		"aspect":       cfg.EffectiveAspect(),
+		"paths":        shownPaths,
+	})
+}
+
+// TgvioAdultUnlock: POST /api/tgvio/adult/unlock {password}
+func TgvioAdultUnlock(c *gin.Context) {
+	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	tok, ok := adultStore().Unlock(int64(user.ID), req.Password)
+	if !ok {
+		common.ErrorStrResp(c, "wrong adult vault password", 403)
+		return
+	}
+	common.SuccessResp(c, gin.H{"token": tok})
+}
+
+// TgvioAdultLock: POST /api/tgvio/adult/lock
+func TgvioAdultLock(c *gin.Context) {
+	adultStore().Lock(adultTokenFrom(c))
+	common.SuccessResp(c, gin.H{"locked": true})
+}
+
+// TgvioAdultLibrary: GET /api/tgvio/adult/library
+func TgvioAdultLibrary(c *gin.Context) {
+	user, ok := requireAdultUnlocked(c)
+	if !ok {
+		return
+	}
+	cfg := adultStore().Config()
+	raw := adultStore().Library()
+	out := make([]*adultItemView, 0, len(raw))
+	for _, it := range raw {
+		if v := toAdultView(user, it); v != nil {
+			out = append(out, v)
+		}
+	}
+	shownPaths := []string{}
+	for _, p := range cfg.Paths {
+		if shown, visible := user.ShowPath(p); visible {
+			shownPaths = append(shownPaths, shown)
+		}
+	}
+	common.SuccessResp(c, gin.H{
+		"items":  out,
+		"blur":   cfg.BlurEnabled(),
+		"aspect": cfg.EffectiveAspect(),
+		"paths":  shownPaths,
+	})
+}
+
+// TgvioAdultScan: POST /api/tgvio/adult/scan — scans configured adult paths (1 level deep + subfolders)
+// and queues background auto-scraping without hitting TMDB.
+func TgvioAdultScan(c *gin.Context) {
+	user, ok := requireAdultUnlocked(c)
+	if !ok {
+		return
+	}
+	cfg := adultStore().Config()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
+	defer cancel()
+
+	scanned := 0
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		if depth > 2 || scanned >= 500 {
+			return
+		}
+		objs, err := fs.List(ctx, dir, &fs.ListArgs{NoLog: true})
+		if err != nil {
+			return
+		}
+		for _, o := range objs {
+			if scanned >= 500 {
+				return
+			}
+			name := o.GetName()
+			if o.IsDir() {
+				code, _ := tgvio.ParseAdultCode(name)
+				if code != "" {
+					adultStore().IndexFile(dir, name, true, o.GetSize())
+					scanned++
+				} else if depth < 2 {
+					walk(stdpath.Join(dir, name), depth+1)
+				}
+			} else if tgvio.IsVideo(name) {
+				adultStore().IndexFile(dir, name, false, o.GetSize())
+				scanned++
+			}
+		}
+	}
+	for _, root := range cfg.Paths {
+		if _, visible := user.ShowPath(root); !visible {
+			continue
+		}
+		walk(root, 0)
+	}
+	common.SuccessResp(c, gin.H{"scanned": scanned, "stats": adultStore().Stats()})
+}
+
+// TgvioAdultSearch: POST /api/tgvio/adult/search {q} — manual metadata lookup by release code.
+func TgvioAdultSearch(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	var req struct {
+		Query string `json:"q"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Query) == "" {
+		common.ErrorStrResp(c, "query is required", 400)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
+	defer cancel()
+	results, err := adultStore().ScrapeCode(ctx, req.Query)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	common.SuccessResp(c, gin.H{"results": results})
+}
+
+// TgvioAdultSet: POST /api/tgvio/adult/set {key, meta} — manually bind metadata to an item.
+func TgvioAdultSet(c *gin.Context) {
+	user, ok := requireAdultUnlocked(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Key  string          `json:"key"`
+		Meta tgvio.AdultMeta `json:"meta"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.Key == "" {
+		common.ErrorStrResp(c, "key and meta are required", 400)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+	it, err := adultStore().ApplyMeta(ctx, req.Key, req.Meta, true)
+	if err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	common.SuccessResp(c, gin.H{"item": toAdultView(user, *it)})
+}
+
+// TgvioAdultImage: GET /api/tgvio/adult/image/:file — strictly authenticated & unlocked cover image server.
+func TgvioAdultImage(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	p, ok := adultStore().ImagePath(c.Param("file"))
+	if !ok {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.Header("Cache-Control", "private, max-age=86400")
+	c.File(p)
+}
+
+// TgvioAdultResourceSearch: POST /api/tgvio/adult/resources/search {q}
+func TgvioAdultResourceSearch(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	var req struct {
+		Query string `json:"q"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	res, err := adultStore().SearchAdultResources(c.Request.Context(), req.Query)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	common.SuccessResp(c, res)
+}
+
+// TgvioAdultRenamePlan: POST /api/tgvio/adult/rename/plan {with_actor}
+func TgvioAdultRenamePlan(c *gin.Context) {
+	user, ok := requireAdultUnlocked(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		WithActor bool `json:"with_actor"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	items := adultStore().Library()
+	steps := make([]tgvio.AdultRenameStep, 0)
+	for _, it := range items {
+		shownDir, visible := user.ShowPath(it.Dir)
+		if !visible || it.Code == "" {
+			continue
+		}
+		target := tgvio.BuildAdultRenameName(it, req.WithActor)
+		if target != "" && target != it.Name {
+			steps = append(steps, tgvio.AdultRenameStep{
+				Dir:     shownDir,
+				OldName: it.Name,
+				NewName: target,
+				Code:    it.Code,
+			})
+		}
+	}
+	common.SuccessResp(c, gin.H{"steps": steps})
+}
+
+// TgvioAdultRenameApply: POST /api/tgvio/adult/rename/apply {steps}
+func TgvioAdultRenameApply(c *gin.Context) {
+	user, ok := requireAdultUnlocked(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Steps []tgvio.AdultRenameStep `json:"steps"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	done := 0
+	var errsList []string
+	for _, st := range req.Steps {
+		realDir, err := user.JoinPath(st.Dir)
+		if err != nil || !adultStore().Covers(realDir) {
+			errsList = append(errsList, st.OldName+": outside adult library")
+			continue
+		}
+		if err := fs.Rename(c.Request.Context(), stdpath.Join(realDir, st.OldName), st.NewName); err != nil {
+			errsList = append(errsList, st.OldName+": "+err.Error())
+			continue
+		}
+		adultStore().Renamed(realDir, st.OldName, st.NewName)
+		done++
+	}
+	common.SuccessResp(c, gin.H{"done": done, "errors": errsList})
+}
+
+// TgvioAdultAdmin: GET/POST /api/admin/tgvio/adult — admin configuration for the private adult library.
+func TgvioAdultAdmin(c *gin.Context) {
+	if c.Request.Method == http.MethodPost {
+		var req struct {
+			Enabled       *bool    `json:"enabled"`
+			Paths         []string `json:"paths"`
+			HideNav       *bool    `json:"hide_nav"`
+			Blur          *bool    `json:"blur"`
+			Aspect        string   `json:"aspect"`
+			AutoScrape    *bool    `json:"auto_scrape"`
+			MetaTubeURL   *string  `json:"metatube_url"`
+			MetaTubeToken *string  `json:"metatube_token"`
+			NewPassword   *string  `json:"new_password"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			common.ErrorResp(c, err, 400)
+			return
+		}
+		cfg := adultStore().Config()
+		if req.Enabled != nil {
+			cfg.Enabled = *req.Enabled
+		}
+		if req.Paths != nil {
+			cfg.Paths = req.Paths
+		}
+		if req.HideNav != nil {
+			cfg.HideNav = *req.HideNav
+		}
+		if req.Blur != nil {
+			cfg.Blur = req.Blur
+		}
+		if req.Aspect != "" {
+			cfg.Aspect = req.Aspect
+		}
+		if req.AutoScrape != nil {
+			cfg.AutoScrape = req.AutoScrape
+		}
+		if req.MetaTubeURL != nil {
+			cfg.MetaTubeURL = *req.MetaTubeURL
+		}
+		if req.MetaTubeToken != nil {
+			cfg.MetaTubeToken = *req.MetaTubeToken
+		}
+		if err := adultStore().SaveConfig(cfg); err != nil {
+			common.ErrorResp(c, err, 400)
+			return
+		}
+		if req.NewPassword != nil {
+			if err := adultStore().SetPassword(*req.NewPassword); err != nil {
+				common.ErrorResp(c, err, 400)
+				return
+			}
+		}
+	}
+	cfg := adultStore().Config()
+	common.SuccessResp(c, gin.H{
+		"config": gin.H{
+			"enabled":        cfg.Enabled,
+			"paths":          cfg.Paths,
+			"has_password":   cfg.PasswordHash != "",
+			"hide_nav":       cfg.HideNav,
+			"blur":           cfg.BlurEnabled(),
+			"aspect":         cfg.EffectiveAspect(),
+			"auto_scrape":    cfg.AutoScrapeEnabled(),
+			"metatube_url":   cfg.MetaTubeURL,
+			"metatube_token": cfg.MetaTubeToken != "",
+		},
+		"stats": adultStore().Stats(),
+	})
+}
+
+// TgvioAdultAdminReset: POST /api/admin/tgvio/adult/reset
+func TgvioAdultAdminReset(c *gin.Context) {
+	n := adultStore().Reset()
+	common.SuccessResp(c, gin.H{"cleared": n})
+}

@@ -137,3 +137,8 @@ bash tgvio/build.sh
 - **数据源与净化**：新增 `Knaben` 聚合 API 与 `动漫花园 (DMHY)` RSS 免验证直搜源，补齐 `isSpamHit` 垃圾标题过滤（屏蔽 BitSearch 成人短剧/博彩垃圾）；保持默认 5 个高命中 TG 频道并加单频道 3.5 秒超时，防止突发请求触发 Telegram 限流。
 - **片荒发现与片库去重**：新增 `GET /api/tgvio/resources/discover`（TMDB 每周热门电影/剧集/热门综艺，内存缓存 2 小时）；`POST /api/tgvio/resources/search` 自动比对本地 `posters().Library()` 并返回用户可见的 `in_library` 已有记录，前端在结果页顶部温和提示避免重复秒存。
 - **前端体验升级**：[ResourceFinder.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/components/ResourceFinder.tsx) 新增空态横向「片荒发现」海报架、结果页 `综合 / 4K / 合集 / 小体积` 排序切换、以及 115 分享「挑文件 / 选季」内嵌浏览转存（支持逐级进目录勾选单季秒存）；[Follow.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/pages/manage/Follow.tsx) 新增一键「找资源」入口直连追番目录。
+
+### 2026-11-30 · 独立私密片库（成人影片库）：独立路径、自动番号刮削、独立密码锁与专属找资源
+
+- **后端隔离与自动刮削**：新增 [adult.go](file:///root/.gemini/antigravity/scratch/115List/internal/tgvio/adult.go) 与 [tgvio_adult.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_adult.go)，独立存储于 `data/tgvio/adult_config.json` / `adult.json` / `adult_posters/`；内置番号与发布标签解析（`中字 / 4K / 破解 / 无码 / VR`）、NFO 解析及限速自动刮削队列（支持可选 MetaTube、内置 `r18.dev` JSON + `JavBus` HTML 兜底）；独立访问密码（加盐 SHA-256 + 30 分钟空闲自动上锁令牌）覆盖全部私密接口与图片代理 `/api/tgvio/adult/image/:file`；在 `tgvio_library.go` 与 `tgvio_poster.go` 强制隔离私密目录，绝不泄露到普通影视库与公开分享。
+- **前端私密空间与设置**：新增 [AdultLibrary.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/pages/AdultLibrary.tsx)（`/@private`，含密码锁屏门、默认强制模糊封面墙、横/竖封面切换、演员/标签/排序筛选、详情手动重刮、专属 Sukebei/BitSearch/Knaben 找资源与按番号整理命名）与 [AdultSettings.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/pages/manage/AdultSettings.tsx)（挂在「管理 › 设置 › 私密片库」，支持隐身入口开关）。验收阶段全程使用纯合成风景占位图与模拟番号，0 敏感图片留存。

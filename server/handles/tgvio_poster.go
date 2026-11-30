@@ -70,6 +70,10 @@ func TgvioPosters(c *gin.Context) {
 		common.ErrorResp(c, err, 403)
 		return
 	}
+	if adultStore().Covers(dir) {
+		common.SuccessResp(c, gin.H{"items": map[string]*posterOut{}, "pending": 0, "enabled": false, "blur": true})
+		return
+	}
 	found, pending := posters().Lookup(dir, req.Names)
 	items := make(map[string]*posterOut, len(found))
 	for name, p := range found {

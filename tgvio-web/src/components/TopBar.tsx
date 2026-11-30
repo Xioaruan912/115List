@@ -1,7 +1,9 @@
-import { ArrowUUpLeftIcon, FilmReelIcon, FilmSlateIcon, CaretRightIcon, GearIcon, ListBulletsIcon, MagnifyingGlassIcon, MoonIcon, ShareNetworkIcon, SignOutIcon, SquaresFourIcon, SunIcon, UserIcon, HouseIcon, DesktopIcon, SparkleIcon } from "@phosphor-icons/react";
+import { ArrowUUpLeftIcon, FilmReelIcon, FilmSlateIcon, CaretRightIcon, GearIcon, ListBulletsIcon, LockKeyIcon, MagnifyingGlassIcon, MoonIcon, ShareNetworkIcon, SignOutIcon, SquaresFourIcon, SunIcon, UserIcon, HouseIcon, DesktopIcon, SparkleIcon } from "@phosphor-icons/react";
+import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { useState, type DragEvent } from "react";
 import { useLocation } from "wouter";
+import { adult } from "../api/adult";
 import { useIsMobile } from "../hooks/useMedia";
 import * as actions from "../lib/actions";
 import { spring } from "../lib/motion";
@@ -166,7 +168,15 @@ export function TopBar({ path }: { path: string }) {
   const setPalette = useUi(state => state.setPalette);
   const palette = useUi(state => state.palette);
   const title = useSession(state => state.settings.site_title) || "OpenList";
+  const me = useSession(state => state.me);
   const library = useLibraryScope();
+  const adultStatus = useQuery({
+    queryKey: ["adult-status"],
+    queryFn: adult.status,
+    enabled: !!me && !isGuest(me),
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
   return (
     <header className="pointer-events-none fixed inset-x-0 top-0 z-20 pt-[env(safe-area-inset-top)]">
       <div className="absolute inset-0 -bottom-6 bg-gradient-to-b from-bg via-bg/85 to-transparent" />
@@ -203,6 +213,11 @@ export function TopBar({ path }: { path: string }) {
         {library.enabled && (
           <motion.button className="icon-btn" aria-label="片库" title="片库" onClick={() => navigate("/@library")} whileTap={{ scale: 0.9 }}>
             <FilmReelIcon size={18} />
+          </motion.button>
+        )}
+        {adultStatus.data?.enabled && !adultStatus.data?.hide_nav && (
+          <motion.button className="icon-btn" aria-label="私密片库" title="私密片库" onClick={() => navigate("/@private")} whileTap={{ scale: 0.9 }}>
+            <LockKeyIcon size={18} />
           </motion.button>
         )}
         <div className="hidden sm:block"><ViewToggle path={path} /></div>

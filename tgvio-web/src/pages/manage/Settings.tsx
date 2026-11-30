@@ -12,10 +12,12 @@ import { SessionSettings } from "../../components/Devices";
 
 // 100 is ours: TGVIO settings that are not OpenList setting items.
 const POSTERS = 100;
+const ADULT = 102;
 const LOGIN = 101;
-const GROUPS: [number, string][] = [[1, "站点"], [2, "样式"], [3, "预览"], [4, "全局"], [POSTERS, "影视库"], [LOGIN, "登录"], [11, "流量"], [6, "索引"], [5, "离线下载"], [7, "单点登录"], [8, "LDAP"], [9, "S3"], [10, "FTP"]];
+const GROUPS: [number, string][] = [[1, "站点"], [2, "样式"], [3, "预览"], [4, "全局"], [POSTERS, "影视库"], [ADULT, "私密片库"], [LOGIN, "登录"], [11, "流量"], [6, "索引"], [5, "离线下载"], [7, "单点登录"], [8, "LDAP"], [9, "S3"], [10, "FTP"]];
 
 const PosterSettings = lazy(() => import("./PosterSettings"));
+const AdultSettings = lazy(() => import("./AdultSettings"));
 
 const NAMES: Record<string, string> = {
   site_title: "站点标题", announcement: "公告", pagination_type: "分页方式", default_page_size: "默认分页大小", allow_indexed: "允许搜索引擎收录",
@@ -91,7 +93,7 @@ export default function Settings() {
       </div>
       <AnimatePresence mode="wait">
         <motion.div key={group} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.22 }}>
-          {group === POSTERS ? <Suspense fallback={null}><PosterSettings /></Suspense> : group === LOGIN ? <SessionSettings /> : <Group group={group} />}
+          {group === POSTERS ? <Suspense fallback={null}><PosterSettings /></Suspense> : group === ADULT ? <Suspense fallback={null}><AdultSettings /></Suspense> : group === LOGIN ? <SessionSettings /> : <Group group={group} />}
         </motion.div>
       </AnimatePresence>
     </div>

@@ -1,0 +1,88 @@
+package tgvio
+
+import (
+	"testing"
+)
+
+func TestParseAdultCode(t *testing.T) {
+	cases := []struct {
+		name     string
+		wantCode string
+		wantTags []string
+	}{
+		{"hhd800.com@DEMO-001-C.mp4", "DEMO-001", []string{"中字"}},
+		{"[4K] TEST102 破解 无码.mkv", "TEST-102", []string{"4K", "破解", "无码"}},
+		{"FC2-PPV-1234567 中文字幕.mp4", "FC2-PPV-1234567", []string{"中字"}},
+		{"259LUXU-1234.mp4", "259LUXU-1234", nil},
+		{"sample.2024.1080p.h265.mp4", "", nil},
+		{"DEMO-009-UC-4K-VR.mp4", "DEMO-009", []string{"4K", "破解", "VR"}},
+	}
+	for _, tc := range cases {
+		code, tags := ParseAdultCode(tc.name)
+		if code != tc.wantCode {
+			t.Errorf("ParseAdultCode(%q) code = %q, want %q", tc.name, code, tc.wantCode)
+		}
+		if len(tags) != len(tc.wantTags) {
+			t.Errorf("ParseAdultCode(%q) tags = %v, want %v", tc.name, tags, tc.wantTags)
+		}
+	}
+}
+
+func TestAdultVaultPasswordAndIsolation(t *testing.T) {
+	store := newAdultStore(t.TempDir())
+	if err := store.SaveConfig(AdultConfig{Enabled: true, Paths: []string{"/115/Private"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !store.Covers("/115/Private") || !store.Covers("/115/Private/sub") || store.Covers("/115/影视库") {
+		t.Fatal("unexpected Covers isolation behavior")
+	}
+	// Before setting password, vault is unlocked.
+	if !store.IsUnlocked(1, "") {
+		t.Fatal("expected unlocked when no password set")
+	}
+	if err := store.SetPassword("secret-1234"); err != nil {
+		t.Fatal(err)
+	}
+	if !store.HasPassword() {
+		t.Fatal("expected HasPassword true")
+	}
+	if store.IsUnlocked(1, "") {
+		t.Fatal("expected locked without token")
+	}
+	if _, ok := store.Unlock(1, "wrong"); ok {
+		t.Fatal("wrong password should not unlock")
+	}
+	tok, ok := store.Unlock(1, "secret-1234")
+	if !ok || tok == "" {
+		t.Fatal("correct password should unlock")
+	}
+	if !store.IsUnlocked(1, tok) || store.IsUnlocked(2, tok) {
+		t.Fatal("token should unlock only its owner user")
+	}
+	store.Lock(tok)
+	if store.IsUnlocked(1, tok) {
+		t.Fatal("token should be revoked after Lock")
+	}
+}
+
+func TestAdultParsersAndRename(t *testing.T) {
+	r18JSON := `{"dvd_id":"DEMO-001","title_ja":"合成测试影片","release_date":"2026-01-15","runtime_mins":120,"maker_name_ja":"Demo Studio","series_name_ja":"Demo Series","jacket_full_url":"https://example.com/full.jpg","jacket_thumb_url":"https://example.com/thumb.jpg","actresses":[{"name_kanji":"测试演员A"}],"categories":[{"name_ja":"剧情"}]}`
+	meta, err := parseR18DevJSON([]byte(r18JSON))
+	if err != nil || meta.Code != "DEMO-001" || meta.Year != 2026 || meta.Studio != "Demo Studio" || len(meta.Actors) != 1 {
+		t.Fatalf("unexpected r18.dev parse: err=%v meta=%+v", err, meta)
+	}
+
+	nfoXML := `<?xml version="1.0" encoding="utf-8"?><movie><num>TEST-102</num><title>本地NFO测试</title><premiered>2025-11-01</premiered><runtime>95</runtime><studio>Test Studio</studio><actor><name>演员B</name></actor><genre>中字</genre></movie>`
+	nfo, err := ParseAdultNFO([]byte(nfoXML))
+	if err != nil || nfo.Code != "TEST-102" || nfo.Year != 2025 || nfo.Source != "nfo" {
+		t.Fatalf("unexpected NFO parse: err=%v nfo=%+v", err, nfo)
+	}
+
+	item := AdultItem{Code: "DEMO-001", Name: "hhd800.com@demo001-c.mp4", Actors: []string{"演员A"}, FileTags: []string{"中字", "4K"}}
+	if got := BuildAdultRenameName(item, true); got != "[演员A] DEMO-001 [中字 4K].mp4" {
+		t.Fatalf("unexpected rename with actor: %q", got)
+	}
+	if got := BuildAdultRenameName(item, false); got != "DEMO-001 [中字 4K].mp4" {
+		t.Fatalf("unexpected rename without actor: %q", got)
+	}
+}

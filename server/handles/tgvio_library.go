@@ -195,6 +195,9 @@ func TgvioLibrary(c *gin.Context) {
 		return strings.Count(path, "/") < strings.Count(cur.path, "/")
 	}
 	for _, entry := range posters().Library() {
+		if adultStore().Covers(entry.Dir) {
+			continue // strictly isolated from normal 影视库
+		}
 		real := stdpath.Join(entry.Dir, entry.Name)
 		var shown string
 		var ok bool

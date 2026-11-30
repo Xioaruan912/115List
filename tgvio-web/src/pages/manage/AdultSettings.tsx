@@ -1,0 +1,217 @@
+import {
+  BroomIcon, EyeSlashIcon, FolderPlusIcon, FolderSimpleIcon, KeyIcon, LockKeyIcon, XIcon,
+} from "@phosphor-icons/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState, type ReactNode } from "react";
+import { adultAdmin, type AdultAdminConfig } from "../../api/adult";
+import { FolderPicker } from "../../components/Dialogs";
+import { ErrorState } from "../../components/ErrorState";
+import { NumberRoll } from "../../components/NumberRoll";
+import { Sheet } from "../../components/Sheet";
+import { toast } from "../../stores/toast";
+
+function Row({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-3 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+      <div className="min-w-0">
+        <p className="text-[14px] font-medium">{title}</p>
+        {hint && <p className="mt-0.5 max-w-[54ch] text-[12.5px] leading-relaxed text-muted">{hint}</p>}
+      </div>
+      <div className="shrink-0">{children}</div>
+    </div>
+  );
+}
+
+export default function AdultSettings() {
+  const client = useQueryClient();
+  const query = useQuery({ queryKey: ["adult-admin"], queryFn: adultAdmin.get });
+  const [picking, setPicking] = useState(false);
+  const [target, setTarget] = useState("/");
+  const [pwdOpen, setPwdOpen] = useState(false);
+  const [pwdDraft, setPwdDraft] = useState("");
+  const [mtUrl, setMtUrl] = useState<string | null>(null);
+  const [mtToken, setMtToken] = useState("");
+
+  if (query.isError) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
+  if (!query.data) return <div className="skeleton h-48 rounded-[var(--radius-sheet)]" />;
+
+  const { config, stats } = query.data;
+  const save = async (patch: Parameters<typeof adultAdmin.save>[0], msg: string): Promise<boolean> => {
+    try {
+      const next = await adultAdmin.save(patch);
+      client.setQueryData(["adult-admin"], next);
+      void client.invalidateQueries({ queryKey: ["adult-status"] });
+      toast.success(msg);
+      return true;
+    } catch (error) {
+      toast.error("没有保存", error);
+      return false;
+    }
+  };
+
+  const addPath = async (): Promise<void> => {
+    if (config.paths.includes(target)) { setPicking(false); return; }
+    if (await save({ paths: [...config.paths, target] }, "已添加私密片库目录")) setPicking(false);
+  };
+
+  const removePath = (p: string): void => {
+    void save({ paths: config.paths.filter(x => x !== p) }, "已移除目录");
+  };
+
+  return (
+    <div>
+      {/* Header & master switch */}
+      <div className="flex items-start gap-4">
+        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-surface text-accent-text hairline">
+          <LockKeyIcon size={20} weight="fill" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h2 className="text-[16px] font-semibold">私密片库</h2>
+          <p className="mt-0.5 max-w-[60ch] text-[12.5px] leading-relaxed text-muted">
+            与普通影视库完全隔离的独立私密空间：独立目录、自动番号刮削、独立密码锁与强制防窥模糊，不会出现在普通片库、全局搜索或外链分享中。
+          </p>
+        </div>
+        <button type="button" role="switch" aria-checked={config.enabled} aria-label="启用私密片库" className="switch mt-1 shrink-0"
+          onClick={() => void save({ enabled: !config.enabled }, config.enabled ? "已关闭私密片库" : "已开启私密片库")} />
+      </div>
+
+      {/* Stats */}
+      <div className="mt-6 grid grid-cols-3 gap-3">
+        <div className="rounded-[var(--radius-tile)] bg-accent-soft px-4 py-3.5">
+          <p className="text-[12px] text-muted">已收录影片</p>
+          <p className="mt-1 text-[22px] font-semibold tabular"><NumberRoll value={stats.total} /></p>
+        </div>
+        <div className="rounded-[var(--radius-tile)] bg-surface px-4 py-3.5 hairline">
+          <p className="text-[12px] text-muted">已自动刮削</p>
+          <p className="mt-1 text-[22px] font-semibold tabular"><NumberRoll value={stats.scraped} /></p>
+        </div>
+        <div className="rounded-[var(--radius-tile)] bg-surface px-4 py-3.5 hairline">
+          <p className="text-[12px] text-muted">已索引演员</p>
+          <p className="mt-1 text-[22px] font-semibold tabular"><NumberRoll value={stats.actors} /></p>
+        </div>
+      </div>
+
+      <div className="mt-4 divide-y divide-line">
+        {/* Paths */}
+        <Row title="独立生效目录" hint="只扫描和展示这些路径下的视频，普通影视库和 TMDB 会自动跳过这些目录。">
+          <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setTarget("/"); setPicking(true); }}>
+            <FolderPlusIcon size={15} />添加目录
+          </button>
+        </Row>
+        {config.paths.length > 0 && (
+          <div className="flex flex-wrap gap-2 py-3">
+            {config.paths.map(p => (
+              <span key={p} className="inline-flex items-center gap-1.5 rounded-[10px] bg-surface px-3 py-1.5 text-[13px] hairline">
+                <FolderSimpleIcon size={15} weight="duotone" className="text-accent-text" />
+                <span className="font-mono text-[12.5px]">{p}</span>
+                <button className="ml-1 text-faint hover:text-danger" aria-label={`移除 ${p}`} onClick={() => removePath(p)}>
+                  <XIcon size={13} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Independent Vault Password */}
+        <Row title="独立访问密码" hint={config.has_password
+          ? "已设置独立密码。进入 /@private、读取封面或私密找资源都需要先解锁，30 分钟无操作自动重新上锁。"
+          : "强烈建议设置独立访问密码，与普通登录密码分开保护隐私。"}>
+          <div className="flex items-center gap-2">
+            <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setPwdDraft(""); setPwdOpen(o => !o); }}>
+              <KeyIcon size={15} />{config.has_password ? "更改密码" : "设置密码"}
+            </button>
+            {config.has_password && (
+              <button className="btn btn-ghost h-9 px-3 text-[13px] text-danger"
+                onClick={() => void save({ new_password: "" }, "已移除独立密码")}>移除</button>
+            )}
+          </div>
+        </Row>
+        {pwdOpen && (
+          <form className="flex gap-2 py-3" onSubmit={async e => {
+            e.preventDefault();
+            if (!pwdDraft.trim()) return;
+            if (await save({ new_password: pwdDraft.trim() }, "已保存独立访问密码")) {
+              setPwdDraft("");
+              setPwdOpen(false);
+            }
+          }}>
+            <input className="field h-10 text-[14px]" type="password" value={pwdDraft} onChange={e => setPwdDraft(e.target.value)}
+              placeholder="输入新的独立访问密码" autoFocus />
+            <button type="submit" className="btn btn-primary h-10 shrink-0 px-4" disabled={!pwdDraft.trim()}>保存密码</button>
+          </form>
+        )}
+
+        {/* Stealth mode */}
+        <Row title="隐身入口模式" hint={<>隐藏顶部导航栏的私密片库图标，只能手动访问 <span className="font-mono">/@private</span> 进入。</>}>
+          <button type="button" role="switch" aria-checked={config.hide_nav} aria-label="隐身入口模式" className="switch"
+            onClick={() => void save({ hide_nav: !config.hide_nav }, config.hide_nav ? "已显示顶栏入口" : "已隐藏顶栏入口")} />
+        </Row>
+
+        {/* Blur */}
+        <Row title="封面默认模糊防窥" hint="开启后所有私密封面默认高强度模糊，鼠标悬停或手机长按时才清晰显示。">
+          <button type="button" role="switch" aria-checked={config.blur} aria-label="封面默认模糊防窥" className="switch"
+            onClick={() => void save({ blur: !config.blur }, config.blur ? "已关闭默认模糊" : "已开启默认模糊")} />
+        </Row>
+
+        {/* Aspect ratio */}
+        <Row title="默认卡片比例" hint="横版 16:10 适合完整封面，竖版 2:3 适合竖版海报。">
+          <div className="flex gap-1.5">
+            {([["landscape", "横版 16:10"], ["portrait", "竖版 2:3"]] as [AdultAdminConfig["aspect"], string][]).map(([val, label]) => (
+              <button key={val} type="button" onClick={() => void save({ aspect: val }, `已切换为${label}`)}
+                className={`rounded-[10px] px-3 py-1.5 text-[13px] transition-colors ${config.aspect === val ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </Row>
+
+        {/* Auto scrape */}
+        <Row title="自动番号刮削" hint="类似 TMDB，扫描或新增文件时后台限速自动按番号拉取标题、演员、片商与封面并缓存到本地。">
+          <button type="button" role="switch" aria-checked={config.auto_scrape} aria-label="自动番号刮削" className="switch"
+            onClick={() => void save({ auto_scrape: !config.auto_scrape }, config.auto_scrape ? "已关闭自动刮削" : "已开启自动刮削")} />
+        </Row>
+
+        {/* Optional MetaTube */}
+        <div className="py-5">
+          <p className="text-[14px] font-medium">可选外部 MetaTube 接口</p>
+          <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">留空则直接使用内置自动刮削器；如果你自建了 MetaTube 服务，可填在这里优先使用。</p>
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            <input className="field h-9 font-mono text-[12.5px]" value={mtUrl ?? config.metatube_url}
+              onChange={e => setMtUrl(e.target.value)} placeholder="http://127.0.0.1:8080" />
+            <div className="flex gap-2">
+              <input className="field h-9 font-mono text-[12.5px]" type="password" value={mtToken}
+                onChange={e => setMtToken(e.target.value)} placeholder={config.metatube_token ? "已设置令牌（留空不变）" : "令牌（可选）"} />
+              <button type="button" className="btn btn-line h-9 shrink-0 px-3 text-[13px]"
+                onClick={() => void save({ metatube_url: mtUrl ?? config.metatube_url, ...(mtToken ? { metatube_token: mtToken } : {}) }, "已保存 MetaTube 配置").then(ok => { if (ok) { setMtUrl(null); setMtToken(""); } })}>
+                保存
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Reset cache */}
+        <Row title="清空私密刮削缓存" hint="清空本地私密元数据和封面缓存，不影响网盘里的任何真实视频文件。">
+          <button className="btn btn-line h-9 px-3.5 text-[13px] text-danger" onClick={async () => {
+            try {
+              const r = await adultAdmin.reset();
+              void client.invalidateQueries({ queryKey: ["adult-admin"] });
+              void client.invalidateQueries({ queryKey: ["adult-library"] });
+              toast.success("已清空私密缓存", `共清除 ${r.cleared} 条记录`);
+            } catch (e) { toast.error("清空失败", e); }
+          }}>
+            <BroomIcon size={15} />清空缓存
+          </button>
+        </Row>
+      </div>
+
+      <Sheet open={picking} onClose={() => setPicking(false)} width={520} title="选择私密片库目录"
+        footer={<><button className="btn btn-ghost" onClick={() => setPicking(false)}>取消</button>
+          <button className="btn btn-primary" onClick={() => void addPath()}>添加这个目录</button></>}>
+        <FolderPicker start="/" value={target} onChange={setTarget} />
+        <p className="mt-2 font-mono text-[12px] text-faint">{target}</p>
+      </Sheet>
+
+      <EyeSlashIcon className="hidden" />
+    </div>
+  );
+}
