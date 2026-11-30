@@ -1100,6 +1100,28 @@ func (s *AdultStore) ScrapeCode(ctx context.Context, rawQuery string) ([]AdultMe
 			out = append(out, m...)
 		}
 	}
+	// 1.5. Built-in FC2-PPV official embed + sample API (for FC2 amateur releases)
+	if len(out) == 0 && strings.HasPrefix(strings.ToUpper(code), "FC2-PPV-") {
+		if fc2ID := strings.TrimPrefix(strings.ToUpper(code), "FC2-PPV-"); fc2ID != "" {
+			if d, ok := s.fetchFC2DiscoverDetail(ctx, fc2ID); ok && d != nil {
+				year := 0
+				if len(d.Date) >= 4 {
+					year, _ = strconv.Atoi(d.Date[:4])
+				}
+				out = append(out, AdultMeta{
+					Code:     d.Code,
+					Title:    d.Title,
+					Date:     d.Date,
+					Year:     year,
+					Studio:   d.Studio,
+					Actors:   d.Actors,
+					CoverURL: d.CoverURL,
+					ThumbURL: d.CoverURL,
+					Source:   "fc2",
+				})
+			}
+		}
+	}
 	// 2. Built-in r18.dev JSON API (fast, structured JSON)
 	if len(out) == 0 {
 		if m, err := s.scrapeR18Dev(ctx, code); err == nil && m != nil {

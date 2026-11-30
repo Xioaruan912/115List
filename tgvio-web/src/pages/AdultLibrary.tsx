@@ -7,7 +7,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { tasks } from "../api/admin";
 import { adult, adultImageSrc, getAdultToken, setAdultPaths, setAdultToken, setSeekTarget, type AdultItem } from "../api/adult";
-import { AdultDetailSheet, AdultFollowsSheet, AdultOrganizeSheet, AdultResourceSheet } from "../components/AdultSheets";
+import { AdultActorWorksSheet, AdultDetailSheet, AdultFollowsSheet, AdultOrganizeSheet, AdultResourceSheet } from "../components/AdultSheets";
 import { ErrorState } from "../components/ErrorState";
 import { ThemeButton } from "../components/TopBar";
 import { rememberPassword } from "../hooks/useDir";
@@ -178,6 +178,7 @@ export default function AdultLibrary() {
   const [scanning, setScanning] = useState(false);
   const [activeItem, setActiveItem] = useState<AdultItem | null>(null);
   const [finderQuery, setFinderQuery] = useState<string | null>(null);
+  const [actorWorksTarget, setActorWorksTarget] = useState<string | null>(null);
   const [organizeOpen, setOrganizeOpen] = useState(false);
   const [followsOpen, setFollowsOpen] = useState(false);
   const [showContinue, setShowContinue] = useState(readShowContinue);
@@ -514,9 +515,15 @@ export default function AdultLibrary() {
           <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none]">
             <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-faint"><UserIcon size={13} />演员</span>
             {actor && (
-              <button type="button" onClick={() => setActor("")} className="shrink-0 rounded-full bg-surface px-2.5 py-0.5 text-[12px] text-muted hairline hover:text-ink">
-                全部
-              </button>
+              <>
+                <button type="button" onClick={() => setActor("")} className="shrink-0 rounded-full bg-surface px-2.5 py-0.5 text-[12px] text-muted hairline hover:text-ink">
+                  全部
+                </button>
+                <button type="button" onClick={() => setActorWorksTarget(actor)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-[12px] font-medium text-accent-text hover:opacity-90">
+                  <MagnifyingGlassIcon size={12} />找「{actor}」的其他作品
+                </button>
+              </>
             )}
             {topActors.map(([name, cnt]) => (
               <button key={name} type="button" onClick={() => setActor(cur => cur === name ? "" : name)}
@@ -647,11 +654,19 @@ export default function AdultLibrary() {
         <AdultDetailSheet item={activeItem} allItems={items}
           onPlay={(it, at) => void playItem(it, at)}
           onSelectRelated={next => setActiveItem(next)}
+          onFindActor={a => { setActiveItem(null); setActorWorksTarget(a); }}
           onClose={() => setActiveItem(null)}
           onUpdated={() => void client.invalidateQueries({ queryKey: ["adult-library"] })} />
       )}
       {finderQuery !== null && (
-        <AdultResourceSheet defaultDir={defaultDir} initialQuery={finderQuery} onClose={() => setFinderQuery(null)} />
+        <AdultResourceSheet defaultDir={defaultDir} initialQuery={finderQuery}
+          onFindActor={a => { setFinderQuery(null); setActorWorksTarget(a); }}
+          onClose={() => setFinderQuery(null)} />
+      )}
+      {actorWorksTarget && (
+        <AdultActorWorksSheet actor={actorWorksTarget}
+          onSearchCode={code => { setActorWorksTarget(null); setFinderQuery(code); }}
+          onClose={() => setActorWorksTarget(null)} />
       )}
       {organizeOpen && (
         <AdultOrganizeSheet onClose={() => setOrganizeOpen(false)}

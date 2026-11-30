@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"math/rand"
 	"net/http"
@@ -650,6 +651,7 @@ type AdultDiscoverItem struct {
 	CoverURL    string   `json:"cover_url"`
 	Samples     []string `json:"samples,omitempty"`
 	SampleVideo string   `json:"sample_video,omitempty"`
+	InLibrary   bool     `json:"in_library,omitempty"`
 }
 
 var (
@@ -658,7 +660,102 @@ var (
 	adultDiscCandidates []string
 	adultDiscTried      = map[string]bool{}
 	adultDiscAt         time.Time
+
+	adultFC2Mu         sync.Mutex
+	adultFC2Pool       []AdultDiscoverItem
+	adultFC2Candidates []string
+	adultFC2Tried      = map[string]bool{}
+	adultFC2At         time.Time
+
+	actorWorksMu    sync.Mutex
+	actorWorksCache = map[string]struct {
+		at      time.Time
+		items   []AdultDiscoverItem
+		hasMore bool
+	}{}
+
+	reFC2EmbedTitle  = regexp.MustCompile(`data-title="([^"]+)"`)
+	reFC2EmbedWriter = regexp.MustCompile(`data-writer-name="([^"]+)"`)
+	reFC2EmbedVid    = regexp.MustCompile(`data-vid="(\d{4})(\d{2})(\d{2})[^"]*"`)
 )
+
+// fetchFC2DiscoverDetail fetches title, seller, date, HD poster and official sample video
+// for an FC2-PPV numeric ID via FC2's embed + sample JSON endpoints (works without JP geo-block).
+func (s *AdultStore) fetchFC2DiscoverDetail(ctx context.Context, fc2ID string) (*AdultDiscoverItem, bool) {
+	fc2ID = strings.TrimSpace(fc2ID)
+	if fc2ID == "" {
+		return nil, false
+	}
+	ua := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+	// 1. Fetch official sample JSON for HD cover (poster_image_path) + sample MP4 (path)
+	req1, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://adult.contents.fc2.com/api/v2/videos/"+url.PathEscape(fc2ID)+"/sample", nil)
+	if err != nil {
+		return nil, false
+	}
+	req1.Header.Set("User-Agent", ua)
+	resp1, err := s.httpClient().Do(req1)
+	if err != nil {
+		return nil, false
+	}
+	defer resp1.Body.Close()
+	if resp1.StatusCode != 200 {
+		return nil, false
+	}
+	var sample struct {
+		Path            string `json:"path"`
+		PosterImagePath string `json:"poster_image_path"`
+		Code            int    `json:"code"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp1.Body, 64<<10)).Decode(&sample); err != nil {
+		return nil, false
+	}
+	cover := strings.TrimSpace(sample.PosterImagePath)
+	if cover == "" {
+		return nil, false
+	}
+
+	// 2. Fetch embed HTML for title, writer/seller name, and date
+	title, writer, date := "", "", ""
+	if req2, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://adult.contents.fc2.com/embed/"+url.PathEscape(fc2ID), nil); err == nil {
+		req2.Header.Set("User-Agent", ua)
+		if resp2, err := s.httpClient().Do(req2); err == nil {
+			raw, _ := io.ReadAll(io.LimitReader(resp2.Body, 128<<10))
+			resp2.Body.Close()
+			body := string(raw)
+			if m := reFC2EmbedTitle.FindStringSubmatch(body); len(m) >= 2 {
+				title = strings.TrimSpace(html.UnescapeString(m[1]))
+			}
+			if m := reFC2EmbedWriter.FindStringSubmatch(body); len(m) >= 2 {
+				writer = strings.TrimSpace(html.UnescapeString(m[1]))
+			}
+			if m := reFC2EmbedVid.FindStringSubmatch(body); len(m) >= 4 {
+				date = m[1] + "-" + m[2] + "-" + m[3]
+			}
+		}
+	}
+	code := "FC2-PPV-" + fc2ID
+	if title == "" {
+		title = code
+	}
+	var actors []string
+	if writer != "" {
+		actors = []string{writer}
+	}
+	studio := "FC2 素人"
+	if writer != "" {
+		studio = "FC2 · " + writer
+	}
+	return &AdultDiscoverItem{
+		Code:        code,
+		Title:       title,
+		Date:        date,
+		Studio:      studio,
+		Actors:      actors,
+		CoverURL:    cover,
+		SampleVideo: strings.TrimSpace(sample.Path),
+	}, true
+}
 
 func (s *AdultStore) fetchR18DiscoverDetail(ctx context.Context, code string) (*AdultDiscoverItem, bool) {
 	ua := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -770,7 +867,12 @@ func (s *AdultStore) fetchR18DiscoverDetail(ctx context.Context, code string) (*
 // DiscoverAdult returns a randomized batch of trending unowned releases with
 // cover art and official highlight stills (gallery), excluding any codes in excludeCodes
 // so clicking "换一批" always brings completely fresh items.
-func (s *AdultStore) DiscoverAdult(ctx context.Context, excludeCodes []string) ([]AdultDiscoverItem, error) {
+// category: "" / "all" (mixed studio + FC2), "studio" (mainstream studios), "fc2" (FC2 amateur).
+func (s *AdultStore) DiscoverAdult(ctx context.Context, excludeCodes []string, category string) ([]AdultDiscoverItem, error) {
+	category = strings.ToLower(strings.TrimSpace(category))
+	if category == "fc2" {
+		return s.discoverFC2Adult(ctx, excludeCodes, 6)
+	}
 	owned := map[string]bool{}
 	for _, it := range s.Library() {
 		if it.Code != "" {
@@ -957,7 +1059,302 @@ func (s *AdultStore) DiscoverAdult(ctx context.Context, excludeCodes []string) (
 	if len(chosen) > 6 {
 		chosen = chosen[:6]
 	}
+	// In mixed mode ("all" or default ""), blend in 2 fresh FC2 amateur picks alongside 4 studio picks.
+	if category == "" || category == "all" {
+		if fc2Items, err := s.discoverFC2Adult(ctx, excludeCodes, 2); err == nil && len(fc2Items) > 0 {
+			if len(chosen) > 4 {
+				chosen = chosen[:4]
+			}
+			chosen = append(chosen, fc2Items...)
+			rand.Shuffle(len(chosen), func(i, j int) { chosen[i], chosen[j] = chosen[j], chosen[i] })
+		}
+	}
 	return chosen, nil
+}
+
+func (s *AdultStore) discoverFC2Adult(ctx context.Context, excludeCodes []string, want int) ([]AdultDiscoverItem, error) {
+	owned := map[string]bool{}
+	for _, it := range s.Library() {
+		if it.Code != "" {
+			owned[strings.ToUpper(it.Code)] = true
+		}
+	}
+	excluded := map[string]bool{}
+	for _, c := range excludeCodes {
+		if cc := strings.ToUpper(strings.TrimSpace(c)); cc != "" {
+			excluded[cc] = true
+		}
+	}
+
+	adultFC2Mu.Lock()
+	stale := len(adultFC2Candidates) == 0 || time.Since(adultFC2At) >= 2*time.Hour
+	adultFC2Mu.Unlock()
+
+	if stale {
+		queries := []string{"FC2-PPV", "FC2-PPV 无码", "FC2-PPV 素人"}
+		rand.Shuffle(len(queries), func(i, j int) { queries[i], queries[j] = queries[j], queries[i] })
+		seen := map[string]bool{}
+		all := make([]string, 0, 120)
+		for idx, q := range queries[:2] {
+			if ctx.Err() != nil {
+				break
+			}
+			if idx > 0 {
+				select {
+				case <-ctx.Done():
+				case <-time.After(300 * time.Millisecond):
+				}
+			}
+			u := "https://sukebei.nyaa.si/?page=rss&c=2_2&q=" + url.QueryEscape(q)
+			fctx, fc := context.WithTimeout(ctx, 6*time.Second)
+			req, err := http.NewRequestWithContext(fctx, http.MethodGet, u, nil)
+			if err != nil {
+				fc()
+				continue
+			}
+			req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+			resp, err := s.httpClient().Do(req)
+			if err != nil {
+				fc()
+				continue
+			}
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+			resp.Body.Close()
+			fc()
+			for _, m := range reFC2Code.FindAllStringSubmatch(string(raw), -1) {
+				if len(m) < 2 {
+					continue
+				}
+				id := m[1]
+				code := "FC2-PPV-" + id
+				if !seen[id] && !owned[code] {
+					seen[id] = true
+					all = append(all, id)
+				}
+			}
+		}
+		rand.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
+		adultFC2Mu.Lock()
+		adultFC2Candidates = all
+		adultFC2Pool = nil
+		adultFC2Tried = map[string]bool{}
+		adultFC2At = time.Now()
+		adultFC2Mu.Unlock()
+	}
+
+	adultFC2Mu.Lock()
+	available := 0
+	for _, it := range adultFC2Pool {
+		c := strings.ToUpper(it.Code)
+		if !owned[c] && !excluded[c] {
+			available++
+		}
+	}
+	var toFetch []string
+	if available < want {
+		for _, id := range adultFC2Candidates {
+			code := "FC2-PPV-" + id
+			if !adultFC2Tried[id] && !owned[code] && !excluded[code] {
+				adultFC2Tried[id] = true
+				toFetch = append(toFetch, id)
+				if len(toFetch) >= want*2+2 {
+					break
+				}
+			}
+		}
+	}
+	adultFC2Mu.Unlock()
+
+	if len(toFetch) > 0 {
+		var (
+			wg  sync.WaitGroup
+			mu  sync.Mutex
+			sem = make(chan struct{}, 3)
+			add []AdultDiscoverItem
+		)
+		for _, id := range toFetch {
+			wg.Add(1)
+			go func(fid string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() {
+					time.Sleep(100 * time.Millisecond)
+					<-sem
+				}()
+				tctx, tc := context.WithTimeout(ctx, 6*time.Second)
+				defer tc()
+				if item, ok := s.fetchFC2DiscoverDetail(tctx, fid); ok {
+					mu.Lock()
+					add = append(add, *item)
+					mu.Unlock()
+				}
+			}(id)
+		}
+		wg.Wait()
+		if len(add) > 0 {
+			adultFC2Mu.Lock()
+			adultFC2Pool = append(adultFC2Pool, add...)
+			adultFC2Mu.Unlock()
+		}
+	}
+
+	adultFC2Mu.Lock()
+	pool := append([]AdultDiscoverItem(nil), adultFC2Pool...)
+	adultFC2Mu.Unlock()
+
+	fresh := make([]AdultDiscoverItem, 0, len(pool))
+	fallback := make([]AdultDiscoverItem, 0, len(pool))
+	for _, it := range pool {
+		c := strings.ToUpper(it.Code)
+		if owned[c] {
+			continue
+		}
+		if !excluded[c] {
+			fresh = append(fresh, it)
+		} else {
+			fallback = append(fallback, it)
+		}
+	}
+	chosen := fresh
+	if len(chosen) < want {
+		rand.Shuffle(len(fallback), func(i, j int) { fallback[i], fallback[j] = fallback[j], fallback[i] })
+		chosen = append(chosen, fallback...)
+	} else {
+		rand.Shuffle(len(chosen), func(i, j int) { chosen[i], chosen[j] = chosen[j], chosen[i] })
+	}
+	if len(chosen) > want {
+		chosen = chosen[:want]
+	}
+	return chosen, nil
+}
+
+// ActorWorks finds other releases starring the given actor/actress (or FC2 seller),
+// enriched with HD covers, highlight stills, and whether each title is already in the private library.
+func (s *AdultStore) ActorWorks(ctx context.Context, actor string, page int) ([]AdultDiscoverItem, bool, error) {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		return nil, false, nil
+	}
+	if page < 1 {
+		page = 1
+	}
+	owned := map[string]bool{}
+	for _, it := range s.Library() {
+		if it.Code != "" {
+			owned[strings.ToUpper(it.Code)] = true
+		}
+	}
+
+	cacheKey := strings.ToLower(actor) + "#" + strconv.Itoa(page)
+	actorWorksMu.Lock()
+	if hit, ok := actorWorksCache[cacheKey]; ok && time.Since(hit.at) < 30*time.Minute {
+		actorWorksMu.Unlock()
+		out := make([]AdultDiscoverItem, len(hit.items))
+		for i, it := range hit.items {
+			it.InLibrary = owned[strings.ToUpper(it.Code)]
+			out[i] = it
+		}
+		return out, hit.hasMore, nil
+	}
+	actorWorksMu.Unlock()
+
+	u := "https://sukebei.nyaa.si/?page=rss&c=2_2&q=" + url.QueryEscape(actor)
+	fctx, fc := context.WithTimeout(ctx, 7*time.Second)
+	defer fc()
+	req, err := http.NewRequestWithContext(fctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	resp, err := s.httpClient().Do(req)
+	if err != nil {
+		return nil, false, err
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	resp.Body.Close()
+
+	body := string(raw)
+	seen := map[string]bool{}
+	codes := make([]string, 0, 48)
+	for _, m := range reFC2Code.FindAllStringSubmatch(body, -1) {
+		if len(m) >= 2 {
+			code := "FC2-PPV-" + m[1]
+			if !seen[code] {
+				seen[code] = true
+				codes = append(codes, code)
+			}
+		}
+	}
+	for _, m := range reStdAdultCode.FindAllStringSubmatch(body, -1) {
+		if len(m) < 3 {
+			continue
+		}
+		prefix := strings.ToUpper(m[1])
+		if reResSkip.MatchString(prefix) {
+			continue
+		}
+		code := prefix + "-" + m[2]
+		if !seen[code] {
+			seen[code] = true
+			codes = append(codes, code)
+		}
+	}
+
+	const perPage = 8
+	start := (page - 1) * perPage
+	if start >= len(codes) {
+		return []AdultDiscoverItem{}, false, nil
+	}
+	end := start + perPage
+	if end > len(codes) {
+		end = len(codes)
+	}
+	hasMore := end < len(codes)
+	slice := codes[start:end]
+
+	var (
+		wg  sync.WaitGroup
+		mu  sync.Mutex
+		sem = make(chan struct{}, 3)
+		res = make([]AdultDiscoverItem, 0, len(slice))
+	)
+	for _, code := range slice {
+		wg.Add(1)
+		go func(c string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() {
+				time.Sleep(100 * time.Millisecond)
+				<-sem
+			}()
+			tctx, tc := context.WithTimeout(ctx, 6*time.Second)
+			defer tc()
+			var item *AdultDiscoverItem
+			var ok bool
+			if strings.HasPrefix(c, "FC2-PPV-") {
+				item, ok = s.fetchFC2DiscoverDetail(tctx, strings.TrimPrefix(c, "FC2-PPV-"))
+			} else {
+				item, ok = s.fetchR18DiscoverDetail(tctx, c)
+			}
+			if ok && item != nil {
+				item.InLibrary = owned[strings.ToUpper(item.Code)]
+				mu.Lock()
+				res = append(res, *item)
+				mu.Unlock()
+			}
+		}(code)
+	}
+	wg.Wait()
+
+	actorWorksMu.Lock()
+	actorWorksCache[cacheKey] = struct {
+		at      time.Time
+		items   []AdultDiscoverItem
+		hasMore bool
+	}{at: time.Now(), items: res, hasMore: hasMore}
+	actorWorksMu.Unlock()
+
+	return res, hasMore, nil
 }
 
 // --- 6. Additional Verified High-Quality Adult Magnet Sources (ApiBay + Torrents-CSV) ---

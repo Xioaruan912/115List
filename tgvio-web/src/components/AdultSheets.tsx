@@ -51,8 +51,8 @@ function AdultResourceThumb({ src }: { src: string }) {
 type ResFilter = "all" | "中字" | "4K" | "破解无码";
 type ResSort = "default" | "seeders" | "size";
 
-export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
-  defaultDir: string; initialQuery?: string; onClose: () => void;
+export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose, onFindActor }: {
+  defaultDir: string; initialQuery?: string; onClose: () => void; onFindActor?: (actor: string) => void;
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [searched, setSearched] = useState(initialQuery.trim());
@@ -60,6 +60,7 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
   const [resSort, setResSort] = useState<ResSort>("default");
   const [saving, setSaving] = useState<Set<string>>(new Set());
   const [done, setDone] = useState<Set<string>>(new Set());
+  const [discCat, setDiscCat] = useState<"all" | "studio" | "fc2">("all");
   const [discRound, setDiscRound] = useState(() => Date.now());
   const seenDiscRef = useRef<string[]>(readSeenDisc());
   const [gallery, setGallery] = useState<{ images: string[]; index: number } | null>(null);
@@ -85,9 +86,9 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
   }, [gallery]);
 
   const discoverQuery = useQuery({
-    queryKey: ["adult-discover", discRound],
+    queryKey: ["adult-discover", discCat, discRound],
     queryFn: async () => {
-      const res = await adult.discover(seenDiscRef.current.slice(-120));
+      const res = await adult.discover(seenDiscRef.current.slice(-120), discCat);
       const newCodes = (res.items ?? []).map(i => i.code).filter(Boolean);
       const merged = Array.from(new Set([...seenDiscRef.current, ...newCodes])).slice(-120);
       seenDiscRef.current = merged;
@@ -164,8 +165,15 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
       {/* Random Discover + Highlight Stills when search box is empty */}
       {!searched && (
         <div className="mt-4">
-          <div className="flex items-center justify-between">
-            <p className="text-[12.5px] font-medium text-muted">片荒随机推荐 · 高光剧照预览</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              {([["all", "全部随机"], ["studio", "主流片商"], ["fc2", "FC2 素人"]] as ["all" | "studio" | "fc2", string][]).map(([k, lbl]) => (
+                <button key={k} type="button" onClick={() => setDiscCat(k)}
+                  className={`rounded-full px-2.5 py-0.5 text-[12px] transition-colors ${discCat === k ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
+                  {lbl}
+                </button>
+              ))}
+            </div>
             <button type="button" className="btn btn-ghost h-7 px-2 text-[12px] text-muted hover:text-ink"
               disabled={discoverQuery.isFetching} onClick={() => setDiscRound(r => r + 1)}>
               <ArrowsClockwiseIcon size={13} className={discoverQuery.isFetching ? "animate-spin" : ""} />换一批
@@ -195,9 +203,19 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
                         </button>
                       </div>
                       <p className="mt-1 line-clamp-2 text-[13px] font-medium leading-snug text-ink">{rec.title || rec.code}</p>
-                      <p className="mt-0.5 truncate text-[11.5px] text-faint tabular">
-                        {[rec.actors?.slice(0, 2).join("、"), rec.date, rec.runtime ? `${rec.runtime}分钟` : "", rec.studio].filter(Boolean).join(" · ")}
-                      </p>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-faint tabular">
+                        {(rec.actors ?? []).slice(0, 2).map(a => (
+                          onFindActor ? (
+                            <button key={a} type="button" onClick={() => onFindActor(a)}
+                              className="text-accent-text hover:underline" title={`查看 ${a} 的其他作品`}>
+                              {a}
+                            </button>
+                          ) : <span key={a}>{a}</span>
+                        ))}
+                        {rec.date && <span>· {rec.date}</span>}
+                        {rec.runtime ? <span>· {rec.runtime}分钟</span> : null}
+                        {rec.studio && <span>· {rec.studio}</span>}
+                      </div>
                     </div>
                   </div>
                   {(rec.samples ?? []).length > 0 && (
@@ -626,9 +644,9 @@ export function AdultFollowsSheet({ onClose, onSearchCode }: {
   );
 }
 
-export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onClose, onUpdated }: {
+export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onFindActor, onClose, onUpdated }: {
   item: AdultItem; allItems: AdultItem[]; onPlay: (item: AdultItem, at?: number) => void;
-  onSelectRelated: (next: AdultItem) => void; onClose: () => void; onUpdated: () => void;
+  onSelectRelated: (next: AdultItem) => void; onFindActor?: (actor: string) => void; onClose: () => void; onUpdated: () => void;
 }) {
   const [, navigate] = useLocation();
   const [scrapeQ, setScrapeQ] = useState(item.code || item.name);
@@ -781,15 +799,31 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onCl
         {item.size ? <span>{formatBytes(item.size)}</span> : null}
       </div>
       {item.actors && item.actors.length > 0 && (
-        <p className="mt-2 text-[12.5px] text-muted"><span className="text-faint">演员：</span>{item.actors.join("、")}</p>
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[12.5px]">
+          <span className="text-faint">主演：</span>
+          {item.actors.map(a => (
+            <button key={a} type="button" onClick={() => onFindActor?.(a)}
+              className="inline-flex items-center gap-1 rounded-full bg-surface px-2.5 py-0.5 text-[12px] text-ink hairline transition-colors hover:border-[var(--accent)] hover:text-accent-text"
+              title={`查找 ${a} 的其他作品`}>
+              {a}
+            </button>
+          ))}
+        </div>
       )}
 
-      {/* Quick Action Bar: External Chinese Subtitles */}
-      {item.code && (
+      {/* Quick Action Bar: Find Actor Other Works + External Chinese Subtitles */}
+      {(item.code || (item.actors && item.actors.length > 0)) && (
         <div className="mt-4 flex flex-wrap gap-2">
-          <button type="button" className="btn btn-line h-8 px-3 text-[12.5px]" onClick={() => void searchSubs()} disabled={subLoading}>
-            <SubtitlesIcon size={14} />{subLoading ? "搜字幕中…" : "搜外挂中文字幕"}
-          </button>
+          {item.actors && item.actors.length > 0 && onFindActor && (
+            <button type="button" className="btn btn-primary h-8 px-3 text-[12.5px]" onClick={() => onFindActor(item.actors![0])}>
+              <MagnifyingGlassIcon size={14} />找「{item.actors[0]}」的其他作品
+            </button>
+          )}
+          {item.code && (
+            <button type="button" className="btn btn-line h-8 px-3 text-[12.5px]" onClick={() => void searchSubs()} disabled={subLoading}>
+              <SubtitlesIcon size={14} />{subLoading ? "搜字幕中…" : "搜外挂中文字幕"}
+            </button>
+          )}
         </div>
       )}
 
@@ -925,6 +959,184 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onCl
           </ul>
         )}
       </div>
+    </Sheet>
+  );
+}
+
+export function AdultActorWorksSheet({ actor, onClose, onSearchCode }: {
+  actor: string; onClose: () => void; onSearchCode: (code: string) => void;
+}) {
+  const client = useQueryClient();
+  const [page, setPage] = useState(1);
+  const [allItems, setAllItems] = useState<AdultDiscoverItem[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [gallery, setGallery] = useState<{ images: string[]; index: number } | null>(null);
+  const touchStartX = useRef<number | null>(null);
+  const [following, setFollowing] = useState(false);
+
+  const query = useQuery({
+    queryKey: ["adult-actor-works", actor, page],
+    queryFn: () => adult.actorWorks(actor, page),
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
+
+  useEffect(() => {
+    setPage(1);
+    setAllItems([]);
+    setHasMore(false);
+  }, [actor]);
+
+  useEffect(() => {
+    if (!query.data) return;
+    setHasMore(query.data.has_more);
+    setAllItems(prev => {
+      const base = page === 1 ? [] : prev;
+      const seen = new Set(base.map(i => i.code));
+      const next = [...base];
+      for (const it of query.data.items ?? []) {
+        if (!seen.has(it.code)) {
+          seen.add(it.code);
+          next.push(it);
+        }
+      }
+      return next;
+    });
+  }, [query.data, page]);
+
+  const followActor = async (): Promise<void> => {
+    setFollowing(true);
+    try {
+      await adult.followAction(actor, "add");
+      void client.invalidateQueries({ queryKey: ["adult-follows"] });
+      toast.success("已订阅演员追更", actor);
+    } catch (e) {
+      toast.error("订阅失败", e);
+    } finally { setFollowing(false); }
+  };
+
+  return (
+    <Sheet open onClose={onClose} width={700} title={`主演作品 · ${actor}`}
+      footer={
+        <>
+          <button type="button" className="btn btn-line" disabled={following} onClick={() => void followActor()}>
+            <UserPlusIcon size={15} />订阅追更
+          </button>
+          <button type="button" className="btn btn-primary ml-auto" onClick={() => { onClose(); onSearchCode(actor); }}>
+            <MagnifyingGlassIcon size={15} />全网直搜「{actor}」
+          </button>
+        </>
+      }>
+      {query.isPending && page === 1 && (
+        <div className="space-y-3">
+          {Array.from({ length: 3 }, (_, i) => <div key={i} className="skeleton h-32 rounded-[12px]" />)}
+        </div>
+      )}
+      {query.isError && <ErrorState compact error={query.error} onRetry={() => query.refetch()} />}
+      {!query.isPending && !query.isError && allItems.length === 0 && (
+        <div className="py-10 text-center">
+          <p className="text-[13.5px] text-muted">暂未检索到「{actor}」的公开作品列表</p>
+          <button type="button" className="btn btn-primary mt-3 h-9 px-4 text-[13px]" onClick={() => { onClose(); onSearchCode(actor); }}>
+            直接用私密找资源搜索「{actor}」
+          </button>
+        </div>
+      )}
+      {allItems.length > 0 && (
+        <div className="max-h-[60dvh] space-y-3 overflow-y-auto pr-0.5">
+          {allItems.map(rec => {
+            const allImgs = [rec.cover_url, ...(rec.samples ?? [])].filter(Boolean);
+            return (
+              <div key={rec.code} className="rounded-[12px] p-3 hairline">
+                <div className="flex items-start gap-3">
+                  <img src={rec.cover_url} alt="" loading="lazy" referrerPolicy="no-referrer"
+                    onClick={() => setGallery({ images: allImgs, index: 0 })}
+                    className="aspect-[16/10] w-[112px] shrink-0 cursor-pointer rounded-[8px] object-cover bg-surface hairline sm:w-[132px]" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded-[6px] bg-accent px-1.5 py-px font-mono text-[11.5px] font-semibold text-accent-ink">{rec.code}</span>
+                        {rec.in_library && (
+                          <span className="rounded-[6px] bg-accent-soft px-1.5 py-px text-[10.5px] font-medium text-accent-text">库内已有</span>
+                        )}
+                      </div>
+                      <button type="button" className="btn btn-primary h-7 shrink-0 px-2.5 text-[11.5px]"
+                        onClick={() => { onClose(); onSearchCode(rec.code); }}>
+                        搜资源
+                      </button>
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-[13px] font-medium leading-snug text-ink">{rec.title || rec.code}</p>
+                    <p className="mt-0.5 truncate text-[11.5px] text-faint tabular">
+                      {[rec.date, rec.runtime ? `${rec.runtime}分钟` : "", rec.studio].filter(Boolean).join(" · ")}
+                    </p>
+                  </div>
+                </div>
+                {(rec.samples ?? []).length > 0 && (
+                  <div className="mt-2.5 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+                    {(rec.samples ?? []).map((imgUrl, idx) => (
+                      <img key={idx} src={upgradeSampleUrl(imgUrl)} alt="" loading="lazy" referrerPolicy="no-referrer"
+                        onError={e => { if (e.currentTarget.src !== imgUrl) e.currentTarget.src = imgUrl; }}
+                        onClick={() => setGallery({ images: allImgs, index: idx + 1 })}
+                        className="h-16 w-24 shrink-0 cursor-pointer rounded-[7px] object-cover bg-surface hairline transition-transform hover:scale-[1.03]" />
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {hasMore && (
+            <button type="button" disabled={query.isFetching} onClick={() => setPage(p => p + 1)}
+              className="btn btn-line h-9 w-full text-[13px]">
+              {query.isFetching ? "加载更多作品中…" : "加载更多作品"}
+            </button>
+          )}
+        </div>
+      )}
+      {gallery && createPortal(
+        <div className="fixed inset-0 z-[80] flex flex-col items-center justify-center bg-black/95 p-3 select-none"
+          onClick={() => setGallery(null)}
+          onTouchStart={e => { touchStartX.current = e.touches[0]?.clientX ?? null; }}
+          onTouchEnd={e => {
+            if (touchStartX.current === null) return;
+            const dx = (e.changedTouches[0]?.clientX ?? touchStartX.current) - touchStartX.current;
+            touchStartX.current = null;
+            if (Math.abs(dx) > 40) {
+              setGallery(g => g ? { ...g, index: dx < 0 ? (g.index + 1) % g.images.length : (g.index - 1 + g.images.length) % g.images.length } : null);
+            }
+          }}>
+          <div className="absolute right-4 top-4 flex items-center gap-2" onClick={e => e.stopPropagation()}>
+            <span className="rounded-full bg-white/15 px-2.5 py-1 font-mono text-[12px] text-white tabular backdrop-blur-md">
+              {gallery.index + 1} / {gallery.images.length}
+            </span>
+            <button type="button" onClick={() => setGallery(null)} aria-label="关闭预览"
+              className="grid size-9 place-items-center rounded-full bg-white/15 text-white backdrop-blur-md hover:bg-white/25">
+              <XIcon size={18} />
+            </button>
+          </div>
+          {gallery.images.length > 1 && (
+            <>
+              <button type="button" aria-label="上一张"
+                onClick={e => { e.stopPropagation(); setGallery(g => g ? { ...g, index: (g.index - 1 + g.images.length) % g.images.length } : null); }}
+                className="absolute left-2.5 top-1/2 z-10 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/25">
+                <CaretLeftIcon size={20} />
+              </button>
+              <button type="button" aria-label="下一张"
+                onClick={e => { e.stopPropagation(); setGallery(g => g ? { ...g, index: (g.index + 1) % g.images.length } : null); }}
+                className="absolute right-2.5 top-1/2 z-10 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/25">
+                <CaretRightIcon size={20} />
+              </button>
+            </>
+          )}
+          <img src={upgradeSampleUrl(gallery.images[gallery.index])} alt="" referrerPolicy="no-referrer"
+            onClick={e => e.stopPropagation()}
+            onError={e => {
+              const orig = gallery.images[gallery.index];
+              if (e.currentTarget.src !== orig) e.currentTarget.src = orig;
+            }}
+            className="w-[94vw] max-w-[960px] max-h-[82dvh] rounded-[12px] object-contain" />
+          <p className="mt-3 text-[12px] text-white/60">左右滑动或点击箭头切换</p>
+        </div>,
+        document.body,
+      )}
     </Sheet>
   );
 }

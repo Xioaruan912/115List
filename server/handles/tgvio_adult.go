@@ -1690,7 +1690,7 @@ func TgvioAdultPlay(c *gin.Context) {
 	})
 }
 
-// TgvioAdultDiscover: GET /api/tgvio/adult/discover
+// TgvioAdultDiscover: GET /api/tgvio/adult/discover?category=all|studio|fc2&exclude=...
 // Returns randomized trending unowned releases with cover art and official highlight stills.
 func TgvioAdultDiscover(c *gin.Context) {
 	if _, ok := requireAdultUnlocked(c); !ok {
@@ -1700,9 +1700,10 @@ func TgvioAdultDiscover(c *gin.Context) {
 	if raw := strings.TrimSpace(c.Query("exclude")); raw != "" {
 		exclude = strings.Split(raw, ",")
 	}
+	category := strings.TrimSpace(c.Query("category"))
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 18*time.Second)
 	defer cancel()
-	items, err := adultStore().DiscoverAdult(ctx, exclude)
+	items, err := adultStore().DiscoverAdult(ctx, exclude, category)
 	if err != nil {
 		common.ErrorResp(c, err, 502)
 		return
@@ -1711,6 +1712,34 @@ func TgvioAdultDiscover(c *gin.Context) {
 		items = []tgvio.AdultDiscoverItem{}
 	}
 	common.SuccessResp(c, gin.H{"items": items})
+}
+
+// TgvioAdultActorWorks: GET /api/tgvio/adult/actor?name=...&page=1
+// Finds other releases starring this actor/actress with covers, highlight stills, and owned status.
+func TgvioAdultActorWorks(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	name := strings.TrimSpace(c.Query("name"))
+	if name == "" {
+		common.ErrorStrResp(c, "actor name is required", 400)
+		return
+	}
+	page, _ := strconv.Atoi(c.Query("page"))
+	if page < 1 {
+		page = 1
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 18*time.Second)
+	defer cancel()
+	items, hasMore, err := adultStore().ActorWorks(ctx, name, page)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	if items == nil {
+		items = []tgvio.AdultDiscoverItem{}
+	}
+	common.SuccessResp(c, gin.H{"actor": name, "page": page, "items": items, "has_more": hasMore})
 }
 
 // TgvioAdultFollowsGet: GET /api/tgvio/adult/follows

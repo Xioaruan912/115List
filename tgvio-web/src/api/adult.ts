@@ -218,6 +218,7 @@ export interface AdultDiscoverItem {
   cover_url: string;
   samples?: string[];
   sample_video?: string;
+  in_library?: boolean;
 }
 
 export const adult = {
@@ -262,10 +263,17 @@ export const adult = {
   follows: () => get<{ follows: AdultFollow[] }>("/tgvio/adult/follows", adultQuery()),
   followAction: (actor: string, action: "add" | "remove" | "check") =>
     post<{ follows: AdultFollow[] }>("/tgvio/adult/follows", { actor, action }, adultQuery()),
-  discover: (exclude?: string[]) =>
+  discover: (exclude?: string[], category?: "all" | "studio" | "fc2") =>
     get<{ items: AdultDiscoverItem[] }>("/tgvio/adult/discover", {
       ...adultQuery(),
+      ...(category && category !== "all" ? { category } : {}),
       ...(exclude && exclude.length > 0 ? { exclude: exclude.join(",") } : {}),
+    }),
+  actorWorks: (name: string, page = 1) =>
+    get<{ actor: string; page: number; items: AdultDiscoverItem[]; has_more: boolean }>("/tgvio/adult/actor", {
+      ...adultQuery(),
+      name,
+      page: String(page),
     }),
 };
 

@@ -209,6 +209,7 @@ func Init(e *gin.Engine) {
 	auth.GET("/tgvio/adult/follows", middlewares.AuthNotGuest, handles.TgvioAdultFollowsGet)
 	auth.POST("/tgvio/adult/follows", middlewares.AuthNotGuest, handles.TgvioAdultFollowsAction)
 	auth.GET("/tgvio/adult/discover", middlewares.AuthNotGuest, handles.TgvioAdultDiscover)
+	auth.GET("/tgvio/adult/actor", middlewares.AuthNotGuest, handles.TgvioAdultActorWorks)
 	if flags.Debug || flags.Dev {
 		debug(g.Group("/debug"))
 	}
