@@ -18,7 +18,7 @@ export interface ResourceHit {
   tags?: string[];
 }
 export interface SourceStatus { id: string; name: string; count: number; error?: string }
-export interface ResourceSearchResult { items: ResourceHit[]; sources: SourceStatus[] }
+export interface ResourceSearchResult { items: ResourceHit[]; sources: SourceStatus[]; alt_query?: string }
 
 /** folder: where downloads go by default, each title in its own folder inside. */
 export interface ResourceConfig {

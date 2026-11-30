@@ -15,22 +15,24 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/PuerkitoBio/goquery"
 )
 
 // ResourceHit is a unified direct-search result (115 share transfer or magnet offline download).
 type ResourceHit struct {
-	ID      string   `json:"id"`
-	Kind    string   `json:"kind"` // "115" | "magnet"
-	Title   string   `json:"title"`
-	URL     string   `json:"url"`
-	Size    int64    `json:"size,omitempty"`
-	SizeStr string   `json:"size_str,omitempty"`
-	Seeders int      `json:"seeders,omitempty"`
-	Source  string   `json:"source"`
-	Date    string   `json:"date,omitempty"`
-	Tags    []string `json:"tags,omitempty"`
+	ID         string   `json:"id"`
+	Kind       string   `json:"kind"` // "115" | "magnet"
+	Title      string   `json:"title"`
+	URL        string   `json:"url"`
+	Size       int64    `json:"size,omitempty"`
+	SizeStr    string   `json:"size_str,omitempty"`
+	Seeders    int      `json:"seeders,omitempty"`
+	Source     string   `json:"source"`
+	Date       string   `json:"date,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
+	shareTitle string   // internal: verified title from 115 share snap
 }
 
 // SourceStatus reports how each direct-search source answered a query.
@@ -43,37 +45,61 @@ type SourceStatus struct {
 
 // SearchResult is returned by POST /api/tgvio/resources/search.
 type SearchResult struct {
-	Items   []ResourceHit  `json:"items"`
-	Sources []SourceStatus `json:"sources"`
+	Items    []ResourceHit  `json:"items"`
+	Sources  []SourceStatus `json:"sources"`
+	AltQuery string         `json:"alt_query,omitempty"`
 }
 
 // DefaultPanSouChannels are verified public Telegram channels sharing 115 links & magnets.
 var DefaultPanSouChannels = []string{
+	"Lsp115",
+	"QukanMovie",
 	"vip115hot",
 	"Channel_Shares_115",
-	"Lsp115",
 }
 
 type cachedSearch struct {
-	res SearchResult
-	at  time.Time
+	res      SearchResult
+	at       time.Time
+	hasError bool
+}
+
+type cachedShareSnap struct {
+	alive bool
+	title string
+	size  int64
+	at    time.Time
 }
 
 var (
 	resourceSearchCache sync.Map // cacheKey -> cachedSearch
-	re115Share          = regexp.MustCompile(`https?://(?:[\w-]+\.)?(?:115\.com|115cdn\.com|anxia\.com)/s/[A-Za-z0-9]+(?:\?[^\s"'<>]*)?`)
-	reShareCode         = regexp.MustCompile(`(?i)(?:提取码|访问码|密码|口令|password|code)\s*[:：=]?\s*([A-Za-z0-9]{4})`)
+	shareSnapCache      sync.Map // "code:pass" -> cachedShareSnap
+	re115Share          = regexp.MustCompile(`https?://(?:[\w-]+\.)?(?:115\.com|115cdn\.com|anxia\.com)/s/([A-Za-z0-9]+)(?:\?[^\s"'<>#]*)?`)
+	re115ShareURLPass   = regexp.MustCompile(`(?i)(?:password|pwd)=([A-Za-z0-9]{4})\b`)
+	re115ShareTailPass  = regexp.MustCompile(`^#([A-Za-z0-9]{4})(?:[^A-Za-z0-9]|$)`)
+	reShareCode         = regexp.MustCompile(`(?i)(?:提取码|访问码|密码|口令|password|code)\s*[:：=]?\s*([A-Za-z0-9]{4})\b`)
+	reOtherPan          = regexp.MustCompile(`(?i)pan\.(?:baidu|quark)\.com|aliyundrive\.com|alipan\.com|pan\.xunlei\.com|cloud\.189\.cn|drive\.uc\.cn`)
 	reMagnetLink        = regexp.MustCompile(`(?i)magnet:\?[^\s"'<>]*xt=urn:btih:([a-z0-9]{32,40})[^\s"'<>]*`)
 	reInfoHash          = regexp.MustCompile(`(?i)xt=urn:btih:([a-z0-9]{32,40})`)
 	reMikanHash         = regexp.MustCompile(`(?i)/Episode/([a-f0-9]{40})`)
 	reSizeInline        = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(TB|GB|MB|KB|TiB|GiB|MiB|KiB|T|G|M)\b`)
 	reTitlePrefix       = regexp.MustCompile(`^(?:名称|片名|标题|资源名称|电影|剧集)\s*[:：]\s*`)
+	reSplitTokens       = regexp.MustCompile(`[^\p{L}\p{N}]+`)
 )
 
-// Search runs all enabled direct-search engines concurrently (built-in minimal PanSou,
-// built-in Cloudflare-free BT indexers, and any configured Torznab sites).
+// Search runs all enabled direct-search engines concurrently.
 func (r *Resources) Search(ctx context.Context, query string) (SearchResult, error) {
+	return r.SearchWithAlt(ctx, query, "")
+}
+
+// SearchWithAlt runs all enabled direct-search engines concurrently, using altQuery
+// (typically the TMDB English/original title) for international BT engines and relevance matching.
+func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (SearchResult, error) {
 	q := strings.TrimSpace(query)
+	alt := strings.TrimSpace(altQuery)
+	if strings.EqualFold(q, alt) {
+		alt = ""
+	}
 	if q == "" {
 		return SearchResult{Items: []ResourceHit{}, Sources: []SourceStatus{}}, nil
 	}
@@ -82,16 +108,28 @@ func (r *Resources) Search(ctx context.Context, query string) (SearchResult, err
 		return SearchResult{}, fmt.Errorf("resource search is off")
 	}
 
-	cacheKey := strings.ToLower(q) + "|" + cfg.searchFingerprint()
+	cacheKey := strings.ToLower(q) + "|" + strings.ToLower(alt) + "|" + cfg.searchFingerprint()
 	if v, ok := resourceSearchCache.Load(cacheKey); ok {
 		entry := v.(cachedSearch)
-		if time.Since(entry.at) < 5*time.Minute {
+		ttl := 5 * time.Minute
+		if entry.hasError {
+			ttl = 30 * time.Second
+		}
+		if time.Since(entry.at) < ttl {
 			return entry.res, nil
 		}
 	}
 
-	searchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	searchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+
+	// English/ASCII query for international engines (ApiBay strips non-ASCII and returns Top 100!).
+	asciiQuery := ""
+	if hasASCIIWord(q) {
+		asciiQuery = q
+	} else if hasASCIIWord(alt) {
+		asciiQuery = alt
+	}
 
 	type task struct {
 		id   string
@@ -107,16 +145,62 @@ func (r *Resources) Search(ctx context.Context, query string) (SearchResult, err
 			id:   "pansou",
 			name: "内置盘搜",
 			fn: func(c context.Context) ([]ResourceHit, error) {
-				return r.searchPanSou(c, q, channels, extURL)
+				hits, err := r.searchPanSou(c, q, channels, extURL)
+				if err != nil {
+					return nil, err
+				}
+				hits = filterRelevantHits(hits, q, alt)
+				hits = r.verify115Shares(c, hits, q, alt)
+				return hits, nil
 			},
 		})
 	}
 	if cfg.BTEnabled() {
 		tasks = append(tasks,
-			task{id: "mikan", name: "Mikan", fn: func(c context.Context) ([]ResourceHit, error) { return r.searchMikan(c, q) }},
-			task{id: "nyaa", name: "Nyaa", fn: func(c context.Context) ([]ResourceHit, error) { return r.searchNyaa(c, q) }},
-			task{id: "bitsearch", name: "BitSearch", fn: func(c context.Context) ([]ResourceHit, error) { return r.searchBitSearch(c, q) }},
-			task{id: "apibay", name: "ApiBay", fn: func(c context.Context) ([]ResourceHit, error) { return r.searchApiBay(c, q) }},
+			task{id: "mikan", name: "Mikan", fn: func(c context.Context) ([]ResourceHit, error) {
+				hits, err := r.searchMikan(c, q)
+				if err != nil {
+					return nil, err
+				}
+				return filterRelevantHits(hits, q, alt), nil
+			}},
+			task{id: "nyaa", name: "Nyaa", fn: func(c context.Context) ([]ResourceHit, error) {
+				hits, err := r.searchNyaa(c, q)
+				if err == nil {
+					hits = filterRelevantHits(hits, q, alt)
+				}
+				if len(hits) == 0 && asciiQuery != "" && !strings.EqualFold(asciiQuery, q) {
+					if altHits, altErr := r.searchNyaa(c, asciiQuery); altErr == nil {
+						hits = filterRelevantHits(altHits, q, alt)
+						err = nil
+					}
+				}
+				return hits, err
+			}},
+			task{id: "bitsearch", name: "BitSearch", fn: func(c context.Context) ([]ResourceHit, error) {
+				hits, err := r.searchBitSearch(c, q)
+				if err == nil {
+					hits = filterRelevantHits(hits, q, alt)
+				}
+				if len(hits) < 5 && asciiQuery != "" && !strings.EqualFold(asciiQuery, q) {
+					if altHits, altErr := r.searchBitSearch(c, asciiQuery); altErr == nil {
+						hits = append(hits, filterRelevantHits(altHits, q, alt)...)
+						err = nil
+					}
+				}
+				return hits, err
+			}},
+			task{id: "apibay", name: "ApiBay", fn: func(c context.Context) ([]ResourceHit, error) {
+				if asciiQuery == "" {
+					// ApiBay strips non-ASCII characters and returns PirateBay Top 100 garbage.
+					return nil, nil
+				}
+				hits, err := r.searchApiBay(c, asciiQuery)
+				if err != nil {
+					return nil, err
+				}
+				return filterRelevantHits(hits, q, alt), nil
+			}},
 		)
 	}
 	for _, site := range cfg.Sites {
@@ -125,22 +209,39 @@ func (r *Resources) Search(ctx context.Context, query string) (SearchResult, err
 			tasks = append(tasks, task{
 				id:   s.ID,
 				name: s.Name,
-				fn:   func(c context.Context) ([]ResourceHit, error) { return r.searchTorznab(c, s, q) },
+				fn: func(c context.Context) ([]ResourceHit, error) {
+					hits, err := r.searchTorznab(c, s, q)
+					if err != nil {
+						return nil, err
+					}
+					return filterRelevantHits(hits, q, alt), nil
+				},
 			})
 		}
 	}
 
 	statuses := make([]SourceStatus, len(tasks))
 	batches := make([][]ResourceHit, len(tasks))
+	anyErr := false
+	var errMu sync.Mutex
 	var wg sync.WaitGroup
 	for i, t := range tasks {
 		wg.Add(1)
 		go func(idx int, t task) {
 			defer wg.Done()
-			items, err := t.fn(searchCtx)
+			taskTimeout := 5 * time.Second
+			if t.id == "pansou" {
+				taskTimeout = 7 * time.Second
+			}
+			tctx, tcancel := context.WithTimeout(searchCtx, taskTimeout)
+			defer tcancel()
+			items, err := t.fn(tctx)
 			st := SourceStatus{ID: t.id, Name: t.name, Count: len(items)}
 			if err != nil {
 				st.Error = shortError(err)
+				errMu.Lock()
+				anyErr = true
+				errMu.Unlock()
 			}
 			statuses[idx] = st
 			batches[idx] = items
@@ -149,9 +250,9 @@ func (r *Resources) Search(ctx context.Context, query string) (SearchResult, err
 	wg.Wait()
 
 	merged := dedupeHits(batches)
-	res := SearchResult{Items: merged, Sources: statuses}
-	if len(merged) > 0 {
-		resourceSearchCache.Store(cacheKey, cachedSearch{res: res, at: time.Now()})
+	res := SearchResult{Items: merged, Sources: statuses, AltQuery: asciiQuery}
+	if len(merged) > 0 || !anyErr {
+		resourceSearchCache.Store(cacheKey, cachedSearch{res: res, at: time.Now(), hasError: anyErr})
 	}
 	return res, nil
 }
@@ -280,25 +381,48 @@ func parseTelegramChannelHTML(channel string, body []byte) []ResourceHit {
 			date = date[:10]
 		}
 		sizeStr := extractSizeStr(text)
-		pass := ""
-		if pm := reShareCode.FindStringSubmatch(text); pm != nil {
-			pass = pm[1]
+		hasOtherPan := reOtherPan.MatchString(text)
+		globalPass := ""
+		if !hasOtherPan {
+			if pm := reShareCode.FindStringSubmatch(text); pm != nil {
+				globalPass = pm[1]
+			}
 		}
 
 		// Collect candidate URLs from both <a href> and plain text.
-		var shareURLs []string
+		type shareCandidate struct {
+			code string
+			pass string
+			url  string
+		}
+		var shares []shareCandidate
 		var magnetURLs []string
-		seenURL := map[string]bool{}
-		addURL := func(u string) {
-			u = strings.TrimRight(strings.TrimSpace(html.UnescapeString(u)), ".,;)]}》】")
-			if u == "" || seenURL[u] {
+		seenShare := map[string]bool{}
+		seenMag := map[string]bool{}
+
+		addURL := func(raw string) {
+			u := cleanCandidateURL(raw)
+			if u == "" {
 				return
 			}
-			if re115Share.MatchString(u) {
-				seenURL[u] = true
-				shareURLs = append(shareURLs, u)
+			if m := re115Share.FindStringSubmatch(u); m != nil {
+				code := m[1]
+				pass := extractPassFromShareURL(u)
+				if pass == "" {
+					pass = findNearbySharePassword(text, code, globalPass)
+				}
+				finalURL := canonicalShareURL(code, pass)
+				key := strings.ToLower(code) + ":" + strings.ToLower(pass)
+				if seenShare[key] {
+					return
+				}
+				seenShare[key] = true
+				shares = append(shares, shareCandidate{code: code, pass: pass, url: finalURL})
 			} else if reMagnetLink.MatchString(u) {
-				seenURL[u] = true
+				if seenMag[u] {
+					return
+				}
+				seenMag[u] = true
 				magnetURLs = append(magnetURLs, u)
 			}
 		}
@@ -315,13 +439,12 @@ func parseTelegramChannelHTML(channel string, body []byte) []ResourceHit {
 			addURL(m)
 		}
 
-		for _, u := range shareURLs {
-			finalURL := attachSharePassword(u, pass)
+		for _, sc := range shares {
 			out = append(out, ResourceHit{
-				ID:      "115:" + normalizeShareKey(finalURL),
+				ID:      "115:" + strings.ToLower(sc.code),
 				Kind:    "115",
 				Title:   title,
-				URL:     finalURL,
+				URL:     sc.url,
 				SizeStr: sizeStr,
 				Source:  source,
 				Date:    date,
@@ -346,12 +469,257 @@ func parseTelegramChannelHTML(channel string, body []byte) []ResourceHit {
 	return out
 }
 
+func cleanCandidateURL(u string) string {
+	u = html.UnescapeString(strings.TrimSpace(u))
+	// Keep #xxxx only if it's a 4-char share code tail; strip trailing bare # or punctuation.
+	if idx := strings.Index(u, "#"); idx >= 0 {
+		tail := u[idx:]
+		if !re115ShareTailPass.MatchString(tail) {
+			u = u[:idx]
+		}
+	}
+	return strings.TrimRight(u, ".,;)]}》】&#?")
+}
+
+func extractPassFromShareURL(rawURL string) string {
+	if m := re115ShareURLPass.FindStringSubmatch(rawURL); m != nil {
+		return m[1]
+	}
+	if idx := strings.Index(rawURL, "#"); idx >= 0 {
+		if m := re115ShareTailPass.FindStringSubmatch(rawURL[idx:]); m != nil {
+			return m[1]
+		}
+	}
+	return ""
+}
+
+// findNearbySharePassword looks for a 4-character password on the same line or immediately
+// after the 115 share code in the TG post, avoiding stealing a Baidu/Quark password.
+func findNearbySharePassword(text, code, fallback string) string {
+	idx := strings.Index(text, code)
+	if idx >= 0 {
+		end := idx + len(code) + 120
+		if end > len(text) {
+			end = len(text)
+		}
+		window := text[idx:end]
+		// Stop before another netdisk link if one starts soon after.
+		if other := reOtherPan.FindStringIndex(window); other != nil {
+			window = window[:other[0]]
+		}
+		if pm := reShareCode.FindStringSubmatch(window); pm != nil {
+			return pm[1]
+		}
+	}
+	return fallback
+}
+
+func canonicalShareURL(code, pass string) string {
+	base := "https://115cdn.com/s/" + code
+	if pass != "" {
+		return base + "?password=" + url.QueryEscape(pass)
+	}
+	return base
+}
+
+func parse115CodePass(rawURL string) (code, pass string, ok bool) {
+	m := re115Share.FindStringSubmatch(rawURL)
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], extractPassFromShareURL(rawURL), true
+}
+
+// verify115Shares checks candidate 115 share links via 115's public unauthenticated
+// share/snap endpoint (never touching the user's 115 cookie/account), dropping cancelled,
+// expired, wrong-password, or unrelated shares while enriching file sizes.
+func (r *Resources) verify115Shares(ctx context.Context, hits []ResourceHit, query, altQuery string) []ResourceHit {
+	if len(hits) == 0 {
+		return hits
+	}
+	type checkItem struct {
+		idx  int
+		code string
+		pass string
+	}
+	var toCheck []checkItem
+	seenPair := map[string]bool{}
+	for i, h := range hits {
+		if h.Kind != "115" {
+			continue
+		}
+		code, pass, ok := parse115CodePass(h.URL)
+		if !ok {
+			continue
+		}
+		pair := strings.ToLower(code) + ":" + strings.ToLower(pass)
+		if seenPair[pair] {
+			continue
+		}
+		seenPair[pair] = true
+		toCheck = append(toCheck, checkItem{idx: i, code: code, pass: pass})
+		if len(toCheck) >= 16 {
+			break
+		}
+	}
+
+	results := make(map[string]cachedShareSnap, len(toCheck))
+	var resMu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 6)
+
+	for _, item := range toCheck {
+		pair := strings.ToLower(item.code) + ":" + strings.ToLower(item.pass)
+		if v, ok := shareSnapCache.Load(pair); ok {
+			snap := v.(cachedShareSnap)
+			if time.Since(snap.at) < 30*time.Minute {
+				resMu.Lock()
+				results[pair] = snap
+				resMu.Unlock()
+				continue
+			}
+		}
+		wg.Add(1)
+		go func(it checkItem, pairKey string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			snap, known := r.probe115ShareSnap(ctx, it.code, it.pass)
+			if !known {
+				return
+			}
+			shareSnapCache.Store(pairKey, snap)
+			resMu.Lock()
+			results[pairKey] = snap
+			resMu.Unlock()
+		}(item, pair)
+	}
+	wg.Wait()
+
+	out := make([]ResourceHit, 0, len(hits))
+	for _, h := range hits {
+		if h.Kind != "115" {
+			out = append(out, h)
+			continue
+		}
+		code, pass, ok := parse115CodePass(h.URL)
+		if !ok {
+			continue
+		}
+		pair := strings.ToLower(code) + ":" + strings.ToLower(pass)
+		snap, checked := results[pair]
+		if checked {
+			if !snap.alive {
+				continue
+			}
+			if snap.size > 0 && h.Size == 0 {
+				h.Size = snap.size
+			}
+			if snap.title != "" {
+				h.shareTitle = snap.title
+				// If the actual 115 share has a concrete non-generic title that contradicts
+				// the search query (e.g. a multi-movie TG digest post), drop it.
+				if isConcreteTitle(snap.title) && !matchesAnyQuery(snap.title, query, altQuery) {
+					continue
+				}
+			}
+		}
+		out = append(out, h)
+	}
+	return out
+}
+
+func (r *Resources) probe115ShareSnap(ctx context.Context, code, pass string) (cachedShareSnap, bool) {
+	reqCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	snapURL := fmt.Sprintf("https://webapi.115.com/share/snap?share_code=%s&receive_code=%s&offset=0&limit=1",
+		url.QueryEscape(code), url.QueryEscape(pass))
+	body, err := r.fetchBytes(reqCtx, snapURL, 128<<10)
+	if err != nil {
+		return cachedShareSnap{}, false
+	}
+	snap, ok := parse115ShareSnapJSON(body)
+	if !ok {
+		return cachedShareSnap{}, false
+	}
+	snap.at = time.Now()
+	return snap, true
+}
+
+func parse115ShareSnapJSON(body []byte) (cachedShareSnap, bool) {
+	var resp struct {
+		State bool   `json:"state"`
+		Errno int    `json:"errno"`
+		Error string `json:"error"`
+		Data  struct {
+			Count     int `json:"count"`
+			Shareinfo struct {
+				ShareTitle   string          `json:"share_title"`
+				FileSize     json.RawMessage `json:"file_size"`
+				ForbidReason string          `json:"forbid_reason"`
+			} `json:"shareinfo"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return cachedShareSnap{}, false
+	}
+	if !resp.State {
+		return cachedShareSnap{alive: false}, true
+	}
+	if strings.TrimSpace(resp.Data.Shareinfo.ForbidReason) != "" && resp.Data.Count == 0 {
+		return cachedShareSnap{alive: false}, true
+	}
+	sz := parseFlexInt64(resp.Data.Shareinfo.FileSize)
+	return cachedShareSnap{
+		alive: true,
+		title: strings.TrimSpace(resp.Data.Shareinfo.ShareTitle),
+		size:  sz,
+	}, true
+}
+
+func parseFlexInt64(raw json.RawMessage) int64 {
+	s := strings.Trim(strings.TrimSpace(string(raw)), `"`)
+	if s == "" || s == "null" {
+		return 0
+	}
+	n, _ := strconv.ParseInt(s, 10, 64)
+	return n
+}
+
+func isConcreteTitle(title string) bool {
+	cleaned := strings.TrimSpace(title)
+	if len([]rune(cleaned)) < 2 {
+		return false
+	}
+	low := strings.ToLower(cleaned)
+	for _, generic := range []string{"4k", "1080p", "2160p", "remux", "bluray", "web-dl", "movie", "movies", "video", "视频", "电影", "剧集", "合集", "新建文件夹"} {
+		if low == generic {
+			return false
+		}
+	}
+	// Require at least 2 CJK runes or 4 ASCII letters to treat share_title as a specific work title.
+	cjk, ascii := 0, 0
+	for _, r := range cleaned {
+		if unicode.Is(unicode.Han, r) {
+			cjk++
+		} else if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			ascii++
+		}
+	}
+	return cjk >= 2 || ascii >= 4
+}
+
 func extractTGTitle(text string) string {
 	for _, rawLine := range strings.Split(text, "\n") {
 		line := strings.TrimSpace(rawLine)
 		if line == "" || line == "." || strings.HasPrefix(line, "http") || strings.HasPrefix(line, "magnet:") {
 			continue
 		}
+		line = stripEmojiSymbols(line)
 		line = reTitlePrefix.ReplaceAllString(line, "")
 		line = strings.TrimSpace(line)
 		if len([]rune(line)) >= 2 {
@@ -362,6 +730,20 @@ func extractTGTitle(text string) string {
 		}
 	}
 	return "115 分享资源"
+}
+
+// stripEmojiSymbols removes decorative emoji/variation selectors from TG post titles
+// to keep the cinema UI clean and free of visual clutter.
+func stripEmojiSymbols(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == 0xfe0f || r == 0x200d || (r >= 0x1f300 && r <= 0x1faff) || (r >= 0x2600 && r <= 0x27bf) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return strings.TrimSpace(spaces.ReplaceAllString(b.String(), " "))
 }
 
 func extractSizeStr(text string) string {
@@ -395,6 +777,137 @@ func extractMagnetHash(m string) string {
 		return strings.ToLower(mm[1])
 	}
 	return ""
+}
+
+// --- Query relevance filtering & ASCII/Latin detection ---
+
+// hasASCIIWord reports whether s contains at least one Latin word (>=2 ASCII letters)
+// and is suitable for English-only indexers like ApiBay.
+func hasASCIIWord(s string) bool {
+	run := 0
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			run++
+			if run >= 2 {
+				return true
+			}
+		} else {
+			run = 0
+		}
+	}
+	return false
+}
+
+// IsLatinTitle reports whether a TMDB title is predominantly Latin/ASCII (good for English BT engines).
+func IsLatinTitle(s string) bool {
+	if !hasASCIIWord(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.Is(unicode.Han, r) || unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) || unicode.Is(unicode.Hangul, r) {
+			return false
+		}
+	}
+	return true
+}
+
+func filterRelevantHits(hits []ResourceHit, query, altQuery string) []ResourceHit {
+	if len(hits) == 0 {
+		return hits
+	}
+	out := make([]ResourceHit, 0, len(hits))
+	for _, h := range hits {
+		if matchesAnyQuery(h.Title, query, altQuery) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func matchesAnyQuery(title, query, altQuery string) bool {
+	if matchesQuery(title, query) {
+		return true
+	}
+	if altQuery != "" && matchesQuery(title, altQuery) {
+		return true
+	}
+	return false
+}
+
+var englishStopWords = map[string]bool{
+	"the": true, "a": true, "an": true, "of": true, "and": true,
+	"in": true, "on": true, "to": true, "for": true, "at": true, "by": true,
+}
+
+func matchesQuery(title, query string) bool {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return true
+	}
+	compactTitle := normalizeTitle(title)
+	compactQuery := normalizeTitle(q)
+	if compactQuery == "" {
+		return true
+	}
+	if strings.Contains(compactTitle, compactQuery) {
+		return true
+	}
+	// Token-based match for multi-word titles (e.g. "The Wandering Earth II" or "流浪地球 2").
+	rawTokens := reSplitTokens.Split(strings.ToLower(q), -1)
+	var tokens []string
+	for _, tok := range rawTokens {
+		if tok == "" {
+			continue
+		}
+		tokens = append(tokens, tok)
+	}
+	if len(tokens) <= 1 {
+		return false
+	}
+	// Drop stop words if non-stop tokens remain.
+	var sig []string
+	for _, tok := range tokens {
+		if !englishStopWords[tok] {
+			sig = append(sig, tok)
+		}
+	}
+	if len(sig) == 0 {
+		sig = tokens
+	}
+	titleTokens := map[string]bool{}
+	for _, tok := range reSplitTokens.Split(strings.ToLower(title), -1) {
+		if tok != "" {
+			titleTokens[tok] = true
+		}
+	}
+	matched := 0
+	for _, tok := range sig {
+		if titleTokens[tok] {
+			matched++
+			continue
+		}
+		// Allow substring match inside compactTitle only for non-trivial tokens (>=2 CJK or >=4 ASCII)
+		// so a single digit "2" doesn't falsely match "2019".
+		if (len([]rune(tok)) >= 2 && !isPureASCII(tok)) || len(tok) >= 4 {
+			if strings.Contains(compactTitle, tok) {
+				matched++
+			}
+		}
+	}
+	if len(sig) <= 2 {
+		return matched == len(sig)
+	}
+	// For 3+ tokens, require at least 75% (e.g. 3/4 or 2/3) to tolerate subtitles/numerals.
+	return matched*4 >= len(sig)*3
+}
+
+func isPureASCII(s string) bool {
+	for _, r := range s {
+		if r > 127 {
+			return false
+		}
+	}
+	return true
 }
 
 // searchExternalPanSou optionally queries a self-hosted fish2018/pansou API endpoint.
@@ -434,7 +947,7 @@ func (r *Resources) searchExternalPanSou(ctx context.Context, baseURL, query str
 			continue
 		}
 		for _, item := range list {
-			u := strings.TrimSpace(item.URL)
+			u := cleanCandidateURL(item.URL)
 			if u == "" {
 				continue
 			}
@@ -447,7 +960,11 @@ func (r *Resources) searchExternalPanSou(ctx context.Context, baseURL, query str
 			}
 			id := kind + ":" + u
 			if kind == "115" {
-				id = "115:" + normalizeShareKey(u)
+				if code, _, ok := parse115CodePass(u); ok {
+					id = "115:" + strings.ToLower(code)
+				} else {
+					id = "115:" + normalizeShareKey(u)
+				}
 			} else if h := extractMagnetHash(u); h != "" {
 				id = "magnet:" + h
 			}
@@ -483,7 +1000,7 @@ func buildMagnet(hash, title string) string {
 }
 
 func (r *Resources) searchBitSearch(ctx context.Context, query string) ([]ResourceHit, error) {
-	body, err := r.fetchBytes(ctx, "https://bitsearch.to/api/v1/search?q="+url.QueryEscape(query), 1<<20)
+	body, err := r.fetchBytes(ctx, "https://bitsearch.eu/api/v1/search?q="+url.QueryEscape(query), 1<<20)
 	if err != nil {
 		return nil, err
 	}

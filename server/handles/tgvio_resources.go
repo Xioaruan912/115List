@@ -2,6 +2,7 @@ package handles
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
@@ -50,17 +51,38 @@ func TgvioResources(c *gin.Context) {
 	})
 }
 
-// TgvioResourceSearch: POST /api/tgvio/resources/search {q} — unified direct search
+// TgvioResourceSearch: POST /api/tgvio/resources/search {q, alt?} — unified direct search
 // across built-in minimal PanSou, Cloudflare-free BT indexers, and Torznab sites.
 func TgvioResourceSearch(c *gin.Context) {
 	var req struct {
 		Query string `json:"q"`
+		Alt   string `json:"alt"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	res, err := resourceSites().Search(c.Request.Context(), req.Query)
+	q := strings.TrimSpace(req.Query)
+	alt := strings.TrimSpace(req.Alt)
+	// When the user searches a Chinese title, resolve its Latin/English original title
+	// from TMDB so international BT engines (ApiBay, BitSearch, Nyaa) can search accurately.
+	if q != "" && alt == "" && !tgvio.IsLatinTitle(q) && posters().Enabled() {
+		tctx, cancel := context.WithTimeout(c.Request.Context(), 2500*time.Millisecond)
+		clean, year, _, _ := tgvio.CleanName(q)
+		if clean == "" {
+			clean = q
+		}
+		if results, err := posters().Search(tctx, clean, year); err == nil {
+			for _, p := range results {
+				if p != nil && tgvio.IsLatinTitle(p.Original) {
+					alt = strings.TrimSpace(p.Original)
+					break
+				}
+			}
+		}
+		cancel()
+	}
+	res, err := resourceSites().SearchWithAlt(c.Request.Context(), q, alt)
 	if err != nil {
 		common.ErrorResp(c, err, 502)
 		return

@@ -18,23 +18,81 @@ func TestParseTelegramChannelHTML(t *testing.T) {
 	</div>
 	<div class="tgme_widget_message_wrap">
 		<div class="tgme_widget_message_text">
+			名称：奥本海默 (2023) 4K REMUX<br/>
+			百度：<a href="https://pan.baidu.com/s/15CRIv8?pwd=ydt2">https://pan.baidu.com/s/15CRIv8?pwd=ydt2</a><br/>
+			115：<a href="https://115.com/s/swz6url3wrb?password=6969#">https://115.com/s/swz6url3wrb?password=6969#</a>
+		</div>
+		<time datetime="2026-11-21T10:00:00+00:00"></time>
+	</div>
+	<div class="tgme_widget_message_wrap">
+		<div class="tgme_widget_message_text">
 			片名：流浪地球 1080P 蓝光<br/>
 			magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=test
 		</div>
-		<time datetime="2026-11-21T10:00:00+00:00"></time>
+		<time datetime="2026-11-22T10:00:00+00:00"></time>
 	</div>`
 	hits := parseTelegramChannelHTML("vip115hot", []byte(html))
-	if len(hits) != 2 {
-		t.Fatalf("expected 2 hits, got %d: %+v", len(hits), hits)
+	if len(hits) != 3 {
+		t.Fatalf("expected 3 hits, got %d: %+v", len(hits), hits)
 	}
-	if hits[0].Kind != "115" || !strings.Contains(hits[0].URL, "password=ab12") {
+	if hits[0].Kind != "115" || hits[0].URL != "https://115cdn.com/s/sw3ab12cd34?password=ab12" {
 		t.Fatalf("expected 115 share with password=ab12, got %+v", hits[0])
 	}
 	if hits[0].Title != "[科幻] 流浪地球2 (2023) 4K HDR 国语中字" || hits[0].SizeStr != "24.5 GB" || hits[0].Date != "2026-11-20" {
 		t.Fatalf("unexpected hit[0] metadata: %+v", hits[0])
 	}
-	if hits[1].Kind != "magnet" || hits[1].ID != "magnet:0123456789abcdef0123456789abcdef01234567" {
-		t.Fatalf("expected magnet hit, got %+v", hits[1])
+	// Trailing # stripped, Baidu password NOT leaked to 115 link.
+	if hits[1].Kind != "115" || hits[1].URL != "https://115cdn.com/s/swz6url3wrb?password=6969" {
+		t.Fatalf("expected clean 115 share URL without trailing #, got %+v", hits[1])
+	}
+	if hits[2].Kind != "magnet" || hits[2].ID != "magnet:0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("expected magnet hit, got %+v", hits[2])
+	}
+}
+
+func TestParse115ShareSnapJSON(t *testing.T) {
+	deadJSON := `{"state":false,"error":"分享已取消","errno":4100010,"data":{"userinfo":{"user_id":"1"}}}`
+	snap, ok := parse115ShareSnapJSON([]byte(deadJSON))
+	if !ok || snap.alive {
+		t.Fatalf("expected dead share, got ok=%v snap=%+v", ok, snap)
+	}
+
+	aliveJSON := `{"state":true,"data":{"count":1,"shareinfo":{"share_title":"奥本海默 (2023)","file_size":"91392085608","forbid_reason":""}}}`
+	snap, ok = parse115ShareSnapJSON([]byte(aliveJSON))
+	if !ok || !snap.alive || snap.title != "奥本海默 (2023)" || snap.size != 91392085608 {
+		t.Fatalf("expected alive share with size, got ok=%v snap=%+v", ok, snap)
+	}
+}
+
+func TestRelevanceFilteringAndLatinDetection(t *testing.T) {
+	if hasASCIIWord("遗传厄运") {
+		t.Fatal("expected Chinese query not to have ASCII word")
+	}
+	if !IsLatinTitle("Hereditary") || IsLatinTitle("鬼滅の刃") || IsLatinTitle("流浪地球") {
+		t.Fatal("unexpected IsLatinTitle results")
+	}
+
+	hits := []ResourceHit{
+		{ID: "1", Title: "[遗传厄运.Hereditary][2018][1080P][IMP4BA]"},
+		{ID: "2", Title: "Hereditary.2018.2160p.UHD.BluRay.REMUX"},
+		{ID: "3", Title: "The Odyssey (2026) [1080p] [BluRay] [5.1]"},
+		{ID: "4", Title: "You.Can.See.Everything.2026.2160p.AMZN.WEB-DL"},
+	}
+	filtered := filterRelevantHits(hits, "遗传厄运", "Hereditary")
+	if len(filtered) != 2 || filtered[0].ID != "1" || filtered[1].ID != "2" {
+		t.Fatalf("expected only Hereditary hits, got %+v", filtered)
+	}
+
+	wandering := []ResourceHit{
+		{ID: "a", Title: "流浪地球.The.Wandering.Earth.2019.4K"},
+		{ID: "b", Title: "流浪地球2：再次冒险 (2024)"},
+		{ID: "c", Title: "风味人间5"},
+		{ID: "d", Title: "加菲猫家族 (2024)"},
+		{ID: "e", Title: "[Mikan] 拥有超常技能的异世界流浪美食家 S01"},
+	}
+	wf := filterRelevantHits(wandering, "流浪地球", "")
+	if len(wf) != 2 || wf[0].ID != "a" || wf[1].ID != "b" {
+		t.Fatalf("expected only 流浪地球 hits, got %+v", wf)
 	}
 }
 

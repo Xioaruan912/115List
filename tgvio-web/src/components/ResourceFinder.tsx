@@ -9,7 +9,7 @@ import { organize } from "../api/organize";
 import { posters, type Poster } from "../api/posters";
 import { resources, searchURL, type ResourceHit, type ResourceSite } from "../api/resources";
 import { useLibraryScope } from "../hooks/useLibraryScope";
-import { reason } from "../lib/errors";
+import { rawMessage } from "../lib/errors";
 import { formatBytes } from "../lib/format";
 import { bookmarklet, describe, folderName, fromHTML, fromText, parseSize, rank, seasonNumeral, seasonOfTitle, seriesName, type Magnet, type Tag } from "../lib/magnets";
 import { spring } from "../lib/motion";
@@ -101,7 +101,7 @@ function HitRow({ item, checked, saving, done, onToggle, onQuickSave }: {
         </span>
       </button>
       <div className="min-w-0 flex-1 py-0.5">
-        <p className="line-clamp-2 break-all text-[13.5px] font-medium leading-snug text-ink" title={item.title}>{item.title}</p>
+        <p className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[13.5px] font-medium leading-snug text-ink" title={item.title}>{item.title}</p>
         <div className="mt-1.5 flex flex-wrap items-center gap-1">
           <span className={`rounded-[6px] px-1.5 py-px text-[11px] font-medium ${is115 ? "bg-accent text-accent-ink" : "text-muted hairline"}`}>
             {is115 ? "115 秒存" : "磁力"}
@@ -109,9 +109,11 @@ function HitRow({ item, checked, saving, done, onToggle, onQuickSave }: {
           {item.computedTags.slice(0, 5).map(tag => (
             <span key={tag} className={`rounded-[6px] px-1.5 py-px text-[11px] ${tag === "中字" ? "bg-accent-soft text-accent-text" : "text-muted hairline"}`}>{tag}</span>
           ))}
-          <span className="ml-0.5 text-[11.5px] text-faint">{item.source}</span>
-          {sizeLabel && <span className="text-[11.5px] text-faint tabular">· {sizeLabel}</span>}
-          {!is115 && item.seeders ? <span className="text-[11.5px] text-faint tabular">· {item.seeders} 做种</span> : null}
+          <span className="ml-0.5 inline-flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-faint tabular">
+            <span>{item.source}</span>
+            {sizeLabel && <span>{sizeLabel}</span>}
+            {!is115 && item.seeders ? <span>{item.seeders} 做种</span> : null}
+          </span>
         </div>
       </div>
       <button
@@ -142,9 +144,9 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   const sites = useQuery({ queryKey: ["resources"], queryFn: resources.list, staleTime: 5 * 60_000 });
   const [query, setQuery] = useState(initialQuery);
   const [searched, setSearched] = useState(initialQuery.trim());
-  useEffect(() => { const timer = window.setTimeout(() => setSearched(query.trim()), 450); return () => clearTimeout(timer); }, [query]);
+  useEffect(() => { if (!query.trim()) setSearched(""); }, [query]);
 
-  // Direct in-page unified search.
+  // Direct in-page unified search (triggered explicitly on submit or initialQuery, never mid-IME typing).
   const directEnabled = sites.data?.direct_search !== false;
   const searchQuery = useQuery({
     queryKey: ["resource-direct-search", searched],
@@ -153,6 +155,16 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     staleTime: 5 * 60_000,
     retry: false,
   });
+
+  const submitSearch = (): void => {
+    const next = query.trim();
+    if (!next) return;
+    if (next === searched) {
+      void searchQuery.refetch();
+    } else {
+      setSearched(next);
+    }
+  };
 
   const [filter, setFilter] = useState<Filter>("all");
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
@@ -234,18 +246,31 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     }
     const folder = resolvedFolderName(titleHint);
     const target = wantsFolder && folder ? join(base, folder) : base;
+    let createdFolder = false;
     if (target !== base) {
-      await fs.mkdir(target).catch((error: unknown) => { if (!/exist/i.test(reason(error))) throw error; });
+      try {
+        await fs.mkdir(target);
+        createdFolder = true;
+      } catch (error: unknown) {
+        if (!/exist/i.test(rawMessage(error))) throw error;
+      }
     }
     const own = target === base ? null : target.slice(target.lastIndexOf("/") + 1);
     const subject = tmdbQuery.data ?? await matchTMDB(searched || plainTitle(titleHint));
     if (own && subject) {
       await posters.set(own, { kind: subject.kind, id: subject.id }, parent(target)).catch(() => undefined);
     }
-    const tools = await fs.offlineTools(target);
-    const tool = tools.find(item => fs.nativeOfflineTools.includes(item)) ?? tools[0];
-    if (!tool) throw new Error("这个文件夹所在的网盘不支持离线下载");
-    await fs.offlineDownload(target, urls, tool, "delete_on_upload_succeed");
+    try {
+      const tools = await fs.offlineTools(target);
+      const tool = tools.find(item => fs.nativeOfflineTools.includes(item)) ?? tools[0];
+      if (!tool) throw new Error("这个文件夹所在的网盘不支持离线下载");
+      await fs.offlineDownload(target, urls, tool, "delete_on_upload_succeed");
+    } catch (error) {
+      if (createdFolder && own) {
+        await fs.remove(parent(target), [own]).catch(() => undefined);
+      }
+      throw error;
+    }
     if (own) await organize.mark([target], true).catch(() => undefined);
     toast.success(label, wantsFolder && folder
       ? (sites.data?.auto_organize ? `已放进「${folder}」，完成后会自动整理命名` : `已放进「${folder}」`)
@@ -352,18 +377,17 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
           {!pastedGroup ? (
             <motion.div key="direct" initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -16 }} transition={spring.snappy}>
               {/* Search bar */}
-              <div className="relative flex items-center gap-2">
+              <form className="relative flex items-center gap-2" onSubmit={event => { event.preventDefault(); submitSearch(); }}>
                 <div className="relative flex-1">
                   <MagnifyingGlassIcon size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
-                  <input id="resource-q" className="field h-12 pl-10 pr-4 text-[16px]" value={query}
+                  <input id="resource-q" type="text" inputMode="search" enterKeyHint="search" className="field h-12 pl-10 pr-4 text-[16px]" value={query}
                     onChange={event => setQuery(event.target.value)}
-                    placeholder="输入片名，页内直接搜 115 秒存与磁力…" autoFocus aria-label="片名"
-                    onKeyDown={event => { if (event.key === "Enter") setSearched(query.trim()); }} />
+                    placeholder="输入片名，按回车或点搜索直出资源…" autoFocus aria-label="片名" />
                 </div>
-                <button type="button" className="btn btn-primary h-12 shrink-0 px-4 text-[14px]" disabled={!query.trim()} onClick={() => setSearched(query.trim())}>
-                  搜索
+                <button type="submit" className="btn btn-primary h-12 shrink-0 px-4 text-[14px]" disabled={!query.trim() || searchQuery.isFetching}>
+                  {searchQuery.isFetching ? "搜索中…" : "搜索"}
                 </button>
-              </div>
+              </form>
 
               {/* Filter bar & source status */}
               {searched && !searchQuery.isPending && !searchQuery.isError && enrichedHits.length > 0 && (
@@ -381,8 +405,13 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                       </button>
                     ))}
                   </div>
-                  {tmdbQuery.data && (
-                    <span className="text-[12px] text-faint">已匹配 TMDB「{tmdbQuery.data.title}」</span>
+                  {(tmdbQuery.data || searchQuery.data?.alt_query) && (
+                    <span className="text-[12px] text-faint">
+                      {tmdbQuery.data ? `已匹配 TMDB「${tmdbQuery.data.title}」` : ""}
+                      {searchQuery.data?.alt_query && searchQuery.data.alt_query.toLowerCase() !== searched.toLowerCase()
+                        ? `${tmdbQuery.data ? " · " : ""}已联动「${searchQuery.data.alt_query}」`
+                        : ""}
+                    </span>
                   )}
                 </div>
               )}

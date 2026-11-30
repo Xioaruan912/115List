@@ -10,6 +10,9 @@ describe("explain", () => {
     expect(explain(new Error("Post \"https://proapi.115.com/app/uploadinfo\": net/http: TLS handshake timeout")).title).toBe("网盘连接不稳定");
     expect(explain(new ApiError(500, "object not found")).title).toBe("找不到这个文件");
     expect(explain(new ApiError(500, "wrong archive password")).title).toBe("压缩包密码不对");
+    expect(explain(new ApiError(502, "115 share: 分享已取消")).title).toBe("分享已失效");
+    expect(explain(new ApiError(502, "115 share: 访问码错误")).title).toBe("提取码不对");
+    expect(explain(new ApiError(502, "115 share: 请先绑定手机号")).title).toBe("115 秒存失败：请先绑定手机号");
     expect(explain(new TypeError("Failed to fetch")).title).toBe("网络断开了");
   });
   it("never echoes the raw message", () => {

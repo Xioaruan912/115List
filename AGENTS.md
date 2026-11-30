@@ -121,3 +121,8 @@ bash tgvio/build.sh
 
 - **后端统一搜索**：新增 `internal/tgvio/resources_search.go` 与 `POST /api/tgvio/resources/search`，内置极简 PanSou（并发检索公开 115 TG 频道并自动拼接提取码，支持可选外部 PanSou API）、免验证 BT 直搜（Mikan / Nyaa / BitSearch / ApiBay）与可选 Torznab 直搜（Nullbr 域名已失效，未接入）。
 - **前端一步到位**：重构 `tgvio-web/src/components/ResourceFinder.tsx` 为页内直出结果 + 筛选胶囊 + 单行一键「秒存 / 离线」；`ResourceSettings.tsx` 同步新增内置盘搜频道与直搜开关，`errors.ts` 补齐资源站中文报错翻译。
+
+### 2026-11-30 · 找资源真机排障修复：115 分享免 Cookie 验活、TMDB 英文名联动与相关性过滤
+
+- **115 秒存可靠性**：修复 TG 链接尾部 `#` 与多网盘密码串号问题；新增无 Cookie 公开 `webapi.115.com/share/snap` 验活（30 分钟缓存，自动过滤已取消/过期/错码/标题不符的分享并回填精确体积）；新增高命中 115 频道 `QukanMovie`；前端 `saveUrls` 修复同名目录判断（改查原始错误信息）并在提交失败时自动回收新建空文件夹；`errors.ts` 补齐 115 分享中文错误映射。
+- **搜索洁净度与防限流**：后端 `POST /api/tgvio/resources/search` 自动调用 TMDB 解析中文片名对应的英文原名，仅对含拉丁词的查询请求 ApiBay（根治中文查 ApiBay 吐出 Top 100 脏结果），并对全源结果执行相关性过滤与单源 5 秒超时保护；前端取消打字过程中的 450ms 自动防抖搜索（改为回车/点击搜索触发），消除中文输入法高频请求触发上游限流的问题。

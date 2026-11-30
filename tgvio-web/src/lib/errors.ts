@@ -25,9 +25,10 @@ const RULES: Rule[] = [
   [/udf volumes? are not supported/, "这个光盘镜像打不开", "它是 UDF 格式的 ISO，网页里还不能直接浏览。下载后用本地播放器打开就行。", false],
   [/wrong archive password|archive password|bad password/, "压缩包密码不对", "再输入一次试试。", true],
   [/(not supported|unsupported|unknown format|not a valid|cannot open|invalid header|not an archive)/, "这个格式打不开", "网页里暂时看不了，下载到本地再打开。", false],
-  [/share code|sharing code/, "提取码不对", "确认一下分享给你的提取码。", true],
-  [/expired|no longer valid|invalid sharing/, "链接已失效", "分享已过期或被停用了。", false],
-  [/sharing not found|share does not exist/, "分享不存在", "它可能已经被删除。", false],
+  [/share code|sharing code|访问码错误|提取码错误|提取码不对/, "提取码不对", "这条分享的访问码无效，换一条试试。", false],
+  [/分享已取消|分享已失效|已过期|expired|no longer valid|invalid sharing/, "分享已失效", "这个 115 分享已被取消或过期，换一条资源试试。", false],
+  [/sharing not found|share does not exist|分享不存在|nothing there/, "分享不存在或已清空", "这个 115 分享已经没有文件了，换一条资源试试。", false],
+  [/违规|已被屏蔽|禁止分享/, "分享已被限制", "115 限制了这个分享链接，换一条资源试试。", false],
   [/password is incorrect|need password|password/, "需要密码", "这个文件夹设了密码。", true],
   [/permission|forbidden|not allowed|access denied/, "没有权限", "这个操作需要管理员给你开通权限。", false],
   [/guest user is disabled|token|unauthorized|login/, "登录已过期", "重新登录一下就好。", false],
@@ -65,6 +66,8 @@ export function explain(error: unknown): Explained {
   for (const [pattern, title, hint, retry] of RULES) {
     if (pattern.test(text)) return { title, hint, retry, raw };
   }
+  const shareErr = /115 share: (.+)/.exec(raw);
+  if (shareErr) return { title: `115 秒存失败：${shareErr[1].trim()}`, hint: "这条分享可能已失效或受限，换一条试试。", retry: false, raw };
   if (error instanceof ApiError) {
     if (error.code === 401) return { title: "登录已过期", hint: "重新登录一下就好。", retry: false, raw };
     if (error.code === 403) return { title: "没有权限", hint: "这个操作需要管理员给你开通权限。", retry: false, raw };
