@@ -1,11 +1,12 @@
-import { CaretRightIcon, CopyIcon, FolderSimpleIcon, HouseIcon } from "@phosphor-icons/react";
-import { useQuery } from "@tanstack/react-query";
+import { CaretRightIcon, CopyIcon, FolderSimpleIcon, HouseIcon, LockIcon } from "@phosphor-icons/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import * as auth from "../api/auth";
 import * as fs from "../api/fs";
-import { passwordFor } from "../hooks/useDir";
+import { needsPassword, passwordFor, rememberPassword } from "../hooks/useDir";
 import * as actions from "../lib/actions";
+import { ApiError } from "../lib/api";
 import { formatBytes } from "../lib/format";
 import { kindOf } from "../lib/kind";
 import { absolute, copyText, downloadUrl } from "../lib/links";
@@ -87,9 +88,27 @@ function DeleteDialog({ dir, names, onClose }: { dir: string; names: string[]; o
 }
 
 export function FolderPicker({ start, value, onChange }: { start: string; value: string; onChange: (path: string) => void }) {
-  const dirs = useQuery({ queryKey: ["dirs", value], queryFn: () => fs.dirs(value, passwordFor(value)), staleTime: 20_000 });
+  const client = useQueryClient();
+  const dirs = useQuery({
+    queryKey: ["dirs", value],
+    queryFn: () => fs.dirs(value, passwordFor(value)),
+    staleTime: 20_000,
+    retry: (count, error) => !needsPassword(error) && !(error instanceof ApiError && error.code < 500) && count < 1,
+  });
+  const [pwd, setPwd] = useState("");
+  const [tried, setTried] = useState(false);
   const parts = segments(value);
   useEffect(() => { onChange(start); }, [start]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setPwd(""); setTried(false); }, [value]);
+
+  const unlock = (event: FormEvent): void => {
+    event.preventDefault();
+    if (!pwd) return;
+    rememberPassword(value, pwd);
+    setTried(true);
+    void client.resetQueries({ queryKey: ["dirs", value] });
+  };
+
   return (
     <div className="overflow-hidden rounded-[var(--radius-tile)] hairline">
       <div className="flex items-center gap-0.5 overflow-x-auto border-b border-line bg-surface px-2 py-1.5 text-[13px] [scrollbar-width:none]">
@@ -107,7 +126,34 @@ export function FolderPicker({ start, value, onChange }: { start: string; value:
           <motion.ul key={value} className="absolute inset-0 overflow-y-auto p-1.5"
             initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -30 }} transition={spring.snappy}>
             {dirs.isPending && Array.from({ length: 5 }, (_, i) => <li key={i} className="skeleton my-1 h-9 rounded-lg" />)}
-            {dirs.isError && <li><ErrorState compact error={dirs.error} onRetry={() => dirs.refetch()} /></li>}
+            {dirs.isError && needsPassword(dirs.error) && (
+              <li className="p-3">
+                <form onSubmit={unlock} className="flex flex-col gap-3 rounded-xl bg-surface p-4 hairline">
+                  <div className="flex items-start gap-2.5">
+                    <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-bg text-accent-text hairline">
+                      <LockIcon size={16} weight="duotone" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[13.5px] font-medium">「{parts[parts.length - 1] || "/"}」设了访问密码</p>
+                      <p className="mt-0.5 text-[12px] leading-relaxed text-muted">输入密码可继续浏览子目录；如果要直接选当前目录，点下方确认即可。</p>
+                    </div>
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      className="field h-9 text-[13.5px]"
+                      type="password"
+                      value={pwd}
+                      onChange={e => setPwd(e.target.value)}
+                      placeholder="输入文件夹密码"
+                      autoFocus
+                    />
+                    <button type="submit" className="btn btn-primary h-9 shrink-0 px-3.5 text-[13px]" disabled={!pwd}>解锁</button>
+                  </div>
+                  {tried && <p className="text-[12px] text-danger">密码不对，请再试一次。</p>}
+                </form>
+              </li>
+            )}
+            {dirs.isError && !needsPassword(dirs.error) && <li><ErrorState compact error={dirs.error} onRetry={() => dirs.refetch()} /></li>}
             {dirs.data?.length === 0 && <li className="p-3 text-muted">没有子文件夹</li>}
             {dirs.data?.map((dir, index) => (
               <li key={dir.name}>

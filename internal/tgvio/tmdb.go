@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -540,90 +541,194 @@ func (t *TMDB) FilmCollection(ctx context.Context, id int) (int, string) {
 	return p.Collection, p.CollectionName
 }
 
-// DiscoverShelf holds trending movies, TV shows, and variety shows for the
-// empty-state discovery shelf in ResourceFinder.
+// DiscoverShelf holds high-rated, multi-genre movies, TV shows, and variety shows
+// for the empty-state discovery shelf in ResourceFinder.
 type DiscoverShelf struct {
 	Movies  []*Poster `json:"movies"`
 	TV      []*Poster `json:"tv"`
 	Variety []*Poster `json:"variety"`
 }
 
-type cachedDiscover struct {
-	shelf DiscoverShelf
-	at    time.Time
+type discoverPool struct {
+	movieBuckets   [][]*Poster
+	tvBuckets      [][]*Poster
+	varietyBuckets [][]*Poster
+	at             time.Time
 }
 
 var (
 	discoverMu    sync.Mutex
-	discoverCache cachedDiscover
+	discoverCache discoverPool
 )
 
-// Discover returns weekly trending movies, TV shows, and popular variety shows
-// from TMDB, cached in memory for 2 hours so opening ResourceFinder costs nothing.
+// sampleDiverseBuckets picks up to n distinct posters by shuffling bucket order
+// and items within each bucket, round-robining across genres while excluding
+// items already in the user's library.
+func sampleDiverseBuckets(buckets [][]*Poster, owned map[int]bool, n int) []*Poster {
+	if len(buckets) == 0 || n <= 0 {
+		return nil
+	}
+	// Shuffle bucket order and shuffle copies of each bucket.
+	bOrder := rand.Perm(len(buckets))
+	shuffled := make([][]*Poster, 0, len(buckets))
+	for _, bi := range bOrder {
+		src := buckets[bi]
+		if len(src) == 0 {
+			continue
+		}
+		cp := make([]*Poster, len(src))
+		copy(cp, src)
+		rand.Shuffle(len(cp), func(i, j int) { cp[i], cp[j] = cp[j], cp[i] })
+		shuffled = append(shuffled, cp)
+	}
+	out := make([]*Poster, 0, n)
+	seen := map[int]bool{}
+	cursors := make([]int, len(shuffled))
+	for len(out) < n {
+		progressed := false
+		for i, bucket := range shuffled {
+			for cursors[i] < len(bucket) {
+				p := bucket[cursors[i]]
+				cursors[i]++
+				if p == nil || p.ID <= 0 || seen[p.ID] || owned[p.ID] {
+					continue
+				}
+				seen[p.ID] = true
+				out = append(out, p)
+				progressed = true
+				break
+			}
+			if len(out) >= n {
+				break
+			}
+		}
+		if !progressed {
+			break
+		}
+	}
+	return out
+}
+
+// Discover returns a fresh, high-rated, multi-genre sample of movies, TV shows,
+// and variety shows on every call. The underlying candidate pool (~120 films,
+// ~40 shows, ~20 variety) is cached in memory for 6 hours so every open or
+// "换一批" is instant and different while respecting TMDB's rate limit.
 func (t *TMDB) Discover(ctx context.Context) (DiscoverShelf, error) {
 	if !t.Enabled() {
 		return DiscoverShelf{}, errors.New("TMDB is not configured")
 	}
-	discoverMu.Lock()
-	if time.Since(discoverCache.at) < 2*time.Hour && (len(discoverCache.shelf.Movies) > 0 || len(discoverCache.shelf.TV) > 0) {
-		s := discoverCache.shelf
-		discoverMu.Unlock()
-		return s, nil
+
+	ownedMovies := map[int]bool{}
+	ownedTV := map[int]bool{}
+	for _, entry := range t.Library() {
+		if entry.Kind == "movie" {
+			ownedMovies[entry.ID] = true
+		} else if entry.Kind == "tv" {
+			ownedTV[entry.ID] = true
+		}
 	}
+
+	discoverMu.Lock()
+	pool := discoverCache
+	fresh := time.Since(pool.at) < 6*time.Hour && (len(pool.movieBuckets) > 0 || len(pool.tvBuckets) > 0)
 	discoverMu.Unlock()
 
-	fetch := func(endpoint, kind string, params url.Values) []*Poster {
-		var r searchResult
-		if err := t.get(ctx, endpoint, params, &r); err != nil {
-			return nil
+	if !fresh {
+		fetch := func(endpoint, kind string, params url.Values) []*Poster {
+			var r searchResult
+			if err := t.get(ctx, endpoint, params, &r); err != nil {
+				return nil
+			}
+			out := make([]*Poster, 0, len(r.Results))
+			seen := map[int]bool{}
+			for _, item := range r.Results {
+				if item.ID <= 0 || seen[item.ID] || item.PosterPath == "" {
+					continue
+				}
+				item.MediaType = kind
+				p := item.poster("")
+				if p.Title == "" {
+					continue
+				}
+				seen[item.ID] = true
+				out = append(out, p)
+			}
+			return out
 		}
-		out := make([]*Poster, 0, 10)
-		seen := map[int]bool{}
-		for _, item := range r.Results {
-			if item.ID <= 0 || seen[item.ID] || item.PosterPath == "" {
-				continue
-			}
-			item.MediaType = kind
-			p := item.poster("")
-			if p.Title == "" {
-				continue
-			}
-			seen[item.ID] = true
-			out = append(out, p)
-			if len(out) >= 10 {
+
+		// 6 distinct high-rated movie buckets across genres + top_rated classics.
+		movieSpecs := []struct {
+			ep     string
+			params url.Values
+		}{
+			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"878|9648|53"}, "vote_average.gte": {"7.5"}, "vote_count.gte": {"1200"}, "sort_by": {"vote_average.desc"}, "page": {strconv.Itoa(1 + rand.IntN(3))}}},
+			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"18|80"}, "vote_average.gte": {"7.8"}, "vote_count.gte": {"1500"}, "sort_by": {"vote_average.desc"}, "page": {strconv.Itoa(1 + rand.IntN(3))}}},
+			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"16|14|12"}, "vote_average.gte": {"7.6"}, "vote_count.gte": {"1000"}, "sort_by": {"vote_average.desc"}, "page": {strconv.Itoa(1 + rand.IntN(3))}}},
+			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"35|10749"}, "vote_average.gte": {"7.5"}, "vote_count.gte": {"1000"}, "sort_by": {"vote_average.desc"}, "page": {strconv.Itoa(1 + rand.IntN(3))}}},
+			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"28|10752"}, "vote_average.gte": {"7.4"}, "vote_count.gte": {"1200"}, "sort_by": {"vote_average.desc"}, "page": {strconv.Itoa(1 + rand.IntN(3))}}},
+			{"movie/top_rated", url.Values{"page": {strconv.Itoa(1 + rand.IntN(5))}}},
+		}
+		tvSpecs := []struct {
+			ep     string
+			params url.Values
+		}{
+			{"discover/tv", url.Values{"include_adult": {"false"}, "with_genres": {"18|9648|10765|80"}, "vote_average.gte": {"7.9"}, "vote_count.gte": {"300"}, "sort_by": {"vote_average.desc"}, "page": {strconv.Itoa(1 + rand.IntN(3))}}},
+			{"tv/top_rated", url.Values{"page": {strconv.Itoa(1 + rand.IntN(4))}}},
+		}
+
+		next := discoverPool{
+			movieBuckets:   make([][]*Poster, len(movieSpecs)),
+			tvBuckets:      make([][]*Poster, len(tvSpecs)),
+			varietyBuckets: make([][]*Poster, 1),
+			at:             time.Now(),
+		}
+		var wg sync.WaitGroup
+		for i, sp := range movieSpecs {
+			wg.Add(1)
+			go func(idx int, ep string, prm url.Values) {
+				defer wg.Done()
+				next.movieBuckets[idx] = fetch(ep, "movie", prm)
+			}(i, sp.ep, sp.params)
+		}
+		for i, sp := range tvSpecs {
+			wg.Add(1)
+			go func(idx int, ep string, prm url.Values) {
+				defer wg.Done()
+				next.tvBuckets[idx] = fetch(ep, "tv", prm)
+			}(i, sp.ep, sp.params)
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			next.varietyBuckets[0] = fetch("discover/tv", "tv", url.Values{
+				"include_adult": {"false"},
+				"with_genres":   {"10764|10767"},
+				"sort_by":       {"popularity.desc"},
+				"page":          {strconv.Itoa(1 + rand.IntN(2))},
+			})
+		}()
+		wg.Wait()
+
+		hasAny := false
+		for _, b := range next.movieBuckets {
+			if len(b) > 0 {
+				hasAny = true
 				break
 			}
 		}
-		return out
+		if hasAny {
+			discoverMu.Lock()
+			discoverCache = next
+			discoverMu.Unlock()
+			pool = next
+		}
 	}
 
-	var shelf DiscoverShelf
-	var wg sync.WaitGroup
-	wg.Add(3)
-	go func() {
-		defer wg.Done()
-		shelf.Movies = fetch("trending/movie/week", "movie", url.Values{"include_adult": {"false"}})
-	}()
-	go func() {
-		defer wg.Done()
-		shelf.TV = fetch("trending/tv/week", "tv", url.Values{"include_adult": {"false"}})
-	}()
-	go func() {
-		defer wg.Done()
-		shelf.Variety = fetch("discover/tv", "tv", url.Values{
-			"include_adult": {"false"},
-			"with_genres":   {"10764|10767"},
-			"sort_by":       {"popularity.desc"},
-		})
-	}()
-	wg.Wait()
-
-	if len(shelf.Movies) > 0 || len(shelf.TV) > 0 || len(shelf.Variety) > 0 {
-		discoverMu.Lock()
-		discoverCache = cachedDiscover{shelf: shelf, at: time.Now()}
-		discoverMu.Unlock()
-	}
-	return shelf, nil
+	return DiscoverShelf{
+		Movies:  sampleDiverseBuckets(pool.movieBuckets, ownedMovies, 12),
+		TV:      sampleDiverseBuckets(pool.tvBuckets, ownedTV, 12),
+		Variety: sampleDiverseBuckets(pool.varietyBuckets, ownedTV, 12),
+	}, nil
 }
 
 // Details reads one film or series by its TMDB id.

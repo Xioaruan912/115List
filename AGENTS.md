@@ -142,3 +142,9 @@ bash tgvio/build.sh
 
 - **后端隔离与自动刮削**：新增 [adult.go](file:///root/.gemini/antigravity/scratch/115List/internal/tgvio/adult.go) 与 [tgvio_adult.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_adult.go)，独立存储于 `data/tgvio/adult_config.json` / `adult.json` / `adult_posters/`；内置番号与发布标签解析（`中字 / 4K / 破解 / 无码 / VR`）、NFO 解析及限速自动刮削队列（支持可选 MetaTube、内置 `r18.dev` JSON + `JavBus` HTML 兜底）；独立访问密码（加盐 SHA-256 + 30 分钟空闲自动上锁令牌）覆盖全部私密接口与图片代理 `/api/tgvio/adult/image/:file`；在 `tgvio_library.go` 与 `tgvio_poster.go` 强制隔离私密目录，绝不泄露到普通影视库与公开分享。
 - **前端私密空间与设置**：新增 [AdultLibrary.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/pages/AdultLibrary.tsx)（`/@private`，含密码锁屏门、默认强制模糊封面墙、横/竖封面切换、演员/标签/排序筛选、详情手动重刮、专属 Sukebei/BitSearch/Knaben 找资源与按番号整理命名）与 [AdultSettings.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/pages/manage/AdultSettings.tsx)（挂在「管理 › 设置 › 私密片库」，支持隐身入口开关）。验收阶段全程使用纯合成风景占位图与模拟番号，0 敏感图片留存。
+
+### 2026-11-30 · 加密目录选择器内嵌解锁、Trakt 自动拉取同步与片荒高分多类型轮换
+
+- **加密目录选择器**：在 [Dialogs.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/components/Dialogs.tsx) 的 `FolderPicker` 中新增内嵌文件夹密码解锁卡片，支持带访问密码目录（如加密私密目录）直接解锁浏览子目录或一键选中当前目录。
+- **Trakt 自动同步**：[tgvio_trakt.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_trakt.go) 新增后台 10 分钟定时轮询（先查轻量 `/sync/last_activities` 水位，有变动才拉取），同时拉取 `/sync/watched/*` 与 `/sync/playback`（支持 VidHub / SenPlayer / Infuse 的已看与播放中进度），并修复 `traktPull` 的 N+1 目录列表请求与分季子目录匹配；[Trakt.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/pages/manage/Trakt.tsx) 补齐「自动拉取」开关与上次同步状态展示。
+- **片荒发现升级**：[tmdb.go](file:///root/.gemini/antigravity/scratch/115List/internal/tgvio/tmdb.go) 将 `Discover` 升级为 6 小时缓存的多类型高分候选池（覆盖科幻悬疑、剧情犯罪、动画奇幻、喜剧爱情、动作战争与 Top Rated，自动排除片库已有影片），每次打开按类型轮转随机抽样 12 部；[ResourceFinder.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/components/ResourceFinder.tsx) 每次打开拉取新一批并新增「换一批」按钮。

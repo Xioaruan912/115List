@@ -137,3 +137,30 @@ func TestCleanNameDigitsAndGlued(t *testing.T) {
 		t.Errorf("not glued -> %q", g)
 	}
 }
+
+func TestSampleDiverseBuckets(t *testing.T) {
+	b1 := []*Poster{{ID: 1, Title: "SciFi-1"}, {ID: 2, Title: "SciFi-2"}, {ID: 3, Title: "SciFi-3"}}
+	b2 := []*Poster{{ID: 10, Title: "Drama-1"}, {ID: 11, Title: "Drama-2"}, {ID: 12, Title: "Drama-3"}}
+	b3 := []*Poster{{ID: 20, Title: "Anime-1"}, {ID: 21, Title: "Anime-2"}, {ID: 22, Title: "Anime-3"}}
+	owned := map[int]bool{2: true, 11: true}
+
+	got := sampleDiverseBuckets([][]*Poster{b1, b2, b3}, owned, 6)
+	if len(got) != 6 {
+		t.Fatalf("expected 6 items, got %d", len(got))
+	}
+	seen := map[int]bool{}
+	bucketsHit := map[int]bool{}
+	for _, p := range got {
+		if owned[p.ID] {
+			t.Fatalf("owned item %d should be excluded", p.ID)
+		}
+		if seen[p.ID] {
+			t.Fatalf("duplicate item %d", p.ID)
+		}
+		seen[p.ID] = true
+		bucketsHit[p.ID/10] = true
+	}
+	if len(bucketsHit) != 3 {
+		t.Fatalf("expected all 3 genre buckets represented, got %v", bucketsHit)
+	}
+}

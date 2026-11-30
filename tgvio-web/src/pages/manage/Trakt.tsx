@@ -10,6 +10,12 @@ const day = (sec?: number): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
+const dateTime = (sec?: number): string => {
+  if (!sec) return "";
+  const d = new Date(sec * 1000);
+  return `${day(sec)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+
 export default function Trakt() {
   const query = useQuery({ queryKey: ["trakt"], queryFn: api.get, staleTime: 30_000 });
   const [id, setId] = useState("");
@@ -49,13 +55,26 @@ export default function Trakt() {
       const r = await api.sync(direction);
       setSyncResult(direction === "push"
         ? `已推送：电影 ${r.movies ?? 0} 部、剧集 ${r.episodes ?? 0} 集（${r.shows ?? 0} 部剧）`
-        : `已从 Trakt 标记 ${r.marked ?? 0} 个文件为已看（电影 ${r.movies ?? 0} 部）`);
+        : `已从 Trakt 同步 ${r.marked ?? 0} 个已看、${r.in_progress ?? 0} 个进行中（电影 ${r.movies ?? 0} 部）`);
+      await query.refetch();
       toast.success("同步完成");
     } catch (e) {
       toast.error("同步失败", e);
     } finally {
       setSyncing(false);
     }
+  };
+
+  const toggleAutoSync = async (): Promise<void> => {
+    const next = !(status?.auto_sync ?? true);
+    setBusy(true);
+    try {
+      await api.setAutoSync(next);
+      await query.refetch();
+      toast.success(next ? "已开启自动同步" : "已关闭自动同步");
+    } catch (e) {
+      toast.error("设置失败", e);
+    } finally { setBusy(false); }
   };
 
   const disconnect = async (): Promise<void> => {
@@ -109,16 +128,39 @@ export default function Trakt() {
       </section>
 
       <section className="panel p-5">
-        <h2 className="text-[15px] font-semibold">观看记录同步</h2>
-        <p className="mt-1 max-w-[70ch] text-[13px] leading-relaxed text-muted">
-          推送：把本库「已看完」的电影和剧集写入 Trakt 历史。<br />
-          拉取：读取 Trakt 的已看记录，把库里有对应文件的作品标记为已看。
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <h2 className="text-[15px] font-semibold">观看记录同步</h2>
+            <p className="mt-1 max-w-[70ch] text-[13px] leading-relaxed text-muted">
+              开启自动同步后，后台每 10 分钟检查一次 Trakt 动态，你在 VidHub、SenPlayer、Infuse 等播放器里看完或看到一半的进度会自动同步回本库。
+            </p>
+          </div>
+          <label className="flex shrink-0 cursor-pointer items-center gap-2 pt-0.5 text-[13px] text-muted">
+            <span>自动拉取</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={status?.auto_sync ?? true}
+              aria-label="自动拉取 Trakt 观看记录"
+              className="switch"
+              disabled={busy}
+              onClick={() => void toggleAutoSync()}
+            />
+          </label>
+        </div>
+        <p className="mt-3 max-w-[70ch] text-[12.5px] leading-relaxed text-faint">
+          手动操作：推送把本库「已看完」的电影和剧集写入 Trakt；拉取立即同步 Trakt 的已看记录和播放中进度。
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
           <button className="btn btn-line h-10 px-3" disabled={!connected || syncing} onClick={() => sync("push")}>推送已看到 Trakt</button>
-          <button className="btn btn-line h-10 px-3" disabled={!connected || syncing} onClick={() => sync("pull")}>从 Trakt 拉取已看</button>
+          <button className="btn btn-line h-10 px-3" disabled={!connected || syncing} onClick={() => sync("pull")}>立即从 Trakt 拉取</button>
         </div>
         {syncResult && <p className="mt-3 text-[12.5px] text-muted">{syncResult}</p>}
+        {!syncResult && status?.last_sync_at ? (
+          <p className="mt-3 text-[12.5px] text-faint">
+            上次同步：{dateTime(status.last_sync_at)}{status.last_sync_detail ? ` · ${status.last_sync_detail}` : ""}
+          </p>
+        ) : null}
       </section>
     </div>
   );

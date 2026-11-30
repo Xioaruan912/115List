@@ -1,5 +1,5 @@
 import {
-  ArrowSquareOutIcon, BookmarkSimpleIcon, CaretDownIcon, CaretLeftIcon, CaretRightIcon, CheckCircleIcon, CheckIcon, ClipboardTextIcon, CloudArrowDownIcon, DownloadSimpleIcon, FileIcon, FolderOpenIcon, FolderSimpleIcon, LightningIcon, MagnetIcon, MagnifyingGlassIcon,
+  ArrowSquareOutIcon, ArrowsClockwiseIcon, BookmarkSimpleIcon, CaretDownIcon, CaretLeftIcon, CaretRightIcon, CheckCircleIcon, CheckIcon, ClipboardTextIcon, CloudArrowDownIcon, DownloadSimpleIcon, FileIcon, FolderOpenIcon, FolderSimpleIcon, LightningIcon, MagnetIcon, MagnifyingGlassIcon,
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
@@ -176,12 +176,14 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     retry: false,
   });
 
-  // Empty-state discovery shelf (cached 2h on server & 30m in React Query).
+  // Empty-state discovery shelf: fresh high-rated multi-genre sample on every open.
   const discoverQuery = useQuery({
     queryKey: ["resource-discover"],
     queryFn: resources.discover,
     enabled: !searched && directEnabled,
-    staleTime: 30 * 60_000,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: "always",
     retry: false,
   });
   const [discoverTab, setDiscoverTab] = useState<DiscoverTab>("movies");
@@ -630,11 +632,18 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                 hasDiscover ? (
                   <div className="mt-4">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12.5px] font-medium text-muted">片荒发现</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[12.5px] font-medium text-muted">片荒发现</span>
+                        <button type="button" onClick={() => void discoverQuery.refetch()} disabled={discoverQuery.isFetching}
+                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] text-faint transition-colors hover:text-ink disabled:opacity-50"
+                          title="换一批高分推荐">
+                          <ArrowsClockwiseIcon size={12} className={discoverQuery.isFetching ? "animate-spin" : ""} />换一批
+                        </button>
+                      </div>
                       <div className="flex gap-1">
                         {([
-                          ["movies", "热门电影"],
-                          ["tv", "热播剧集"],
+                          ["movies", "高分电影"],
+                          ["tv", "高分剧集"],
                           ["variety", "热门综艺"],
                         ] as const).map(([key, label]) => (
                           <button key={key} type="button" onClick={() => setDiscoverTab(key)}

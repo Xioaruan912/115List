@@ -20,6 +20,7 @@ import (
 
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
@@ -37,12 +38,20 @@ const traktAPI = "https://api.trakt.tv"
 var traktRedirect = "https://file.722225.xyz/api/tgvio/trakt/callback"
 
 type traktConfig struct {
-	ClientID     string `json:"client_id"`
-	AccessToken  string `json:"access_token,omitempty"`
-	RefreshToken string `json:"refresh_token,omitempty"`
-	ExpiresAt    int64  `json:"expires_at,omitempty"`
-	Scope        string `json:"scope,omitempty"`
-	At           int64  `json:"at,omitempty"`
+	ClientID       string `json:"client_id"`
+	AccessToken    string `json:"access_token,omitempty"`
+	RefreshToken   string `json:"refresh_token,omitempty"`
+	ExpiresAt      int64  `json:"expires_at,omitempty"`
+	Scope          string `json:"scope,omitempty"`
+	At             int64  `json:"at,omitempty"`
+	AutoSync       *bool  `json:"auto_sync,omitempty"`
+	LastSyncAt     int64  `json:"last_sync_at,omitempty"`
+	LastSyncDetail string `json:"last_sync_detail,omitempty"`
+	LastActivity   string `json:"last_activity,omitempty"`
+}
+
+func (c traktConfig) autoSyncOn() bool {
+	return c.AutoSync == nil || *c.AutoSync
 }
 
 type traktStore struct {
@@ -79,30 +88,54 @@ func TgvioTraktGet(c *gin.Context) {
 	cfg := s.cfg
 	s.mu.Unlock()
 	common.SuccessResp(c, gin.H{
-		"client_id":  cfg.ClientID,
-		"redirect":   traktRedirect,
-		"connected":  cfg.AccessToken != "",
-		"expires_at": cfg.ExpiresAt,
+		"client_id":        cfg.ClientID,
+		"redirect":         traktRedirect,
+		"connected":        cfg.AccessToken != "",
+		"expires_at":       cfg.ExpiresAt,
+		"auto_sync":        cfg.autoSyncOn(),
+		"last_sync_at":     cfg.LastSyncAt,
+		"last_sync_detail": cfg.LastSyncDetail,
 	})
 }
 
 type traktSetReq struct {
-	ClientID string `json:"client_id"`
+	ClientID *string `json:"client_id"`
+	AutoSync *bool   `json:"auto_sync"`
 }
 
-// POST /api/admin/tgvio/trakt {client_id}
+// POST /api/admin/tgvio/trakt {client_id?, auto_sync?}
 func TgvioTraktSet(c *gin.Context) {
 	var req traktSetReq
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.ClientID) == "" {
-		common.ErrorStrResp(c, "client_id is required", 400)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorStrResp(c, "invalid request", 400)
+		return
+	}
+	if req.ClientID == nil && req.AutoSync == nil {
+		common.ErrorStrResp(c, "client_id or auto_sync is required", 400)
 		return
 	}
 	s := trakt()
 	s.mu.Lock()
-	s.cfg.ClientID = strings.TrimSpace(req.ClientID)
+	if req.ClientID != nil {
+		id := strings.TrimSpace(*req.ClientID)
+		if id == "" {
+			s.mu.Unlock()
+			common.ErrorStrResp(c, "client_id is required", 400)
+			return
+		}
+		s.cfg.ClientID = id
+	}
+	if req.AutoSync != nil {
+		v := *req.AutoSync
+		s.cfg.AutoSync = &v
+	}
 	s.saveLocked()
+	cfg := s.cfg
 	s.mu.Unlock()
-	common.SuccessResp(c, gin.H{"client_id": req.ClientID})
+	common.SuccessResp(c, gin.H{
+		"client_id": cfg.ClientID,
+		"auto_sync": cfg.autoSyncOn(),
+	})
 }
 
 type traktPending struct {
@@ -218,8 +251,14 @@ func TgvioTraktCallback(c *gin.Context) {
 			s.cfg.ExpiresAt = time.Now().Unix() + int64(tok.ExpiresIn)
 			s.cfg.Scope = tok.Scope
 			s.cfg.At = time.Now().Unix()
+			s.cfg.LastActivity = ""
 			s.saveLocked()
 			s.mu.Unlock()
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+				defer cancel()
+				_, _ = runTraktAutoPull(ctx, true)
+			}()
 		}
 	}
 	title, body := "Trakt 已连接", "可以关闭这个页面，回到设置里查看。"
@@ -450,7 +489,11 @@ func traktOnProgress(ctx context.Context, items map[string]tgvio.WatchEntry) {
 }
 
 // autoRefreshTraktToken keeps the token fresh in the background.
-var lastTraktRefresh time.Time
+var (
+	lastTraktRefresh  time.Time
+	lastTraktAutoSync time.Time
+	traktSyncRunning  sync.Mutex
+)
 
 func autoRefreshTraktToken() {
 	if time.Since(lastTraktRefresh) < time.Hour {
@@ -471,13 +514,88 @@ func autoRefreshTraktToken() {
 	}
 }
 
+type traktLastActivities struct {
+	Movies struct {
+		WatchedAt string `json:"watched_at"`
+		PausedAt  string `json:"paused_at"`
+	} `json:"movies"`
+	Episodes struct {
+		WatchedAt string `json:"watched_at"`
+		PausedAt  string `json:"paused_at"`
+	} `json:"episodes"`
+}
+
+func (a traktLastActivities) watermark() string {
+	return a.Movies.WatchedAt + "|" + a.Movies.PausedAt + "|" + a.Episodes.WatchedAt + "|" + a.Episodes.PausedAt
+}
+
+// autoSyncTrakt polls Trakt's lightweight /sync/last_activities every 10 minutes
+// and pulls watched + in-progress playback whenever external players (VidHub,
+// SenPlayer, Infuse, etc.) update Trakt.
+func autoSyncTrakt() {
+	if time.Since(lastTraktAutoSync) < 10*time.Minute {
+		return
+	}
+	s := trakt()
+	s.mu.Lock()
+	ready := s.cfg.AccessToken != "" && s.cfg.autoSyncOn()
+	s.mu.Unlock()
+	if !ready {
+		return
+	}
+	lastTraktAutoSync = time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	if out, err := runTraktAutoPull(ctx, false); err != nil {
+		log.Warnf("tgvio trakt auto sync: %v", err)
+	} else if out.Marked > 0 || out.InProgress > 0 {
+		log.Infof("tgvio trakt auto sync: marked=%d in_progress=%d", out.Marked, out.InProgress)
+	}
+}
+
+func runTraktAutoPull(ctx context.Context, force bool) (traktSyncOut, error) {
+	if !traktSyncRunning.TryLock() {
+		return traktSyncOut{}, nil
+	}
+	defer traktSyncRunning.Unlock()
+
+	var act traktLastActivities
+	if err := traktGet(ctx, "/sync/last_activities", &act); err != nil {
+		return traktSyncOut{}, err
+	}
+	wm := act.watermark()
+	s := trakt()
+	s.mu.Lock()
+	prev := s.cfg.LastActivity
+	s.mu.Unlock()
+	if !force && wm != "" && wm == prev {
+		return traktSyncOut{}, nil
+	}
+	out, err := traktPull(ctx)
+	if err != nil {
+		return out, err
+	}
+	s.mu.Lock()
+	s.cfg.LastActivity = wm
+	s.cfg.LastSyncAt = time.Now().Unix()
+	s.cfg.LastSyncDetail = formatTraktPullSummary(out)
+	s.saveLocked()
+	s.mu.Unlock()
+	return out, nil
+}
+
+func formatTraktPullSummary(out traktSyncOut) string {
+	return fmt.Sprintf("已同步 %d 个已看、%d 个进行中（电影 %d 部）", out.Marked, out.InProgress, out.Movies)
+}
+
 // ---------------------------------------------------------------- sync
 
 type traktSyncOut struct {
-	Movies   int `json:"movies,omitempty"`
-	Shows    int `json:"shows,omitempty"`
-	Episodes int `json:"episodes,omitempty"`
-	Marked   int `json:"marked,omitempty"`
+	Movies     int `json:"movies,omitempty"`
+	Shows      int `json:"shows,omitempty"`
+	Episodes   int `json:"episodes,omitempty"`
+	Marked     int `json:"marked,omitempty"`
+	InProgress int `json:"in_progress,omitempty"`
 }
 
 // POST /api/admin/tgvio/trakt/sync {direction: push|pull}
@@ -497,7 +615,7 @@ func TgvioTraktSync(c *gin.Context) {
 	case "push":
 		out, err = traktPush(ctx)
 	case "pull":
-		out, err = traktPull(ctx)
+		out, err = runTraktAutoPull(ctx, true)
 	default:
 		common.ErrorStrResp(c, "direction is push or pull", 400)
 		return
@@ -505,6 +623,14 @@ func TgvioTraktSync(c *gin.Context) {
 	if err != nil {
 		common.ErrorResp(c, err, 502)
 		return
+	}
+	if req.Direction == "push" {
+		s := trakt()
+		s.mu.Lock()
+		s.cfg.LastSyncAt = time.Now().Unix()
+		s.cfg.LastSyncDetail = fmt.Sprintf("已推送电影 %d 部、剧集 %d 集（%d 部剧）", out.Movies, out.Episodes, out.Shows)
+		s.saveLocked()
+		s.mu.Unlock()
 	}
 	common.SuccessResp(c, out)
 }
@@ -570,7 +696,8 @@ func traktPush(ctx context.Context) (traktSyncOut, error) {
 }
 
 type traktWatchedMovie struct {
-	Movie struct {
+	LastWatchedAt string `json:"last_watched_at"`
+	Movie         struct {
 		IDs struct {
 			TMDb int `json:"tmdb"`
 		} `json:"ids"`
@@ -578,7 +705,8 @@ type traktWatchedMovie struct {
 }
 
 type traktWatchedShow struct {
-	Show struct {
+	LastWatchedAt string `json:"last_watched_at"`
+	Show          struct {
 		IDs struct {
 			TMDb int `json:"tmdb"`
 		} `json:"ids"`
@@ -586,12 +714,55 @@ type traktWatchedShow struct {
 	Seasons []struct {
 		Number   int `json:"number"`
 		Episodes []struct {
-			Number int `json:"number"`
+			Number        int    `json:"number"`
+			LastWatchedAt string `json:"last_watched_at"`
 		} `json:"episodes"`
 	} `json:"seasons"`
 }
 
-// traktPull: what Trakt has watched marks the files here as watched.
+type traktPlaybackItem struct {
+	Progress float64 `json:"progress"`
+	PausedAt string  `json:"paused_at"`
+	Type     string  `json:"type"`
+	Movie    *struct {
+		Runtime int `json:"runtime"`
+		IDs     struct {
+			TMDb int `json:"tmdb"`
+		} `json:"ids"`
+	} `json:"movie"`
+	Show *struct {
+		IDs struct {
+			TMDb int `json:"tmdb"`
+		} `json:"ids"`
+	} `json:"show"`
+	Episode *struct {
+		Season  int `json:"season"`
+		Number  int `json:"number"`
+		Runtime int `json:"runtime"`
+	} `json:"episode"`
+}
+
+type traktPlayState struct {
+	Pct     float64
+	At      int64
+	Runtime int // minutes, optional
+}
+
+func parseTraktTime(raw string, fallback int64) int64 {
+	if raw == "" {
+		return fallback
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UnixMilli()
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.UnixMilli()
+	}
+	return fallback
+}
+
+// traktPull: what Trakt has watched or paused (e.g. from VidHub / SenPlayer / Infuse)
+// is merged into local watch history with cached directory listings.
 func traktPull(ctx context.Context) (traktSyncOut, error) {
 	out := traktSyncOut{}
 	admin, err := op.GetAdmin()
@@ -606,71 +777,204 @@ func traktPull(ctx context.Context) (traktSyncOut, error) {
 	if err := traktGet(ctx, "/sync/watched/shows", &shows); err != nil {
 		return out, err
 	}
-	wantMovies := map[int]bool{}
+	var playback []traktPlaybackItem
+	_ = traktGet(ctx, "/sync/playback", &playback)
+
+	now := time.Now().UnixMilli()
+	wantMovies := map[int]int64{} // tmdb -> watchedAtMs
 	for _, m := range movies {
 		if m.Movie.IDs.TMDb > 0 {
-			wantMovies[m.Movie.IDs.TMDb] = true
+			wantMovies[m.Movie.IDs.TMDb] = parseTraktTime(m.LastWatchedAt, now)
 		}
 	}
-	wantShows := map[int]map[int]map[int]bool{}
+	wantShows := map[int]map[int]map[int]int64{} // showTmdb -> season -> ep -> watchedAtMs
 	for _, s := range shows {
 		id := s.Show.IDs.TMDb
 		if id == 0 {
 			continue
 		}
-		wantShows[id] = map[int]map[int]bool{}
+		showAt := parseTraktTime(s.LastWatchedAt, now)
+		wantShows[id] = map[int]map[int]int64{}
 		for _, season := range s.Seasons {
-			wantShows[id][season.Number] = map[int]bool{}
+			wantShows[id][season.Number] = map[int]int64{}
 			for _, ep := range season.Episodes {
-				wantShows[id][season.Number][ep.Number] = true
+				wantShows[id][season.Number][ep.Number] = parseTraktTime(ep.LastWatchedAt, showAt)
 			}
 		}
 	}
-	if len(wantMovies) == 0 && len(wantShows) == 0 {
+	playMovies := map[int]traktPlayState{}
+	playShows := map[int]map[int]map[int]traktPlayState{}
+	for _, pb := range playback {
+		if pb.Progress <= 0 || pb.Progress >= 100 {
+			continue
+		}
+		at := parseTraktTime(pb.PausedAt, now)
+		switch pb.Type {
+		case "movie":
+			if pb.Movie != nil && pb.Movie.IDs.TMDb > 0 {
+				id := pb.Movie.IDs.TMDb
+				if prev, ok := playMovies[id]; !ok || at > prev.At {
+					playMovies[id] = traktPlayState{Pct: pb.Progress, At: at, Runtime: pb.Movie.Runtime}
+				}
+			}
+		case "episode":
+			if pb.Show != nil && pb.Episode != nil && pb.Show.IDs.TMDb > 0 && pb.Episode.Number > 0 {
+				id, sNum, eNum := pb.Show.IDs.TMDb, pb.Episode.Season, pb.Episode.Number
+				if playShows[id] == nil {
+					playShows[id] = map[int]map[int]traktPlayState{}
+				}
+				if playShows[id][sNum] == nil {
+					playShows[id][sNum] = map[int]traktPlayState{}
+				}
+				if prev, ok := playShows[id][sNum][eNum]; !ok || at > prev.At {
+					playShows[id][sNum][eNum] = traktPlayState{Pct: pb.Progress, At: at, Runtime: pb.Episode.Runtime}
+				}
+			}
+		}
+	}
+
+	if len(wantMovies) == 0 && len(wantShows) == 0 && len(playMovies) == 0 && len(playShows) == 0 {
 		return out, nil
 	}
+
+	existing := watching().All(admin.ID)
 	mark := map[string]tgvio.WatchEntry{}
-	now := time.Now().UnixMilli()
-	addVideoFiles := func(dir string, season, ep int) {
-		objs, err := fs.List(ctx, dir, &fs.ListArgs{})
+	dirCache := map[string][]model.Obj{}
+	listCached := func(dir string) []model.Obj {
+		if objs, ok := dirCache[dir]; ok {
+			return objs
+		}
+		objs, err := fs.List(ctx, dir, &fs.ListArgs{NoLog: true})
 		if err != nil {
+			dirCache[dir] = nil
+			return nil
+		}
+		dirCache[dir] = objs
+		return objs
+	}
+
+	buildEntry := func(filePath string, done bool, at int64, st *traktPlayState, isMovie bool) tgvio.WatchEntry {
+		if done || (st != nil && st.Pct >= 80) {
+			if cur, ok := existing[filePath]; ok && cur.Duration >= 60 {
+				return tgvio.WatchEntry{Time: cur.Duration, Duration: cur.Duration, At: at, Done: true}
+			}
+			return tgvio.WatchEntry{Time: 1, Duration: 1, At: at, Done: true}
+		}
+		dur := float64(2400)
+		if isMovie {
+			dur = 3600
+		}
+		if st != nil && st.Runtime > 0 {
+			dur = float64(st.Runtime * 60)
+		}
+		if cur, ok := existing[filePath]; ok && cur.Duration >= 60 {
+			dur = cur.Duration
+		}
+		t := dur * (st.Pct / 100.0)
+		if t < 15 && st.Pct > 0 {
+			t = 15
+		}
+		return tgvio.WatchEntry{Time: t, Duration: dur, At: at, Done: false}
+	}
+
+	putMark := func(filePath string, entry tgvio.WatchEntry) {
+		if cur, ok := existing[filePath]; ok && cur.At >= entry.At {
 			return
 		}
-		for _, o := range objs {
-			if o.IsDir() || !tgvio.IsMediaFile(o.GetName()) {
-				continue
-			}
-			if season > 0 {
-				s, e := tgvio.ParseEpisode(o.GetName())
-				if s != season || e != ep {
+		if prev, ok := mark[filePath]; ok && prev.At >= entry.At {
+			return
+		}
+		mark[filePath] = entry
+	}
+
+	// scanShowDir checks video files in dir (and 1 level of season subfolders) against watched + playback maps.
+	scanShowDir := func(dir string, folderSeason int, watched map[int]map[int]int64, playing map[int]map[int]traktPlayState) {
+		var walk func(d string, hintSeason int, depth int)
+		walk = func(d string, hintSeason int, depth int) {
+			for _, o := range listCached(d) {
+				name := o.GetName()
+				if o.IsDir() {
+					if depth == 0 {
+						subSeason := hintSeason
+						if s, _ := tgvio.ParseEpisode(name + " E01"); s > 0 {
+							subSeason = s
+						}
+						walk(stdpath.Join(d, name), subSeason, 1)
+					}
 					continue
 				}
+				if !tgvio.IsMediaFile(name) {
+					continue
+				}
+				s, e := tgvio.ParseEpisode(name)
+				if s == 0 {
+					s = hintSeason
+				}
+				if s <= 0 || e <= 0 {
+					continue
+				}
+				filePath := stdpath.Join(d, name)
+				if watched != nil && watched[s] != nil {
+					if wat, ok := watched[s][e]; ok {
+						putMark(filePath, buildEntry(filePath, true, wat, nil, false))
+					}
+				}
+				if playing != nil && playing[s] != nil {
+					if st, ok := playing[s][e]; ok {
+						putMark(filePath, buildEntry(filePath, false, st.At, &st, false))
+					}
+				}
 			}
-			mark[stdpath.Join(dir, o.GetName())] = tgvio.WatchEntry{Time: 1, Duration: 1, At: now, Done: true}
 		}
+		walk(dir, folderSeason, 0)
 	}
+
+	movieSet := map[int]bool{}
 	for _, entry := range posters().Library() {
 		real := stdpath.Join(entry.Dir, entry.Name)
-		switch {
-		case entry.Kind == "movie" && wantMovies[entry.ID]:
+		switch entry.Kind {
+		case "movie":
+			wat, isWatched := wantMovies[entry.ID]
+			pb, isPlaying := playMovies[entry.ID]
+			if !isWatched && !isPlaying {
+				continue
+			}
+			applyMovie := func(filePath string) {
+				if isWatched {
+					putMark(filePath, buildEntry(filePath, true, wat, nil, true))
+				}
+				if isPlaying {
+					putMark(filePath, buildEntry(filePath, false, pb.At, &pb, true))
+				}
+				movieSet[entry.ID] = true
+			}
 			if tgvio.IsMediaFile(entry.Name) {
-				mark[real] = tgvio.WatchEntry{Time: 1, Duration: 1, At: now, Done: true}
-				out.Movies++
+				applyMovie(real)
 			} else {
-				addVideoFiles(real, 0, 0)
-			}
-		case entry.Kind == "tv" && wantShows[entry.ID] != nil:
-			for season, eps := range wantShows[entry.ID] {
-				if entry.Season != 0 && entry.Season != season {
-					continue
-				}
-				for ep := range eps {
-					addVideoFiles(real, season, ep)
+				for _, o := range listCached(real) {
+					if !o.IsDir() && tgvio.IsMediaFile(o.GetName()) {
+						applyMovie(stdpath.Join(real, o.GetName()))
+					}
 				}
 			}
+		case "tv":
+			w := wantShows[entry.ID]
+			p := playShows[entry.ID]
+			if w == nil && p == nil {
+				continue
+			}
+			scanShowDir(real, entry.Season, w, p)
 		}
 	}
-	out.Marked = len(mark)
+
+	out.Movies = len(movieSet)
+	for _, e := range mark {
+		if e.Done {
+			out.Marked++
+		} else {
+			out.InProgress++
+		}
+	}
 	if len(mark) > 0 {
 		watching().Merge(admin.ID, mark)
 	}
