@@ -148,3 +148,8 @@ bash tgvio/build.sh
 - **加密目录选择器**：在 [Dialogs.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/components/Dialogs.tsx) 的 `FolderPicker` 中新增内嵌文件夹密码解锁卡片，支持带访问密码目录（如加密私密目录）直接解锁浏览子目录或一键选中当前目录。
 - **Trakt 自动同步**：[tgvio_trakt.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_trakt.go) 新增后台 10 分钟定时轮询（先查轻量 `/sync/last_activities` 水位，有变动才拉取），同时拉取 `/sync/watched/*` 与 `/sync/playback`（支持 VidHub / SenPlayer / Infuse 的已看与播放中进度），并修复 `traktPull` 的 N+1 目录列表请求与分季子目录匹配；[Trakt.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/pages/manage/Trakt.tsx) 补齐「自动拉取」开关与上次同步状态展示。
 - **片荒发现升级**：[tmdb.go](file:///root/.gemini/antigravity/scratch/115List/internal/tgvio/tmdb.go) 将 `Discover` 升级为 6 小时缓存的多类型高分候选池（覆盖科幻悬疑、剧情犯罪、动画奇幻、喜剧爱情、动作战争与 Top Rated，自动排除片库已有影片），每次打开按类型轮转随机抽样 12 部；[ResourceFinder.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/components/ResourceFinder.tsx) 每次打开拉取新一批并新增「换一批」按钮。
+
+### 2026-11-30 · 私密片库全链路完善：封面直出、视频截帧兜底、自动清理与自动标准化命名
+
+- **封面与鉴权修复**：修复 [adult.ts](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/api/adult.ts) `adultImageSrc` 误剥离 `/api` 前缀的问题，并为 `/api/tgvio/adult/image/:file` 与 `/thumb` 新增 `?tk=` + `?at=` 图片鉴权；按维护者要求彻底移除私密片库封面模糊防窥功能，[tgvio_poster.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_poster.go) 直接为文件浏览页（`/115/Yello/长视频` 及子目录）返回清晰的私密封面与 `tgvio.VideoThumbs` 视频截帧兜底，实现 66/66 零空白卡片。
+- **自动清理与标准化命名**：[tgvio_adult.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_adult.go) 与 [adult.go](file:///root/.gemini/antigravity/scratch/115List/internal/tgvio/adult.go) 补齐日期/粘连番号解析、自动清理广告垃圾与 `_thumbnails`（严格跳过 `.tgvio` 等内部隐藏目录）、全量扫描后自动裁剪过期/幽灵条目（`PruneMissing`），以及刮削完成与目录变动时自动按 `[演员] 番号 [标签]` 标准化重命名（并自动剥离无番号文件名前的网站广告域名）。

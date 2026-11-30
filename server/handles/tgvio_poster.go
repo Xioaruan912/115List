@@ -73,6 +73,7 @@ func TgvioPosters(c *gin.Context) {
 	}
 	if adultStore().Covers(dir) {
 		items := map[string]*posterOut{}
+		pending := 0
 		if adultStore().IsUnlocked(int64(user.ID), adultTokenFrom(c)) {
 			all := adultStore().Library()
 			cleanDir := stdpath.Clean(dir)
@@ -82,9 +83,11 @@ func TgvioPosters(c *gin.Context) {
 					byName[it.Name] = it
 				}
 			}
+			thumbCache := map[string][]model.Obj{}
+			ctx := c.Request.Context()
 			for _, name := range req.Names {
 				var matched *tgvio.AdultItem
-				if it, ok := byName[name]; ok && (it.CoverFile != "" || it.ThumbFile != "") {
+				if it, ok := byName[name]; ok {
 					cp := it
 					matched = &cp
 				} else {
@@ -99,20 +102,35 @@ func TgvioPosters(c *gin.Context) {
 					}
 				}
 				if matched != nil {
-					file := matched.CoverFile
-					if file == "" {
-						file = matched.ThumbFile
+					poster := ""
+					if matched.CoverFile != "" {
+						poster = "/api/tgvio/adult/image/" + matched.CoverFile
+					} else if matched.ThumbFile != "" {
+						poster = "/api/tgvio/adult/image/" + matched.ThumbFile
+					} else {
+						thumbURL, waiting := adultFallbackThumb(ctx, *matched, thumbCache)
+						if thumbURL != "" {
+							poster = thumbURL
+						} else if waiting {
+							pending++
+						}
 					}
-					items[name] = &posterOut{
-						Kind:   "movie",
-						Title:  matched.Code,
-						Year:   matched.Year,
-						Poster: "/api/tgvio/adult/image/" + file,
+					if poster != "" {
+						title := matched.Code
+						if title == "" {
+							title = matched.Name
+						}
+						items[name] = &posterOut{
+							Kind:   "movie",
+							Title:  title,
+							Year:   matched.Year,
+							Poster: poster,
+						}
 					}
 				}
 			}
 		}
-		common.SuccessResp(c, gin.H{"items": items, "pending": 0, "enabled": len(items) > 0, "blur": false})
+		common.SuccessResp(c, gin.H{"items": items, "pending": pending, "enabled": len(items) > 0, "blur": false})
 		return
 	}
 	found, pending := posters().Lookup(dir, req.Names)

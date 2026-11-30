@@ -486,11 +486,11 @@ func onAdultItemScraped(it tgvio.AdultItem) {
 // autoRenameAdultItem standardizes one scraped adult file or release folder to
 // "[演员] CODE [标签].ext" (or "CODE [标签].ext"), checking sibling names to avoid collisions.
 func autoRenameAdultItem(ctx context.Context, it tgvio.AdultItem, dirUsed map[string]map[string]bool) bool {
-	if it.Code == "" || isInternalAdultDir(it.Dir) {
+	if isInternalAdultDir(it.Dir) {
 		return false
 	}
 	target := tgvio.BuildAdultRenameName(it, true)
-	if target == "" {
+	if target == "" || (it.Code == "" && target == it.Name) {
 		return false
 	}
 	adultRenameMu.Lock()
@@ -567,7 +567,7 @@ func autoRenameAdultLibrary(ctx context.Context) int {
 		if ctx.Err() != nil {
 			break
 		}
-		if it.Code == "" || (!it.Scraped && !it.None) {
+		if it.Code != "" && !it.Scraped && !it.None {
 			continue
 		}
 		if autoRenameAdultItem(ctx, it, dirUsed) {

@@ -1620,8 +1620,14 @@ type AdultRenameStep struct {
 }
 
 // BuildAdultRenameName builds a clean standardized filename: "SSIS-001 [中字].mp4" or "[演员] SSIS-001 [中字].mp4".
+// For non-code files with website ad prefixes (e.g. "www.98T.la@..."), it strips the domain noise.
 func BuildAdultRenameName(item AdultItem, withActor bool) string {
 	if item.Code == "" {
+		cleaned := strings.TrimSpace(reCodeNoise.ReplaceAllString(item.Name, ""))
+		cleaned = strings.TrimLeft(cleaned, "@-_ ")
+		if cleaned != "" && cleaned != item.Name {
+			return cleaned
+		}
 		return item.Name
 	}
 	ext := ""
