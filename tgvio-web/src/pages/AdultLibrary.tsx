@@ -1,5 +1,5 @@
 import {
-  ArrowLeftIcon, ArrowsClockwiseIcon, BellIcon, CardsIcon, ClockCounterClockwiseIcon, CloudArrowDownIcon, FilmSlateIcon, LockKeyIcon, LockSimpleIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, RectangleIcon, ShuffleIcon, SparkleIcon, SquareHalfIcon, SquaresFourIcon, StarIcon, UserIcon, XIcon,
+  ArrowLeftIcon, ArrowsClockwiseIcon, BellIcon, CardsIcon, ClockCounterClockwiseIcon, CloudArrowDownIcon, DotsThreeIcon, FilmSlateIcon, LockKeyIcon, LockSimpleIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, RectangleIcon, ShuffleIcon, SparkleIcon, SquareHalfIcon, SquaresFourIcon, StarIcon, UserIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
@@ -9,6 +9,7 @@ import { tasks } from "../api/admin";
 import { adult, adultImageSrc, getAdultToken, setAdultPaths, setAdultToken, setSeekTarget, type AdultItem } from "../api/adult";
 import { AdultActorWorksSheet, AdultDetailSheet, AdultFollowsSheet, AdultOrganizeSheet, AdultResourceSheet } from "../components/AdultSheets";
 import { ErrorState } from "../components/ErrorState";
+import { Menu } from "../components/Menu";
 import { ShortsSection } from "../components/ShortsSection";
 import { ThemeButton } from "../components/TopBar";
 import { rememberPassword } from "../hooks/useDir";
@@ -183,6 +184,7 @@ export default function AdultLibrary() {
   const [actorWorksTarget, setActorWorksTarget] = useState<string | null>(null);
   const [organizeOpen, setOrganizeOpen] = useState(false);
   const [followsOpen, setFollowsOpen] = useState(false);
+  const [mobileMenu, setMobileMenu] = useState(false);
   const [showContinue, setShowContinue] = useState(readShowContinue);
   const toggleShowContinue = (): void => {
     setShowContinue(prev => {
@@ -376,7 +378,7 @@ export default function AdultLibrary() {
             </button>
           </div>
           {section === "long" && (
-            <span className="shrink-0 text-[11.5px] text-faint tabular sm:text-[12px]">{items.length}</span>
+            <span className="hidden shrink-0 text-[12px] text-faint tabular sm:inline">{items.length}</span>
           )}
           {activeOffline.length > 0 && (
             <span className="hidden items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text sm:inline-flex tabular">
@@ -384,30 +386,30 @@ export default function AdultLibrary() {
             </span>
           )}
         </div>
-        <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1 sm:gap-1.5">
           {section === "long" && (
             <>
-              <button className={`icon-btn max-sm:size-8 ${showContinue ? "text-accent-text" : ""}`} onClick={toggleShowContinue}
+              <button className={`icon-btn max-sm:hidden ${showContinue ? "text-accent-text" : ""}`} onClick={toggleShowContinue}
                 aria-pressed={showContinue} title={showContinue ? "隐藏继续观看" : "显示继续观看"} aria-label={showContinue ? "隐藏继续观看" : "显示继续观看"}>
                 <ClockCounterClockwiseIcon size={16} weight={showContinue ? "fill" : "regular"} />
               </button>
-              <button className="icon-btn max-sm:size-8" onClick={pickRandom} title="随便看一部" aria-label="随便看一部">
+              <button className="icon-btn max-sm:hidden" onClick={pickRandom} title="随便看一部" aria-label="随便看一部">
                 <ShuffleIcon size={16} />
               </button>
-              <button className="btn btn-primary h-8 px-2 text-[12.5px] sm:h-9 sm:px-3" onClick={() => setFinderQuery("")} aria-label="找资源">
-                <MagnetIcon size={15} /><span className="max-sm:hidden">找资源</span>
+              <button className="btn btn-primary h-8 shrink-0 px-2.5 text-[12px] sm:h-9 sm:px-3 sm:text-[12.5px]" onClick={() => setFinderQuery("")} aria-label="找资源">
+                <MagnetIcon size={14} /><span>找资源</span>
               </button>
-              <button className="icon-btn max-sm:size-8" onClick={() => setOrganizeOpen(true)} title="整理（扁平化 / 归档 / 去重 / 命名）" aria-label="整理片库">
+              <button className="icon-btn max-sm:hidden" onClick={() => setOrganizeOpen(true)} title="整理（扁平化 / 归档 / 去重 / 命名）" aria-label="整理片库">
                 <SparkleIcon size={16} />
               </button>
-              <button className="icon-btn relative max-sm:size-8" onClick={() => setFollowsOpen(true)} title="演员订阅追新" aria-label="演员订阅追新">
+              <button className="icon-btn relative max-sm:hidden" onClick={() => setFollowsOpen(true)} title="演员订阅追新" aria-label="演员订阅追新">
                 <BellIcon size={16} />
                 {unseenFollowReleases.length > 0 && <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-accent" />}
               </button>
-              <button className="icon-btn max-sm:size-8" onClick={() => void triggerScan()} disabled={scanning} title="扫描新片" aria-label="扫描新片">
+              <button className="icon-btn max-sm:hidden" onClick={() => void triggerScan()} disabled={scanning} title="扫描新片" aria-label="扫描新片">
                 <ArrowsClockwiseIcon size={16} className={scanning ? "animate-spin" : ""} />
               </button>
-              <button className="icon-btn max-sm:size-8" onClick={() => setViewMode(m => m === "grid" ? "deck" : "grid")}
+              <button className="icon-btn max-sm:hidden" onClick={() => setViewMode(m => m === "grid" ? "deck" : "grid")}
                 title={viewMode === "grid" ? "切换横滑大卡模式" : "切换网格模式"} aria-label="切换浏览模式">
                 {viewMode === "grid" ? <CardsIcon size={16} /> : <SquaresFourIcon size={16} />}
               </button>
@@ -415,16 +417,29 @@ export default function AdultLibrary() {
                 title={aspect === "landscape" ? "切换竖版海报" : "切换横版封面"} aria-label="切换封面比例">
                 {aspect === "landscape" ? <SquareHalfIcon size={16} /> : <RectangleIcon size={16} />}
               </button>
+              <button className="icon-btn relative size-8 sm:hidden" onClick={() => setMobileMenu(true)} aria-label="更多操作">
+                <DotsThreeIcon size={19} weight="bold" />
+                {unseenFollowReleases.length > 0 && <span className="absolute right-1 top-1 size-1.5 rounded-full bg-accent" />}
+              </button>
             </>
           )}
           {statusQuery.data?.has_password && (
-            <button className="icon-btn text-accent-text" onClick={() => void lockNow()} title="立即上锁" aria-label="立即上锁">
+            <button className="icon-btn max-sm:size-8 text-accent-text" onClick={() => void lockNow()} title="立即上锁" aria-label="立即上锁">
               <LockSimpleIcon size={16} weight="fill" />
             </button>
           )}
           <div className="max-sm:hidden"><ThemeButton /></div>
         </div>
       </header>
+
+      <Menu open={mobileMenu} x={0} y={0} onClose={() => setMobileMenu(false)} entries={[
+        { label: "随便看一部", icon: <ShuffleIcon size={15} />, run: pickRandom },
+        { label: showContinue ? "隐藏继续观看" : "显示继续观看", icon: <ClockCounterClockwiseIcon size={15} />, run: toggleShowContinue },
+        { label: "整理片库（扁平化 / 去重 / 命名）", icon: <SparkleIcon size={15} />, run: () => setOrganizeOpen(true) },
+        { label: unseenFollowReleases.length > 0 ? `演员订阅追新（${unseenFollowReleases.length} 新）` : "演员订阅追新", icon: <BellIcon size={15} />, run: () => setFollowsOpen(true) },
+        { label: scanning ? "正在扫描新片…" : "扫描新片", icon: <ArrowsClockwiseIcon size={15} />, run: () => void triggerScan() },
+        { label: viewMode === "grid" ? "切换横滑大卡模式" : "切换网格模式", icon: viewMode === "grid" ? <CardsIcon size={15} /> : <SquaresFourIcon size={15} />, run: () => setViewMode(m => m === "grid" ? "deck" : "grid") },
+      ]} />
 
       <main className="mx-auto max-w-[1400px] px-3 pb-24 pt-5 sm:px-8">
         {section === "shorts" ? <ShortsSection /> : <>
