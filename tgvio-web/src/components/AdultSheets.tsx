@@ -418,6 +418,10 @@ export function AdultOrganizeSheet({ onClose, onDone }: { onClose: () => void; o
     } catch (e) { toast.error("重命名失败", e); } finally { setBusy(false); }
   };
 
+  const [confirmDedupAll, setConfirmDedupAll] = useState(false);
+  const [dedupBusy, setDedupBusy] = useState<{ done: number; total: number } | null>(null);
+  const dupToRemove = useMemo(() => dupGroups.flatMap(g => g.slice(1)), [dupGroups]);
+
   const removeDup = async (item: AdultItem): Promise<void> => {
     setDeleting(item.key);
     try {
@@ -426,6 +430,29 @@ export function AdultOrganizeSheet({ onClose, onDone }: { onClose: () => void; o
       onDone();
       void dupQuery.refetch();
     } catch (e) { toast.error("删除失败", e); } finally { setDeleting(null); }
+  };
+
+  const dedupAll = async (): Promise<void> => {
+    if (!dupToRemove.length || dedupBusy) return;
+    if (!confirmDedupAll) { setConfirmDedupAll(true); return; }
+    setConfirmDedupAll(false);
+    setDedupBusy({ done: 0, total: dupToRemove.length });
+    let ok = 0;
+    let fail = 0;
+    for (let i = 0; i < dupToRemove.length; i++) {
+      try {
+        await adult.remove(dupToRemove[i].key);
+        ok++;
+      } catch {
+        fail++;
+      }
+      setDedupBusy({ done: i + 1, total: dupToRemove.length });
+    }
+    setDedupBusy(null);
+    onDone();
+    void dupQuery.refetch();
+    if (fail > 0) toast.info(`一键去重完成：清理 ${ok} 份，失败 ${fail} 份`);
+    else toast.success("一键去重完成", `共清理 ${ok} 份重复影片`);
   };
 
   return (
@@ -454,6 +481,19 @@ export function AdultOrganizeSheet({ onClose, onDone }: { onClose: () => void; o
           </label>
           <button className="btn btn-primary" disabled={!renameSteps.length || busy} onClick={() => void applyRename()}>
             {busy ? "整理中…" : `应用 ${renameSteps.length} 项改名`}
+          </button>
+        </>
+      ) : tab === "duplicates" && dupToRemove.length > 0 ? (
+        <>
+          <button type="button" className="btn btn-ghost" disabled={!!dedupBusy} onClick={() => { setConfirmDedupAll(false); onClose(); }}>关闭</button>
+          <button type="button" disabled={!!dedupBusy} onClick={() => void dedupAll()}
+            className={`btn ml-auto ${confirmDedupAll ? "bg-danger text-white hover:opacity-90" : "btn-primary"}`}>
+            <TrashIcon size={14} />
+            {dedupBusy
+              ? `正在去重 ${dedupBusy.done} / ${dedupBusy.total}…`
+              : confirmDedupAll
+                ? `确认删除 ${dupToRemove.length} 份重复版本`
+                : `一键去重（删 ${dupToRemove.length} 份，各留推荐项）`}
           </button>
         </>
       ) : undefined}>
