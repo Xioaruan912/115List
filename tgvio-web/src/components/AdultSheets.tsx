@@ -95,8 +95,8 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
       return res;
     },
     enabled: !searched,
-    staleTime: 0,
-    gcTime: 0,
+    staleTime: Infinity,
+    gcTime: 5 * 60_000,
     retry: false,
   });
 
@@ -260,6 +260,16 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
             </div>,
             document.body,
           )}
+        </div>
+      )}
+
+      {searched && (
+        <div className="mt-2.5 flex items-center justify-between gap-2">
+          <button type="button" onClick={() => { setSearched(""); setQuery(""); setResFilter("all"); }}
+            className="btn btn-ghost -ml-2 h-8 px-2.5 text-[12.5px] text-muted hover:text-ink">
+            <CaretLeftIcon size={14} weight="bold" />返回片荒推荐
+          </button>
+          <span className="truncate font-mono text-[11.5px] text-faint">当前搜索：{searched}</span>
         </div>
       )}
 
