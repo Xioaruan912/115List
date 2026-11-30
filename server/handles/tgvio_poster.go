@@ -8,6 +8,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"io"
 	"net/http"
+	stdpath "path"
 	"strings"
 
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
@@ -71,7 +72,47 @@ func TgvioPosters(c *gin.Context) {
 		return
 	}
 	if adultStore().Covers(dir) {
-		common.SuccessResp(c, gin.H{"items": map[string]*posterOut{}, "pending": 0, "enabled": false, "blur": true})
+		items := map[string]*posterOut{}
+		if adultStore().IsUnlocked(int64(user.ID), adultTokenFrom(c)) {
+			all := adultStore().Library()
+			cleanDir := stdpath.Clean(dir)
+			byName := make(map[string]tgvio.AdultItem, len(all))
+			for _, it := range all {
+				if stdpath.Clean(it.Dir) == cleanDir {
+					byName[it.Name] = it
+				}
+			}
+			for _, name := range req.Names {
+				var matched *tgvio.AdultItem
+				if it, ok := byName[name]; ok && (it.CoverFile != "" || it.ThumbFile != "") {
+					cp := it
+					matched = &cp
+				} else {
+					subPrefix := stdpath.Join(cleanDir, name)
+					for _, it := range all {
+						itDir := stdpath.Clean(it.Dir)
+						if (itDir == subPrefix || strings.HasPrefix(itDir, subPrefix+"/")) && (it.CoverFile != "" || it.ThumbFile != "") {
+							cp := it
+							matched = &cp
+							break
+						}
+					}
+				}
+				if matched != nil {
+					file := matched.CoverFile
+					if file == "" {
+						file = matched.ThumbFile
+					}
+					items[name] = &posterOut{
+						Kind:   "movie",
+						Title:  matched.Code,
+						Year:   matched.Year,
+						Poster: "/api/tgvio/adult/image/" + file,
+					}
+				}
+			}
+		}
+		common.SuccessResp(c, gin.H{"items": items, "pending": 0, "enabled": len(items) > 0, "blur": adultStore().Config().BlurEnabled()})
 		return
 	}
 	found, pending := posters().Lookup(dir, req.Names)

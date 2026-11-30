@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
+import { adultImageSrc } from "../api/adult";
 import { posters, type Poster } from "../api/posters";
 import { isFilm } from "../lib/kind";
 import type { Obj } from "../lib/types";
@@ -26,7 +27,22 @@ export function usePosters(dir: string, items: Obj[]): { items: Record<string, P
       return data && data.pending > 0 && q.state.dataUpdateCount < 20 ? 3000 : false;
     },
   });
-  return { items: query.data?.items ?? EMPTY, blur: !!query.data?.blur };
+  const resolved = useMemo(() => {
+    const raw = query.data?.items;
+    if (!raw) return EMPTY;
+    let changed = false;
+    const out: Record<string, Poster> = {};
+    for (const [k, p] of Object.entries(raw)) {
+      if (p.poster && p.poster.startsWith("/api/tgvio/adult/")) {
+        out[k] = { ...p, poster: adultImageSrc(p.poster) };
+        changed = true;
+      } else {
+        out[k] = p;
+      }
+    }
+    return changed ? out : raw;
+  }, [query.data?.items]);
+  return { items: resolved, blur: !!query.data?.blur };
 }
 
 const EMPTY: Record<string, Poster> = {};
