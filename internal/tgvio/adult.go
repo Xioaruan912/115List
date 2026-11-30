@@ -791,6 +791,41 @@ func (s *AdultStore) SetProgress(key string, pos, dur float64) (*AdultItem, bool
 	return &cp, true
 }
 
+// ClearProgress clears watch progress (Pos and WatchedAt) for the given keys,
+// or for all items when keys is empty.
+func (s *AdultStore) ClearProgress(keys []string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cleared := 0
+	if len(keys) == 0 {
+		for _, it := range s.items {
+			if it.Pos > 0 || it.WatchedAt > 0 {
+				it.Pos = 0
+				it.WatchedAt = 0
+				cleared++
+			}
+		}
+	} else {
+		want := make(map[string]struct{}, len(keys))
+		for _, k := range keys {
+			want[k] = struct{}{}
+		}
+		for k, it := range s.items {
+			if _, ok := want[k]; ok {
+				if it.Pos > 0 || it.WatchedAt > 0 {
+					it.Pos = 0
+					it.WatchedAt = 0
+					cleared++
+				}
+			}
+		}
+	}
+	if cleared > 0 {
+		s.scheduleSaveLocked()
+	}
+	return cleared
+}
+
 // SetBookmarks replaces the saved timestamp bookmarks on an adult item.
 func (s *AdultStore) SetBookmarks(key string, bms []AdultBookmark) (*AdultItem, bool) {
 	s.mu.Lock()

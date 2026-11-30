@@ -1147,6 +1147,19 @@ func TgvioAdultProgress(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"ok": true, "item": toAdultView(user, *it)})
 }
 
+// TgvioAdultProgressClear: POST /api/tgvio/adult/progress/clear {keys?: string[]}
+func TgvioAdultProgressClear(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	var req struct {
+		Keys []string `json:"keys"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	cleared := adultStore().ClearProgress(req.Keys)
+	common.SuccessResp(c, gin.H{"cleared": cleared})
+}
+
 // TgvioAdultBookmarks: POST /api/tgvio/adult/bookmarks {key, path, bookmarks}
 func TgvioAdultBookmarks(c *gin.Context) {
 	user, ok := requireAdultUnlocked(c)

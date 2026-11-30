@@ -196,6 +196,7 @@ func Init(e *gin.Engine) {
 	auth.POST("/tgvio/adult/rename/apply", middlewares.AuthNotGuest, handles.TgvioAdultRenameApply)
 	auth.POST("/tgvio/adult/star", middlewares.AuthNotGuest, handles.TgvioAdultStar)
 	auth.POST("/tgvio/adult/progress", middlewares.AuthNotGuest, handles.TgvioAdultProgress)
+	auth.POST("/tgvio/adult/progress/clear", middlewares.AuthNotGuest, handles.TgvioAdultProgressClear)
 	auth.POST("/tgvio/adult/bookmarks", middlewares.AuthNotGuest, handles.TgvioAdultBookmarks)
 	auth.GET("/tgvio/adult/duplicates", middlewares.AuthNotGuest, handles.TgvioAdultDuplicates)
 	auth.POST("/tgvio/adult/delete", middlewares.AuthNotGuest, handles.TgvioAdultDelete)

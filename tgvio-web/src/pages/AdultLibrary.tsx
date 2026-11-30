@@ -1,5 +1,5 @@
 import {
-  ArrowLeftIcon, ArrowsClockwiseIcon, BellIcon, CardsIcon, CloudArrowDownIcon, FilmSlateIcon, LockKeyIcon, LockSimpleIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, RectangleIcon, ShuffleIcon, SparkleIcon, SquareHalfIcon, SquaresFourIcon, StarIcon, UserIcon,
+  ArrowLeftIcon, ArrowsClockwiseIcon, BellIcon, CardsIcon, ClockCounterClockwiseIcon, CloudArrowDownIcon, FilmSlateIcon, LockKeyIcon, LockSimpleIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, RectangleIcon, ShuffleIcon, SparkleIcon, SquareHalfIcon, SquaresFourIcon, StarIcon, UserIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
@@ -39,6 +39,12 @@ const SORTS: [AdultSort, string][] = [
   ["code", "番号"],
   ["runtime", "片长"],
 ];
+
+const CONTINUE_KEY = "tgvio-web:adult-continue-watching";
+
+function readShowContinue(): boolean {
+  try { return localStorage.getItem(CONTINUE_KEY) === "1"; } catch { return false; }
+}
 
 function isFinished(it: AdultItem): boolean {
   return !!it.dur && !!it.pos && it.pos >= it.dur * 0.9;
@@ -154,6 +160,23 @@ export default function AdultLibrary() {
   const [finderQuery, setFinderQuery] = useState<string | null>(null);
   const [organizeOpen, setOrganizeOpen] = useState(false);
   const [followsOpen, setFollowsOpen] = useState(false);
+  const [showContinue, setShowContinue] = useState(readShowContinue);
+  const toggleShowContinue = (): void => {
+    setShowContinue(prev => {
+      const next = !prev;
+      try { localStorage.setItem(CONTINUE_KEY, next ? "1" : "0"); } catch { /* ignore */ }
+      return next;
+    });
+  };
+  const clearContinue = async (keys?: string[]): Promise<void> => {
+    try {
+      await adult.clearProgress(keys);
+      void client.invalidateQueries({ queryKey: ["adult-library"] });
+      toast.info(keys && keys.length === 1 ? "已移出继续观看" : "已清空继续观看");
+    } catch (e) {
+      toast.error("清空失败", e);
+    }
+  };
   const viewerOpen = useUi(state => !!state.viewer);
   const [viewerWanted, setViewerWanted] = useState(viewerOpen);
   if (viewerOpen && !viewerWanted) setViewerWanted(true);
@@ -328,6 +351,10 @@ export default function AdultLibrary() {
           )}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">
+          <button className={`icon-btn max-sm:size-8 ${showContinue ? "text-accent-text" : ""}`} onClick={toggleShowContinue}
+            aria-pressed={showContinue} title={showContinue ? "隐藏继续观看" : "显示继续观看"} aria-label={showContinue ? "隐藏继续观看" : "显示继续观看"}>
+            <ClockCounterClockwiseIcon size={16} weight={showContinue ? "fill" : "regular"} />
+          </button>
           <button className="icon-btn max-sm:size-8" onClick={pickRandom} title="随便看一部" aria-label="随便看一部">
             <ShuffleIcon size={16} />
           </button>
@@ -362,30 +389,58 @@ export default function AdultLibrary() {
       </header>
 
       <main className="mx-auto max-w-[1400px] px-3 pb-24 pt-5 sm:px-8">
-        {/* Continue Watching (Isolated private progress) */}
-        {continueWatching.length > 0 && !q && filter === "all" && !actor && (
-          <section className="mb-6">
-            <h2 className="text-[13px] font-medium text-muted">继续观看</h2>
-            <div className="mt-2.5 flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none]">
-              {continueWatching.map(item => {
-                const img = adultImageSrc(item.cover || item.thumb);
-                const pct = item.dur ? Math.min(100, Math.round(((item.pos ?? 0) / item.dur) * 100)) : 0;
-                return (
-                  <button key={item.key} type="button" onClick={() => void playItem(item, item.pos)} className="group w-[200px] shrink-0 text-left sm:w-[230px]">
-                    <div className="relative aspect-[16/10] overflow-hidden rounded-[12px] bg-surface hairline">
-                      {img && <img src={img} alt="" loading="lazy" className="size-full object-cover transition-transform duration-300 group-hover:scale-105" />}
-                      <span className="absolute right-2 top-2 rounded-[6px] bg-black/70 px-1.5 py-0.5 font-mono text-[10.5px] text-white tabular">
-                        {formatClock(item.pos ?? 0)}
-                      </span>
-                      <span className="absolute inset-x-0 bottom-0 h-1 bg-black/40">
-                        <span className="block h-full bg-accent" style={{ width: `${pct}%` }} />
-                      </span>
-                    </div>
-                    <p className="mt-1.5 truncate text-[12.5px] font-medium text-ink">{item.code || item.title || item.name}</p>
+        {/* Continue Watching (Isolated private progress, default OFF, compact strip) */}
+        {showContinue && !q && filter === "all" && !actor && (
+          <section className="mb-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[12.5px] font-medium text-muted">
+                继续观看{continueWatching.length > 0 ? <span className="ml-1.5 font-mono text-[11px] text-faint tabular">{continueWatching.length}</span> : null}
+              </h2>
+              <div className="flex items-center gap-1">
+                {continueWatching.length > 0 && (
+                  <button type="button" onClick={() => void clearContinue()}
+                    className="rounded-md px-2 py-0.5 text-[11.5px] text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink">
+                    清空
                   </button>
-                );
-              })}
+                )}
+                <button type="button" onClick={toggleShowContinue}
+                  className="rounded-md px-2 py-0.5 text-[11.5px] text-faint transition-colors hover:bg-[var(--hover)] hover:text-ink">
+                  隐藏
+                </button>
+              </div>
             </div>
+            {continueWatching.length === 0 ? (
+              <p className="mt-1.5 text-[12px] text-faint">暂无继续观看记录</p>
+            ) : (
+              <div className="mt-2 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none]">
+                {continueWatching.map(item => {
+                  const img = adultImageSrc(item.cover || item.thumb);
+                  const pct = item.dur ? Math.min(100, Math.round(((item.pos ?? 0) / item.dur) * 100)) : 0;
+                  return (
+                    <div key={item.key}
+                      className="group relative flex w-[196px] shrink-0 items-center gap-2 rounded-[10px] bg-surface p-1.5 pr-7 hairline transition-colors hover:border-[var(--line-strong)] sm:w-[218px]">
+                      <button type="button" onClick={() => void playItem(item, item.pos)} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                        <div className="relative h-[38px] w-[58px] shrink-0 overflow-hidden rounded-[6px] bg-bg">
+                          {img && <img src={img} alt="" loading="lazy" className="size-full object-cover" />}
+                          <span className="absolute inset-x-0 bottom-0 h-[2.5px] bg-black/50">
+                            <span className="block h-full bg-accent" style={{ width: `${pct}%` }} />
+                          </span>
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[12px] font-medium leading-tight text-ink">{item.code || item.title || item.name}</p>
+                          <p className="mt-0.5 truncate font-mono text-[10.5px] text-muted tabular">{formatClock(item.pos ?? 0)} · {pct}%</p>
+                        </div>
+                      </button>
+                      <button type="button" aria-label="移出继续观看" title="移出"
+                        onClick={() => void clearContinue([item.key])}
+                        className="absolute right-1.5 top-1/2 grid size-5 -translate-y-1/2 place-items-center rounded-full text-faint opacity-70 transition-colors hover:bg-[var(--hover)] hover:text-ink group-hover:opacity-100">
+                        <XIcon size={11} weight="bold" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </section>
         )}
 

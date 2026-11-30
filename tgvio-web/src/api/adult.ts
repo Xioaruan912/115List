@@ -239,6 +239,8 @@ export const adult = {
   star: (key: string, starred: boolean) => post<{ item: AdultItem }>("/tgvio/adult/star", { key, starred }, adultQuery()),
   progress: (pathOrKey: { key?: string; path?: string }, pos: number, dur: number) =>
     post<{ ok: boolean; item?: AdultItem }>("/tgvio/adult/progress", { ...pathOrKey, pos, dur }, adultQuery()),
+  clearProgress: (keys?: string[]) =>
+    post<{ cleared: number }>("/tgvio/adult/progress/clear", { keys: keys ?? [] }, adultQuery()),
   bookmarks: (pathOrKey: { key?: string; path?: string }, bookmarks: AdultBookmark[]) =>
     post<{ item: AdultItem }>("/tgvio/adult/bookmarks", { ...pathOrKey, bookmarks }, adultQuery()),
   duplicates: () => get<{ groups: AdultItem[][] }>("/tgvio/adult/duplicates", adultQuery()),

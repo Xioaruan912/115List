@@ -17,6 +17,14 @@ import { encodePath } from "../lib/path";
 import { formatClock } from "../lib/progress";
 import { toast } from "../stores/toast";
 
+function upgradeSampleUrl(url: string): string {
+  if (!url) return url;
+  if (url.includes("dmm.co.jp/") && url.includes("/digital/video/") && !url.includes("jp-")) {
+    return url.replace(/-(\d+\.jpg)$/i, "jp-$1");
+  }
+  return url;
+}
+
 function AdultResourceThumb({ src }: { src: string }) {
   const [failed, setFailed] = useState(false);
   if (!src || failed) return null;
@@ -179,7 +187,8 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
                   {(rec.samples ?? []).length > 0 && (
                     <div className="mt-2.5 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
                       {(rec.samples ?? []).map((imgUrl, idx) => (
-                        <img key={idx} src={imgUrl} alt="" loading="lazy" referrerPolicy="no-referrer"
+                        <img key={idx} src={upgradeSampleUrl(imgUrl)} alt="" loading="lazy" referrerPolicy="no-referrer"
+                          onError={e => { if (e.currentTarget.src !== imgUrl) e.currentTarget.src = imgUrl; }}
                           onClick={() => setGallery({ images: allImgs, index: idx + 1 })}
                           className="h-16 w-24 shrink-0 cursor-pointer rounded-[7px] object-cover bg-surface hairline transition-transform hover:scale-[1.03]" />
                       ))}
@@ -224,8 +233,12 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
                   </button>
                 </>
               )}
-              <img src={gallery.images[gallery.index]} alt="" referrerPolicy="no-referrer"
+              <img src={upgradeSampleUrl(gallery.images[gallery.index])} alt="" referrerPolicy="no-referrer"
                 onClick={e => e.stopPropagation()}
+                onError={e => {
+                  const orig = gallery.images[gallery.index];
+                  if (e.currentTarget.src !== orig) e.currentTarget.src = orig;
+                }}
                 className="w-[94vw] max-w-[960px] max-h-[82dvh] rounded-[12px] object-contain" />
               <p className="mt-3 text-[12px] text-white/60">左右滑动或点击箭头切换</p>
             </div>,

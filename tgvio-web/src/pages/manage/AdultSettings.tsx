@@ -36,6 +36,9 @@ export default function AdultSettings() {
   const [mtUrl, setMtUrl] = useState<string | null>(null);
   const [mtToken, setMtToken] = useState("");
   const [proxyDraft, setProxyDraft] = useState<string | null>(null);
+  const [showContinue, setShowContinue] = useState(() => {
+    try { return localStorage.getItem("tgvio-web:adult-continue-watching") === "1"; } catch { return false; }
+  });
 
   if (query.isError) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
   if (!query.data) return <div className="skeleton h-48 rounded-[var(--radius-sheet)]" />;
@@ -146,6 +149,19 @@ export default function AdultSettings() {
             <button type="submit" className="btn btn-primary h-10 shrink-0 px-4" disabled={!pwdDraft.trim()}>保存密码</button>
           </form>
         )}
+
+        {/* Continue Watching toggle (default OFF) */}
+        <Row title="显示继续观看" hint="在私密片库顶部显示紧凑版继续观看条（默认关闭，也可在私密片库顶栏随时开关与清空）。">
+          <button type="button" role="switch"
+            aria-checked={showContinue}
+            aria-label="显示继续观看" className="switch"
+            onClick={() => {
+              const next = !showContinue;
+              setShowContinue(next);
+              try { localStorage.setItem("tgvio-web:adult-continue-watching", next ? "1" : "0"); } catch { /* ignore */ }
+              toast.info(next ? "已显示继续观看" : "已隐藏继续观看");
+            }} />
+        </Row>
 
         {/* Stealth mode */}
         <Row title="隐身入口模式" hint={<>隐藏顶部导航栏的私密片库图标，只能手动访问 <span className="font-mono">/@private</span> 进入。</>}>
