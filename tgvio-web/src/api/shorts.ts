@@ -47,6 +47,7 @@ export interface ShortsPlayResp {
   password?: string;
   ticket?: string;
   qualities?: CloudQuality[];
+  origin_url?: string;
 }
 
 export const shorts = {

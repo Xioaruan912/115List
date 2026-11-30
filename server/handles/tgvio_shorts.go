@@ -16,7 +16,9 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"github.com/OpenListTeam/OpenList/v4/internal/sign"
 	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
+	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
 	log "github.com/sirupsen/logrus"
@@ -704,12 +706,14 @@ func TgvioShortsPlay(c *gin.Context) {
 		}
 	}
 
+	originURL := "/d" + utils.EncodePath(it.Key, true) + "?sign=" + sign.Sign(it.Key)
 	common.SuccessResp(c, gin.H{
-		"dir":       shownDir,
-		"name":      it.Name,
-		"password":  folderPwd,
-		"ticket":    ticket,
-		"qualities": qualities,
+		"dir":        shownDir,
+		"name":       it.Name,
+		"password":   folderPwd,
+		"ticket":     ticket,
+		"qualities":  qualities,
+		"origin_url": originURL,
 	})
 }
 

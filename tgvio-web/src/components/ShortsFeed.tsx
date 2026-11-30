@@ -105,13 +105,6 @@ export function ShortsFeed({ items, allItems, allTags, startIndex, onClose, onMu
     hlsRef.current?.destroy();
     hlsRef.current = null;
     const q = pickQuality(playInfo.qualities);
-    if (!playInfo.ticket || !q) {
-      setFailed(true);
-      setWaiting(false);
-      return;
-    }
-    const playlist = `${apiBase}/tgvio/hls/${playInfo.ticket}/${encodeURIComponent(q.id)}/index.m3u8`;
-    let cancelled = false;
     const start = () => {
       v.play().catch((err: unknown) => {
         if (err instanceof DOMException && err.name === "NotAllowedError") {
@@ -120,6 +113,19 @@ export function ShortsFeed({ items, allItems, allTags, startIndex, onClose, onMu
         }
       });
     };
+    if (!playInfo.ticket || !q) {
+      if (playInfo.origin_url) {
+        v.src = `${apiBase}${playInfo.origin_url}`;
+        v.load();
+        start();
+      } else {
+        setFailed(true);
+        setWaiting(false);
+      }
+      return;
+    }
+    const playlist = `${apiBase}/tgvio/hls/${playInfo.ticket}/${encodeURIComponent(q.id)}/index.m3u8`;
+    let cancelled = false;
     const native = v.canPlayType("application/vnd.apple.mpegurl") !== "" && /Apple/.test(navigator.vendor);
     if (native) {
       v.src = playlist;
