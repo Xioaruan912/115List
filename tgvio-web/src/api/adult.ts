@@ -121,7 +121,7 @@ export const adult = {
     await post("/tgvio/adult/lock", {}, adultQuery()).catch(() => undefined);
     setAdultToken("");
   },
-  library: () => get<{ items: AdultItem[]; blur: boolean; aspect: "landscape" | "portrait"; paths: string[] }>("/tgvio/adult/library", adultQuery()),
+  library: () => get<{ items: AdultItem[]; blur: boolean; aspect: "landscape" | "portrait"; paths: string[]; pending_thumbs?: number }>("/tgvio/adult/library", adultQuery()),
   scan: () => post<{ scanned: number; stats: AdultStats }>("/tgvio/adult/scan", {}, adultQuery()),
   searchMeta: (q: string) => post<{ results: AdultMeta[] }>("/tgvio/adult/search", { q }, adultQuery()),
   setMeta: (key: string, meta: AdultMeta) => post<{ item: AdultItem }>("/tgvio/adult/set", { key, meta }, adultQuery()),

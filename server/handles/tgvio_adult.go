@@ -224,8 +224,18 @@ func TgvioAdultLibrary(c *gin.Context) {
 	checkAdultNewFiles(cfg.Paths)
 	raw := adultStore().Library()
 	out := make([]*adultItemView, 0, len(raw))
+	pendingThumbs := 0
+	thumbCache := map[string][]model.Obj{}
+	ctx := c.Request.Context()
 	for _, it := range raw {
 		if v := toAdultView(user, it); v != nil {
+			if v.Cover == "" && v.Thumb == "" {
+				if thumbURL, waiting := adultFallbackThumb(ctx, it, thumbCache); thumbURL != "" {
+					v.Thumb = thumbURL
+				} else if waiting {
+					pendingThumbs++
+				}
+			}
 			out = append(out, v)
 		}
 	}
@@ -236,11 +246,62 @@ func TgvioAdultLibrary(c *gin.Context) {
 		}
 	}
 	common.SuccessResp(c, gin.H{
-		"items":  out,
-		"blur":   cfg.BlurEnabled(),
-		"aspect": cfg.EffectiveAspect(),
-		"paths":  shownPaths,
+		"items":          out,
+		"blur":           cfg.BlurEnabled(),
+		"aspect":         cfg.EffectiveAspect(),
+		"paths":          shownPaths,
+		"pending_thumbs": pendingThumbs,
 	})
+}
+
+// adultFallbackThumb asks tgvio.VideoThumbs for a captured frame when an adult
+// item has no scraped cover (e.g. MGS amateur codes or non-code videos).
+func adultFallbackThumb(ctx context.Context, it tgvio.AdultItem, cache map[string][]model.Obj) (string, bool) {
+	targetDir := it.Dir
+	if it.IsDir {
+		targetDir = stdpath.Join(it.Dir, it.Name)
+	}
+	storage, actual, err := op.GetStorageAndActualPath(targetDir)
+	cloud, isCloud := storage.(tgvio.CloudVideo)
+	if err != nil || !isCloud {
+		return "", false
+	}
+	objs, ok := cache[targetDir]
+	if !ok {
+		listed, err := op.List(ctx, storage, actual, model.ListArgs{})
+		if err != nil {
+			cache[targetDir] = nil
+			return "", false
+		}
+		objs = listed
+		cache[targetDir] = objs
+	}
+	var obj model.Obj
+	if it.IsDir {
+		for _, o := range objs {
+			if !o.IsDir() && tgvio.IsVideo(o.GetName()) {
+				if obj == nil || o.GetSize() > obj.GetSize() {
+					obj = o
+				}
+			}
+		}
+	} else {
+		for _, o := range objs {
+			if !o.IsDir() && o.GetName() == it.Name {
+				obj = o
+				break
+			}
+		}
+	}
+	if obj == nil || strings.HasSuffix(strings.ToLower(obj.GetName()), ".iso") {
+		return "", false
+	}
+	key := tgvio.ThumbKey(storage.GetStorage().ID, stdpath.Join(actual, obj.GetName()), obj.GetSize(), obj.ModTime())
+	ready, waiting := tgvio.VideoThumbs(flags.DataDir).Want(key, cloud, obj)
+	if ready {
+		return "/tgvio/thumb/" + key + ".jpg", false
+	}
+	return "", waiting
 }
 
 var (
@@ -334,47 +395,71 @@ func isAdultRootPath(dir string, roots []string) bool {
 
 func scanAdultPaths(ctx context.Context, paths []string) int {
 	scanned := 0
+	seen := map[string]bool{}
+	walkComplete := true
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
 		if depth > 2 || scanned >= 500 {
+			if scanned >= 500 {
+				walkComplete = false
+			}
 			return
 		}
 		objs, err := fs.List(ctx, dir, &fs.ListArgs{NoLog: true})
 		if err != nil {
+			walkComplete = false
 			return
 		}
 		cleanAdultDirObjects(ctx, dir, objs, depth == 0)
+		var mainVideoSize int64
+		for _, o := range objs {
+			if !o.IsDir() && tgvio.IsVideo(o.GetName()) && o.GetSize() > mainVideoSize {
+				mainVideoSize = o.GetSize()
+			}
+		}
+		cleanDir := stdpath.Clean(dir)
 		for _, o := range objs {
 			if scanned >= 500 {
+				walkComplete = false
 				return
 			}
 			name := o.GetName()
 			if o.IsDir() {
-				if isInternalAdultDir(name) {
+				if isInternalAdultDir(name) || strings.EqualFold(name, "_thumbnails") {
 					continue
 				}
 				code, _ := tgvio.ParseAdultCode(name)
 				if code != "" {
-					adultStore().IndexFile(dir, name, true, o.GetSize())
+					adultStore().IndexFile(cleanDir, name, true, o.GetSize())
+					seen[stdpath.Join(cleanDir, name)] = true
 					scanned++
 					// Also inspect inside code-named release folder to clean ad/junk files.
 					if depth < 2 {
-						subDir := stdpath.Join(dir, name)
+						subDir := stdpath.Join(cleanDir, name)
 						if subObjs, err := fs.List(ctx, subDir, &fs.ListArgs{NoLog: true}); err == nil {
 							cleanAdultDirObjects(ctx, subDir, subObjs, false)
 						}
 					}
 				} else if depth < 2 {
-					walk(stdpath.Join(dir, name), depth+1)
+					walk(stdpath.Join(cleanDir, name), depth+1)
 				}
 			} else if tgvio.IsVideo(name) {
-				adultStore().IndexFile(dir, name, false, o.GetSize())
+				if depth > 0 && tgvio.IsAdultAdVideo(name, o.GetSize(), mainVideoSize) {
+					continue
+				}
+				adultStore().IndexFile(cleanDir, name, false, o.GetSize())
+				seen[stdpath.Join(cleanDir, name)] = true
 				scanned++
 			}
 		}
 	}
 	for _, root := range paths {
 		walk(root, 0)
+	}
+	if walkComplete && len(seen) > 0 {
+		if pruned := adultStore().PruneMissing(paths, seen); pruned > 0 {
+			log.Infof("tgvio adult prune: removed %d stale entries", pruned)
+		}
 	}
 	if adultStore().Config().AutoRenameEnabled() {
 		if renamed := autoRenameAdultLibrary(ctx); renamed > 0 {
@@ -534,13 +619,25 @@ func observeAdultObjects(dir string, objs []model.Obj) {
 		defer cancel()
 		cleanAdultDirObjects(ctx, dir, objsCopy, isRoot)
 	}()
+	var mainVideoSize int64
+	for _, o := range objs {
+		if !o.IsDir() && tgvio.IsVideo(o.GetName()) && o.GetSize() > mainVideoSize {
+			mainVideoSize = o.GetSize()
+		}
+	}
 	for _, o := range objs {
 		name := o.GetName()
 		if o.IsDir() {
+			if isInternalAdultDir(name) || strings.EqualFold(name, "_thumbnails") {
+				continue
+			}
 			if code, _ := tgvio.ParseAdultCode(name); code != "" {
 				st.IndexFile(dir, name, true, o.GetSize())
 			}
 		} else if tgvio.IsVideo(name) {
+			if !isRoot && tgvio.IsAdultAdVideo(name, o.GetSize(), mainVideoSize) {
+				continue
+			}
 			st.IndexFile(dir, name, false, o.GetSize())
 		}
 	}

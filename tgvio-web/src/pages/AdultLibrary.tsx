@@ -394,6 +394,10 @@ export default function AdultLibrary() {
     enabled: enabled && unlocked,
     staleTime: 60_000,
     retry: false,
+    refetchInterval: q => {
+      const data = q.state.data;
+      return data && (data.pending_thumbs ?? 0) > 0 && q.state.dataUpdateCount < 25 ? 4000 : false;
+    },
   });
 
   const [q, setQ] = useState("");

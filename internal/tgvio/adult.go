@@ -654,6 +654,42 @@ func (s *AdultStore) Renamed(dir, oldName, newName string) {
 	}
 }
 
+// PruneMissing removes stale/deleted entries under rootPaths that were not seen
+// in the latest complete directory walk (eliminates ghost ad/renamed entries).
+func (s *AdultStore) PruneMissing(rootPaths []string, seen map[string]bool) int {
+	if len(rootPaths) == 0 {
+		return 0
+	}
+	roots := make([]string, 0, len(rootPaths))
+	for _, r := range rootPaths {
+		if c := stdpath.Clean(r); c != "" && c != "." {
+			roots = append(roots, c)
+		}
+	}
+	underRoots := func(p string) bool {
+		cp := stdpath.Clean(p)
+		for _, r := range roots {
+			if cp == r || strings.HasPrefix(cp, r+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := 0
+	for key := range s.items {
+		if underRoots(key) && !seen[key] {
+			delete(s.items, key)
+			removed++
+		}
+	}
+	if removed > 0 {
+		s.scheduleSaveLocked()
+	}
+	return removed
+}
+
 func (s *AdultStore) enqueue(key, code string) {
 	s.mu.Lock()
 	if s.queued[key] {

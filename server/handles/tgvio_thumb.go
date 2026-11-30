@@ -51,13 +51,16 @@ func TgvioThumbs(c *gin.Context) {
 	items := map[string]string{}
 	pending := 0
 	ctx := c.Request.Context()
-	if !posters().InLibrary(dir) {
+	inAdult := adultStore().Covers(dir)
+	if !posters().InLibrary(dir) && !inAdult {
 		// Video thumbnails are a media-library feature: only inside its paths.
 		common.SuccessResp(c, gin.H{"items": items, "pending": 0})
 		return
 	}
-	for name, still := range posters().EpisodeStills(ctx, dir, req.Names) {
-		items[name] = posterURL("w300", still)
+	if !inAdult {
+		for name, still := range posters().EpisodeStills(ctx, dir, req.Names) {
+			items[name] = posterURL("w300", still)
+		}
 	}
 	storage, actual, err := op.GetStorageAndActualPath(dir)
 	cloud, isCloud := storage.(tgvio.CloudVideo)
