@@ -1,32 +1,36 @@
 import {
-  ArrowLeftIcon, ArrowsClockwiseIcon, CheckIcon, CloudArrowDownIcon, FilmSlateIcon, FolderOpenIcon, LockKeyIcon, LockSimpleIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, RectangleIcon, SparkleIcon, SquareHalfIcon, UserIcon,
+  ArrowLeftIcon, ArrowsClockwiseIcon, BellIcon, CardsIcon, CloudArrowDownIcon, FilmSlateIcon, LockKeyIcon, LockSimpleIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, RectangleIcon, ShuffleIcon, SparkleIcon, SquareHalfIcon, SquaresFourIcon, StarIcon, UserIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "wouter";
-import { adult, adultImageSrc, type AdultItem, type AdultMeta, type AdultRenameStep } from "../api/adult";
-import * as fs from "../api/fs";
-import type { ResourceHit } from "../api/resources";
+import { tasks } from "../api/admin";
+import { adult, adultImageSrc, setAdultPaths, setSeekTarget, type AdultItem } from "../api/adult";
+import { AdultDetailSheet, AdultFollowsSheet, AdultOrganizeSheet, AdultResourceSheet } from "../components/AdultSheets";
 import { ErrorState } from "../components/ErrorState";
-import { Sheet } from "../components/Sheet";
 import { ThemeButton } from "../components/TopBar";
+import { rememberPassword } from "../hooks/useDir";
 import { formatBytes } from "../lib/format";
 import { spring } from "../lib/motion";
-import { encodePath } from "../lib/path";
-import { watched } from "../lib/progress";
+import { join } from "../lib/path";
+import { formatClock } from "../lib/progress";
 import { toast } from "../stores/toast";
+import { useUi } from "../stores/ui";
 
-type AdultFilter = "all" | "中字" | "4K" | "破解" | "无码" | "unwatched";
+const Viewer = lazy(() => import("../components/Viewer").then(m => ({ default: m.Viewer })));
+
+type AdultFilter = "all" | "starred" | "unwatched" | "中字" | "4K" | "破解" | "无码";
 type AdultSort = "recent" | "date" | "code" | "runtime";
 
 const FILTERS: [AdultFilter, string][] = [
   ["all", "全部"],
+  ["starred", "收藏"],
+  ["unwatched", "未看"],
   ["中字", "中字"],
   ["4K", "4K"],
   ["破解", "破解"],
   ["无码", "无码"],
-  ["unwatched", "未看"],
 ];
 
 const SORTS: [AdultSort, string][] = [
@@ -35,6 +39,14 @@ const SORTS: [AdultSort, string][] = [
   ["code", "番号"],
   ["runtime", "片长"],
 ];
+
+function isFinished(it: AdultItem): boolean {
+  return !!it.dur && !!it.pos && it.pos >= it.dur * 0.9;
+}
+
+function isInProgress(it: AdultItem): boolean {
+  return !!it.dur && !!it.pos && it.pos > 15 && it.pos < it.dur * 0.92;
+}
 
 function VaultGate({ onUnlocked }: { onUnlocked: () => void }) {
   const [, navigate] = useLocation();
@@ -74,15 +86,8 @@ function VaultGate({ onUnlocked }: { onUnlocked: () => void }) {
         <h1 className="mt-4 text-[19px] font-semibold tracking-[-0.02em]">私密片库已上锁</h1>
         <p className="mt-1 text-[13px] leading-relaxed text-muted">输入独立访问密码以解锁。未解锁前不会加载任何封面或列表信息。</p>
         <form className="mt-5 space-y-3" onSubmit={e => void submit(e)}>
-          <input
-            type="password"
-            className="field h-11 text-[15px]"
-            placeholder="输入独立访问密码"
-            value={pwd}
-            onChange={e => { setPwd(e.target.value); setErr(""); }}
-            autoFocus
-            aria-label="私密片库访问密码"
-          />
+          <input type="password" className="field h-11 text-[15px]" placeholder="输入独立访问密码"
+            value={pwd} onChange={e => { setPwd(e.target.value); setErr(""); }} autoFocus aria-label="私密片库访问密码" />
           {err && <p className="text-[12.5px] text-danger">{err}</p>}
           <button type="submit" className="btn btn-primary h-11 w-full text-[14px]" disabled={!pwd.trim() || busy}>
             {busy ? "验证中…" : "解锁进入"}
@@ -93,290 +98,19 @@ function VaultGate({ onUnlocked }: { onUnlocked: () => void }) {
   );
 }
 
-function AdultResourceThumb({ src }: { src: string }) {
-  const [failed, setFailed] = useState(false);
-  if (!src || failed) return null;
-  return (
-    <div className="relative aspect-[16/10] w-[92px] shrink-0 overflow-hidden rounded-[8px] bg-surface hairline sm:w-[116px]">
-      <img
-        src={adultImageSrc(src)}
-        alt=""
-        loading="lazy"
-        onError={() => setFailed(true)}
-        className="size-full object-cover"
-      />
-    </div>
-  );
-}
-
-function AdultResourceSheet({ defaultDir, onClose }: { defaultDir: string; onClose: () => void }) {
-  const [query, setQuery] = useState("");
-  const [searched, setSearched] = useState("");
-  const [saving, setSaving] = useState<Set<string>>(new Set());
-  const [done, setDone] = useState<Set<string>>(new Set());
-
-  const searchQuery = useQuery({
-    queryKey: ["adult-resource-search", searched],
-    queryFn: () => adult.searchResources(searched),
-    enabled: !!searched,
-    staleTime: 5 * 60_000,
-    retry: false,
-  });
-
-  const saveHit = async (hit: ResourceHit): Promise<void> => {
-    if (!defaultDir) {
-      toast.error("还没有配置私密片库目录", "请先在 设置 › 私密片库 添加生效目录");
-      return;
-    }
-    setSaving(s => new Set(s).add(hit.id));
-    try {
-      const tools = await fs.offlineTools(defaultDir);
-      const tool = tools.find(item => fs.nativeOfflineTools.includes(item)) ?? tools[0];
-      if (!tool) throw new Error("目标目录所在网盘不支持离线下载");
-      await fs.offlineDownload(defaultDir, [hit.url], tool, "delete_on_upload_succeed");
-      setDone(s => new Set(s).add(hit.id));
-      toast.success("已添加到私密目录离线下载", `保存到 ${defaultDir}`);
-    } catch (e) {
-      toast.error("离线下载没有添加成功", e);
-    } finally {
-      setSaving(s => { const n = new Set(s); n.delete(hit.id); return n; });
-    }
-  };
-
-  const items = searchQuery.data?.items ?? [];
-  const sources = searchQuery.data?.sources ?? [];
-
-  return (
-    <Sheet open onClose={onClose} width={680} title="私密找资源">
-      <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); if (query.trim()) setSearched(query.trim()); }}>
-        <div className="relative flex-1">
-          <MagnifyingGlassIcon size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
-          <input type="text" inputMode="search" enterKeyHint="search" className="field h-11 pl-10 pr-4 text-[15px]"
-            value={query} onChange={e => setQuery(e.target.value)}
-            placeholder="输入番号或演员名（如 DEMO-001）…" autoFocus aria-label="番号或演员名" />
-        </div>
-        <button type="submit" className="btn btn-primary h-11 shrink-0 px-4 text-[14px]" disabled={!query.trim() || searchQuery.isFetching}>
-          {searchQuery.isFetching ? "搜索中…" : "搜索"}
-        </button>
-      </form>
-
-      {defaultDir && (
-        <p className="mt-2 text-[12px] text-faint">离线下载将自动保存到私密目录：<span className="font-mono">{defaultDir}</span></p>
-      )}
-
-      {searched && searchQuery.isPending && (
-        <ul className="mt-3 space-y-2">
-          {Array.from({ length: 4 }, (_, i) => <li key={i} className="skeleton h-16 rounded-[12px]" style={{ opacity: 1 - i * 0.18 }} />)}
-        </ul>
-      )}
-      {searched && searchQuery.isError && <ErrorState compact className="mt-3" error={searchQuery.error} onRetry={() => searchQuery.refetch()} />}
-      {searched && !searchQuery.isPending && !searchQuery.isError && items.length === 0 && (
-        <p className="mt-8 text-center text-[13.5px] text-muted">没有找到「{searched}」的相关资源。</p>
-      )}
-      {items.length > 0 && (
-        <div className="mt-3 max-h-[50dvh] overflow-y-auto pr-0.5">
-          <ul className="space-y-1.5">
-            {items.slice(0, 30).map(item => {
-              const isSaving = saving.has(item.id);
-              const isDone = done.has(item.id);
-              return (
-                <li key={item.id} className="flex items-center gap-3 rounded-[12px] px-2.5 py-2 hover:bg-[var(--hover)]">
-                  {item.cover && <AdultResourceThumb src={item.cover} />}
-                  <div className="min-w-0 flex-1">
-                    <p className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[13.5px] font-medium leading-snug text-ink">{item.title}</p>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-faint tabular">
-                      {(item.tags ?? []).map(tag => (
-                        <span key={tag} className={`rounded-[6px] px-1.5 py-px text-[11px] ${tag === "中字" ? "bg-accent-soft text-accent-text" : "text-muted hairline"}`}>{tag}</span>
-                      ))}
-                      <span>{item.source}</span>
-                      {item.size ? <span>{formatBytes(item.size)}</span> : item.size_str ? <span>{item.size_str}</span> : null}
-                      {item.seeders ? <span>{item.seeders} 做种</span> : null}
-                    </div>
-                  </div>
-                  <button type="button" disabled={isSaving || isDone} onClick={() => void saveHit(item)}
-                    className={`btn h-9 shrink-0 px-3 text-[12.5px] ${isDone ? "btn-line text-accent-text" : "btn-line hover:border-[var(--accent)] hover:text-accent-text"}`}>
-                    {isDone ? <><CheckIcon size={14} weight="bold" />已添加</> : isSaving ? "提交中…" : <><CloudArrowDownIcon size={14} />离线</>}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
-      {searched && sources.length > 0 && !searchQuery.isPending && (
-        <p className="mt-2.5 flex flex-wrap gap-x-2.5 text-[11.5px] text-faint tabular">
-          {sources.map(src => <span key={src.id} title={src.error || undefined}>{src.name} {src.error ? "不可用" : src.count}</span>)}
-        </p>
-      )}
-    </Sheet>
-  );
-}
-
-function AdultRenameSheet({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
-  const [withActor, setWithActor] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const planQuery = useQuery({
-    queryKey: ["adult-rename-plan", withActor],
-    queryFn: () => adult.renamePlan(withActor),
-    staleTime: 0,
-  });
-  const steps: AdultRenameStep[] = planQuery.data?.steps ?? [];
-
-  const apply = async (): Promise<void> => {
-    if (!steps.length || busy) return;
-    setBusy(true);
-    try {
-      const res = await adult.renameApply(steps);
-      toast.success(`已整理 ${res.done} 个文件`, res.errors?.length ? `有 ${res.errors.length} 项跳过` : undefined);
-      onDone();
-      onClose();
-    } catch (e) {
-      toast.error("整理失败", e);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Sheet open onClose={onClose} width={620} title="按番号整理命名"
-      footer={<>
-        <label className="mr-auto flex cursor-pointer items-center gap-2 text-[13px]">
-          <button type="button" role="switch" aria-checked={withActor} className="switch" onClick={() => setWithActor(v => !v)} aria-label="包含演员名" />
-          带演员名前缀
-        </label>
-        <button className="btn btn-primary" disabled={!steps.length || busy} onClick={() => void apply()}>
-          {busy ? "整理中…" : `应用 ${steps.length} 项改名`}
-        </button>
-      </>}>
-      {planQuery.isPending && <div className="skeleton h-32 rounded-[12px]" />}
-      {planQuery.isError && <ErrorState compact error={planQuery.error} onRetry={() => planQuery.refetch()} />}
-      {!planQuery.isPending && !planQuery.isError && steps.length === 0 && (
-        <p className="py-8 text-center text-[13.5px] text-muted">所有已识别番号的文件命名都已经很规范，无需改动。</p>
-      )}
-      {steps.length > 0 && (
-        <ul className="max-h-[50dvh] divide-y divide-line overflow-y-auto text-[12.5px]">
-          {steps.map(st => (
-            <li key={st.dir + "/" + st.old_name} className="py-2.5">
-              <p className="truncate font-mono text-faint line-through">{st.old_name}</p>
-              <p className="mt-0.5 truncate font-mono font-medium text-accent-text">{st.new_name}</p>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Sheet>
-  );
-}
-
-function AdultDetailSheet({ item, onClose, onUpdated }: {
-  item: AdultItem; onClose: () => void; onUpdated: () => void;
-}) {
-  const [, navigate] = useLocation();
-  const [scrapeQ, setScrapeQ] = useState(item.code || item.name);
-  const [results, setResults] = useState<AdultMeta[] | null>(null);
-  const [searching, setSearching] = useState(false);
-  const [binding, setBinding] = useState(false);
-
-  const runSearch = async (): Promise<void> => {
-    if (!scrapeQ.trim()) return;
-    setSearching(true);
-    try {
-      const r = await adult.searchMeta(scrapeQ.trim());
-      setResults(r.results);
-      if (!r.results.length) toast.info("没有查到匹配番号", "可以换个番号格式再试");
-    } catch (e) {
-      toast.error("刮削查询失败", e);
-    } finally {
-      setSearching(false);
-    }
-  };
-
-  const bindMeta = async (meta: AdultMeta): Promise<void> => {
-    setBinding(true);
-    try {
-      await adult.setMeta(item.key, meta);
-      toast.success("已更新影片信息", meta.code || meta.title);
-      onUpdated();
-      onClose();
-    } catch (e) {
-      toast.error("保存失败", e);
-    } finally {
-      setBinding(false);
-    }
-  };
-
-  const coverSrc = adultImageSrc(item.cover || item.thumb);
-
-  return (
-    <Sheet open onClose={onClose} width={620} title={item.code || item.name}
-      footer={<>
-        <button className="btn btn-line mr-auto" onClick={() => { onClose(); navigate(encodePath(item.dir)); }}>
-          <FolderOpenIcon size={15} />打开所在目录
-        </button>
-        <button className="btn btn-primary" onClick={() => { onClose(); navigate(encodePath(item.path)); }}>
-          <PlayIcon size={15} weight="fill" />立即播放
-        </button>
-      </>}>
-      {coverSrc && (
-        <div className="mb-4 overflow-hidden rounded-[12px] bg-surface hairline">
-          <img src={coverSrc} alt="" className="thumb max-h-[260px] w-full object-cover" />
-        </div>
-      )}
-      <h3 className="text-[15.5px] font-semibold leading-snug text-ink">{item.title || item.name}</h3>
-      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] text-muted tabular">
-        {item.code && <span className="rounded-[6px] bg-accent text-accent-ink px-1.5 py-px font-mono font-medium">{item.code}</span>}
-        {(item.file_tags ?? []).map(tag => (
-          <span key={tag} className={`rounded-[6px] px-1.5 py-px ${tag === "中字" ? "bg-accent-soft text-accent-text" : "hairline"}`}>{tag}</span>
-        ))}
-        {item.date && <span>{item.date}</span>}
-        {item.runtime ? <span>{item.runtime} 分钟</span> : null}
-        {item.studio && <span>{item.studio}</span>}
-        {item.size ? <span>{formatBytes(item.size)}</span> : null}
-      </div>
-      {item.actors && item.actors.length > 0 && (
-        <p className="mt-2 text-[12.5px] text-muted"><span className="text-faint">演员：</span>{item.actors.join("、")}</p>
-      )}
-      {item.genres && item.genres.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1">
-          {item.genres.slice(0, 10).map(g => (
-            <span key={g} className="rounded-[6px] px-1.5 py-px text-[11px] text-faint hairline">{g}</span>
-          ))}
-        </div>
-      )}
-
-      {/* Manual re-scrape */}
-      <div className="mt-5 border-t border-line pt-4">
-        <p className="text-[12.5px] font-medium text-muted">手动按番号重新刮削</p>
-        <div className="mt-2 flex gap-2">
-          <input className="field h-9 font-mono text-[13px]" value={scrapeQ} onChange={e => setScrapeQ(e.target.value)}
-            onKeyDown={e => { if (e.key === "Enter") void runSearch(); }} placeholder="输入番号，如 DEMO-001" />
-          <button type="button" className="btn btn-line h-9 shrink-0 px-3 text-[13px]" disabled={searching} onClick={() => void runSearch()}>
-            {searching ? "查询中…" : "刮削"}
-          </button>
-        </div>
-        {results && results.length > 0 && (
-          <ul className="mt-2.5 space-y-1.5">
-            {results.map((m, idx) => (
-              <li key={idx} className="flex items-center justify-between gap-2 rounded-[10px] p-2 hairline">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13px] font-medium">{m.code} · {m.title}</p>
-                  <p className="truncate text-[11.5px] text-faint">{[m.date, m.studio, ...(m.actors ?? [])].filter(Boolean).join(" · ")} ({m.source})</p>
-                </div>
-                <button type="button" className="btn btn-primary h-8 shrink-0 px-3 text-[12px]" disabled={binding} onClick={() => void bindMeta(m)}>选用</button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </Sheet>
-  );
-}
-
 export default function AdultLibrary() {
   const [, navigate] = useLocation();
   const client = useQueryClient();
-  const statusQuery = useQuery({ queryKey: ["adult-status"], queryFn: adult.status, staleTime: 30_000 });
-  const unlocked = !!statusQuery.data?.unlocked;
-  const enabled = !!statusQuery.data?.enabled;
+
+  const statusQuery = useQuery({
+    queryKey: ["adult-status"],
+    queryFn: adult.status,
+    staleTime: 10_000,
+    retry: false,
+  });
+
+  const enabled = statusQuery.data?.enabled ?? false;
+  const unlocked = statusQuery.data?.unlocked ?? false;
 
   const libQuery = useQuery({
     queryKey: ["adult-library"],
@@ -390,21 +124,100 @@ export default function AdultLibrary() {
     },
   });
 
+  const followsQuery = useQuery({
+    queryKey: ["adult-follows"],
+    queryFn: adult.follows,
+    enabled: enabled && unlocked,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+
+  // Live offline download progress pill for private library
+  const prevOfflineCount = useRef(0);
+  const offlineQuery = useQuery({
+    queryKey: ["adult-offline-undone"],
+    queryFn: () => tasks.undone("offline_download").catch(() => []),
+    enabled: enabled && unlocked,
+    staleTime: 5_000,
+    retry: false,
+    refetchInterval: q => ((q.state.data?.length ?? 0) > 0 ? 5000 : 30_000),
+  });
+
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<AdultFilter>("all");
   const [actor, setActor] = useState("");
   const [sortBy, setSortBy] = useState<AdultSort>("recent");
   const [aspectOverride, setAspectOverride] = useState<"landscape" | "portrait" | null>(null);
+  const [viewMode, setViewMode] = useState<"grid" | "deck">("grid");
   const [scanning, setScanning] = useState(false);
   const [activeItem, setActiveItem] = useState<AdultItem | null>(null);
-  const [finderOpen, setFinderOpen] = useState(false);
-  const [renameOpen, setRenameOpen] = useState(false);
+  const [finderQuery, setFinderQuery] = useState<string | null>(null);
+  const [organizeOpen, setOrganizeOpen] = useState(false);
+  const [followsOpen, setFollowsOpen] = useState(false);
+  const viewerOpen = useUi(state => !!state.viewer);
+  const [viewerWanted, setViewerWanted] = useState(viewerOpen);
+  if (viewerOpen && !viewerWanted) setViewerWanted(true);
+
+  const prevViewerOpen = useRef(false);
+  useEffect(() => {
+    if (prevViewerOpen.current && !viewerOpen) {
+      void client.invalidateQueries({ queryKey: ["adult-library"] });
+    }
+    prevViewerOpen.current = viewerOpen;
+  }, [viewerOpen, client]);
+
+  const playItem = async (item: AdultItem, at?: number): Promise<void> => {
+    try {
+      const target = await adult.play(item.key);
+      if (target.password) rememberPassword(target.dir, target.password);
+      const fullPath = join(target.dir, target.name);
+      const seekAt = at !== undefined && at > 0
+        ? at
+        : (isInProgress(item) && item.pos ? item.pos : undefined);
+      if (seekAt) setSeekTarget(fullPath, seekAt);
+      useUi.getState().openViewer(target.dir, target.name, null);
+    } catch (e) {
+      toast.error("打开播放失败", e);
+    }
+  };
 
   useEffect(() => { document.title = "私密片库"; }, []);
 
+  const paths = libQuery.data?.paths ?? statusQuery.data?.paths ?? [];
+  useEffect(() => {
+    if (paths.length > 0) setAdultPaths(paths);
+  }, [paths]);
+
+  const activeOffline = useMemo(() => {
+    const list = offlineQuery.data ?? [];
+    if (!paths.length) return [];
+    return list.filter(t => paths.some(p => t.name.includes(p) || (t.status ?? "").includes(p)));
+  }, [offlineQuery.data, paths]);
+
+  useEffect(() => {
+    if (prevOfflineCount.current > 0 && activeOffline.length === 0) {
+      void adult.scan().then(() => client.invalidateQueries({ queryKey: ["adult-library"] })).catch(() => undefined);
+    }
+    prevOfflineCount.current = activeOffline.length;
+  }, [activeOffline.length, client]);
+
   const items = libQuery.data?.items ?? [];
   const aspect = aspectOverride ?? (libQuery.data?.aspect ?? statusQuery.data?.aspect ?? "landscape");
-  const defaultDir = libQuery.data?.paths?.[0] ?? statusQuery.data?.paths?.[0] ?? "";
+  const defaultDir = paths[0] ?? "";
+
+  const continueWatching = useMemo(() =>
+    items.filter(isInProgress).sort((a, b) => (b.watched_at ?? 0) - (a.watched_at ?? 0)).slice(0, 8),
+  [items]);
+
+  const unseenFollowReleases = useMemo(() => {
+    const out: { actor: string; code: string; title: string; date?: string }[] = [];
+    for (const f of followsQuery.data?.follows ?? []) {
+      for (const r of f.releases ?? []) {
+        if (!r.in_library) out.push({ actor: f.actor, code: r.code, title: r.title, date: r.date });
+      }
+    }
+    return out.slice(0, 10);
+  }, [followsQuery.data]);
 
   const topActors = useMemo(() => {
     const counts = new Map<string, number>();
@@ -418,58 +231,52 @@ export default function AdultLibrary() {
     const needle = q.trim().toLowerCase();
     const list = items.filter(it => {
       if (actor && !(it.actors ?? []).includes(actor)) return false;
-      if (filter === "unwatched" && watched(it.path) >= 0.9) return false;
-      if (filter !== "all" && filter !== "unwatched" && !(it.file_tags ?? []).includes(filter)) return false;
-      if (!needle) return true;
-      return (
-        (it.code ?? "").toLowerCase().includes(needle) ||
-        (it.title ?? "").toLowerCase().includes(needle) ||
-        (it.name ?? "").toLowerCase().includes(needle) ||
-        (it.studio ?? "").toLowerCase().includes(needle) ||
-        (it.actors ?? []).some(a => a.toLowerCase().includes(needle)) ||
-        (it.genres ?? []).some(g => g.toLowerCase().includes(needle))
-      );
+      if (filter === "starred" && !it.starred) return false;
+      if (filter === "unwatched" && (isFinished(it) || isInProgress(it))) return false;
+      if (filter !== "all" && filter !== "starred" && filter !== "unwatched" && !(it.file_tags ?? []).includes(filter)) return false;
+      if (needle) {
+        const hay = `${it.code} ${it.title ?? ""} ${it.name} ${it.studio ?? ""} ${it.series ?? ""} ${(it.actors ?? []).join(" ")}`.toLowerCase();
+        if (!hay.includes(needle)) return false;
+      }
+      return true;
     });
     return [...list].sort((a, b) => {
-      if (sortBy === "date") return (b.date ?? "").localeCompare(a.date ?? "") || b.at - a.at;
+      if (sortBy === "date") return (b.date || "").localeCompare(a.date || "");
       if (sortBy === "code") return (a.code || a.name).localeCompare(b.code || b.name);
       if (sortBy === "runtime") return (b.runtime ?? 0) - (a.runtime ?? 0);
-      return b.at - a.at;
+      return (b.at ?? 0) - (a.at ?? 0);
     });
   }, [items, q, filter, actor, sortBy]);
 
-  if (statusQuery.isPending) return <div className="mx-auto max-w-[1280px] p-8"><div className="skeleton h-48 rounded-[16px]" /></div>;
-  if (statusQuery.isError) return <div className="mx-auto max-w-[720px] p-8"><ErrorState error={statusQuery.error} onRetry={() => statusQuery.refetch()} /></div>;
-  if (!enabled) {
-    return (
-      <div className="grid min-h-dvh place-items-center px-4">
-        <div className="max-w-[420px] text-center">
-          <LockKeyIcon size={36} className="mx-auto text-faint" />
-          <h1 className="mt-3 text-[18px] font-semibold">私密片库尚未开启</h1>
-          <p className="mt-1 text-[13px] text-muted">请前往「管理 › 设置 › 私密片库」开启并选择独立生效目录。</p>
-          <div className="mt-5 flex justify-center gap-2">
-            <button className="btn btn-line" onClick={() => navigate("/")}>返回文件</button>
-            <button className="btn btn-primary" onClick={() => navigate("/@manage/settings")}>前往设置</button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-  if (!unlocked) {
-    return <VaultGate onUnlocked={() => { void client.invalidateQueries({ queryKey: ["adult-status"] }); void client.invalidateQueries({ queryKey: ["adult-library"] }); }} />;
-  }
-
-  const runScan = async (): Promise<void> => {
+  const triggerScan = async (): Promise<void> => {
+    if (scanning) return;
     setScanning(true);
     try {
       const r = await adult.scan();
-      toast.success(`已扫描 ${r.scanned} 个影片`, r.stats.pending ? `正在后台自动刮削 ${r.stats.pending} 项` : undefined);
+      await client.invalidateQueries({ queryKey: ["adult-library"] });
+      toast.success(`扫描完成，索引 ${r.scanned} 项`, r.stats.pending > 0 ? `正在后台限速刮削 ${r.stats.pending} 部` : undefined);
+    } catch (e) { toast.error("扫描失败", e); } finally { setScanning(false); }
+  };
+
+  const quickStar = async (e: React.MouseEvent, item: AdultItem): Promise<void> => {
+    e.stopPropagation();
+    const next = !item.starred;
+    try {
+      await adult.star(item.key, next);
       void client.invalidateQueries({ queryKey: ["adult-library"] });
-    } catch (e) {
-      toast.error("扫描失败", e);
-    } finally {
-      setScanning(false);
+    } catch (err) { toast.error("收藏操作失败", err); }
+  };
+
+  const pickRandom = (): void => {
+    const pool = filtered.length > 0 ? filtered : items;
+    if (!pool.length) {
+      toast.info("片库里还没有可挑选的影片");
+      return;
     }
+    const unwatchedPool = pool.filter(it => !isFinished(it));
+    const source = unwatchedPool.length > 0 ? unwatchedPool : pool;
+    const chosen = source[Math.floor(Math.random() * source.length)];
+    setActiveItem(chosen);
   };
 
   const lockNow = async (): Promise<void> => {
@@ -479,28 +286,67 @@ export default function AdultLibrary() {
     toast.info("私密片库已上锁");
   };
 
+  if (statusQuery.isPending) {
+    return <div className="grid min-h-dvh place-items-center"><span className="loader-bars" aria-hidden><i /><i /><i /><i /></span></div>;
+  }
+
+  if (!enabled) {
+    return (
+      <div className="grid min-h-dvh place-items-center px-4">
+        <div className="max-w-[380px] text-center">
+          <span className="mx-auto grid size-12 place-items-center rounded-[14px] bg-surface text-faint hairline"><LockSimpleIcon size={22} /></span>
+          <h1 className="mt-4 text-[18px] font-semibold">私密片库未启用</h1>
+          <p className="mt-1.5 text-[13.5px] leading-relaxed text-muted">请前往「管理 › 设置 › 私密片库」开启并配置独立私密目录。</p>
+          <div className="mt-5 flex justify-center gap-2">
+            <button className="btn btn-line" onClick={() => navigate("/")}>返回文件</button>
+            <button className="btn btn-primary" onClick={() => navigate("/@manage/settings")}>前往设置</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!unlocked) {
+    return <VaultGate onUnlocked={() => void client.invalidateQueries({ queryKey: ["adult-status"] })} />;
+  }
+
   return (
     <div className="min-h-dvh">
-      {/* Sticky Top Bar */}
-      <header className="glass sticky top-0 z-20 border-b border-line pt-[env(safe-area-inset-top)]">
-        <div className="mx-auto flex h-[60px] max-w-[1400px] items-center gap-1.5 px-3 sm:gap-2 sm:px-8">
-          <button className="btn btn-ghost -ml-2 px-2.5" onClick={() => navigate("/")} aria-label="返回文件">
-            <ArrowLeftIcon size={17} /><span className="max-sm:hidden">文件</span>
+      <header className="glass sticky top-0 z-30 flex h-14 items-center gap-1 px-2 sm:gap-2 sm:px-6"
+        style={{ borderBottom: "1px solid var(--line)" }}>
+        <button className="icon-btn max-sm:size-8" onClick={() => navigate("/")} title="返回文件" aria-label="返回文件">
+          <ArrowLeftIcon size={17} />
+        </button>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <LockSimpleIcon size={16} weight="fill" className="shrink-0 text-accent-text max-sm:hidden" />
+          <h1 className="whitespace-nowrap text-[14.5px] font-semibold tracking-[-0.02em] sm:text-[16px]">私密片库</h1>
+          <span className="shrink-0 text-[11.5px] text-faint tabular sm:text-[12px]">{items.length}</span>
+          {activeOffline.length > 0 && (
+            <span className="hidden items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text sm:inline-flex tabular">
+              <CloudArrowDownIcon size={12} />离线中 {activeOffline.length}
+            </span>
+          )}
+        </div>
+        <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">
+          <button className="icon-btn max-sm:size-8" onClick={pickRandom} title="随便看一部" aria-label="随便看一部">
+            <ShuffleIcon size={16} />
           </button>
-          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-            <LockKeyIcon size={18} weight="fill" className="shrink-0 text-accent-text" />
-            <h1 className="truncate text-[15.5px] font-semibold tracking-[-0.02em] sm:text-[16px]">私密片库</h1>
-            <span className="shrink-0 text-[12.5px] text-faint tabular">{filtered.length}</span>
-          </div>
-          <div className="flex-1" />
-          <button className="btn btn-line h-9 px-2.5 text-[13px] sm:px-3" disabled={scanning} onClick={() => void runScan()} title="扫描目录并自动刮削">
-            <ArrowsClockwiseIcon size={15} className={scanning ? "spin" : ""} /><span className="max-sm:hidden">{scanning ? "扫描中" : "扫描"}</span>
-          </button>
-          <button className="btn btn-primary h-9 px-2.5 text-[13px] sm:px-3" onClick={() => setFinderOpen(true)}>
+          <button className="btn btn-primary h-8 px-2 text-[12.5px] sm:h-9 sm:px-3" onClick={() => setFinderQuery("")} aria-label="找资源">
             <MagnetIcon size={15} /><span className="max-sm:hidden">找资源</span>
           </button>
-          <button className="icon-btn" onClick={() => setRenameOpen(true)} title="按番号整理命名" aria-label="按番号整理命名">
+          <button className="icon-btn max-sm:size-8" onClick={() => setOrganizeOpen(true)} title="整理（扁平化 / 归档 / 去重 / 命名）" aria-label="整理片库">
             <SparkleIcon size={16} />
+          </button>
+          <button className="icon-btn relative max-sm:size-8" onClick={() => setFollowsOpen(true)} title="演员订阅追新" aria-label="演员订阅追新">
+            <BellIcon size={16} />
+            {unseenFollowReleases.length > 0 && <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-accent" />}
+          </button>
+          <button className="icon-btn max-sm:size-8" onClick={() => void triggerScan()} disabled={scanning} title="扫描新片" aria-label="扫描新片">
+            <ArrowsClockwiseIcon size={16} className={scanning ? "animate-spin" : ""} />
+          </button>
+          <button className="icon-btn max-sm:size-8" onClick={() => setViewMode(m => m === "grid" ? "deck" : "grid")}
+            title={viewMode === "grid" ? "切换横滑大卡模式" : "切换网格模式"} aria-label="切换浏览模式">
+            {viewMode === "grid" ? <CardsIcon size={16} /> : <SquaresFourIcon size={16} />}
           </button>
           <button className="icon-btn max-sm:hidden" onClick={() => setAspectOverride(aspect === "landscape" ? "portrait" : "landscape")}
             title={aspect === "landscape" ? "切换竖版海报" : "切换横版封面"} aria-label="切换封面比例">
@@ -515,7 +361,55 @@ export default function AdultLibrary() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-[1400px] px-3 pb-24 pt-6 sm:px-8">
+      <main className="mx-auto max-w-[1400px] px-3 pb-24 pt-5 sm:px-8">
+        {/* Continue Watching (Isolated private progress) */}
+        {continueWatching.length > 0 && !q && filter === "all" && !actor && (
+          <section className="mb-6">
+            <h2 className="text-[13px] font-medium text-muted">继续观看</h2>
+            <div className="mt-2.5 flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none]">
+              {continueWatching.map(item => {
+                const img = adultImageSrc(item.cover || item.thumb);
+                const pct = item.dur ? Math.min(100, Math.round(((item.pos ?? 0) / item.dur) * 100)) : 0;
+                return (
+                  <button key={item.key} type="button" onClick={() => void playItem(item, item.pos)} className="group w-[200px] shrink-0 text-left sm:w-[230px]">
+                    <div className="relative aspect-[16/10] overflow-hidden rounded-[12px] bg-surface hairline">
+                      {img && <img src={img} alt="" loading="lazy" className="size-full object-cover transition-transform duration-300 group-hover:scale-105" />}
+                      <span className="absolute right-2 top-2 rounded-[6px] bg-black/70 px-1.5 py-0.5 font-mono text-[10.5px] text-white tabular">
+                        {formatClock(item.pos ?? 0)}
+                      </span>
+                      <span className="absolute inset-x-0 bottom-0 h-1 bg-black/40">
+                        <span className="block h-full bg-accent" style={{ width: `${pct}%` }} />
+                      </span>
+                    </div>
+                    <p className="mt-1.5 truncate text-[12.5px] font-medium text-ink">{item.code || item.title || item.name}</p>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* Followed Actresses New Releases Strip */}
+        {unseenFollowReleases.length > 0 && !q && filter === "all" && !actor && (
+          <section className="mb-6">
+            <div className="flex items-center justify-between">
+              <h2 className="text-[13px] font-medium text-muted">追更上新</h2>
+              <button type="button" className="text-[12px] text-faint hover:text-ink" onClick={() => setFollowsOpen(true)}>管理订阅</button>
+            </div>
+            <div className="mt-2 flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none]">
+              {unseenFollowReleases.map(r => (
+                <button key={`${r.actor}-${r.code}`} type="button" onClick={() => setFinderQuery(r.code)}
+                  className="flex shrink-0 items-center gap-2 rounded-[10px] bg-surface px-3 py-2 text-left hairline hover:border-[var(--accent)]">
+                  <div>
+                    <p className="font-mono text-[12px] font-semibold text-accent-text">{r.code}</p>
+                    <p className="text-[11px] text-muted">{r.actor}{r.date ? ` · ${r.date.slice(5)}` : ""}</p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
         {/* Search + Filter + Sort */}
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative max-w-[360px] flex-1">
@@ -558,15 +452,13 @@ export default function AdultLibrary() {
           </div>
         )}
 
-        {/* Content Grid */}
+        {/* Loading / Error / Empty */}
         {libQuery.isPending && (
           <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
             {Array.from({ length: 8 }, (_, i) => <div key={i} className={`skeleton rounded-[14px] ${aspect === "landscape" ? "aspect-[16/10]" : "aspect-[2/3]"}`} />)}
           </div>
         )}
-
         {libQuery.isError && <ErrorState className="mt-6" error={libQuery.error} onRetry={() => libQuery.refetch()} />}
-
         {!libQuery.isPending && !libQuery.isError && filtered.length === 0 && (
           <div className="mt-16 text-center">
             <FilmSlateIcon size={36} className="mx-auto text-faint" />
@@ -576,16 +468,65 @@ export default function AdultLibrary() {
           </div>
         )}
 
-        {filtered.length > 0 && (
+        {/* Swipe Deck Mode (horizontal large-card browsing) */}
+        {filtered.length > 0 && viewMode === "deck" && (
+          <div className="mt-5 flex snap-x snap-mandatory gap-4 overflow-x-auto pb-4 [scrollbar-width:none]">
+            {filtered.map(item => {
+              const img = adultImageSrc(item.cover || item.thumb);
+              const pct = item.dur && item.pos ? Math.min(100, Math.round((item.pos / item.dur) * 100)) : 0;
+              return (
+                <article key={item.key}
+                  className="w-[84vw] max-w-[420px] shrink-0 snap-center overflow-hidden rounded-[18px] bg-surface hairline"
+                  style={{ boxShadow: "var(--shadow-float)" }}>
+                  <div className="relative aspect-[16/10] cursor-pointer overflow-hidden bg-surface" onClick={() => setActiveItem(item)}>
+                    {img
+                      ? <img src={img} alt="" loading="lazy" className="size-full object-cover" />
+                      : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={36} /></span>}
+                    {item.code && (
+                      <span className="absolute left-3 top-3 rounded-[7px] bg-black/70 px-2 py-0.5 font-mono text-[12px] font-semibold text-white backdrop-blur-md">
+                        {item.code}
+                      </span>
+                    )}
+                    {pct > 0 && (
+                      <span className="absolute inset-x-0 bottom-0 h-1 bg-black/40">
+                        <span className="block h-full bg-accent" style={{ width: `${pct}%` }} />
+                      </span>
+                    )}
+                  </div>
+                  <div className="p-4">
+                    <h3 className="line-clamp-2 text-[15px] font-semibold leading-snug text-ink">{item.title || item.name}</h3>
+                    <p className="mt-1 truncate text-[12.5px] text-muted">
+                      {[item.actors?.slice(0, 2).join("、"), item.year || "", item.studio, item.size ? formatBytes(item.size) : ""].filter(Boolean).join(" · ")}
+                    </p>
+                    <div className="mt-4 flex items-center gap-2">
+                      <button type="button" className="btn btn-primary h-10 flex-1 text-[13.5px]" onClick={() => void playItem(item)}>
+                        <PlayIcon size={15} weight="fill" />{isInProgress(item) ? `继续 ${formatClock(item.pos ?? 0)}` : "播放"}
+                      </button>
+                      <button type="button" className={`btn btn-line h-10 px-3 ${item.starred ? "text-amber-400" : ""}`}
+                        onClick={e => void quickStar(e, item)} aria-label="收藏">
+                        <StarIcon size={16} weight={item.starred ? "fill" : "regular"} />
+                      </button>
+                      <button type="button" className="btn btn-line h-10 px-3 text-[13px]" onClick={() => setActiveItem(item)}>详情</button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Standard Grid Mode */}
+        {filtered.length > 0 && viewMode === "grid" && (
           <div className={`mt-5 grid gap-4 ${aspect === "landscape"
             ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
             : "grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6"}`}>
             {filtered.map((item, idx) => {
-              const seen = watched(item.path);
+              const pct = item.dur && item.pos ? Math.min(100, Math.round((item.pos / item.dur) * 100)) : 0;
               const img = adultImageSrc(aspect === "portrait" ? (item.thumb || item.cover) : (item.cover || item.thumb));
               return (
-                <motion.button key={item.key} type="button" onClick={() => setActiveItem(item)}
-                  className="tile group/card text-left"
+                <motion.div key={item.key} role="button" tabIndex={0} onClick={() => setActiveItem(item)}
+                  onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setActiveItem(item); } }}
+                  className="tile group/card cursor-pointer text-left"
                   initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.soft, delay: Math.min(idx, 18) * 0.02 }}>
                   <div className={`relative overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 group-hover/card:-translate-y-0.5 ${aspect === "landscape" ? "aspect-[16/10]" : "aspect-[2/3]"}`}
                     style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}>
@@ -597,6 +538,10 @@ export default function AdultLibrary() {
                         {item.code}
                       </span>
                     )}
+                    <button type="button" onClick={e => void quickStar(e, item)} aria-label={item.starred ? "取消收藏" : "收藏"}
+                      className={`absolute bottom-2 right-2 grid size-7 place-items-center rounded-full backdrop-blur-md transition-opacity ${item.starred ? "bg-black/65 text-amber-400 opacity-100" : "bg-black/50 text-white/80 opacity-0 group-hover/card:opacity-100"}`}>
+                      <StarIcon size={14} weight={item.starred ? "fill" : "regular"} />
+                    </button>
                     {(item.file_tags ?? []).length > 0 && (
                       <span className="absolute right-2 top-2 flex gap-1">
                         {(item.file_tags ?? []).slice(0, 2).map(tag => (
@@ -606,21 +551,17 @@ export default function AdultLibrary() {
                         ))}
                       </span>
                     )}
-                    {seen > 0 && (
-                      <span className="absolute inset-x-2 bottom-2 h-[3px] overflow-hidden rounded-full bg-black/40">
-                        <span className="block h-full origin-left rounded-full bg-accent" style={{ transform: `scaleX(${Math.min(seen, 1)})` }} />
+                    {pct > 0 && (
+                      <span className="absolute inset-x-0 bottom-0 h-1 bg-black/40">
+                        <span className="block h-full bg-accent" style={{ width: `${pct}%` }} />
                       </span>
                     )}
                   </div>
-                  <p className="mt-2 line-clamp-2 px-0.5 text-[13px] font-medium leading-snug text-ink" title={item.title || item.name}>
-                    {item.title || item.name}
+                  <p className="mt-2 line-clamp-2 text-[13.5px] font-medium leading-snug text-ink">{item.title || item.name}</p>
+                  <p className="mt-0.5 truncate text-[12px] text-faint tabular">
+                    {[item.actors?.slice(0, 2).join("、"), item.year || "", item.studio || ""].filter(Boolean).join(" · ")}
                   </p>
-                  <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 px-0.5 text-[11.5px] text-faint tabular">
-                    {item.actors?.[0] && <span className="text-muted">{item.actors[0]}</span>}
-                    {item.year ? <span>{item.year}</span> : null}
-                    {item.studio && <span className="truncate">{item.studio}</span>}
-                  </p>
-                </motion.button>
+                </motion.div>
               );
             })}
           </div>
@@ -628,11 +569,24 @@ export default function AdultLibrary() {
       </main>
 
       {activeItem && (
-        <AdultDetailSheet item={activeItem} onClose={() => setActiveItem(null)}
+        <AdultDetailSheet item={activeItem} allItems={items}
+          onPlay={(it, at) => void playItem(it, at)}
+          onSelectRelated={next => setActiveItem(next)}
+          onClose={() => setActiveItem(null)}
           onUpdated={() => void client.invalidateQueries({ queryKey: ["adult-library"] })} />
       )}
-      {finderOpen && <AdultResourceSheet defaultDir={defaultDir} onClose={() => setFinderOpen(false)} />}
-      {renameOpen && <AdultRenameSheet onClose={() => setRenameOpen(false)} onDone={() => void client.invalidateQueries({ queryKey: ["adult-library"] })} />}
+      {finderQuery !== null && (
+        <AdultResourceSheet defaultDir={defaultDir} initialQuery={finderQuery} onClose={() => setFinderQuery(null)} />
+      )}
+      {organizeOpen && (
+        <AdultOrganizeSheet onClose={() => setOrganizeOpen(false)}
+          onDone={() => void client.invalidateQueries({ queryKey: ["adult-library"] })} />
+      )}
+      {followsOpen && (
+        <AdultFollowsSheet onClose={() => setFollowsOpen(false)}
+          onSearchCode={code => setFinderQuery(code)} />
+      )}
+      {viewerWanted && <Suspense fallback={null}><Viewer /></Suspense>}
     </div>
   );
 }

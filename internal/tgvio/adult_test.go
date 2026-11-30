@@ -124,3 +124,49 @@ func TestParseAdultCodeOrderPrefixAndChineseExpand(t *testing.T) {
 		t.Errorf("ExpandAdultChineseQuery(三上悠亚) = (%q, %q)", jp2, romaji2)
 	}
 }
+
+func TestAdultStarProgressBookmarksDuplicatesAndFollows(t *testing.T) {
+	dir := t.TempDir()
+	st := newAdultStore(dir)
+	autoOff := false
+	if err := st.SaveConfig(AdultConfig{Enabled: true, Paths: []string{"/priv"}, AutoScrape: &autoOff}); err != nil {
+		t.Fatal(err)
+	}
+	it1 := st.IndexFile("/priv", "DEMO-001.mp4", false, 2<<30)
+	it2 := st.IndexFile("/priv/sub", "DEMO-001-C-4K.mp4", false, 4<<30)
+	if it1 == nil || it2 == nil {
+		t.Fatal("failed to index test items")
+	}
+
+	// Star, isolated progress, and bookmarks
+	if updated, ok := st.SetStar(it1.Key, true); !ok || !updated.Starred {
+		t.Fatal("expected SetStar to persist true")
+	}
+	if updated, ok := st.SetProgress(it1.Key, 1234, 5400); !ok || updated.Pos != 1234 || updated.Dur != 5400 {
+		t.Fatalf("unexpected progress: %+v", updated)
+	}
+	if updated, ok := st.SetBookmarks(it1.Key, []AdultBookmark{{At: 1800, Label: "scene2"}, {At: 600, Label: "scene1"}}); !ok || len(updated.Bookmarks) != 2 || updated.Bookmarks[0].At != 600 {
+		t.Fatalf("expected sorted bookmarks, got %+v", updated)
+	}
+
+	// Duplicate groups: recommended keep (index 0) should be the 中字+4K larger file
+	groups := st.DuplicateGroups()
+	if len(groups) != 1 || len(groups[0]) != 2 || groups[0][0].Key != it2.Key {
+		t.Fatalf("expected DEMO-001 duplicate group with 4K+sub first, got %+v", groups)
+	}
+
+	// Actor folder alias matching (八掛うみ <-> 八卦海)
+	if got := MatchActorFolder("八掛うみ", []string{"双飞", "八卦海"}); got != "八卦海" {
+		t.Errorf("MatchActorFolder(八掛うみ) = %q, want 八卦海", got)
+	}
+
+	// Follow add/remove
+	f1 := st.AddFollow("八掛うみ")
+	if len(f1) != 1 || f1[0].Actor != "八掛うみ" {
+		t.Fatalf("unexpected follows after add: %+v", f1)
+	}
+	f2 := st.RemoveFollow("八掛うみ")
+	if len(f2) != 0 {
+		t.Fatalf("expected empty follows after remove, got %+v", f2)
+	}
+}

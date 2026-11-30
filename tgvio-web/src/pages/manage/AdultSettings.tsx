@@ -35,6 +35,7 @@ export default function AdultSettings() {
   const [pwdDraft, setPwdDraft] = useState("");
   const [mtUrl, setMtUrl] = useState<string | null>(null);
   const [mtToken, setMtToken] = useState("");
+  const [proxyDraft, setProxyDraft] = useState<string | null>(null);
 
   if (query.isError) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
   if (!query.data) return <div className="skeleton h-48 rounded-[var(--radius-sheet)]" />;
@@ -175,6 +176,20 @@ export default function AdultSettings() {
           <button type="button" role="switch" aria-checked={config.auto_rename} aria-label="自动整理与命名" className="switch"
             onClick={() => void save({ auto_rename: !config.auto_rename }, config.auto_rename ? "已关闭自动整理命名" : "已开启自动整理命名")} />
         </Row>
+
+        {/* Optional Scrape Proxy for MGS */}
+        <div className="py-5">
+          <p className="text-[14px] font-medium">可选刮削代理（补全 MGS 素人番号）</p>
+          <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">SIRO / 374IMGN / 420HOI 等 MGS 番号在非日本 IP 会被 403 拦截；填入日本 HTTP/SOCKS5 代理即可补齐官方封面与演员。</p>
+          <div className="mt-3 flex gap-2">
+            <input className="field h-9 font-mono text-[12.5px]" value={proxyDraft ?? config.scrape_proxy ?? ""}
+              onChange={e => setProxyDraft(e.target.value)} placeholder="http://127.0.0.1:7890 或 socks5://..." />
+            <button type="button" className="btn btn-line h-9 shrink-0 px-3 text-[13px]"
+              onClick={() => void save({ scrape_proxy: (proxyDraft ?? config.scrape_proxy ?? "").trim() }, "已保存刮削代理").then(ok => { if (ok) setProxyDraft(null); })}>
+              保存
+            </button>
+          </div>
+        </div>
 
         {/* Optional MetaTube */}
         <div className="py-5">

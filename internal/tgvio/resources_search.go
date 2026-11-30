@@ -33,6 +33,7 @@ type ResourceHit struct {
 	Date       string   `json:"date,omitempty"`
 	Tags       []string `json:"tags,omitempty"`
 	Cover      string   `json:"cover,omitempty"`
+	Owned      string   `json:"owned,omitempty"`
 	shareTitle string   // internal: verified title from 115 share snap
 }
 

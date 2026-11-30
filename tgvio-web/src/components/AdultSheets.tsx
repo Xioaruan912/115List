@@ -1,0 +1,829 @@
+import {
+  ArrowsClockwiseIcon, BellIcon, BookmarkSimpleIcon, CheckIcon, CloudArrowDownIcon, CopyIcon, FilmStripIcon, FolderOpenIcon, FolderSimpleIcon, MagnifyingGlassIcon, PlayIcon, PlusIcon, SparkleIcon, StarIcon, SubtitlesIcon, TrashIcon, UserPlusIcon, XIcon,
+} from "@phosphor-icons/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { useLocation } from "wouter";
+import {
+  adult, adultImageSrc, type AdultBookmark, type AdultDiscoverItem, type AdultFollow, type AdultItem, type AdultMeta, type AdultOrganizeStep, type AdultRenameStep, type AdultSubtitleHit,
+} from "../api/adult";
+import * as fs from "../api/fs";
+import type { ResourceHit } from "../api/resources";
+import { ErrorState } from "./ErrorState";
+import { Sheet } from "./Sheet";
+import { formatBytes } from "../lib/format";
+import { encodePath } from "../lib/path";
+import { formatClock } from "../lib/progress";
+import { toast } from "../stores/toast";
+
+function AdultResourceThumb({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) return null;
+  return (
+    <div className="relative aspect-[16/10] w-[92px] shrink-0 overflow-hidden rounded-[8px] bg-surface hairline sm:w-[116px]">
+      <img src={adultImageSrc(src)} alt="" loading="lazy" onError={() => setFailed(true)} className="size-full object-cover" />
+    </div>
+  );
+}
+
+type ResFilter = "all" | "中字" | "4K" | "破解无码";
+type ResSort = "default" | "seeders" | "size";
+
+export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
+  defaultDir: string; initialQuery?: string; onClose: () => void;
+}) {
+  const [query, setQuery] = useState(initialQuery);
+  const [searched, setSearched] = useState(initialQuery.trim());
+  const [resFilter, setResFilter] = useState<ResFilter>("all");
+  const [resSort, setResSort] = useState<ResSort>("default");
+  const [saving, setSaving] = useState<Set<string>>(new Set());
+  const [done, setDone] = useState<Set<string>>(new Set());
+  const [discRound, setDiscRound] = useState(0);
+  const [previewImg, setPreviewImg] = useState<string | null>(null);
+
+  const discoverQuery = useQuery({
+    queryKey: ["adult-discover", discRound],
+    queryFn: () => adult.discover(),
+    enabled: !searched,
+    staleTime: 0,
+    retry: false,
+  });
+
+  const searchQuery = useQuery({
+    queryKey: ["adult-resource-search", searched],
+    queryFn: () => adult.searchResources(searched),
+    enabled: !!searched,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+
+  const saveHit = async (hit: ResourceHit): Promise<void> => {
+    if (!defaultDir) {
+      toast.error("还没有配置私密片库目录", "请先在 设置 › 私密片库 添加生效目录");
+      return;
+    }
+    setSaving(s => new Set(s).add(hit.id));
+    try {
+      const tools = await fs.offlineTools(defaultDir);
+      const tool = tools.find(item => fs.nativeOfflineTools.includes(item)) ?? tools[0];
+      if (!tool) throw new Error("目标目录所在网盘不支持离线下载");
+      await fs.offlineDownload(defaultDir, [hit.url], tool, "delete_on_upload_succeed");
+      setDone(s => new Set(s).add(hit.id));
+      toast.success("已添加到私密目录离线下载", `保存到 ${defaultDir}`);
+    } catch (e) {
+      toast.error("离线下载没有添加成功", e);
+    } finally {
+      setSaving(s => { const n = new Set(s); n.delete(hit.id); return n; });
+    }
+  };
+
+  const rawItems = searchQuery.data?.items ?? [];
+  const items = useMemo(() => {
+    const filtered = rawItems.filter(it => {
+      const tags = it.tags ?? [];
+      if (resFilter === "中字") return tags.includes("中字");
+      if (resFilter === "4K") return tags.includes("4K");
+      if (resFilter === "破解无码") return tags.includes("破解") || tags.includes("无码");
+      return true;
+    });
+    if (resSort === "seeders") return [...filtered].sort((a, b) => (b.seeders ?? 0) - (a.seeders ?? 0));
+    if (resSort === "size") return [...filtered].sort((a, b) => (b.size ?? 0) - (a.size ?? 0));
+    return filtered;
+  }, [rawItems, resFilter, resSort]);
+  const sources = searchQuery.data?.sources ?? [];
+
+  return (
+    <Sheet open onClose={onClose} width={700} title="私密找资源">
+      <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); if (query.trim()) setSearched(query.trim()); }}>
+        <div className="relative flex-1">
+          <MagnifyingGlassIcon size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
+          <input type="text" inputMode="search" enterKeyHint="search" className="field h-11 pl-10 pr-4 text-[15px]"
+            value={query} onChange={e => setQuery(e.target.value)}
+            placeholder="输入番号或中文/日文演员名…" autoFocus aria-label="番号或演员名" />
+        </div>
+        <button type="submit" className="btn btn-primary h-11 shrink-0 px-4 text-[14px]" disabled={!query.trim() || searchQuery.isFetching}>
+          {searchQuery.isFetching ? "搜索中…" : "搜索"}
+        </button>
+      </form>
+
+      {defaultDir && (
+        <p className="mt-2 text-[12px] text-faint">离线下载将自动保存到私密目录：<span className="font-mono">{defaultDir}</span></p>
+      )}
+
+      {/* Random Discover + Highlight Stills when search box is empty */}
+      {!searched && (
+        <div className="mt-4">
+          <div className="flex items-center justify-between">
+            <p className="text-[12.5px] font-medium text-muted">片荒随机推荐 · 高光剧照预览</p>
+            <button type="button" className="btn btn-ghost h-7 px-2 text-[12px] text-muted hover:text-ink"
+              disabled={discoverQuery.isFetching} onClick={() => setDiscRound(r => r + 1)}>
+              <ArrowsClockwiseIcon size={13} className={discoverQuery.isFetching ? "animate-spin" : ""} />换一批
+            </button>
+          </div>
+          {discoverQuery.isPending && (
+            <div className="mt-2.5 space-y-3">
+              {Array.from({ length: 2 }, (_, i) => <div key={i} className="skeleton h-36 rounded-[12px]" />)}
+            </div>
+          )}
+          {!discoverQuery.isPending && (discoverQuery.data?.items ?? []).length > 0 && (
+            <div className="mt-2.5 max-h-[54dvh] space-y-3 overflow-y-auto pr-0.5">
+              {(discoverQuery.data?.items ?? []).map((rec: AdultDiscoverItem) => (
+                <div key={rec.code} className="rounded-[12px] p-3 hairline">
+                  <div className="flex items-start gap-3">
+                    <img src={rec.cover_url} alt="" loading="lazy" referrerPolicy="no-referrer"
+                      onClick={() => setPreviewImg(rec.cover_url)}
+                      className="aspect-[16/10] w-[112px] shrink-0 cursor-pointer rounded-[8px] object-cover bg-surface hairline sm:w-[132px]" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="rounded-[6px] bg-accent px-1.5 py-px font-mono text-[11.5px] font-semibold text-accent-ink">{rec.code}</span>
+                        <button type="button" className="btn btn-primary h-7 shrink-0 px-2.5 text-[11.5px]"
+                          onClick={() => { setQuery(rec.code); setSearched(rec.code); }}>
+                          搜资源
+                        </button>
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-[13px] font-medium leading-snug text-ink">{rec.title || rec.code}</p>
+                      <p className="mt-0.5 truncate text-[11.5px] text-faint tabular">
+                        {[rec.actors?.slice(0, 2).join("、"), rec.date, rec.runtime ? `${rec.runtime}分钟` : "", rec.studio].filter(Boolean).join(" · ")}
+                      </p>
+                    </div>
+                  </div>
+                  {(rec.samples ?? []).length > 0 && (
+                    <div className="mt-2.5 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+                      {(rec.samples ?? []).map((imgUrl, idx) => (
+                        <img key={idx} src={imgUrl} alt="" loading="lazy" referrerPolicy="no-referrer"
+                          onClick={() => setPreviewImg(imgUrl)}
+                          className="h-16 w-24 shrink-0 cursor-pointer rounded-[7px] object-cover bg-surface hairline transition-transform hover:scale-[1.03]" />
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+          {previewImg && (
+            <div className="fixed inset-0 z-50 grid place-items-center bg-black/85 p-4" onClick={() => setPreviewImg(null)}>
+              <img src={previewImg} alt="" referrerPolicy="no-referrer" className="max-h-[85dvh] max-w-full rounded-[12px] object-contain" />
+            </div>
+          )}
+        </div>
+      )}
+
+      {rawItems.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            {([["all", "全部"], ["中字", "仅看中字"], ["4K", "4K"], ["破解无码", "破解/无码"]] as [ResFilter, string][]).map(([k, lbl]) => (
+              <button key={k} type="button" onClick={() => setResFilter(k)}
+                className={`rounded-full px-2.5 py-0.5 text-[12px] transition-colors ${resFilter === k ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
+                {lbl}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1">
+            {([["default", "综合"], ["seeders", "做种多"], ["size", "体积大"]] as [ResSort, string][]).map(([k, lbl]) => (
+              <button key={k} type="button" onClick={() => setResSort(k)}
+                className={`rounded-[7px] px-2 py-0.5 text-[11.5px] transition-colors ${resSort === k ? "bg-accent-soft font-medium text-accent-text" : "text-faint hover:text-ink"}`}>
+                {lbl}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {searched && searchQuery.isPending && (
+        <ul className="mt-3 space-y-2">
+          {Array.from({ length: 4 }, (_, i) => <li key={i} className="skeleton h-16 rounded-[12px]" style={{ opacity: 1 - i * 0.18 }} />)}
+        </ul>
+      )}
+      {searched && searchQuery.isError && <ErrorState compact className="mt-3" error={searchQuery.error} onRetry={() => searchQuery.refetch()} />}
+      {searched && !searchQuery.isPending && !searchQuery.isError && items.length === 0 && (
+        <p className="mt-8 text-center text-[13.5px] text-muted">没有符合当前条件的「{searched}」资源。</p>
+      )}
+      {items.length > 0 && (
+        <div className="mt-3 max-h-[50dvh] overflow-y-auto pr-0.5">
+          <ul className="space-y-1.5">
+            {items.slice(0, 35).map(item => {
+              const isSaving = saving.has(item.id);
+              const isDone = done.has(item.id);
+              return (
+                <li key={item.id} className="flex items-center gap-3 rounded-[12px] px-2.5 py-2 hover:bg-[var(--hover)]">
+                  {item.cover && <AdultResourceThumb src={item.cover} />}
+                  <div className="min-w-0 flex-1">
+                    <p className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[13.5px] font-medium leading-snug text-ink">{item.title}</p>
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-faint tabular">
+                      {item.owned && (
+                        <span className="rounded-[6px] bg-amber-500/15 px-1.5 py-px text-[11px] font-medium text-amber-500">{item.owned}</span>
+                      )}
+                      {(item.tags ?? []).map(tag => (
+                        <span key={tag} className={`rounded-[6px] px-1.5 py-px text-[11px] ${tag === "中字" ? "bg-accent-soft text-accent-text" : "text-muted hairline"}`}>{tag}</span>
+                      ))}
+                      <span>{item.source}</span>
+                      {item.size ? <span>{formatBytes(item.size)}</span> : item.size_str ? <span>{item.size_str}</span> : null}
+                      {item.seeders ? <span>{item.seeders} 做种</span> : null}
+                    </div>
+                  </div>
+                  <button type="button" disabled={isSaving || isDone} onClick={() => void saveHit(item)}
+                    className={`btn h-9 shrink-0 px-3 text-[12.5px] ${isDone ? "btn-line text-accent-text" : "btn-line hover:border-[var(--accent)] hover:text-accent-text"}`}>
+                    {isDone ? <><CheckIcon size={14} weight="bold" />已添加</> : isSaving ? "提交中…" : <><CloudArrowDownIcon size={14} />{item.owned ? "洗版" : "离线"}</>}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      {searched && sources.length > 0 && !searchQuery.isPending && (
+        <p className="mt-2.5 flex flex-wrap gap-x-2.5 text-[11.5px] text-faint tabular">
+          {sources.map(src => <span key={src.id} title={src.error || undefined}>{src.name} {src.error ? "不可用" : src.count}</span>)}
+        </p>
+      )}
+    </Sheet>
+  );
+}
+
+type OrganizeTab = "folders" | "duplicates" | "rename";
+
+export function AdultOrganizeSheet({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [tab, setTab] = useState<OrganizeTab>("folders");
+  const [flatten, setFlatten] = useState(true);
+  const [byActor, setByActor] = useState(true);
+  const [withActor, setWithActor] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState<string | null>(null);
+
+  const orgQuery = useQuery({
+    queryKey: ["adult-organize-plan", flatten, byActor],
+    queryFn: () => adult.organizePlan(flatten, byActor),
+    enabled: tab === "folders",
+    staleTime: 0,
+  });
+  const dupQuery = useQuery({
+    queryKey: ["adult-duplicates"],
+    queryFn: () => adult.duplicates(),
+    enabled: tab === "duplicates",
+    staleTime: 0,
+  });
+  const renameQuery = useQuery({
+    queryKey: ["adult-rename-plan", withActor],
+    queryFn: () => adult.renamePlan(withActor),
+    enabled: tab === "rename",
+    staleTime: 0,
+  });
+
+  const orgSteps: AdultOrganizeStep[] = orgQuery.data?.steps ?? [];
+  const dupGroups: AdultItem[][] = dupQuery.data?.groups ?? [];
+  const renameSteps: AdultRenameStep[] = renameQuery.data?.steps ?? [];
+
+  const applyOrganize = async (): Promise<void> => {
+    if (!orgSteps.length || busy) return;
+    setBusy(true);
+    try {
+      const r = await adult.organizeApply(orgSteps);
+      toast.success(`已完成 ${r.done} 项目录整理`, r.errors?.length ? `有 ${r.errors.length} 项跳过` : undefined);
+      onDone();
+      void orgQuery.refetch();
+    } catch (e) { toast.error("目录整理失败", e); } finally { setBusy(false); }
+  };
+
+  const applyRename = async (): Promise<void> => {
+    if (!renameSteps.length || busy) return;
+    setBusy(true);
+    try {
+      const r = await adult.renameApply(renameSteps);
+      toast.success(`已整理 ${r.done} 个文件命名`, r.errors?.length ? `有 ${r.errors.length} 项跳过` : undefined);
+      onDone();
+      void renameQuery.refetch();
+    } catch (e) { toast.error("重命名失败", e); } finally { setBusy(false); }
+  };
+
+  const removeDup = async (item: AdultItem): Promise<void> => {
+    setDeleting(item.key);
+    try {
+      await adult.remove(item.key);
+      toast.success("已删除重复版本", item.name);
+      onDone();
+      void dupQuery.refetch();
+    } catch (e) { toast.error("删除失败", e); } finally { setDeleting(null); }
+  };
+
+  return (
+    <Sheet open onClose={onClose} width={660} title="私密片库整理"
+      footer={tab === "folders" ? (
+        <>
+          <div className="mr-auto flex flex-wrap items-center gap-3 text-[12.5px]">
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <button type="button" role="switch" aria-checked={flatten} className="switch" onClick={() => setFlatten(v => !v)} aria-label="单视频目录扁平化" />
+              扁平化单视频目录
+            </label>
+            <label className="flex cursor-pointer items-center gap-1.5">
+              <button type="button" role="switch" aria-checked={byActor} className="switch" onClick={() => setByActor(v => !v)} aria-label="按演员自动归档" />
+              按演员归档
+            </label>
+          </div>
+          <button className="btn btn-primary" disabled={!orgSteps.length || busy} onClick={() => void applyOrganize()}>
+            {busy ? "整理中…" : `应用 ${orgSteps.length} 项整理`}
+          </button>
+        </>
+      ) : tab === "rename" ? (
+        <>
+          <label className="mr-auto flex cursor-pointer items-center gap-2 text-[13px]">
+            <button type="button" role="switch" aria-checked={withActor} className="switch" onClick={() => setWithActor(v => !v)} aria-label="包含演员名" />
+            带演员名前缀
+          </label>
+          <button className="btn btn-primary" disabled={!renameSteps.length || busy} onClick={() => void applyRename()}>
+            {busy ? "整理中…" : `应用 ${renameSteps.length} 项改名`}
+          </button>
+        </>
+      ) : undefined}>
+
+      <div className="mb-4 flex gap-1.5 border-b border-line pb-3">
+        {([
+          ["folders", "目录扁平化与归档", FolderSimpleIcon],
+          ["duplicates", `同番号去重${dupGroups.length ? ` (${dupGroups.length})` : ""}`, CopyIcon],
+          ["rename", "按番号命名", SparkleIcon],
+        ] as [OrganizeTab, string, typeof FolderSimpleIcon][]).map(([k, label, Icon]) => (
+          <button key={k} type="button" onClick={() => setTab(k)}
+            className={`inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-[13px] transition-colors ${tab === k ? "bg-accent text-accent-ink font-medium" : "text-muted hover:text-ink"}`}>
+            <Icon size={14} />{label}
+          </button>
+        ))}
+      </div>
+
+      {tab === "folders" && (
+        <>
+          {orgQuery.isPending && <div className="skeleton h-32 rounded-[12px]" />}
+          {orgQuery.isError && <ErrorState compact error={orgQuery.error} onRetry={() => orgQuery.refetch()} />}
+          {!orgQuery.isPending && !orgQuery.isError && orgSteps.length === 0 && (
+            <p className="py-8 text-center text-[13.5px] text-muted">当前目录结构已经很整齐，没有待扁平化或待归档的项目。</p>
+          )}
+          {orgSteps.length > 0 && (
+            <ul className="max-h-[48dvh] divide-y divide-line overflow-y-auto text-[12.5px]">
+              {orgSteps.map((st, idx) => (
+                <li key={`${st.kind}-${st.key}-${idx}`} className="py-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <span className={`rounded-[6px] px-1.5 py-px text-[11px] font-medium ${st.kind === "flatten" ? "bg-accent-soft text-accent-text" : "text-muted hairline"}`}>
+                      {st.kind === "flatten" ? "扁平化" : `归入 ${st.to_dir.split("/").pop()}`}
+                    </span>
+                    <span className="truncate font-mono text-faint">{st.from_name}</span>
+                  </div>
+                  <p className="mt-1 truncate font-mono text-[12px] text-ink">→ {st.to_dir}/{st.to_name}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+
+      {tab === "duplicates" && (
+        <>
+          {dupQuery.isPending && <div className="skeleton h-32 rounded-[12px]" />}
+          {dupQuery.isError && <ErrorState compact error={dupQuery.error} onRetry={() => dupQuery.refetch()} />}
+          {!dupQuery.isPending && !dupQuery.isError && dupGroups.length === 0 && (
+            <p className="py-8 text-center text-[13.5px] text-muted">没有检测到同番号重复影片。</p>
+          )}
+          {dupGroups.length > 0 && (
+            <div className="max-h-[52dvh] space-y-3 overflow-y-auto pr-0.5">
+              {dupGroups.map(group => (
+                <div key={group[0].code} className="rounded-[12px] p-3 hairline">
+                  <p className="font-mono text-[13px] font-semibold text-ink">{group[0].code} <span className="font-sans text-[12px] font-normal text-faint">共 {group.length} 份</span></p>
+                  <ul className="mt-2 space-y-2">
+                    {group.map((it, idx) => (
+                      <li key={it.key} className="flex items-center justify-between gap-2 rounded-[10px] bg-surface/60 px-2.5 py-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {idx === 0 && <span className="rounded-[6px] bg-accent px-1.5 py-px text-[10.5px] font-medium text-accent-ink">推荐保留</span>}
+                            {(it.file_tags ?? []).map(t => (
+                              <span key={t} className="rounded-[6px] px-1.5 py-px text-[10.5px] text-muted hairline">{t}</span>
+                            ))}
+                            {it.size ? <span className="text-[11.5px] text-faint tabular">{formatBytes(it.size)}</span> : null}
+                          </div>
+                          <p className="mt-1 truncate font-mono text-[11.5px] text-muted">{it.path}</p>
+                        </div>
+                        <button type="button" disabled={deleting === it.key} onClick={() => void removeDup(it)}
+                          className="btn btn-ghost h-8 shrink-0 px-2.5 text-[12px] text-danger hover:bg-danger/10">
+                          <TrashIcon size={14} />{deleting === it.key ? "删除中…" : "删除"}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+
+      {tab === "rename" && (
+        <>
+          {renameQuery.isPending && <div className="skeleton h-32 rounded-[12px]" />}
+          {renameQuery.isError && <ErrorState compact error={renameQuery.error} onRetry={() => renameQuery.refetch()} />}
+          {!renameQuery.isPending && !renameQuery.isError && renameSteps.length === 0 && (
+            <p className="py-8 text-center text-[13.5px] text-muted">所有已识别番号的文件命名都已经很规范，无需改动。</p>
+          )}
+          {renameSteps.length > 0 && (
+            <ul className="max-h-[48dvh] divide-y divide-line overflow-y-auto text-[12.5px]">
+              {renameSteps.map(st => (
+                <li key={st.dir + "/" + st.old_name} className="py-2.5">
+                  <p className="truncate font-mono text-faint line-through">{st.old_name}</p>
+                  <p className="mt-0.5 truncate font-mono font-medium text-accent-text">{st.new_name}</p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </Sheet>
+  );
+}
+
+export function AdultFollowsSheet({ onClose, onSearchCode }: {
+  onClose: () => void; onSearchCode: (code: string) => void;
+}) {
+  const client = useQueryClient();
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const followsQuery = useQuery({
+    queryKey: ["adult-follows"],
+    queryFn: () => adult.follows(),
+    staleTime: 60_000,
+  });
+  const follows: AdultFollow[] = followsQuery.data?.follows ?? [];
+
+  const act = async (actor: string, action: "add" | "remove" | "check"): Promise<void> => {
+    setBusy(true);
+    try {
+      const res = await adult.followAction(actor, action);
+      client.setQueryData(["adult-follows"], res);
+      if (action === "add") { setDraft(""); toast.success(`已订阅「${actor}」`, "已拉取近期新作"); }
+      if (action === "remove") toast.info(`已取消订阅「${actor}」`);
+      if (action === "check") toast.success("已检查全部关注演员的新作");
+    } catch (e) { toast.error("操作失败", e); } finally { setBusy(false); }
+  };
+
+  return (
+    <Sheet open onClose={onClose} width={660} title="演员订阅追新"
+      footer={follows.length > 0 ? (
+        <button type="button" className="btn btn-line" disabled={busy} onClick={() => void act("", "check")}>
+          <BellIcon size={15} />{busy ? "检查中…" : "立即检查新作"}
+        </button>
+      ) : undefined}>
+      <form className="flex gap-2" onSubmit={e => { e.preventDefault(); if (draft.trim() && !busy) void act(draft.trim(), "add"); }}>
+        <input className="field h-10 text-[14px]" value={draft} onChange={e => setDraft(e.target.value)}
+          placeholder="输入中文或日文演员名（如 八掛うみ、河北彩花）…" />
+        <button type="submit" className="btn btn-primary h-10 shrink-0 px-4" disabled={!draft.trim() || busy}>
+          <UserPlusIcon size={15} />订阅
+        </button>
+      </form>
+
+      {followsQuery.isPending && <div className="mt-4 skeleton h-28 rounded-[12px]" />}
+      {!followsQuery.isPending && follows.length === 0 && (
+        <p className="py-8 text-center text-[13.5px] text-muted">还没有订阅任何演员。订阅后可随时一键检查新作并联动找资源离线。</p>
+      )}
+      {follows.length > 0 && (
+        <div className="mt-4 max-h-[52dvh] space-y-4 overflow-y-auto pr-0.5">
+          {follows.map(f => {
+            const unseen = (f.releases ?? []).filter(r => !r.in_library);
+            return (
+              <div key={f.actor} className="rounded-[12px] p-3 hairline">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[14px] font-semibold text-ink">{f.actor}</span>
+                    <span className="text-[12px] text-faint tabular">{unseen.length} 部未入库</span>
+                  </div>
+                  <button type="button" className="btn btn-ghost h-7 px-2 text-[12px] text-faint hover:text-danger"
+                    onClick={() => void act(f.actor, "remove")}>取消订阅</button>
+                </div>
+                {unseen.length > 0 ? (
+                  <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    {unseen.slice(0, 4).map(r => (
+                      <div key={r.code} className="flex flex-col rounded-[10px] bg-surface/60 p-2 hairline">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-mono text-[11.5px] font-semibold text-accent-text">{r.code}</span>
+                          {r.date && <span className="text-[10.5px] text-faint tabular">{r.date.slice(5)}</span>}
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-[11.5px] leading-snug text-muted">{r.title || r.code}</p>
+                        <button type="button" className="btn btn-line mt-2 h-7 w-full text-[11.5px]"
+                          onClick={() => { onClose(); onSearchCode(r.code); }}>
+                          找资源
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-2 text-[12px] text-faint">近期发售作品都已在你的片库里，或点下方「立即检查新作」刷新。</p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </Sheet>
+  );
+}
+
+export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onClose, onUpdated }: {
+  item: AdultItem; allItems: AdultItem[]; onPlay: (item: AdultItem, at?: number) => void;
+  onSelectRelated: (next: AdultItem) => void; onClose: () => void; onUpdated: () => void;
+}) {
+  const [, navigate] = useLocation();
+  const [scrapeQ, setScrapeQ] = useState(item.code || item.name);
+  const [results, setResults] = useState<AdultMeta[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [binding, setBinding] = useState(false);
+  const [starred, setStarred] = useState(!!item.starred);
+  const [bookmarks, setBookmarks] = useState<AdultBookmark[]>(item.bookmarks ?? []);
+  const [bmTime, setBmTime] = useState("");
+  const [bmLabel, setBmLabel] = useState("");
+  const [sbEnabled, setSbEnabled] = useState(false);
+  const [subOpen, setSubOpen] = useState(false);
+  const [subHits, setSubHits] = useState<AdultSubtitleHit[] | null>(null);
+  const [subLoading, setSubLoading] = useState(false);
+  const [savingSub, setSavingSub] = useState<string | null>(null);
+
+  const sbQuery = useQuery({
+    queryKey: ["adult-storyboard", item.key],
+    queryFn: () => adult.storyboard(item.key),
+    enabled: sbEnabled,
+    staleTime: 10 * 60_000,
+    refetchInterval: q => (q.state.data?.pending ? 3000 : false),
+  });
+
+  const related = useMemo(() => {
+    const actorSet = new Set(item.actors ?? []);
+    return allItems.filter(cand => {
+      if (cand.key === item.key) return false;
+      if (item.series && cand.series === item.series) return true;
+      return (cand.actors ?? []).some(a => actorSet.has(a));
+    }).slice(0, 8);
+  }, [allItems, item]);
+
+  const playAt = (at?: number): void => {
+    onClose();
+    onPlay(item, at);
+  };
+
+  const toggleStar = async (): Promise<void> => {
+    const next = !starred;
+    setStarred(next);
+    try {
+      await adult.star(item.key, next);
+      onUpdated();
+    } catch (e) {
+      setStarred(!next);
+      toast.error("收藏操作失败", e);
+    }
+  };
+
+  const addBookmark = async (): Promise<void> => {
+    const parts = bmTime.trim().split(":").map(Number);
+    let sec = NaN;
+    if (parts.length === 2 && parts.every(n => !isNaN(n))) sec = parts[0] * 60 + parts[1];
+    else if (parts.length === 3 && parts.every(n => !isNaN(n))) sec = parts[0] * 3600 + parts[1] * 60 + parts[2];
+    else if (parts.length === 1 && !isNaN(parts[0])) sec = parts[0] * 60;
+    if (isNaN(sec) || sec < 0) {
+      toast.info("请输入有效时间点", "例如 32:15 或 1:05:20");
+      return;
+    }
+    const next = [...bookmarks, { at: sec, label: bmLabel.trim() || formatClock(sec) }].sort((a, b) => a.at - b.at);
+    try {
+      await adult.bookmarks({ key: item.key }, next);
+      setBookmarks(next);
+      setBmTime("");
+      setBmLabel("");
+      onUpdated();
+    } catch (e) { toast.error("保存书签失败", e); }
+  };
+
+  const removeBookmark = async (idx: number): Promise<void> => {
+    const next = bookmarks.filter((_, i) => i !== idx);
+    try {
+      await adult.bookmarks({ key: item.key }, next);
+      setBookmarks(next);
+      onUpdated();
+    } catch (e) { toast.error("删除书签失败", e); }
+  };
+
+  const searchSubs = async (): Promise<void> => {
+    const q = item.code || item.name;
+    setSubOpen(true);
+    setSubLoading(true);
+    try {
+      const r = await adult.searchSubtitles(q);
+      setSubHits(r.items ?? []);
+    } catch (e) {
+      toast.error("字幕搜索失败", e);
+      setSubHits([]);
+    } finally { setSubLoading(false); }
+  };
+
+  const saveSub = async (hit: AdultSubtitleHit): Promise<void> => {
+    setSavingSub(hit.url);
+    try {
+      const r = await adult.saveSubtitle(item.key, hit.url);
+      toast.success("中文字幕已保存", r.name);
+    } catch (e) { toast.error("保存字幕失败", e); } finally { setSavingSub(null); }
+  };
+
+  const runSearch = async (): Promise<void> => {
+    if (!scrapeQ.trim()) return;
+    setSearching(true);
+    try {
+      const r = await adult.searchMeta(scrapeQ.trim());
+      setResults(r.results);
+      if (!r.results.length) toast.info("没有查到匹配番号", "可以换个番号格式再试");
+    } catch (e) { toast.error("刮削查询失败", e); } finally { setSearching(false); }
+  };
+
+  const bindMeta = async (meta: AdultMeta): Promise<void> => {
+    setBinding(true);
+    try {
+      await adult.setMeta(item.key, meta);
+      toast.success("已更新影片信息", meta.code || meta.title);
+      onUpdated();
+      onClose();
+    } catch (e) { toast.error("保存失败", e); } finally { setBinding(false); }
+  };
+
+  const coverSrc = adultImageSrc(item.cover || item.thumb);
+
+  return (
+    <Sheet open onClose={onClose} width={660} title={item.code || item.name}
+      footer={<>
+        <button className="btn btn-line" onClick={() => { onClose(); navigate(encodePath(item.dir)); }}>
+          <FolderOpenIcon size={15} />所在目录
+        </button>
+        <button className={`btn ${starred ? "btn-line text-amber-400" : "btn-line"}`} onClick={() => void toggleStar()}>
+          <StarIcon size={15} weight={starred ? "fill" : "regular"} />{starred ? "已收藏" : "收藏"}
+        </button>
+        <button className="btn btn-primary ml-auto" onClick={() => playAt()}>
+          <PlayIcon size={15} weight="fill" />{item.pos && item.dur && item.pos > 15 && item.pos < item.dur * 0.92 ? `继续播放 ${formatClock(item.pos)}` : "立即播放"}
+        </button>
+      </>}>
+
+      {coverSrc && (
+        <div className="mb-4 overflow-hidden rounded-[12px] bg-surface hairline">
+          <img src={coverSrc} alt="" className="thumb max-h-[260px] w-full object-cover" />
+        </div>
+      )}
+
+      <h3 className="text-[15.5px] font-semibold leading-snug text-ink">{item.title || item.name}</h3>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] text-muted tabular">
+        {item.code && <span className="rounded-[6px] bg-accent text-accent-ink px-1.5 py-px font-mono font-medium">{item.code}</span>}
+        {(item.file_tags ?? []).map(tag => (
+          <span key={tag} className={`rounded-[6px] px-1.5 py-px ${tag === "中字" ? "bg-accent-soft text-accent-text" : "hairline"}`}>{tag}</span>
+        ))}
+        {item.date && <span>{item.date}</span>}
+        {item.runtime ? <span>{item.runtime} 分钟</span> : null}
+        {item.studio && <span>{item.studio}</span>}
+        {item.size ? <span>{formatBytes(item.size)}</span> : null}
+      </div>
+      {item.actors && item.actors.length > 0 && (
+        <p className="mt-2 text-[12.5px] text-muted"><span className="text-faint">演员：</span>{item.actors.join("、")}</p>
+      )}
+
+      {/* Quick Action Bar: Storyboard + External Chinese Subtitles */}
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button type="button" className="btn btn-line h-8 px-3 text-[12.5px]" onClick={() => setSbEnabled(true)}>
+          <FilmStripIcon size={14} />{sbEnabled ? "场景预览" : "9 宫格场景快跳"}
+        </button>
+        {item.code && (
+          <button type="button" className="btn btn-line h-8 px-3 text-[12.5px]" onClick={() => void searchSubs()} disabled={subLoading}>
+            <SubtitlesIcon size={14} />{subLoading ? "搜字幕中…" : "搜外挂中文字幕"}
+          </button>
+        )}
+      </div>
+
+      {/* 9-frame Storyboard quick jump */}
+      {sbEnabled && (
+        <div className="mt-3 rounded-[12px] p-3 hairline">
+          <p className="text-[12px] font-medium text-muted">场景预览（点击直接跳转到对应时间点播放）</p>
+          {(sbQuery.isPending || sbQuery.data?.pending) && (
+            <p className="mt-2 text-[12px] text-faint">正在从云端转码截取 9 张场景预览图，约需几秒钟…</p>
+          )}
+          {sbQuery.data?.ready && sbQuery.data.frames.length > 0 && (
+            <div className="mt-2 grid grid-cols-3 gap-1.5">
+              {sbQuery.data.frames.map(f => (
+                <button key={f.idx} type="button" onClick={() => playAt(f.at)}
+                  className="group relative aspect-[16/10] overflow-hidden rounded-[8px] bg-surface">
+                  <img src={adultImageSrc(f.url)} alt="" loading="lazy" className="size-full object-cover transition-transform group-hover:scale-105" />
+                  <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 py-px font-mono text-[10px] text-white tabular">
+                    {formatClock(f.at)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {!sbQuery.isPending && sbQuery.data && !sbQuery.data.ready && !sbQuery.data.pending && (
+            <p className="mt-2 text-[12px] text-faint">暂无法为该视频生成场景预览（网盘可能未完成云端转码）。</p>
+          )}
+        </div>
+      )}
+
+      {/* External Chinese Subtitles */}
+      {subOpen && (
+        <div className="mt-3 rounded-[12px] p-3 hairline">
+          <p className="text-[12px] font-medium text-muted">中文字幕候选（SubtitleCat）</p>
+          {subLoading && <div className="mt-2 skeleton h-12 rounded-[8px]" />}
+          {!subLoading && subHits && subHits.length === 0 && (
+            <p className="mt-2 text-[12px] text-faint">没有找到「{item.code}」的公开中文字幕。</p>
+          )}
+          {!subLoading && subHits && subHits.length > 0 && (
+            <ul className="mt-2 space-y-1.5">
+              {subHits.slice(0, 6).map(h => (
+                <li key={h.url} className="flex items-center justify-between gap-2 rounded-[8px] px-2 py-1.5 hover:bg-[var(--hover)]">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[12.5px] text-ink">{h.title}</p>
+                    <p className="text-[11px] text-faint">{h.lang}{h.downloads ? ` · ${h.downloads}` : ""}</p>
+                  </div>
+                  <button type="button" disabled={savingSub === h.url} onClick={() => void saveSub(h)}
+                    className="btn btn-line h-7 shrink-0 px-2.5 text-[11.5px]">
+                    {savingSub === h.url ? "保存中…" : "保存 .srt"}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {/* Timestamp Bookmarks */}
+      <div className="mt-4 border-t border-line pt-4">
+        <p className="flex items-center gap-1.5 text-[12.5px] font-medium text-muted">
+          <BookmarkSimpleIcon size={14} />精彩时间点书签
+        </p>
+        {bookmarks.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {bookmarks.map((bm, idx) => (
+              <span key={`${bm.at}-${idx}`} className="inline-flex items-center gap-1 rounded-full bg-accent-soft pl-2.5 pr-1 py-0.5 text-[12px] text-accent-text tabular">
+                <button type="button" onClick={() => playAt(bm.at)} className="hover:underline">
+                  {formatClock(bm.at)}{bm.label && bm.label !== formatClock(bm.at) ? ` ${bm.label}` : ""}
+                </button>
+                <button type="button" onClick={() => void removeBookmark(idx)} aria-label="删除书签" className="rounded-full p-0.5 hover:bg-black/15">
+                  <XIcon size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="mt-2 flex gap-1.5">
+          <input className="field h-8 w-24 font-mono text-[12px]" value={bmTime} onChange={e => setBmTime(e.target.value)} placeholder="32:15" />
+          <input className="field h-8 flex-1 text-[12px]" value={bmLabel} onChange={e => setBmLabel(e.target.value)} placeholder="备注（可选）" />
+          <button type="button" className="btn btn-line h-8 shrink-0 px-2.5 text-[12px]" onClick={() => void addBookmark()}>
+            <PlusIcon size={13} />添加
+          </button>
+        </div>
+      </div>
+
+      {/* Related movies (same actor / same series) */}
+      {related.length > 0 && (
+        <div className="mt-4 border-t border-line pt-4">
+          <p className="text-[12.5px] font-medium text-muted">同演员 / 同系列藏片</p>
+          <div className="mt-2 flex gap-2.5 overflow-x-auto pb-1 [scrollbar-width:none]">
+            {related.map(rel => {
+              const rImg = adultImageSrc(rel.cover || rel.thumb);
+              return (
+                <button key={rel.key} type="button" onClick={() => onSelectRelated(rel)}
+                  className="w-[132px] shrink-0 text-left group">
+                  <div className="relative aspect-[16/10] overflow-hidden rounded-[8px] bg-surface hairline">
+                    {rImg && <img src={rImg} alt="" loading="lazy" className="size-full object-cover transition-transform group-hover:scale-105" />}
+                    {rel.code && <span className="absolute left-1 top-1 rounded bg-black/70 px-1 py-px font-mono text-[10px] text-white">{rel.code}</span>}
+                  </div>
+                  <p className="mt-1 truncate text-[11.5px] text-muted group-hover:text-ink">{rel.title || rel.name}</p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Manual re-scrape */}
+      <div className="mt-4 border-t border-line pt-4">
+        <p className="text-[12.5px] font-medium text-muted">手动按番号重新刮削</p>
+        <div className="mt-2 flex gap-2">
+          <input className="field h-9 font-mono text-[13px]" value={scrapeQ} onChange={e => setScrapeQ(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter") void runSearch(); }} placeholder="输入番号如 ABW-194" />
+          <button type="button" className="btn btn-line h-9 shrink-0 px-3 text-[13px]" disabled={searching} onClick={() => void runSearch()}>
+            {searching ? "查询中…" : "查询"}
+          </button>
+        </div>
+        {results && results.length > 0 && (
+          <ul className="mt-2.5 space-y-1.5">
+            {results.map((m, idx) => (
+              <li key={`${m.code}-${idx}`} className="flex items-center justify-between gap-2 rounded-[10px] p-2 hairline">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13px] font-medium text-ink">{m.code} {m.title}</p>
+                  <p className="truncate text-[11.5px] text-faint">
+                    {(m.actors ?? []).join("、")} {m.date} · {m.source}
+                  </p>
+                </div>
+                <button type="button" className="btn btn-primary h-8 shrink-0 px-3 text-[12px]" disabled={binding} onClick={() => void bindMeta(m)}>
+                  选用
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Sheet>
+  );
+}

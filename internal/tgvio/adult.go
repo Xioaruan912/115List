@@ -36,6 +36,7 @@ type AdultConfig struct {
 	Aspect        string   `json:"aspect,omitempty"` // "landscape" | "portrait"
 	AutoScrape    *bool    `json:"auto_scrape,omitempty"`
 	AutoRename    *bool    `json:"auto_rename,omitempty"`
+	ScrapeProxy   string   `json:"scrape_proxy,omitempty"`
 	MetaTubeURL   string   `json:"metatube_url,omitempty"`
 	MetaTubeToken string   `json:"metatube_token,omitempty"`
 }
@@ -59,32 +60,43 @@ func (c AdultConfig) EffectiveAspect() string {
 	return "landscape"
 }
 
+// AdultBookmark is a saved timestamp marker inside an adult video.
+type AdultBookmark struct {
+	At    float64 `json:"at"`
+	Label string  `json:"label,omitempty"`
+}
+
 // AdultItem is one indexed entry in the private adult library.
 type AdultItem struct {
-	Key        string   `json:"key"`
-	Code       string   `json:"code"`
-	Name       string   `json:"name"`
-	Dir        string   `json:"dir"`
-	IsDir      bool     `json:"is_dir,omitempty"`
-	Size       int64    `json:"size,omitempty"`
-	Title      string   `json:"title,omitempty"`
-	Date       string   `json:"date,omitempty"`
-	Year       int      `json:"year,omitempty"`
-	Runtime    int      `json:"runtime,omitempty"`
-	Studio     string   `json:"studio,omitempty"`
-	Series     string   `json:"series,omitempty"`
-	Actors     []string `json:"actors,omitempty"`
-	Genres     []string `json:"genres,omitempty"`
-	FileTags   []string `json:"file_tags,omitempty"` // 中字, 4K, 无码, 破解, VR
-	CoverFile  string   `json:"cover_file,omitempty"`
-	ThumbFile  string   `json:"thumb_file,omitempty"`
-	CoverURL   string   `json:"cover_url,omitempty"`
-	ThumbURL   string   `json:"thumb_url,omitempty"`
-	Source     string   `json:"source,omitempty"` // "r18dev" | "javbus" | "metatube" | "nfo" | "filename"
-	Scraped    bool     `json:"scraped,omitempty"`
-	None       bool     `json:"none,omitempty"`
-	Manual     bool     `json:"manual,omitempty"`
-	At         int64    `json:"at"`
+	Key        string          `json:"key"`
+	Code       string          `json:"code"`
+	Name       string          `json:"name"`
+	Dir        string          `json:"dir"`
+	IsDir      bool            `json:"is_dir,omitempty"`
+	Size       int64           `json:"size,omitempty"`
+	Title      string          `json:"title,omitempty"`
+	Date       string          `json:"date,omitempty"`
+	Year       int             `json:"year,omitempty"`
+	Runtime    int             `json:"runtime,omitempty"`
+	Studio     string          `json:"studio,omitempty"`
+	Series     string          `json:"series,omitempty"`
+	Actors     []string        `json:"actors,omitempty"`
+	Genres     []string        `json:"genres,omitempty"`
+	FileTags   []string        `json:"file_tags,omitempty"` // 中字, 4K, 无码, 破解, VR
+	CoverFile  string          `json:"cover_file,omitempty"`
+	ThumbFile  string          `json:"thumb_file,omitempty"`
+	CoverURL   string          `json:"cover_url,omitempty"`
+	ThumbURL   string          `json:"thumb_url,omitempty"`
+	Source     string          `json:"source,omitempty"` // "r18dev" | "javbus" | "metatube" | "nfo" | "filename"
+	Scraped    bool            `json:"scraped,omitempty"`
+	None       bool            `json:"none,omitempty"`
+	Manual     bool            `json:"manual,omitempty"`
+	Starred    bool            `json:"starred,omitempty"`
+	Pos        float64         `json:"pos,omitempty"`
+	Dur        float64         `json:"dur,omitempty"`
+	WatchedAt  int64           `json:"watched_at,omitempty"`
+	Bookmarks  []AdultBookmark `json:"bookmarks,omitempty"`
+	At         int64           `json:"at"`
 }
 
 // AdultMeta is a metadata candidate returned by Scrape/Search.
@@ -690,6 +702,209 @@ func (s *AdultStore) PruneMissing(rootPaths []string, seen map[string]bool) int 
 	return removed
 }
 
+// Get returns a copy of a single item by key.
+func (s *AdultStore) Get(key string) (AdultItem, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, ok := s.items[key]
+	if !ok {
+		return AdultItem{}, false
+	}
+	return *it, true
+}
+
+// Remove deletes a single item from the index by key.
+func (s *AdultStore) Remove(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.items[key]; !ok {
+		return false
+	}
+	delete(s.items, key)
+	s.scheduleSaveLocked()
+	return true
+}
+
+// Moved updates an item's location, filename, and dir flag after flattening or archiving.
+func (s *AdultStore) Moved(oldDir, oldName, newDir, newName string, isDir bool) {
+	oldKey := adultKey(oldDir, oldName)
+	newKey := adultKey(newDir, newName)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if it, ok := s.items[oldKey]; ok {
+		delete(s.items, oldKey)
+		it.Key = newKey
+		it.Dir = stdpath.Clean(newDir)
+		it.Name = newName
+		it.IsDir = isDir
+		s.items[newKey] = it
+		s.scheduleSaveLocked()
+	}
+}
+
+// SetStar toggles favorite star status on an adult item.
+func (s *AdultStore) SetStar(key string, starred bool) (*AdultItem, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, ok := s.items[key]
+	if !ok {
+		return nil, false
+	}
+	it.Starred = starred
+	s.scheduleSaveLocked()
+	cp := *it
+	return &cp, true
+}
+
+// SetProgress updates isolated playback progress on an adult item (never touches main progress/Trakt).
+func (s *AdultStore) SetProgress(key string, pos, dur float64) (*AdultItem, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, ok := s.items[key]
+	if !ok {
+		// Also match when caller passes the full file path inside a release folder.
+		cleanKey := stdpath.Clean(key)
+		for k, cand := range s.items {
+			if k == cleanKey || (cand.IsDir && strings.HasPrefix(cleanKey, k+"/")) {
+				it = cand
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
+		return nil, false
+	}
+	if pos < 0 {
+		pos = 0
+	}
+	if dur > 0 && pos > dur {
+		pos = dur
+	}
+	it.Pos = pos
+	if dur > 0 {
+		it.Dur = dur
+	}
+	it.WatchedAt = time.Now().UnixMilli()
+	s.scheduleSaveLocked()
+	cp := *it
+	return &cp, true
+}
+
+// SetBookmarks replaces the saved timestamp bookmarks on an adult item.
+func (s *AdultStore) SetBookmarks(key string, bms []AdultBookmark) (*AdultItem, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, ok := s.items[key]
+	if !ok {
+		cleanKey := stdpath.Clean(key)
+		for k, cand := range s.items {
+			if k == cleanKey || (cand.IsDir && strings.HasPrefix(cleanKey, k+"/")) {
+				it = cand
+				ok = true
+				break
+			}
+		}
+	}
+	if !ok {
+		return nil, false
+	}
+	clean := make([]AdultBookmark, 0, len(bms))
+	for _, b := range bms {
+		if b.At >= 0 {
+			clean = append(clean, AdultBookmark{At: b.At, Label: strings.TrimSpace(b.Label)})
+		}
+	}
+	sort.Slice(clean, func(i, j int) bool { return clean[i].At < clean[j].At })
+	it.Bookmarks = clean
+	s.scheduleSaveLocked()
+	cp := *it
+	return &cp, true
+}
+
+func adultQualityScore(it AdultItem) int64 {
+	var score int64
+	for _, tag := range it.FileTags {
+		switch tag {
+		case "中字":
+			score += 1_000_000_000_000
+		case "4K":
+			score += 500_000_000_000
+		case "破解", "无码":
+			score += 200_000_000_000
+		}
+	}
+	if it.Starred {
+		score += 100_000_000_000
+	}
+	score += it.Size
+	return score
+}
+
+// DuplicateGroups returns groups of items sharing the same release code (len > 1),
+// ordered within each group so index 0 is the recommended copy to keep.
+func (s *AdultStore) DuplicateGroups() [][]AdultItem {
+	all := s.Library()
+	byCode := map[string][]AdultItem{}
+	for _, it := range all {
+		code := strings.ToUpper(strings.TrimSpace(it.Code))
+		if code == "" {
+			continue
+		}
+		byCode[code] = append(byCode[code], it)
+	}
+	var groups [][]AdultItem
+	for _, g := range byCode {
+		if len(g) < 2 {
+			continue
+		}
+		sort.Slice(g, func(i, j int) bool {
+			return adultQualityScore(g[i]) > adultQualityScore(g[j])
+		})
+		groups = append(groups, g)
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		return groups[i][0].Code < groups[j][0].Code
+	})
+	return groups
+}
+
+// MatchActorFolder matches a scraped actress name (often Japanese, e.g. "八掛うみ")
+// against existing subfolder names (e.g. "八卦海") using the built-in zh<->ja alias table.
+func MatchActorFolder(actor string, existingFolders []string) string {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		return ""
+	}
+	lowerActor := strings.ToLower(actor)
+	// Build candidate aliases for this actor (both Japanese and Chinese names).
+	aliases := map[string]bool{lowerActor: true}
+	for zh, pair := range adultChineseAliases {
+		if strings.EqualFold(pair[0], actor) || strings.EqualFold(pair[1], actor) || strings.EqualFold(zh, actor) {
+			aliases[strings.ToLower(zh)] = true
+			if pair[0] != "" {
+				aliases[strings.ToLower(pair[0])] = true
+			}
+		}
+	}
+	for _, folder := range existingFolders {
+		lf := strings.ToLower(strings.TrimSpace(folder))
+		if lf == "" {
+			continue
+		}
+		if aliases[lf] {
+			return folder
+		}
+	}
+	// Secondary check: folder name contains exact Japanese actor name (e.g. "永瀬ゆい_松本").
+	for _, folder := range existingFolders {
+		if strings.Contains(folder, actor) {
+			return folder
+		}
+	}
+	return ""
+}
+
 func (s *AdultStore) enqueue(key, code string) {
 	s.mu.Lock()
 	if s.queued[key] {
@@ -838,6 +1053,12 @@ func (s *AdultStore) ScrapeCode(ctx context.Context, rawQuery string) ([]AdultMe
 	// 3. Built-in JavBus HTML fallback (Chinese titles + broad catalog)
 	if len(out) == 0 {
 		if m, err := s.scrapeJavBus(ctx, code); err == nil && m != nil {
+			out = append(out, *m)
+		}
+	}
+	// 4. Built-in MGStage fallback (for SIRO/374IMGN/420HOI/259LUXU etc., uses optional ScrapeProxy)
+	if len(out) == 0 {
+		if m, err := s.scrapeMGStage(ctx, code); err == nil && m != nil {
 			out = append(out, *m)
 		}
 	}
@@ -1214,6 +1435,9 @@ var adultChineseAliases = map[string][2]string{
 	"相泽南":  {"相沢みなみ", "Minami Aizawa"},
 	"枫可怜":  {"楓カレン", "Karen Kaede"},
 	"枫花恋":  {"楓カレン", "Karen Kaede"},
+	"八卦海":  {"八掛うみ", "Umi Yatsugake"},
+	"八挂海":  {"八掛うみ", "Umi Yatsugake"},
+	"八掛海":  {"八掛うみ", "Umi Yatsugake"},
 	"明里紬":  {"明里つむぎ", "Tsumugi Akari"},
 	"明里䌷":  {"明里つむぎ", "Tsumugi Akari"},
 	"波多野结衣": {"波多野結衣", "Yui Hatano"},
@@ -1512,7 +1736,16 @@ func (s *AdultStore) SearchAdultResources(ctx context.Context, query string) (Se
 	}
 	tasks := []task{
 		{id: "sukebei", name: "Sukebei", fn: func(c context.Context) ([]ResourceHit, error) {
-			return s.searchSukebei(c, skQuery)
+			hits, err := s.searchSukebei(c, skQuery)
+			if err != nil {
+				return nil, err
+			}
+			if romajiQ != "" && !strings.EqualFold(romajiQ, skQuery) {
+				if extra, e2 := s.searchSukebei(c, romajiQ); e2 == nil {
+					hits = append(hits, extra...)
+				}
+			}
+			return hits, nil
 		}},
 		{id: "bitsearch", name: "BitSearch", fn: func(c context.Context) ([]ResourceHit, error) {
 			bsQ := q
@@ -1524,6 +1757,36 @@ func (s *AdultStore) SearchAdultResources(ctx context.Context, query string) (Se
 				return nil, err
 			}
 			return filterRelevantHits(hits, bsQ, romajiQ), nil
+		}},
+		{id: "apibay", name: "ApiBay", fn: func(c context.Context) ([]ResourceHit, error) {
+			abQ := q
+			if !hasASCIIWord(abQ) {
+				if romajiQ != "" {
+					abQ = romajiQ
+				} else {
+					return nil, nil
+				}
+			}
+			hits, err := s.searchApiBayAdult(c, abQ)
+			if err != nil {
+				return nil, err
+			}
+			return filterRelevantHits(hits, abQ, jpQ), nil
+		}},
+		{id: "torrentscsv", name: "Torrents-CSV", fn: func(c context.Context) ([]ResourceHit, error) {
+			tcQ := q
+			if !hasASCIIWord(tcQ) {
+				if romajiQ != "" {
+					tcQ = romajiQ
+				} else {
+					return nil, nil
+				}
+			}
+			hits, err := s.searchTorrentsCSV(c, tcQ)
+			if err != nil {
+				return nil, err
+			}
+			return filterRelevantHits(hits, tcQ, jpQ), nil
 		}},
 		{id: "knaben", name: "Knaben", fn: func(c context.Context) ([]ResourceHit, error) {
 			knQ := q
@@ -1570,12 +1833,31 @@ func (s *AdultStore) SearchAdultResources(ctx context.Context, query string) (Se
 	wg.Wait()
 
 	merged := dedupeHits(batches)
-	// Attach parsed adult release tags (中字, 4K, 破解, 无码) and cover thumbnail proxy URL.
+	ownedByCode := map[string]AdultItem{}
+	for _, it := range s.Library() {
+		if it.Code != "" {
+			k := strings.ToUpper(it.Code)
+			if prev, exists := ownedByCode[k]; !exists || adultQualityScore(it) > adultQualityScore(prev) {
+				ownedByCode[k] = it
+			}
+		}
+	}
+	// Attach parsed adult release tags (中字, 4K, 破解, 无码), cover thumbnail proxy URL, and owned hint.
 	for i := range merged {
 		code, tags := ParseAdultCode(merged[i].Title)
 		merged[i].Tags = tags
 		if code != "" {
 			merged[i].Cover = "/api/tgvio/adult/thumb?code=" + url.QueryEscape(code)
+			if owned, ok := ownedByCode[strings.ToUpper(code)]; ok {
+				parts := []string{"已有"}
+				if owned.Size > 0 {
+					parts = append(parts, fmt.Sprintf("%.1f GB", float64(owned.Size)/(1024*1024*1024)))
+				}
+				if len(owned.FileTags) > 0 {
+					parts = append(parts, strings.Join(owned.FileTags, " "))
+				}
+				merged[i].Owned = strings.Join(parts, " · ")
+			}
 		}
 	}
 	return SearchResult{Items: merged, Sources: statuses}, nil

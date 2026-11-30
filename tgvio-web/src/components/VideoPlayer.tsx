@@ -1,9 +1,10 @@
 import {
-  ArrowClockwiseIcon, CornersInIcon, CornersOutIcon, PauseIcon, PictureInPictureIcon, PlayIcon, SpeakerHighIcon,
+  ArrowClockwiseIcon, BookmarkSimpleIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, PauseIcon, PictureInPictureIcon, PlayIcon, SpeakerHighIcon,
   ScreencastIcon, SkipForwardIcon, SpeakerLowIcon, SpeakerSlashIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { adult, consumeSeekTarget, isAdultPath, type AdultBookmark } from "../api/adult";
 import type { CloudQuality, CloudVideo } from "../api/fs";
 import { apiBase } from "../lib/config";
 import { absolute } from "../lib/links";
@@ -424,9 +425,67 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     return () => window.removeEventListener("keydown", onKey, true);
   }, [toggle, seekBy]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Touch: tap shows or hides the controls; double tap on a side seeks 10 s.
+  const adultVideo = isAdultPath(path);
+  const [hold2x, setHold2x] = useState(false);
+  const holdRef = useRef<{ timer: number; active: boolean; prevSpeed: number }>({ timer: 0, active: false, prevSpeed: 1 });
+  const adultBookmarksRef = useRef<AdultBookmark[] | null>(null);
+
+  const persistProgress = useCallback((pos: number, dur: number) => {
+    if (adultVideo) {
+      if (pos > 0 && dur > 0) void adult.progress({ path }, pos, dur).catch(() => undefined);
+      return;
+    }
+    saveProgress(path, pos, dur);
+  }, [adultVideo, path]);
+
+  const addAdultBookmark = useCallback(async () => {
+    const v = ref.current;
+    if (!v || !adultVideo) return;
+    const at = Math.max(0, Math.floor(v.currentTime));
+    try {
+      let existing = adultBookmarksRef.current;
+      if (!existing) {
+        const lib = await adult.library();
+        const clean = path.replace(/\/+$/, "");
+        const match = lib.items.find(it => it.path === clean || (it.is_dir && clean.startsWith(it.path + "/")));
+        existing = match?.bookmarks ?? [];
+      }
+      const next = [...existing.filter(b => Math.abs(b.at - at) >= 5), { at, label: formatClock(at) }].sort((a, b) => a.at - b.at);
+      adultBookmarksRef.current = next;
+      await adult.bookmarks({ path }, next);
+      setNotice(`已添加书签 ${formatClock(at)}`);
+    } catch {
+      setNotice("书签保存失败");
+    }
+  }, [adultVideo, path]);
+
+  // Touch: tap shows or hides the controls; double tap on a side seeks 10 s (30 s for long videos >= 45 min).
+  // Long-press (350ms) engages temporary 2x playback speed until released.
   const taps = useRef({ at: 0, x: 0, timer: 0, touch: false, shown: true });
+  const seekStep = duration >= 2700 ? 30 : 10;
+  const startHold2x = (): void => {
+    if (phase !== "ready" || !playing) return;
+    clearTimeout(holdRef.current.timer);
+    holdRef.current.timer = window.setTimeout(() => {
+      const v = ref.current;
+      if (!v || v.paused) return;
+      holdRef.current.prevSpeed = v.playbackRate;
+      holdRef.current.active = true;
+      v.playbackRate = 2;
+      setHold2x(true);
+    }, 350);
+  };
+  const endHold2x = (): void => {
+    clearTimeout(holdRef.current.timer);
+    if (holdRef.current.active) {
+      const v = ref.current;
+      if (v) v.playbackRate = holdRef.current.prevSpeed || 1;
+      setHold2x(false);
+      window.setTimeout(() => { holdRef.current.active = false; }, 60);
+    }
+  };
   const onSurfaceClick = (event: React.MouseEvent<HTMLDivElement>): void => {
+    if (holdRef.current.active) return;
     if (phase !== "ready" && phase !== "loading") return;
     if (!taps.current.touch) { toggle(); return; } // mouse: click plays or pauses at once, double click is full screen
     const rect = event.currentTarget.getBoundingClientRect();
@@ -436,8 +495,8 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     if (now - state.at < 280) {
       clearTimeout(state.timer);
       state.at = 0;
-      if (x < 0.35) seekBy(-10);
-      else if (x > 0.65) seekBy(10);
+      if (x < 0.35) seekBy(-seekStep);
+      else if (x > 0.65) seekBy(seekStep);
       else toggleFullscreen();
       return;
     }
@@ -467,14 +526,20 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
           if (v.videoWidth) { onAspect?.(v.videoWidth / v.videoHeight); setSize(`${v.videoWidth}×${v.videoHeight}`); }
           if (pendingSeek.current) { v.currentTime = pendingSeek.current.time; pendingSeek.current = null; }
           else {
-            const at = resumeAt(path);
-            if (at && v.currentTime < 1) { v.currentTime = at; setResumed(at); }
+            const jumpTo = consumeSeekTarget(path);
+            if (jumpTo !== null && jumpTo > 0) {
+              v.currentTime = jumpTo;
+              setResumed(jumpTo);
+            } else if (!adultVideo) {
+              const at = resumeAt(path);
+              if (at && v.currentTime < 1) { v.currentTime = at; setResumed(at); }
+            }
           }
           progressAt.current = performance.now();
         }}
         onDurationChange={event => setDuration(event.currentTarget.duration || 0)}
         onPlay={() => { setPlaying(true); setEnded(false); }}
-        onPause={event => { setPlaying(false); saveProgress(path, event.currentTarget.currentTime, event.currentTarget.duration); }}
+        onPause={event => { setPlaying(false); persistProgress(event.currentTarget.currentTime, event.currentTarget.duration); }}
         onPlaying={event => {
           setWaiting(false); setStuck(false);
           // Sound and no picture: the codec (usually H.265) is not supported here.
@@ -494,10 +559,10 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
           progressAt.current = performance.now();
           if (Math.abs(v.currentTime - saved.current) < 4) return;
           saved.current = v.currentTime;
-          saveProgress(path, v.currentTime, v.duration);
+          persistProgress(v.currentTime, v.duration);
         }}
         onRateChange={event => setSpeed(event.currentTarget.playbackRate)}
-        onEnded={event => { setPlaying(false); setEnded(true); saveProgress(path, event.currentTarget.duration, event.currentTarget.duration); }}
+        onEnded={event => { setPlaying(false); setEnded(true); persistProgress(event.currentTarget.duration, event.currentTarget.duration); }}
         onError={() => {
           if (source?.kind !== "origin") { if (!hlsRef.current) setPhase("failed"); return; } // hls.js reports its own errors
           if (cloudInfo) { originFailed(); return; }
@@ -521,8 +586,19 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         )}
       </AnimatePresence>
 
-      <div className="absolute inset-0" onPointerDown={event => { taps.current.touch = event.pointerType !== "mouse"; taps.current.shown = visibleRef.current; }} onClick={onSurfaceClick}
+      <div className="absolute inset-0" onPointerDown={event => { taps.current.touch = event.pointerType !== "mouse"; taps.current.shown = visibleRef.current; startHold2x(); }}
+        onPointerUp={endHold2x} onPointerCancel={endHold2x} onPointerLeave={endHold2x}
+        onClick={onSurfaceClick}
         onDoubleClick={event => { if (!taps.current.touch) { event.preventDefault(); toggle(); toggleFullscreen(); } }} />
+
+      <AnimatePresence>
+        {hold2x && (
+          <motion.div key="hold2x" className="pointer-events-none absolute left-1/2 top-16 -translate-x-1/2 flex items-center gap-1.5 rounded-full bg-black/75 px-3.5 py-1.5 text-[12.5px] font-medium text-accent backdrop-blur-xl"
+            initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}>
+            <FastForwardIcon size={14} weight="fill" />2× 倍速播放中
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <AnimatePresence>
         {phase !== "failed" && waiting && !stuck && phase !== "blocked" && (
@@ -554,7 +630,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
           <motion.span key={skip.id} className={`pointer-events-none absolute top-1/2 -mt-8 grid size-16 place-items-center rounded-full bg-white/12 text-[13px] font-semibold text-white backdrop-blur-md ${skip.side < 0 ? "left-[14%]" : "right-[14%]"}`}
             initial={{ opacity: 0, scale: 0.7, x: skip.side * -10 }} animate={{ opacity: 1, scale: 1, x: 0 }} exit={{ opacity: 0, scale: 1.2, x: skip.side * 16 }} transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
             onAnimationComplete={() => window.setTimeout(() => setSkip(current => current?.id === skip.id ? null : current), 250)}>
-            {skip.side < 0 ? "-" : "+"}{Math.abs(10)}s
+            {skip.side < 0 ? "-" : "+"}{seekStep}s
           </motion.span>
         )}
       </AnimatePresence>
@@ -715,6 +791,11 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
                 if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
                 onSearchSubtitles();
               } : undefined} />
+            {adultVideo && (
+              <IconButton label="添加时间点书签" onClick={() => void addAdultBookmark()}>
+                <BookmarkSimpleIcon size={19} />
+              </IconButton>
+            )}
             {next && <IconButton label="下一集" onClick={playNext}><SkipForwardIcon size={19} weight="fill" /></IconButton>}
             {cast.available && (
               <IconButton label="投屏" onClick={() => void cast.cast().catch((error: unknown) => {
