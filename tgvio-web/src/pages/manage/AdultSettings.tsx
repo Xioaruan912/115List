@@ -36,6 +36,7 @@ export default function AdultSettings() {
   if (!query.data) return <div className="skeleton h-48 rounded-[var(--radius-sheet)]" />;
 
   const { config, stats } = query.data;
+  const paths = config.paths ?? [];
   const save = async (patch: Parameters<typeof adultAdmin.save>[0], msg: string): Promise<boolean> => {
     try {
       const next = await adultAdmin.save(patch);
@@ -50,12 +51,12 @@ export default function AdultSettings() {
   };
 
   const addPath = async (): Promise<void> => {
-    if (config.paths.includes(target)) { setPicking(false); return; }
-    if (await save({ paths: [...config.paths, target] }, "已添加私密片库目录")) setPicking(false);
+    if (paths.includes(target)) { setPicking(false); return; }
+    if (await save({ paths: [...paths, target] }, "已添加私密片库目录")) setPicking(false);
   };
 
   const removePath = (p: string): void => {
-    void save({ paths: config.paths.filter(x => x !== p) }, "已移除目录");
+    void save({ paths: paths.filter(x => x !== p) }, "已移除目录");
   };
 
   return (
@@ -98,9 +99,9 @@ export default function AdultSettings() {
             <FolderPlusIcon size={15} />添加目录
           </button>
         </Row>
-        {config.paths.length > 0 && (
+        {paths.length > 0 && (
           <div className="flex flex-wrap gap-2 py-3">
-            {config.paths.map(p => (
+            {paths.map(p => (
               <span key={p} className="inline-flex items-center gap-1.5 rounded-[10px] bg-surface px-3 py-1.5 text-[13px] hairline">
                 <FolderSimpleIcon size={15} weight="duotone" className="text-accent-text" />
                 <span className="font-mono text-[12.5px]">{p}</span>

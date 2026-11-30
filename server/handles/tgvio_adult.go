@@ -248,6 +248,9 @@ func TgvioAdultSearch(c *gin.Context) {
 		common.ErrorResp(c, err, 502)
 		return
 	}
+	if results == nil {
+		results = []tgvio.AdultMeta{}
+	}
 	common.SuccessResp(c, gin.H{"results": results})
 }
 
@@ -425,10 +428,14 @@ func TgvioAdultAdmin(c *gin.Context) {
 		}
 	}
 	cfg := adultStore().Config()
+	paths := cfg.Paths
+	if paths == nil {
+		paths = []string{}
+	}
 	common.SuccessResp(c, gin.H{
 		"config": gin.H{
 			"enabled":        cfg.Enabled,
-			"paths":          cfg.Paths,
+			"paths":          paths,
 			"has_password":   cfg.PasswordHash != "",
 			"hide_nav":       cfg.HideNav,
 			"blur":           cfg.BlurEnabled(),
