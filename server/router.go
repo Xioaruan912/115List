@@ -211,6 +211,7 @@ func admin(g *gin.RouterGroup) {
 	tgvioAdmin.POST("/posters/reset", handles.TgvioPosterReset)
 	tgvioAdmin.Any("/adult", handles.TgvioAdultAdmin)
 	tgvioAdmin.POST("/adult/reset", handles.TgvioAdultAdminReset)
+	tgvioAdmin.POST("/adult/scan", handles.TgvioAdultAdminScan)
 	tgvioAdmin.GET("/115/sources", handles.TgvioMountSources)
 	tgvioAdmin.GET("/115/folders", handles.TgvioMountFolders)
 	tgvioAdmin.POST("/115/mount", handles.TgvioMount)

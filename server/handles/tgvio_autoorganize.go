@@ -346,6 +346,7 @@ func autoOrganizeRound() {
 	autoCheckFollows(ctx)
 	autoRefreshTraktToken()
 	autoSyncTrakt()
+	autoScanAdultIfNeeded()
 }
 
 // mergeIntoSeries: a season organized into (or beside others in) its series'

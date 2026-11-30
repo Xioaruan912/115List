@@ -180,17 +180,7 @@ func TgvioAdultLibrary(c *gin.Context) {
 	})
 }
 
-// TgvioAdultScan: POST /api/tgvio/adult/scan — scans configured adult paths (1 level deep + subfolders)
-// and queues background auto-scraping without hitting TMDB.
-func TgvioAdultScan(c *gin.Context) {
-	user, ok := requireAdultUnlocked(c)
-	if !ok {
-		return
-	}
-	cfg := adultStore().Config()
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
-	defer cancel()
-
+func scanAdultPaths(ctx context.Context, paths []string) int {
 	scanned := 0
 	var walk func(dir string, depth int)
 	walk = func(dir string, depth int) {
@@ -220,13 +210,55 @@ func TgvioAdultScan(c *gin.Context) {
 			}
 		}
 	}
-	for _, root := range cfg.Paths {
-		if _, visible := user.ShowPath(root); !visible {
-			continue
-		}
+	for _, root := range paths {
 		walk(root, 0)
 	}
+	return scanned
+}
+
+// TgvioAdultScan: POST /api/tgvio/adult/scan — scans configured adult paths (1 level deep + subfolders)
+// and queues background auto-scraping without hitting TMDB.
+func TgvioAdultScan(c *gin.Context) {
+	user, ok := requireAdultUnlocked(c)
+	if !ok {
+		return
+	}
+	cfg := adultStore().Config()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
+	defer cancel()
+
+	visible := make([]string, 0, len(cfg.Paths))
+	for _, root := range cfg.Paths {
+		if _, ok := user.ShowPath(root); ok {
+			visible = append(visible, root)
+		}
+	}
+	scanned := scanAdultPaths(ctx, visible)
 	common.SuccessResp(c, gin.H{"scanned": scanned, "stats": adultStore().Stats()})
+}
+
+var adultInitScanOnce bool
+
+// autoScanAdultIfNeeded runs an initial scan in the background if the admin
+// configured adult paths but has not scanned yet.
+func autoScanAdultIfNeeded() {
+	if adultInitScanOnce {
+		return
+	}
+	cfg := adultStore().Config()
+	if !cfg.Enabled || len(cfg.Paths) == 0 {
+		return
+	}
+	adultInitScanOnce = true
+	if adultStore().Stats().Total > 0 {
+		return
+	}
+	paths := append([]string(nil), cfg.Paths...)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		scanAdultPaths(ctx, paths)
+	}()
 }
 
 // TgvioAdultSearch: POST /api/tgvio/adult/search {q} — manual metadata lookup by release code.
@@ -426,6 +458,14 @@ func TgvioAdultAdmin(c *gin.Context) {
 				return
 			}
 		}
+		if cfg.Enabled && len(cfg.Paths) > 0 && (req.Paths != nil || req.Enabled != nil) {
+			pathsCopy := append([]string(nil), cfg.Paths...)
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+				defer cancel()
+				scanAdultPaths(ctx, pathsCopy)
+			}()
+		}
 	}
 	cfg := adultStore().Config()
 	paths := cfg.Paths
@@ -452,4 +492,18 @@ func TgvioAdultAdmin(c *gin.Context) {
 func TgvioAdultAdminReset(c *gin.Context) {
 	n := adultStore().Reset()
 	common.SuccessResp(c, gin.H{"cleared": n})
+}
+
+// TgvioAdultAdminScan: POST /api/admin/tgvio/adult/scan — office-safe scan trigger
+// from Settings that returns only numeric statistics (no titles or covers).
+func TgvioAdultAdminScan(c *gin.Context) {
+	cfg := adultStore().Config()
+	if !cfg.Enabled || len(cfg.Paths) == 0 {
+		common.SuccessResp(c, gin.H{"scanned": 0, "stats": adultStore().Stats()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+	scanned := scanAdultPaths(ctx, cfg.Paths)
+	common.SuccessResp(c, gin.H{"scanned": scanned, "stats": adultStore().Stats()})
 }

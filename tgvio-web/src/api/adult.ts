@@ -128,5 +128,6 @@ export const adultAdmin = {
   get: () => get<{ config: AdultAdminConfig; stats: AdultStats }>("/admin/tgvio/adult"),
   save: (patch: Partial<Omit<AdultAdminConfig, "has_password" | "metatube_token">> & { new_password?: string; metatube_token?: string }) =>
     post<{ config: AdultAdminConfig; stats: AdultStats }>("/admin/tgvio/adult", patch),
+  scan: () => post<{ scanned: number; stats: AdultStats }>("/admin/tgvio/adult/scan", {}),
   reset: () => post<{ cleared: number }>("/admin/tgvio/adult/reset"),
 };
