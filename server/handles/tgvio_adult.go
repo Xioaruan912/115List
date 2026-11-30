@@ -237,22 +237,20 @@ func TgvioAdultScan(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"scanned": scanned, "stats": adultStore().Stats()})
 }
 
-var adultInitScanOnce bool
+var lastAdultAutoScan time.Time
 
-// autoScanAdultIfNeeded runs an initial scan in the background if the admin
-// configured adult paths but has not scanned yet.
-func autoScanAdultIfNeeded() {
-	if adultInitScanOnce {
+// autoScanAdult periodically scans configured adult paths (on startup and every
+// 30 minutes) so newly added videos are automatically indexed and scraped
+// without any manual action.
+func autoScanAdult() {
+	if !lastAdultAutoScan.IsZero() && time.Since(lastAdultAutoScan) < 30*time.Minute {
 		return
 	}
 	cfg := adultStore().Config()
 	if !cfg.Enabled || len(cfg.Paths) == 0 {
 		return
 	}
-	adultInitScanOnce = true
-	if adultStore().Stats().Total > 0 {
-		return
-	}
+	lastAdultAutoScan = time.Now()
 	paths := append([]string(nil), cfg.Paths...)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)

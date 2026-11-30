@@ -207,9 +207,12 @@ func StartTgvioAutoOrganize() {
 			_ = json.Unmarshal(raw, &autoRecent)
 		}
 		go func() {
-			time.Sleep(20 * time.Second)
+			time.Sleep(8 * time.Second)
 			tick := time.NewTicker(autoOrganizeEvery)
 			for {
+				autoRefreshTraktToken()
+				autoSyncTrakt()
+				autoScanAdult()
 				autoOrganizeRound()
 				select {
 				case <-tick.C:
@@ -344,9 +347,6 @@ func autoOrganizeRound() {
 	}
 	autoGroupCollections(ctx)
 	autoCheckFollows(ctx)
-	autoRefreshTraktToken()
-	autoSyncTrakt()
-	autoScanAdultIfNeeded()
 }
 
 // mergeIntoSeries: a season organized into (or beside others in) its series'
