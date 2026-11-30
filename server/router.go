@@ -189,6 +189,7 @@ func Init(e *gin.Engine) {
 	// because HTML <img> tags cannot send Authorization headers; both still enforce
 	// non-guest login + adult vault unlock inside the handler.
 	api.GET("/tgvio/adult/image/:file", handles.TgvioAdultImage)
+	api.GET("/tgvio/shorts/thumb", handles.TgvioShortsThumb)
 	api.GET("/tgvio/adult/thumb", handles.TgvioAdultThumb)
 	api.GET("/tgvio/adult/storyboard/:hash/:idx", handles.TgvioAdultStoryboardFrame)
 	auth.POST("/tgvio/adult/resources/search", middlewares.AuthNotGuest, handles.TgvioAdultResourceSearch)

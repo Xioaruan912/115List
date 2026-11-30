@@ -3,9 +3,14 @@ package handles
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
 	stdpath "path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -457,40 +462,181 @@ type shortItemView struct {
 	Thumb string `json:"thumb,omitempty"`
 }
 
-func toShortView(ctx context.Context, user *model.User, it tgvio.ShortItem, thumbBudget *int, pending *int) shortItemView {
+func toShortView(user *model.User, it tgvio.ShortItem) shortItemView {
 	shown := it.Key
 	if s, ok := user.ShowPath(it.Key); ok {
 		shown = s
 	}
-	view := shortItemView{
+	return shortItemView{
 		ShortItem: it,
 		Path:      shown,
+		Thumb:     "/api/tgvio/shorts/thumb?key=" + url.QueryEscape(it.Key),
 	}
-	// Resolve or lazily queue a captured video frame via tgvio.VideoThumbs
+}
+
+var (
+	shortsThumbSem    = make(chan struct{}, 2)
+	shortsThumbFlight = struct {
+		sync.Mutex
+		m map[string]chan struct{}
+	}{m: map[string]chan struct{}{}}
+)
+
+// TgvioShortsThumb: GET /api/tgvio/shorts/thumb?key=...&tk=...&at=...
+// Serves cached JPEG thumbnail or lazily captures 1 frame (115 Cloud HLS first, direct link ffmpeg fallback for tiny clips).
+func TgvioShortsThumb(c *gin.Context) {
+	if _, ok := requireAdultImageUnlocked(c); !ok {
+		return
+	}
+	key := strings.TrimSpace(c.Query("key"))
+	if key == "" {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	it, found := shortsStore().Get(key)
+	if !found {
+		c.Status(http.StatusNotFound)
+		return
+	}
 	storage, actual, err := op.GetStorageAndActualPath(it.Key)
-	if err == nil {
-		if cloud, ok := storage.(tgvio.CloudVideo); ok {
-			tKey := tgvio.ThumbKey(storage.GetStorage().ID, actual, it.Size, time.Unix(it.ModTime, 0))
-			vt := tgvio.VideoThumbs(flags.DataDir)
-			if _, ok := vt.File(tKey); ok {
-				view.Thumb = "/tgvio/thumb/" + tKey + ".jpg"
-			} else if thumbBudget != nil && *thumbBudget > 0 {
-				// Only queue a small batch per list request to stay gentle on 115
-				if obj, err := op.Get(ctx, storage, actual); err == nil && obj != nil {
-					ready, waiting := vt.Want(tKey, cloud, obj)
-					if ready {
-						view.Thumb = "/tgvio/thumb/" + tKey + ".jpg"
-					} else if waiting {
-						*thumbBudget--
-						if pending != nil {
-							*pending++
+	if err != nil {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	tKey := tgvio.ThumbKey(storage.GetStorage().ID, actual, it.Size, time.Unix(it.ModTime, 0))
+	// 1. Check shared VideoThumbs cache first
+	if existing, ok := tgvio.VideoThumbs(flags.DataDir).File(tKey); ok {
+		c.Header("Cache-Control", "private, max-age=604800")
+		c.File(existing)
+		return
+	}
+	// 2. Check dedicated shorts_thumbs disk cache
+	dir := filepath.Join(flags.DataDir, "tgvio", "shorts_thumbs")
+	outPath := filepath.Join(dir, tKey+".jpg")
+	if info, err := os.Stat(outPath); err == nil && info.Size() > 0 {
+		c.Header("Cache-Control", "private, max-age=604800")
+		c.File(outPath)
+		return
+	}
+
+	// Deduplicate concurrent requests for the same clip
+	shortsThumbFlight.Lock()
+	if ch, busy := shortsThumbFlight.m[tKey]; busy {
+		shortsThumbFlight.Unlock()
+		select {
+		case <-ch:
+		case <-c.Request.Context().Done():
+			return
+		}
+		if info, err := os.Stat(outPath); err == nil && info.Size() > 0 {
+			c.Header("Cache-Control", "private, max-age=604800")
+			c.File(outPath)
+			return
+		}
+		c.Status(http.StatusNotFound)
+		return
+	}
+	done := make(chan struct{})
+	shortsThumbFlight.m[tKey] = done
+	shortsThumbFlight.Unlock()
+	defer func() {
+		shortsThumbFlight.Lock()
+		delete(shortsThumbFlight.m, tKey)
+		shortsThumbFlight.Unlock()
+		close(done)
+	}()
+
+	// Gentle 2-concurrency cap so scrolling doesn't burst 115
+	select {
+	case shortsThumbSem <- struct{}{}:
+		defer func() { <-shortsThumbSem }()
+	case <-c.Request.Context().Done():
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+	defer cancel()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		c.Status(http.StatusInternalServerError)
+		return
+	}
+
+	captured := false
+	// Strategy A: 115 Cloud HLS 0.ts segment (fast for large videos)
+	if cloud, ok := storage.(tgvio.CloudVideo); ok {
+		if obj, err := op.Get(ctx, storage, actual); err == nil && obj != nil {
+			if qs, err := cloud.CloudQualities(ctx, obj); err == nil && len(qs) > 0 {
+				smallest := qs[0]
+				for _, q := range qs {
+					if q.Height > 0 && (smallest.Height == 0 || q.Height < smallest.Height) {
+						smallest = q
+					}
+				}
+				if pl, err := cloud.CloudPlaylist(ctx, obj, smallest.ID); err == nil && len(pl.Segments) > 0 {
+					if resp, err := cloud.CloudSegmentGet(ctx, pl.Segments[0].URL, ""); err == nil {
+						if resp.StatusCode == 200 || resp.StatusCode == 206 {
+							if seg, err := os.CreateTemp(dir, "seg-*.ts"); err == nil {
+								_, copyErr := io.Copy(seg, io.LimitReader(resp.Body, 32<<20))
+								seg.Close()
+								if copyErr == nil && tgvio.Frame(ctx, seg.Name(), outPath) == nil {
+									captured = true
+								}
+								_ = os.Remove(seg.Name())
+							}
 						}
+						resp.Body.Close()
 					}
 				}
 			}
 		}
 	}
-	return view
+
+	// Strategy B: Direct signed URL ffmpeg frame capture (handles all 2MB-20MB short clips without 115 HLS)
+	if !captured {
+		if link, _, err := op.Link(ctx, storage, actual, model.LinkArgs{}); err == nil && link != nil && link.URL != "" {
+			var hdrs strings.Builder
+			hasUA := false
+			for k, vals := range link.Header {
+				if strings.EqualFold(k, "User-Agent") {
+					hasUA = true
+				}
+				for _, v := range vals {
+					hdrs.WriteString(k)
+					hdrs.WriteString(": ")
+					hdrs.WriteString(v)
+					hdrs.WriteString("\r\n")
+				}
+			}
+			if !hasUA {
+				hdrs.WriteString("User-Agent: Mozilla/5.0\r\n")
+			}
+			tmp := outPath + ".tmp.jpg"
+			for _, seek := range []string{"1", "0"} {
+				args := []string{"-hide_banner", "-loglevel", "error", "-y"}
+				if hdrs.Len() > 0 {
+					args = append(args, "-headers", hdrs.String())
+				}
+				args = append(args, "-ss", seek, "-i", link.URL, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", tmp)
+				cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+				if err := cmd.Run(); err == nil {
+					if info, statErr := os.Stat(tmp); statErr == nil && info.Size() > 0 {
+						if os.Rename(tmp, outPath) == nil {
+							captured = true
+							break
+						}
+					}
+				}
+				_ = os.Remove(tmp)
+			}
+		}
+	}
+
+	if !captured {
+		c.String(http.StatusNotFound, fmt.Sprintf("thumb unavailable for %s", tKey))
+		return
+	}
+	c.Header("Cache-Control", "private, max-age=604800")
+	c.File(outPath)
 }
 
 // TgvioShortsList: GET /api/tgvio/shorts/list
@@ -511,14 +657,10 @@ func TgvioShortsList(c *gin.Context) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 4*time.Second)
-	defer cancel()
-	thumbBudget := 8
-	pendingThumbs := 0
 	views := make([]shortItemView, 0, len(items))
 	dateSet := map[string]bool{}
 	for _, it := range items {
-		views = append(views, toShortView(ctx, user, it, &thumbBudget, &pendingThumbs))
+		views = append(views, toShortView(user, it))
 		if it.Date != "" {
 			dateSet[it.Date] = true
 		}
@@ -545,7 +687,7 @@ func TgvioShortsList(c *gin.Context) {
 		"scanned_dirs":   scanned,
 		"total_dirs":     total,
 		"scan_error":     lastErr,
-		"pending_thumbs": pendingThumbs,
+		"pending_thumbs": 0,
 	})
 }
 
@@ -647,14 +789,11 @@ func TgvioShortsDuplicates(c *gin.Context) {
 		return
 	}
 	groups := shortsStore().Duplicates()
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Second)
-	defer cancel()
 	out := make([][]shortItemView, 0, len(groups))
-	budget := 0
 	for _, g := range groups {
 		row := make([]shortItemView, 0, len(g))
 		for _, it := range g {
-			row = append(row, toShortView(ctx, user, it, &budget, nil))
+			row = append(row, toShortView(user, it))
 		}
 		out = append(out, row)
 	}
