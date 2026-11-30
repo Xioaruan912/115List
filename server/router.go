@@ -185,8 +185,11 @@ func Init(e *gin.Engine) {
 	auth.POST("/tgvio/adult/scan", middlewares.AuthNotGuest, handles.TgvioAdultScan)
 	auth.POST("/tgvio/adult/search", middlewares.AuthNotGuest, handles.TgvioAdultSearch)
 	auth.POST("/tgvio/adult/set", middlewares.AuthNotGuest, handles.TgvioAdultSet)
-	auth.GET("/tgvio/adult/image/:file", middlewares.AuthNotGuest, handles.TgvioAdultImage)
-	auth.GET("/tgvio/adult/thumb", middlewares.AuthNotGuest, handles.TgvioAdultThumb)
+	// Image & thumb routes accept either Authorization header or ?tk=<session_token>
+	// because HTML <img> tags cannot send Authorization headers; both still enforce
+	// non-guest login + adult vault unlock inside the handler.
+	api.GET("/tgvio/adult/image/:file", handles.TgvioAdultImage)
+	api.GET("/tgvio/adult/thumb", handles.TgvioAdultThumb)
 	auth.POST("/tgvio/adult/resources/search", middlewares.AuthNotGuest, handles.TgvioAdultResourceSearch)
 	auth.POST("/tgvio/adult/rename/plan", middlewares.AuthNotGuest, handles.TgvioAdultRenamePlan)
 	auth.POST("/tgvio/adult/rename/apply", middlewares.AuthNotGuest, handles.TgvioAdultRenameApply)

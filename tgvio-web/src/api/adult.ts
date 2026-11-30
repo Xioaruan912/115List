@@ -1,4 +1,4 @@
-import { get, post } from "../lib/api";
+import { get, getToken, post } from "../lib/api";
 import { apiBase } from "../lib/config";
 import type { ResourceSearchResult } from "./resources";
 
@@ -23,10 +23,15 @@ function adultQuery(): Record<string, string> | undefined {
 export function adultImageSrc(path?: string): string {
   if (!path) return "";
   if (path.startsWith("data:") || path.startsWith("http://") || path.startsWith("https://")) return path;
-  const tok = getAdultToken();
-  const base = path.startsWith("/api/") ? `${apiBase}${path.slice(4)}` : path;
-  if (!tok) return base;
-  return `${base}${base.includes("?") ? "&" : "?"}at=${encodeURIComponent(tok)}`;
+  const base = path.startsWith("/api/") ? `${apiBase}${path}` : path;
+  const params = new URLSearchParams();
+  const sessionTok = getToken();
+  if (sessionTok) params.set("tk", sessionTok);
+  const adultTok = getAdultToken();
+  if (adultTok) params.set("at", adultTok);
+  const qs = params.toString();
+  if (!qs) return base;
+  return `${base}${base.includes("?") ? "&" : "?"}${qs}`;
 }
 
 export interface AdultStatus {

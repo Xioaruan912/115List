@@ -2,6 +2,7 @@ package handles
 
 import (
 	"context"
+	"crypto/subtle"
 	"net/http"
 	stdpath "path"
 	"strings"
@@ -12,6 +13,8 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
@@ -39,6 +42,55 @@ func requireAdultUnlocked(c *gin.Context) (*model.User, bool) {
 	}
 	if !adultStore().IsUnlocked(int64(user.ID), adultTokenFrom(c)) {
 		common.ErrorStrResp(c, "adult vault is locked", 403)
+		return nil, false
+	}
+	return user, true
+}
+
+// requireAdultImageUnlocked authenticates <img> requests via either Authorization header
+// or ?tk=<session_token> query parameter, enforcing non-guest login + adult vault unlock.
+func requireAdultImageUnlocked(c *gin.Context) (*model.User, bool) {
+	if user, ok := c.Request.Context().Value(conf.UserKey).(*model.User); ok && user != nil && !user.IsGuest() {
+		return requireAdultUnlocked(c)
+	}
+	token := strings.TrimSpace(c.GetHeader("Authorization"))
+	if token == "" {
+		token = strings.TrimSpace(c.Query("tk"))
+	}
+	if token == "" {
+		c.Status(http.StatusUnauthorized)
+		return nil, false
+	}
+	var user *model.User
+	if adminTok := setting.GetStr(conf.Token); adminTok != "" && subtle.ConstantTimeCompare([]byte(token), []byte(adminTok)) == 1 {
+		var err error
+		user, err = op.GetAdmin()
+		if err != nil || user == nil {
+			c.Status(http.StatusUnauthorized)
+			return nil, false
+		}
+	} else {
+		claims, err := common.ParseToken(token)
+		if err != nil {
+			c.Status(http.StatusUnauthorized)
+			return nil, false
+		}
+		user, err = op.GetUserByName(claims.Username)
+		if err != nil || user == nil || user.IsGuest() || user.Disabled || claims.PwdTS != user.PwdTS {
+			c.Status(http.StatusUnauthorized)
+			return nil, false
+		}
+		if claims.ID != "" && !common.TouchDeviceSession(claims.ID, user.ID, c.ClientIP()) {
+			c.Status(http.StatusUnauthorized)
+			return nil, false
+		}
+	}
+	if !adultStore().Config().Enabled {
+		c.Status(http.StatusNotFound)
+		return nil, false
+	}
+	if !adultStore().IsUnlocked(int64(user.ID), adultTokenFrom(c)) {
+		c.Status(http.StatusForbidden)
 		return nil, false
 	}
 	return user, true
@@ -188,11 +240,25 @@ var (
 	adultCleaningDir = map[string]bool{}
 )
 
+// isInternalAdultDir reports whether a directory path is an internal metadata/cache
+// folder (such as .tgvio, @eaDir, .recycle) that must never be walked or cleaned.
+func isInternalAdultDir(dir string) bool {
+	for _, seg := range strings.Split(stdpath.Clean(dir), "/") {
+		if seg == "" {
+			continue
+		}
+		if strings.HasPrefix(seg, ".") || strings.HasPrefix(seg, "@") {
+			return true
+		}
+	}
+	return false
+}
+
 // cleanAdultDirObjects removes ad/junk files (promo images, .url/.txt/.html/.apk/.torrent,
 // and tiny/ad-named promo videos alongside a >=150MB main video) in an adult library
 // folder so each release folder stays clean with only its main video (and subtitles).
 func cleanAdultDirObjects(ctx context.Context, dir string, objs []model.Obj, isRoot bool) {
-	if len(objs) == 0 {
+	if len(objs) == 0 || isInternalAdultDir(dir) {
 		return
 	}
 	var mainVideoSize int64
@@ -203,10 +269,13 @@ func cleanAdultDirObjects(ctx context.Context, dir string, objs []model.Obj, isR
 	}
 	var toRemove []string
 	for _, o := range objs {
+		name := o.GetName()
 		if o.IsDir() {
+			if strings.EqualFold(name, "_thumbnails") {
+				toRemove = append(toRemove, name)
+			}
 			continue
 		}
-		name := o.GetName()
 		if tgvio.IsAdultSubtitle(name) {
 			continue
 		}
@@ -273,6 +342,9 @@ func scanAdultPaths(ctx context.Context, paths []string) int {
 			}
 			name := o.GetName()
 			if o.IsDir() {
+				if isInternalAdultDir(name) {
+					continue
+				}
 				code, _ := tgvio.ParseAdultCode(name)
 				if code != "" {
 					adultStore().IndexFile(dir, name, true, o.GetSize())
@@ -326,7 +398,7 @@ func TgvioAdultScan(c *gin.Context) {
 func observeAdultObjects(dir string, objs []model.Obj) {
 	st := adultStore()
 	cfg := st.Config()
-	if !cfg.Enabled || !st.Covers(dir) {
+	if !cfg.Enabled || !st.Covers(dir) || isInternalAdultDir(dir) {
 		return
 	}
 	isRoot := isAdultRootPath(dir, cfg.Paths)
@@ -450,7 +522,7 @@ func TgvioAdultSet(c *gin.Context) {
 
 // TgvioAdultImage: GET /api/tgvio/adult/image/:file — strictly authenticated & unlocked cover image server.
 func TgvioAdultImage(c *gin.Context) {
-	if _, ok := requireAdultUnlocked(c); !ok {
+	if _, ok := requireAdultImageUnlocked(c); !ok {
 		return
 	}
 	p, ok := adultStore().ImagePath(c.Param("file"))
@@ -465,7 +537,7 @@ func TgvioAdultImage(c *gin.Context) {
 // TgvioAdultThumb: GET /api/tgvio/adult/thumb?code=XXX — on-demand cached cover thumbnail
 // for adult resource search results, strictly gated by vault unlock.
 func TgvioAdultThumb(c *gin.Context) {
-	if _, ok := requireAdultUnlocked(c); !ok {
+	if _, ok := requireAdultImageUnlocked(c); !ok {
 		return
 	}
 	code := strings.TrimSpace(c.Query("code"))
@@ -515,6 +587,16 @@ func TgvioAdultRenamePlan(c *gin.Context) {
 	}
 	_ = c.ShouldBindJSON(&req)
 	items := adultStore().Library()
+	// Track existing & planned names per directory so duplicate variants of the same code
+	// never collide during rename.
+	usedByDir := map[string]map[string]bool{}
+	for _, it := range items {
+		k := strings.ToLower(it.Dir)
+		if usedByDir[k] == nil {
+			usedByDir[k] = map[string]bool{}
+		}
+		usedByDir[k][strings.ToLower(it.Name)] = true
+	}
 	steps := make([]tgvio.AdultRenameStep, 0)
 	for _, it := range items {
 		shownDir, visible := user.ShowPath(it.Dir)
@@ -522,14 +604,20 @@ func TgvioAdultRenamePlan(c *gin.Context) {
 			continue
 		}
 		target := tgvio.BuildAdultRenameName(it, req.WithActor)
-		if target != "" && target != it.Name {
-			steps = append(steps, tgvio.AdultRenameStep{
-				Dir:     shownDir,
-				OldName: it.Name,
-				NewName: target,
-				Code:    it.Code,
-			})
+		if target == "" || target == it.Name {
+			continue
 		}
+		dirKey := strings.ToLower(it.Dir)
+		if usedByDir[dirKey][strings.ToLower(target)] {
+			continue
+		}
+		usedByDir[dirKey][strings.ToLower(target)] = true
+		steps = append(steps, tgvio.AdultRenameStep{
+			Dir:     shownDir,
+			OldName: it.Name,
+			NewName: target,
+			Code:    it.Code,
+		})
 	}
 	common.SuccessResp(c, gin.H{"steps": steps})
 }
