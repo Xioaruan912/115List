@@ -1,5 +1,5 @@
 import {
-  ArrowClockwiseIcon, BookmarkSimpleIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, PauseIcon, PictureInPictureIcon, PlayIcon, SpeakerHighIcon,
+  ArrowClockwiseIcon, BookmarkSimpleIcon, CaretLeftIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, PauseIcon, PictureInPictureIcon, PlayIcon, SpeakerHighIcon,
   ScreencastIcon, SkipForwardIcon, SpeakerLowIcon, SpeakerSlashIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
@@ -74,7 +74,7 @@ function savedVolume(): { volume: number; muted: boolean } {
 function IconButton({ label, onClick, children, active = false }: { label: string; onClick: () => void; children: React.ReactNode; active?: boolean }) {
   return (
     <motion.button type="button" aria-label={label} title={label} onClick={onClick} whileTap={{ scale: 0.86 }}
-      className={`grid size-9 shrink-0 place-items-center rounded-full transition-colors sm:touch:size-11 hover:bg-white/12 ${active ? "text-accent" : "text-white"}`}>
+      className={`grid size-8 shrink-0 place-items-center rounded-full transition-colors sm:size-9 sm:touch:size-11 hover:bg-white/12 ${active ? "text-accent" : "text-white"}`}>
       {children}
     </motion.button>
   );
@@ -94,11 +94,12 @@ function Flash({ flash }: { flash: { id: number; kind: "play" | "pause" } | null
   );
 }
 
-function Scrubber({ video, time, duration, buffered, onSeek, onScrub }: {
+function Scrubber({ video, time, duration, buffered, rotated = false, onSeek, onScrub }: {
   video: HTMLVideoElement | null;
   time: number;
   duration: number;
   buffered: [number, number][];
+  rotated?: boolean;
   onSeek: (time: number) => void;
   onScrub: (active: boolean) => void;
 }) {
@@ -107,7 +108,10 @@ function Scrubber({ video, time, duration, buffered, onSeek, onScrub }: {
   const [drag, setDrag] = useState<number | null>(null);
   const at = (event: ReactPointerEvent): number => {
     const rect = track.current!.getBoundingClientRect();
-    return Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    const ratio = rotated
+      ? (event.clientY - rect.top) / rect.height
+      : (event.clientX - rect.left) / rect.width;
+    return Math.min(1, Math.max(0, ratio));
   };
   const shown = drag ?? (duration ? time / duration : 0);
   const tip = drag ?? hover;
@@ -148,9 +152,10 @@ function Scrubber({ video, time, duration, buffered, onSeek, onScrub }: {
 // Moving on to the next episode replaces the player; a fullscreen one asks the next to go fullscreen too.
 let carryFullscreen = false;
 
-export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitles, next, onSearchSubtitles, meta, onAspect, onDownload, onCopy, onLandscapeChange }: {
+export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitles, next, onSearchSubtitles, meta, onAspect, onDownload, onCopy, onLandscapeChange, onToggleChrome }: {
   path: string;
   onLandscapeChange?: (on: boolean) => void;
+  onToggleChrome?: () => void;
   /** What the lock screen and notifications show. */
   meta?: SessionMeta;
   /** Subtitle files beside the video and how to read one. */
@@ -210,6 +215,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   const saved = useRef(0);
   const [cloudInfo, setCloudInfo] = useState<CloudVideo | null | undefined>(cloud ? undefined : null);
   const [source, setSource] = useState<Source | null>(cloud ? null : { kind: "origin" });
+  const [reloadKey, setReloadKey] = useState(0);
   const [qualityMenu, setQualityMenu] = useState(false);
   const [notice, setNotice] = useState("");
   const pendingSeek = useRef<{ time: number } | null>(null);
@@ -304,12 +310,13 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     const native = element.canPlayType("application/vnd.apple.mpegurl") !== "" && /Apple/.test(navigator.vendor);
     if (native) {
       element.src = playlist; // Safari and iPhone play HLS themselves
+      element.load();
       start();
     } else {
       void import("hls.js").then(({ default: Hls }) => {
         if (cancelled) return;
         if (!Hls.isSupported()) {
-          if (element.canPlayType("application/vnd.apple.mpegurl")) { element.src = playlist; start(); } else setPhase("failed");
+          if (element.canPlayType("application/vnd.apple.mpegurl")) { element.src = playlist; element.load(); start(); } else setPhase("failed");
           return;
         }
         const hls = new Hls({ maxBufferLength: 40, backBufferLength: 30, fragLoadingMaxRetry: 4 });
@@ -325,7 +332,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
       }).catch(() => setPhase("failed"));
     }
     return () => { cancelled = true; };
-  }, [source, url]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [source, url, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Nothing arriving for a long while: offer the way out, without stopping the attempt.
   useEffect(() => {
@@ -362,7 +369,11 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   const toggle = useCallback(() => {
     const element = video();
     if (!element || phase === "failed") return;
-    if (element.paused) { void element.play().catch(() => setPhase("blocked")); setFlash({ id: Date.now(), kind: "play" }); }
+    if (element.paused) {
+      if (phase === "blocked") { setPhase("loading"); setWaiting(true); progressAt.current = performance.now(); }
+      void element.play().catch(() => setPhase("blocked"));
+      setFlash({ id: Date.now(), kind: "play" });
+    }
     else { element.pause(); setFlash({ id: Date.now(), kind: "pause" }); }
   }, [phase]);
 
@@ -513,20 +524,25 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     if (phase !== "ready" && phase !== "loading") return;
     if (!taps.current.touch) { toggle(); return; } // mouse: click plays or pauses at once, double click is full screen
     const rect = event.currentTarget.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width;
+    const x = cssLandscape
+      ? (event.clientY - rect.top) / rect.height
+      : (event.clientX - rect.left) / rect.width;
     const now = Date.now();
     const state = taps.current;
-    if (now - state.at < 280) {
+    if (now - state.at < 260) {
       clearTimeout(state.timer);
       state.at = 0;
       if (x < 0.35) seekBy(-seekStep);
       else if (x > 0.65) seekBy(seekStep);
-      else toggleFullscreen();
+      else toggle();
       return;
     }
     state.at = now;
     state.x = x;
-    if (state.shown) state.timer = window.setTimeout(toggle, 280); // controls were hidden: this tap only brings them back
+    state.timer = window.setTimeout(() => {
+      if (onToggleChrome) onToggleChrome();
+      else setActive(v => !v);
+    }, 260);
   };
 
   const visible = (chrome ?? active) || !playing || scrubbing || speedMenu || qualityMenu || subMenu;
@@ -695,7 +711,12 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
                 <button className="rounded-full px-3 py-1.5 hover:bg-white/10" onClick={onCopy}>复制链接</button>
                 {stuck && phase !== "failed"
                   ? <button className="rounded-full px-3 py-1.5 hover:bg-white/10" onClick={() => { setStuck(false); progressAt.current = performance.now(); }}>继续等</button>
-                  : <button className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 hover:bg-white/10" onClick={() => { setUrl(`${src}${src.includes("?") ? "&" : "?"}_=${Date.now()}`); setPhase("loading"); setWaiting(true); setStuck(false); }}><ArrowClockwiseIcon size={13} />重试</button>}
+                  : <button className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 hover:bg-white/10" onClick={() => {
+                    if (source?.kind === "origin") setUrl(`${src}${src.includes("?") ? "&" : "?"}_=${Date.now()}`);
+                    setReloadKey(k => k + 1);
+                    setPhase("loading"); setWaiting(true); setStuck(false);
+                    progressAt.current = performance.now();
+                  }}><ArrowClockwiseIcon size={13} />重试</button>}
               </div>
             </div>
           </motion.div>
@@ -725,16 +746,33 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         {ended && next && phase === "ready" && !subMenu && !speedMenu && !qualityMenu && <NextUp key="next" next={next} onPlay={playNext} onCancel={() => setEnded(false)} />}
       </AnimatePresence>
 
+      {/* Rotated landscape top bar on mobile: exit fullscreen + title, clear of notch/home indicator */}
+      {cssLandscape && (
+        <motion.div
+          className="absolute inset-x-0 top-0 z-[2] flex items-center gap-2 bg-gradient-to-b from-black/70 via-black/30 to-transparent pb-8 pt-3 pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))] text-white"
+          initial={false}
+          animate={{ opacity: visible ? 1 : 0, y: visible ? 0 : -12 }}
+          transition={spring.snappy}
+          style={{ pointerEvents: visible ? "auto" : "none" }}
+        >
+          <motion.button type="button" whileTap={{ scale: 0.88 }} onClick={() => setRotatedLandscape(false)} aria-label="退出横屏"
+            className="grid size-9 shrink-0 place-items-center rounded-full bg-white/12 text-white backdrop-blur-md hover:bg-white/20">
+            <CaretLeftIcon size={18} weight="bold" />
+          </motion.button>
+          <p className="min-w-0 flex-1 truncate text-[14px] font-medium">{meta?.title || path.split("/").pop()}</p>
+        </motion.div>
+      )}
+
       {/* Control bar: a floating glass strip, scrubber on top. */}
       {phase !== "failed" && phase !== "blocked" && (
         <motion.div
-          className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-10 sm:px-4"
+          className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent pt-10 ${cssLandscape ? "pb-3 pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))]" : "px-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4"}`}
           initial={false}
           animate={{ opacity: visible ? 1 : 0, y: visible ? 0 : 12 }}
           transition={spring.snappy}
           style={{ pointerEvents: visible ? "auto" : "none" }}
         >
-          <Scrubber video={ref.current} time={time} duration={duration} buffered={buffered} onScrub={setScrubbing}
+          <Scrubber video={ref.current} time={time} duration={duration} buffered={buffered} rotated={cssLandscape} onScrub={setScrubbing}
             onSeek={value => { const v = video(); if (v) v.currentTime = value; setTime(value); }} />
           <div className="mt-0.5 flex items-center gap-0.5 text-white">
             <IconButton label={playing ? "暂停" : "播放"} onClick={toggle}>
@@ -751,7 +789,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
                 className="volume-range w-0 opacity-0 transition-[width,margin,opacity] duration-300 ease-[var(--ease-expo)] group-hover/vol:mr-2 group-hover/vol:w-20 group-hover/vol:opacity-100 focus:mr-2 focus:w-20 focus:opacity-100"
                 style={{ "--v": `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties} />
             </div>
-            <span className="ml-1.5 font-mono text-[12px] text-white/85 tabular">
+            <span className="ml-1 shrink-0 whitespace-nowrap font-mono text-[11.5px] text-white/85 tabular sm:ml-1.5 sm:text-[12px]">
               {formatClock(time)}<span className="text-white/45"> / {duration ? formatClock(duration) : "--:--"}</span>
             </span>
             <span className="flex-1" />
@@ -821,14 +859,22 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
                 <BookmarkSimpleIcon size={19} />
               </IconButton>
             )}
-            {next && <IconButton label="下一集" onClick={playNext}><SkipForwardIcon size={19} weight="fill" /></IconButton>}
+            {next && (
+              <span className={cssLandscape ? "" : "max-sm:hidden"}>
+                <IconButton label="下一集" onClick={playNext}><SkipForwardIcon size={19} weight="fill" /></IconButton>
+              </span>
+            )}
             {cast.available && (
               <IconButton label="投屏" onClick={() => void cast.cast().catch((error: unknown) => {
                 if (error instanceof DOMException && error.name === "NotSupportedError") setNotice(source?.kind === "cloud" ? "云端转码不能投屏，切到原画再试" : "这个视频不能投屏");
                 else if (!(error instanceof DOMException && error.name === "NotAllowedError")) setNotice("没有投屏成功");
               })}><ScreencastIcon size={19} /></IconButton>
             )}
-            {pip && <IconButton label="画中画" onClick={() => { const v = video(); if (v) void (document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture()).catch(() => undefined); }}><PictureInPictureIcon size={19} /></IconButton>}
+            {pip && (
+              <span className={cssLandscape ? "" : "max-sm:hidden"}>
+                <IconButton label="画中画" onClick={() => { const v = video(); if (v) void (document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture()).catch(() => undefined); }}><PictureInPictureIcon size={19} /></IconButton>
+              </span>
+            )}
             <IconButton label={fullscreen ? "退出全屏" : "全屏"} onClick={toggleFullscreen}>{fullscreen ? <CornersInIcon size={19} /> : <CornersOutIcon size={19} />}</IconButton>
           </div>
         </motion.div>

@@ -342,14 +342,27 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
   }, [close, go]);
 
   // Hide the chrome after a few idle seconds on media.
+  const chromeTimer = useRef(0);
+  const bumpChrome = useCallback((show: boolean) => {
+    clearTimeout(chromeTimer.current);
+    setChrome(show);
+    if (show && media) {
+      chromeTimer.current = window.setTimeout(() => setChrome(false), 3200);
+    }
+  }, [media]);
   useEffect(() => {
-    if (!media) { setChrome(true); return; }
-    let timer = window.setTimeout(() => setChrome(false), 3200);
-    const wake = (): void => { setChrome(true); clearTimeout(timer); timer = window.setTimeout(() => setChrome(false), 3200); };
-    window.addEventListener("pointermove", wake);
-    window.addEventListener("pointerdown", wake);
-    return () => { clearTimeout(timer); window.removeEventListener("pointermove", wake); window.removeEventListener("pointerdown", wake); };
-  }, [media, current]);
+    if (!media) { clearTimeout(chromeTimer.current); setChrome(true); return; }
+    bumpChrome(true);
+    const onMove = (e: PointerEvent): void => { if (e.pointerType === "mouse") bumpChrome(true); };
+    const onDown = (e: PointerEvent): void => { if (e.pointerType === "mouse" || kind !== "video") bumpChrome(true); };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerdown", onDown);
+    return () => {
+      clearTimeout(chromeTimer.current);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerdown", onDown);
+    };
+  }, [media, current, bumpChrome]);
 
   // Warm the neighbours.
   useEffect(() => {
@@ -450,8 +463,9 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
     if (Number.isFinite(value) && value > 0 && Math.abs((aspects[obj.name] ?? 0) - value) > 0.01) setAspects(state => ({ ...state, [obj.name]: value }));
   };
   const draggable = !zoomed && kind !== "video" && kind !== "audio";
-  // 115 keeps its own transcodes; other storages have only the original.
-  const cloudCapable = /115/.test(list.data?.provider ?? "");
+  // 115 keeps its own transcodes; when provider is missing/unknown (e.g. cached list), still probe /api/tgvio/video
+  // which immediately returns empty qualities for non-115 storages.
+  const cloudCapable = !list.data?.provider || list.data.provider === "unknown" || /115/.test(list.data.provider);
   const darkStage = media;
   // Chrome over a dark stage is white; over the light scrim (documents) it follows the theme.
   const tone = darkStage
@@ -473,7 +487,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
         <motion.div
           key={obj.name}
           custom={direction}
-          className="absolute inset-0"
+          className={`absolute inset-0 ${landscapeFull ? "z-[30]" : ""}`}
           variants={{
             enter: (d: number) => ({ x: d * Math.min(vw * 0.6, 420), opacity: 0, scale: 0.92 }),
             center: { x: 0, opacity: 1, scale: 1 },
@@ -487,7 +501,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
         >
           <motion.div
             className={`pointer-events-auto absolute overflow-hidden ${media && !landscapeFull ? "rounded-[14px] max-sm:rounded-none [@media(max-height:499px)]:rounded-none" : ""}`}
-            style={{ x, y, scale: combinedScale, touchAction: "none", zIndex: landscapeFull ? 90 : undefined }}
+            style={{ x, y, scale: combinedScale, touchAction: "none" }}
             animate={landscapeFull
               ? { left: (vw - vh) / 2, top: (vh - vw) / 2, width: vh, height: vw, rotate: 90 }
               : { left: box.left, top: box.top, width: box.width, height: box.height, rotate: 0 }}
@@ -507,6 +521,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
             {kind === "image" && <ImageView key={obj.name} src={src} fallback={fallback} thumb={obj.thumb} zoom={zoom} panX={panX} panY={panY} onAspect={setAspect} />}
             {kind === "video" && <VideoPlayer key={obj.name} path={path} src={src} subtitles={subtitles}
               onLandscapeChange={setLandscapeFull}
+              onToggleChrome={() => bumpChrome(!chrome)}
               onSearchSubtitles={canSearchSubtitles ? () => openDialog({ kind: "subtitle-search", path }) : undefined}
               meta={{ title: obj.name.replace(/\.[^.]+$/, ""), artist: dir.split("/").pop() || undefined, artwork: obj.thumb || undefined }}
               next={nextVideo ? { title: nextVideo.name.replace(/\.[^.]+$/, ""), thumb: nextVideo.thumb, play: () => { resetZoom(); setDirection(1); setCurrent(files.indexOf(nextVideo)); } } : undefined} fallback={fallback} thumb={obj.thumb} chrome={chrome} onAspect={setAspect} cloud={cloudCapable ? () => cloudVideo(path, passwordFor(dir)) : undefined} onDownload={() => actions.download(dir, obj)} onCopy={() => void actions.copyLinks(dir, [obj])} />}
@@ -532,9 +547,9 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
       <motion.header
         className={`absolute inset-x-0 top-0 z-[2] flex items-center gap-2 ${tone.bar} px-3 pb-8 pt-[max(0.6rem,env(safe-area-inset-top))] ${tone.text} sm:px-5`}
         initial={{ opacity: 0, y: -16 }}
-        animate={{ opacity: chrome && !closing ? 1 : 0, y: chrome && !closing ? 0 : -16 }}
+        animate={{ opacity: chrome && !closing && !landscapeFull ? 1 : 0, y: chrome && !closing && !landscapeFull ? 0 : -16 }}
         transition={spring.snappy}
-        style={{ pointerEvents: chrome ? "auto" : "none" }}
+        style={{ pointerEvents: chrome && !landscapeFull ? "auto" : "none" }}
       >
         <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.chip} backdrop-blur-md transition-transform ${tone.hover} active:scale-90`} onClick={close} aria-label="关闭"><XIcon size={18} /></button>
         <div className="min-w-0 flex-1 px-1">
@@ -584,7 +599,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
         ...(can(me, Perm.Remove) ? ["divider" as const, { label: "删除", icon: <TrashIcon size={15} />, danger: true, run: () => openDialog({ kind: "delete", dir, names: [obj.name] }) }] : []),
       ]} />
 
-      {strip && (
+      {strip && !landscapeFull && (
         <motion.footer className="absolute inset-x-0 bottom-0 z-[2] flex justify-center bg-gradient-to-t from-black/60 to-transparent pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-6"
           initial={{ opacity: 0, y: 20 }} animate={{ opacity: chrome && !closing ? 1 : 0, y: chrome && !closing ? 0 : 20 }} transition={spring.snappy}
           style={{ pointerEvents: chrome ? "auto" : "none" }}>
