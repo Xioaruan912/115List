@@ -95,12 +95,24 @@ func TestParseAdultCodeOrderPrefixAndChineseExpand(t *testing.T) {
 		{"05BGN-061.mp4", "BGN-061"},
 		{"420HOI-390.mp4", "420HOI-390"},
 		{"374IMGN-040.mp4", "374IMGN-040"},
+		{"2022-02-03ABW-194SPLASH.mp4", "ABW-194"},
+		{"2022-08-04ABW-262120VOL.05.mp4", "ABW-262"},
+		{"www.98t.la@ABF-030u-AI.mp4", "ABF-030"},
 	}
 	for _, tc := range cases {
 		got, _ := ParseAdultCode(tc[0])
 		if got != tc[1] {
 			t.Errorf("ParseAdultCode(%q) = %q, want %q", tc[0], got, tc[1])
 		}
+	}
+	if !IsAdultJunkFile("最新地址.txt", false) || !IsAdultJunkFile("promo.url", false) || !IsAdultJunkFile("qr.jpg", true) {
+		t.Error("expected ad junk files to be detected")
+	}
+	if IsAdultSubtitle("SSIS-001.srt") == false {
+		t.Error("expected .srt to be preserved as subtitle")
+	}
+	if !IsAdultAdVideo("宣传片.mp4", 15<<20, 2<<30) || IsAdultAdVideo("SSIS-001.mp4", 2<<30, 2<<30) {
+		t.Error("unexpected ad video classification")
 	}
 
 	jp, romaji := ExpandAdultChineseQuery(nil, nil, "深田优美")

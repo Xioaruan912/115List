@@ -140,17 +140,63 @@ var (
 	adultInstance *AdultStore
 
 	reFC2Code      = regexp.MustCompile(`(?i)\bFC2[-_\s]*(?:PPV[-_\s]*)?(\d{5,8})\b`)
-	reStdAdultCode = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:\d{1,2})?(\d{3}[a-z]{2,5}|[a-z]{2,6})[-_\s]?(\d{3,5})(?:[^a-z0-9]|$)`)
-	reCodeNoise    = regexp.MustCompile(`(?i)(?:https?://)?(?:[\w-]+\.)+(?:com|net|org|cc|me|tv|xyz|top|vip)@?`)
+	reLeadingDate  = regexp.MustCompile(`(?:19|20)\d{2}[-_.]\d{2}[-_.]\d{2}`)
+	reStdAdultCode = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:\d{1,2})?(\d{3}[a-z]{2,5}|[a-z]{2,6})[-_\s]?(\d{3,5})(?:uc|ch|[cu])?(?:[^a-z0-9]|$)`)
+	reGluedCode    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:\d{1,2})?(\d{3}[a-z]{2,5}|[a-z]{2,6})-(\d{3})`)
+	reCodeNoise    = regexp.MustCompile(`(?i)(?:https?://)?(?:[\w-]+\.)+(?:com|net|org|cc|me|tv|xyz|top|vip|la)@?`)
 	reResSkip      = regexp.MustCompile(`(?i)^(2160p|1080p|720p|480p|x264|x265|h264|h265|hevc|avc|aac|mp4|mkv|avi|wmv|ts|web|hd|sd|bd|uhd|hdr)$`)
 	reTagSub       = regexp.MustCompile(`(?i)(?:[-_.\s\[]c(?:h)?(?:[-_.\s\]]|$)|中字|中文字幕|中文|字幕|\bchs\b|\bcht\b)`)
-	reTagUncens    = regexp.MustCompile(`(?i)(?:无码|無碼|uncensored|[-_.\s\[]u(?:[-_.\s\]]|$))`)
+	reTagUncens    = regexp.MustCompile(`(?i)(?:无码|無碼|uncensored|\d{3,5}u(?:[-_.\s\]]|$)|[-_.\s\[]u(?:[-_.\s\]]|$))`)
 	reTagCrack     = regexp.MustCompile(`(?i)(?:破解|流出|leak|[-_.\s\[]uc(?:[-_.\s\]]|$))`)
 	reTag4K        = regexp.MustCompile(`(?i)(?:\b4k\b|2160p|\buhd\b)`)
 	reTagVR        = regexp.MustCompile(`(?i)(?:\bvr\b|\b8k\b)`)
 	reJavBusDate   = regexp.MustCompile(`(\d{4}-\d{2}-\d{2})`)
 	reJavBusMin    = regexp.MustCompile(`(\d{2,3})\s*(?:分鐘|分钟|min)`)
+	reAdultAdVideo = regexp.MustCompile(`(?i)(?:宣传|广告|最新地址|地址发布|免费观看|扫码|澳门|葡京|彩票|赌博|棋牌|直播|网址|公众号|防走丢|sample|trailer|preview|intro|promo|bonus|teaser)`)
 )
+
+// IsAdultSubtitle reports whether a filename is a genuine subtitle file to keep.
+func IsAdultSubtitle(name string) bool {
+	switch strings.ToLower(stdpath.Ext(name)) {
+	case ".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx":
+		return true
+	}
+	return false
+}
+
+// IsAdultJunkFile reports whether a non-video file is typical BT/115 ad junk
+// (promo images, .url/.html/.txt/.apk/.torrent/.mht/.chm, etc.).
+func IsAdultJunkFile(name string, inSubfolder bool) bool {
+	ext := strings.ToLower(stdpath.Ext(name))
+	switch ext {
+	case ".txt", ".url", ".html", ".htm", ".mht", ".mhtml", ".chm", ".apk", ".exe", ".bat", ".cmd", ".lnk", ".torrent", ".ds_store":
+		return true
+	case ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp":
+		// Inside a release subfolder, images are promo/QR ads or redundant posters
+		// (115List caches covers locally in adult_posters/).
+		return inSubfolder || reAdultAdVideo.MatchString(name)
+	}
+	return false
+}
+
+// IsAdultAdVideo reports whether a smaller video alongside a main video (>= 150MB)
+// is an ad/promo/sample clip that should be removed to keep 1 main video per folder.
+func IsAdultAdVideo(name string, size, mainVideoSize int64) bool {
+	if mainVideoSize < 150<<20 {
+		return false // never delete when no clear main video exists
+	}
+	if size >= mainVideoSize {
+		return false
+	}
+	// Tiny video (< 100MB) alongside a >=150MB main video, or explicitly ad-named clip (< 250MB).
+	if size < 100<<20 {
+		return true
+	}
+	if size < 250<<20 && reAdultAdVideo.MatchString(name) {
+		return true
+	}
+	return false
+}
 
 // Adult returns the process-wide AdultStore rooted in dataDir/tgvio.
 func Adult(dataDir string) *AdultStore {
@@ -180,6 +226,23 @@ func newAdultStore(dir string) *AdultStore {
 		_ = json.Unmarshal(raw, &s.items)
 	}
 	go s.work()
+	// Re-parse any unscraped items whose code can now be extracted after parser upgrades.
+	if s.cfg.AutoScrapeEnabled() {
+		for key, it := range s.items {
+			if it.Scraped {
+				continue
+			}
+			if code, tags := ParseAdultCode(it.Name); code != "" && code != it.Code {
+				it.Code = code
+				it.None = false
+				if len(tags) > 0 {
+					it.FileTags = tags
+				}
+				s.scheduleSaveLocked()
+				s.enqueue(key, code)
+			}
+		}
+	}
 	return s
 }
 
@@ -188,22 +251,28 @@ func newAdultStore(dir string) *AdultStore {
 func ParseAdultCode(name string) (code string, tags []string) {
 	stem := extension.ReplaceAllString(strings.TrimSpace(name), "")
 	cleaned := reCodeNoise.ReplaceAllString(stem, " ")
+	cleaned = reLeadingDate.ReplaceAllString(cleaned, " ")
 
 	if m := reFC2Code.FindStringSubmatch(cleaned); m != nil {
 		code = "FC2-PPV-" + m[1]
 	} else {
-		for _, m := range reStdAdultCode.FindAllStringSubmatch(cleaned, -1) {
-			prefix := strings.ToUpper(m[1])
-			num := m[2]
-			if reResSkip.MatchString(prefix + num) || reResSkip.MatchString(prefix) {
-				continue
+		tryRegex := func(re *regexp.Regexp) string {
+			for _, m := range re.FindAllStringSubmatch(cleaned, -1) {
+				prefix := strings.ToUpper(m[1])
+				num := m[2]
+				if reResSkip.MatchString(prefix+num) || reResSkip.MatchString(prefix) {
+					continue
+				}
+				if len(prefix) < 2 {
+					continue
+				}
+				return prefix + "-" + num
 			}
-			// Skip 4-digit years like "2024" preceded by random text if prefix is purely numeric
-			if len(prefix) < 2 {
-				continue
-			}
-			code = prefix + "-" + num
-			break
+			return ""
+		}
+		code = tryRegex(reStdAdultCode)
+		if code == "" {
+			code = tryRegex(reGluedCode)
 		}
 	}
 

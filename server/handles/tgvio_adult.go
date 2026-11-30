@@ -15,6 +15,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
+	log "github.com/sirupsen/logrus"
 )
 
 func adultStore() *tgvio.AdultStore { return tgvio.Adult(flags.DataDir) }
@@ -182,6 +183,78 @@ func TgvioAdultLibrary(c *gin.Context) {
 	})
 }
 
+var (
+	adultCleanMu     sync.Mutex
+	adultCleaningDir = map[string]bool{}
+)
+
+// cleanAdultDirObjects removes ad/junk files (promo images, .url/.txt/.html/.apk/.torrent,
+// and tiny/ad-named promo videos alongside a >=150MB main video) in an adult library
+// folder so each release folder stays clean with only its main video (and subtitles).
+func cleanAdultDirObjects(ctx context.Context, dir string, objs []model.Obj, isRoot bool) {
+	if len(objs) == 0 {
+		return
+	}
+	var mainVideoSize int64
+	for _, o := range objs {
+		if !o.IsDir() && tgvio.IsVideo(o.GetName()) && o.GetSize() > mainVideoSize {
+			mainVideoSize = o.GetSize()
+		}
+	}
+	var toRemove []string
+	for _, o := range objs {
+		if o.IsDir() {
+			continue
+		}
+		name := o.GetName()
+		if tgvio.IsAdultSubtitle(name) {
+			continue
+		}
+		if tgvio.IsAdultJunkFile(name, !isRoot) {
+			toRemove = append(toRemove, name)
+			continue
+		}
+		if !isRoot && tgvio.IsVideo(name) && tgvio.IsAdultAdVideo(name, o.GetSize(), mainVideoSize) {
+			toRemove = append(toRemove, name)
+		}
+	}
+	if len(toRemove) == 0 {
+		return
+	}
+	adultCleanMu.Lock()
+	if adultCleaningDir[dir] {
+		adultCleanMu.Unlock()
+		return
+	}
+	adultCleaningDir[dir] = true
+	adultCleanMu.Unlock()
+	defer func() {
+		adultCleanMu.Lock()
+		delete(adultCleaningDir, dir)
+		adultCleanMu.Unlock()
+	}()
+
+	removed := 0
+	for _, name := range toRemove {
+		if err := fs.Remove(ctx, stdpath.Join(dir, name)); err == nil {
+			removed++
+		}
+	}
+	if removed > 0 {
+		log.Infof("tgvio adult clean: removed %d ad/junk items in %s", removed, dir)
+	}
+}
+
+func isAdultRootPath(dir string, roots []string) bool {
+	clean := stdpath.Clean(dir)
+	for _, r := range roots {
+		if stdpath.Clean(r) == clean {
+			return true
+		}
+	}
+	return false
+}
+
 func scanAdultPaths(ctx context.Context, paths []string) int {
 	scanned := 0
 	var walk func(dir string, depth int)
@@ -193,6 +266,7 @@ func scanAdultPaths(ctx context.Context, paths []string) int {
 		if err != nil {
 			return
 		}
+		cleanAdultDirObjects(ctx, dir, objs, depth == 0)
 		for _, o := range objs {
 			if scanned >= 500 {
 				return
@@ -203,6 +277,13 @@ func scanAdultPaths(ctx context.Context, paths []string) int {
 				if code != "" {
 					adultStore().IndexFile(dir, name, true, o.GetSize())
 					scanned++
+					// Also inspect inside code-named release folder to clean ad/junk files.
+					if depth < 2 {
+						subDir := stdpath.Join(dir, name)
+						if subObjs, err := fs.List(ctx, subDir, &fs.ListArgs{NoLog: true}); err == nil {
+							cleanAdultDirObjects(ctx, subDir, subObjs, false)
+						}
+					}
 				} else if depth < 2 {
 					walk(stdpath.Join(dir, name), depth+1)
 				}
@@ -240,12 +321,21 @@ func TgvioAdultScan(c *gin.Context) {
 }
 
 // observeAdultObjects incrementally indexes any newly added videos seen during
-// normal directory listing (/api/fs/list) with zero extra 115 API calls.
+// normal directory listing (/api/fs/list) with zero extra 115 API calls, and
+// cleans ad/junk files in the background if any are present.
 func observeAdultObjects(dir string, objs []model.Obj) {
 	st := adultStore()
-	if !st.Config().Enabled || !st.Covers(dir) {
+	cfg := st.Config()
+	if !cfg.Enabled || !st.Covers(dir) {
 		return
 	}
+	isRoot := isAdultRootPath(dir, cfg.Paths)
+	objsCopy := append([]model.Obj(nil), objs...)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		cleanAdultDirObjects(ctx, dir, objsCopy, isRoot)
+	}()
 	for _, o := range objs {
 		name := o.GetName()
 		if o.IsDir() {
