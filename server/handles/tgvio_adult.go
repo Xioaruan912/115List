@@ -5,6 +5,7 @@ import (
 	"net/http"
 	stdpath "path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
@@ -159,6 +160,7 @@ func TgvioAdultLibrary(c *gin.Context) {
 		return
 	}
 	cfg := adultStore().Config()
+	checkAdultNewFiles(cfg.Paths)
 	raw := adultStore().Library()
 	out := make([]*adultItemView, 0, len(raw))
 	for _, it := range raw {
@@ -237,20 +239,68 @@ func TgvioAdultScan(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"scanned": scanned, "stats": adultStore().Stats()})
 }
 
-var lastAdultAutoScan time.Time
+// observeAdultObjects incrementally indexes any newly added videos seen during
+// normal directory listing (/api/fs/list) with zero extra 115 API calls.
+func observeAdultObjects(dir string, objs []model.Obj) {
+	st := adultStore()
+	if !st.Config().Enabled || !st.Covers(dir) {
+		return
+	}
+	for _, o := range objs {
+		name := o.GetName()
+		if o.IsDir() {
+			if code, _ := tgvio.ParseAdultCode(name); code != "" {
+				st.IndexFile(dir, name, true, o.GetSize())
+			}
+		} else if tgvio.IsVideo(name) {
+			st.IndexFile(dir, name, false, o.GetSize())
+		}
+	}
+}
 
-// autoScanAdult periodically scans configured adult paths (on startup and every
-// 30 minutes) so newly added videos are automatically indexed and scraped
-// without any manual action.
-func autoScanAdult() {
-	if !lastAdultAutoScan.IsZero() && time.Since(lastAdultAutoScan) < 30*time.Minute {
+var (
+	adultInitialScanDone bool
+	adultCheckMu         sync.Mutex
+	adultLastCheck       time.Time
+)
+
+// checkAdultNewFiles does a throttled (at most once per 2 min) non-blocking
+// incremental check when the user opens /@private so newly finished offline
+// downloads are automatically picked up without blind periodic polling.
+func checkAdultNewFiles(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	adultCheckMu.Lock()
+	if time.Since(adultLastCheck) < 2*time.Minute {
+		adultCheckMu.Unlock()
+		return
+	}
+	adultLastCheck = time.Now()
+	adultCheckMu.Unlock()
+
+	pathsCopy := append([]string(nil), paths...)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		scanAdultPaths(ctx, pathsCopy)
+	}()
+}
+
+// autoScanAdultInitial runs a one-time scan after startup ONLY if paths are
+// configured and the adult index is still empty (no blind periodic polling).
+func autoScanAdultInitial() {
+	if adultInitialScanDone {
 		return
 	}
 	cfg := adultStore().Config()
 	if !cfg.Enabled || len(cfg.Paths) == 0 {
 		return
 	}
-	lastAdultAutoScan = time.Now()
+	adultInitialScanDone = true
+	if adultStore().Stats().Total > 0 {
+		return
+	}
 	paths := append([]string(nil), cfg.Paths...)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)

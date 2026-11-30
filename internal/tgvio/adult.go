@@ -1156,9 +1156,101 @@ var adultZhToJpKanji = strings.NewReplacer(
 	"广", "広", "东", "東", "斋", "斎", "滨", "浜", "咏", "詠",
 )
 
+type zhResolveEntry struct {
+	jp     string
+	romaji string
+	at     time.Time
+}
+
+var (
+	zhResolveMu    sync.Mutex
+	zhResolveCache = map[string]zhResolveEntry{}
+)
+
+// resolveAdultNameViaWiki uses Chinese Wikipedia's exact title + redirect +
+// Simplified/Traditional auto-conversion API to resolve ANY Chinese actress
+// name (thousands of entries) into its official Japanese and English/Romaji
+// interwiki names without fuzzy false matches.
+func resolveAdultNameViaWiki(ctx context.Context, cli *http.Client, q string) (jp, romaji string) {
+	zhResolveMu.Lock()
+	if ent, ok := zhResolveCache[q]; ok && time.Since(ent.at) < 24*time.Hour {
+		zhResolveMu.Unlock()
+		return ent.jp, ent.romaji
+	}
+	zhResolveMu.Unlock()
+
+	wctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+
+	u := "https://zh.wikipedia.org/w/api.php?" + url.Values{
+		"action":        {"query"},
+		"titles":        {q},
+		"redirects":     {"1"},
+		"converttitles": {"1"},
+		"prop":          {"langlinks"},
+		"lllimit":       {"500"},
+		"format":        {"json"},
+	}.Encode()
+	req, err := http.NewRequestWithContext(wctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", ""
+	}
+	req.Header.Set("User-Agent", "115List-TGVIO/1.0")
+	resp, err := cli.Do(req)
+	if err != nil {
+		return "", ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", ""
+	}
+	var payload struct {
+		Query struct {
+			Pages map[string]struct {
+				Missing   *string `json:"missing"`
+				LangLinks []struct {
+					Lang string `json:"lang"`
+					Name string `json:"*"`
+				} `json:"langlinks"`
+			} `json:"pages"`
+		} `json:"query"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256<<10)).Decode(&payload); err != nil {
+		return "", ""
+	}
+	for _, p := range payload.Query.Pages {
+		if p.Missing != nil {
+			continue
+		}
+		for _, ll := range p.LangLinks {
+			switch ll.Lang {
+			case "ja":
+				// Strip disambiguation suffix like " (AV女優)" or " (俳優)".
+				name := strings.TrimSpace(ll.Name)
+				if idx := strings.Index(name, " ("); idx > 0 {
+					name = strings.TrimSpace(name[:idx])
+				}
+				jp = name
+			case "en":
+				name := strings.TrimSpace(ll.Name)
+				if idx := strings.Index(name, " ("); idx > 0 {
+					name = strings.TrimSpace(name[:idx])
+				}
+				romaji = name
+			}
+		}
+	}
+	zhResolveMu.Lock()
+	zhResolveCache[q] = zhResolveEntry{jp: jp, romaji: romaji, at: time.Now()}
+	zhResolveMu.Unlock()
+	return jp, romaji
+}
+
 // ExpandAdultChineseQuery converts Chinese actress names into Japanese and Romaji
-// search equivalents so Chinese queries yield rich results on BT indexers.
-func ExpandAdultChineseQuery(q string) (jp string, romaji string) {
+// search equivalents using: (1) instant typo/alias map, (2) dynamic Chinese
+// Wikipedia exact-title + redirect interwiki lookup (covering thousands of
+// actresses, cached 24h), and (3) simplified-to-Japanese kanji fallback.
+func ExpandAdultChineseQuery(ctx context.Context, cli *http.Client, q string) (jp string, romaji string) {
 	trimmed := strings.TrimSpace(q)
 	if trimmed == "" || hasASCIIWord(trimmed) {
 		return "", ""
@@ -1166,13 +1258,16 @@ func ExpandAdultChineseQuery(q string) (jp string, romaji string) {
 	if pair, ok := adultChineseAliases[trimmed]; ok {
 		return pair[0], pair[1]
 	}
-	// Check if query contains a known Chinese actress name (e.g. "深田优美 中字").
 	for zh, pair := range adultChineseAliases {
 		if strings.Contains(trimmed, zh) {
 			return pair[0], pair[1]
 		}
 	}
-	// Fallback: convert simplified Chinese kanji to Japanese kanji if different.
+	if ctx != nil && cli != nil {
+		if wjp, wrom := resolveAdultNameViaWiki(ctx, cli, trimmed); wjp != "" || wrom != "" {
+			return wjp, wrom
+		}
+	}
 	if conv := adultZhToJpKanji.Replace(trimmed); conv != trimmed {
 		return conv, ""
 	}
@@ -1280,7 +1375,7 @@ func (s *AdultStore) SearchAdultResources(ctx context.Context, query string) (Se
 	searchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
-	jpQ, romajiQ := ExpandAdultChineseQuery(q)
+	jpQ, romajiQ := ExpandAdultChineseQuery(searchCtx, s.http, q)
 	skQuery := q
 	if jpQ != "" {
 		skQuery = jpQ

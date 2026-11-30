@@ -103,11 +103,11 @@ func TestParseAdultCodeOrderPrefixAndChineseExpand(t *testing.T) {
 		}
 	}
 
-	jp, romaji := ExpandAdultChineseQuery("深田优美")
+	jp, romaji := ExpandAdultChineseQuery(nil, nil, "深田优美")
 	if jp != "深田えいみ" || romaji != "Eimi Fukada" {
 		t.Errorf("ExpandAdultChineseQuery(深田优美) = (%q, %q)", jp, romaji)
 	}
-	jp2, romaji2 := ExpandAdultChineseQuery("三上悠亚")
+	jp2, romaji2 := ExpandAdultChineseQuery(nil, nil, "三上悠亚")
 	if jp2 != "三上悠亜" || romaji2 != "Yua Mikami" {
 		t.Errorf("ExpandAdultChineseQuery(三上悠亚) = (%q, %q)", jp2, romaji2)
 	}

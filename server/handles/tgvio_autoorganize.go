@@ -212,7 +212,7 @@ func StartTgvioAutoOrganize() {
 			for {
 				autoRefreshTraktToken()
 				autoSyncTrakt()
-				autoScanAdult()
+				autoScanAdultInitial()
 				autoOrganizeRound()
 				select {
 				case <-tick.C:
