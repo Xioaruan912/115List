@@ -1,8 +1,8 @@
 import {
-  ArrowsClockwiseIcon, BellIcon, BookmarkSimpleIcon, CheckIcon, CloudArrowDownIcon, CopyIcon, FilmStripIcon, FolderOpenIcon, FolderSimpleIcon, MagnifyingGlassIcon, PlayIcon, PlusIcon, SparkleIcon, StarIcon, SubtitlesIcon, TrashIcon, UserPlusIcon, XIcon,
+  ArrowsClockwiseIcon, BellIcon, BookmarkSimpleIcon, CaretLeftIcon, CaretRightIcon, CheckIcon, CloudArrowDownIcon, CopyIcon, FilmStripIcon, FolderOpenIcon, FolderSimpleIcon, MagnifyingGlassIcon, PlayIcon, PlusIcon, SparkleIcon, StarIcon, SubtitlesIcon, TrashIcon, UserPlusIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import {
   adult, adultImageSrc, type AdultBookmark, type AdultDiscoverItem, type AdultFollow, type AdultItem, type AdultMeta, type AdultOrganizeStep, type AdultRenameStep, type AdultSubtitleHit,
@@ -39,11 +39,37 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
   const [saving, setSaving] = useState<Set<string>>(new Set());
   const [done, setDone] = useState<Set<string>>(new Set());
   const [discRound, setDiscRound] = useState(0);
-  const [previewImg, setPreviewImg] = useState<string | null>(null);
+  const seenDiscRef = useRef<string[]>([]);
+  const [gallery, setGallery] = useState<{ images: string[]; index: number } | null>(null);
+  const touchStartX = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!gallery) return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        setGallery(g => g ? { ...g, index: (g.index - 1 + g.images.length) % g.images.length } : null);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        setGallery(g => g ? { ...g, index: (g.index + 1) % g.images.length } : null);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setGallery(null);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [gallery]);
 
   const discoverQuery = useQuery({
     queryKey: ["adult-discover", discRound],
-    queryFn: () => adult.discover(),
+    queryFn: async () => {
+      const res = await adult.discover(seenDiscRef.current.slice(-48));
+      const newCodes = (res.items ?? []).map(i => i.code).filter(Boolean);
+      seenDiscRef.current = Array.from(new Set([...seenDiscRef.current, ...newCodes]));
+      return res;
+    },
     enabled: !searched,
     staleTime: 0,
     retry: false,
@@ -127,11 +153,13 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
           )}
           {!discoverQuery.isPending && (discoverQuery.data?.items ?? []).length > 0 && (
             <div className="mt-2.5 max-h-[54dvh] space-y-3 overflow-y-auto pr-0.5">
-              {(discoverQuery.data?.items ?? []).map((rec: AdultDiscoverItem) => (
+              {(discoverQuery.data?.items ?? []).map((rec: AdultDiscoverItem) => {
+                const allImgs = [rec.cover_url, ...(rec.samples ?? [])].filter(Boolean);
+                return (
                 <div key={rec.code} className="rounded-[12px] p-3 hairline">
                   <div className="flex items-start gap-3">
                     <img src={rec.cover_url} alt="" loading="lazy" referrerPolicy="no-referrer"
-                      onClick={() => setPreviewImg(rec.cover_url)}
+                      onClick={() => setGallery({ images: allImgs, index: 0 })}
                       className="aspect-[16/10] w-[112px] shrink-0 cursor-pointer rounded-[8px] object-cover bg-surface hairline sm:w-[132px]" />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
@@ -151,18 +179,54 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
                     <div className="mt-2.5 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
                       {(rec.samples ?? []).map((imgUrl, idx) => (
                         <img key={idx} src={imgUrl} alt="" loading="lazy" referrerPolicy="no-referrer"
-                          onClick={() => setPreviewImg(imgUrl)}
+                          onClick={() => setGallery({ images: allImgs, index: idx + 1 })}
                           className="h-16 w-24 shrink-0 cursor-pointer rounded-[7px] object-cover bg-surface hairline transition-transform hover:scale-[1.03]" />
                       ))}
                     </div>
                   )}
                 </div>
-              ))}
+              ); })}
             </div>
           )}
-          {previewImg && (
-            <div className="fixed inset-0 z-50 grid place-items-center bg-black/85 p-4" onClick={() => setPreviewImg(null)}>
-              <img src={previewImg} alt="" referrerPolicy="no-referrer" className="max-h-[85dvh] max-w-full rounded-[12px] object-contain" />
+          {gallery && (
+            <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/90 p-4 select-none"
+              onClick={() => setGallery(null)}
+              onTouchStart={e => { touchStartX.current = e.touches[0]?.clientX ?? null; }}
+              onTouchEnd={e => {
+                if (touchStartX.current === null) return;
+                const dx = (e.changedTouches[0]?.clientX ?? touchStartX.current) - touchStartX.current;
+                touchStartX.current = null;
+                if (Math.abs(dx) > 40) {
+                  setGallery(g => g ? { ...g, index: dx < 0 ? (g.index + 1) % g.images.length : (g.index - 1 + g.images.length) % g.images.length } : null);
+                }
+              }}>
+              <div className="absolute right-4 top-4 flex items-center gap-2" onClick={e => e.stopPropagation()}>
+                <span className="rounded-full bg-white/15 px-2.5 py-1 font-mono text-[12px] text-white tabular backdrop-blur-md">
+                  {gallery.index + 1} / {gallery.images.length}
+                </span>
+                <button type="button" onClick={() => setGallery(null)} aria-label="关闭预览"
+                  className="grid size-9 place-items-center rounded-full bg-white/15 text-white backdrop-blur-md hover:bg-white/25">
+                  <XIcon size={18} />
+                </button>
+              </div>
+              {gallery.images.length > 1 && (
+                <>
+                  <button type="button" aria-label="上一张"
+                    onClick={e => { e.stopPropagation(); setGallery(g => g ? { ...g, index: (g.index - 1 + g.images.length) % g.images.length } : null); }}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-white/15 text-white backdrop-blur-md hover:bg-white/25">
+                    <CaretLeftIcon size={20} />
+                  </button>
+                  <button type="button" aria-label="下一张"
+                    onClick={e => { e.stopPropagation(); setGallery(g => g ? { ...g, index: (g.index + 1) % g.images.length } : null); }}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-white/15 text-white backdrop-blur-md hover:bg-white/25">
+                    <CaretRightIcon size={20} />
+                  </button>
+                </>
+              )}
+              <img src={gallery.images[gallery.index]} alt="" referrerPolicy="no-referrer"
+                onClick={e => e.stopPropagation()}
+                className="max-h-[80dvh] max-w-full rounded-[12px] object-contain" />
+              <p className="mt-3 text-[12px] text-white/60">左右滑动或点击箭头切换</p>
             </div>
           )}
         </div>

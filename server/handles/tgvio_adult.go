@@ -1674,9 +1674,13 @@ func TgvioAdultDiscover(c *gin.Context) {
 	if _, ok := requireAdultUnlocked(c); !ok {
 		return
 	}
+	var exclude []string
+	if raw := strings.TrimSpace(c.Query("exclude")); raw != "" {
+		exclude = strings.Split(raw, ",")
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 18*time.Second)
 	defer cancel()
-	items, err := adultStore().DiscoverAdult(ctx)
+	items, err := adultStore().DiscoverAdult(ctx, exclude)
 	if err != nil {
 		common.ErrorResp(c, err, 502)
 		return

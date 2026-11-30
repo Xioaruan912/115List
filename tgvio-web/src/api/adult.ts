@@ -258,7 +258,11 @@ export const adult = {
   follows: () => get<{ follows: AdultFollow[] }>("/tgvio/adult/follows", adultQuery()),
   followAction: (actor: string, action: "add" | "remove" | "check") =>
     post<{ follows: AdultFollow[] }>("/tgvio/adult/follows", { actor, action }, adultQuery()),
-  discover: () => get<{ items: AdultDiscoverItem[] }>("/tgvio/adult/discover", adultQuery()),
+  discover: (exclude?: string[]) =>
+    get<{ items: AdultDiscoverItem[] }>("/tgvio/adult/discover", {
+      ...adultQuery(),
+      ...(exclude && exclude.length > 0 ? { exclude: exclude.join(",") } : {}),
+    }),
 };
 
 export const adultAdmin = {

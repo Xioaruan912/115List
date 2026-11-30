@@ -653,9 +653,11 @@ type AdultDiscoverItem struct {
 }
 
 var (
-	adultDiscMu   sync.Mutex
-	adultDiscPool []AdultDiscoverItem
-	adultDiscAt   time.Time
+	adultDiscMu         sync.Mutex
+	adultDiscPool       []AdultDiscoverItem
+	adultDiscCandidates []string
+	adultDiscTried      = map[string]bool{}
+	adultDiscAt         time.Time
 )
 
 func (s *AdultStore) fetchR18DiscoverDetail(ctx context.Context, code string) (*AdultDiscoverItem, bool) {
@@ -760,101 +762,172 @@ func (s *AdultStore) fetchR18DiscoverDetail(ctx context.Context, code string) (*
 }
 
 // DiscoverAdult returns a randomized batch of trending unowned releases with
-// cover art and official highlight stills (gallery), cached for 2 hours.
-func (s *AdultStore) DiscoverAdult(ctx context.Context) ([]AdultDiscoverItem, error) {
+// cover art and official highlight stills (gallery), excluding any codes in excludeCodes
+// so clicking "换一批" always brings completely fresh items.
+func (s *AdultStore) DiscoverAdult(ctx context.Context, excludeCodes []string) ([]AdultDiscoverItem, error) {
 	owned := map[string]bool{}
 	for _, it := range s.Library() {
 		if it.Code != "" {
 			owned[strings.ToUpper(it.Code)] = true
 		}
 	}
+	excluded := map[string]bool{}
+	for _, c := range excludeCodes {
+		if cc := strings.ToUpper(strings.TrimSpace(c)); cc != "" {
+			excluded[cc] = true
+		}
+	}
 
 	adultDiscMu.Lock()
-	cached := len(adultDiscPool) > 0 && time.Since(adultDiscAt) < 2*time.Hour
-	pool := append([]AdultDiscoverItem(nil), adultDiscPool...)
+	stale := len(adultDiscCandidates) == 0 || time.Since(adultDiscAt) >= 2*time.Hour
 	adultDiscMu.Unlock()
 
-	if !cached {
-		// Pull trending high-seeder + recent releases from Sukebei Real Life Videos RSS
+	if stale {
+		// Pull a broad, diverse pool of major studio & trending releases from Sukebei RSS
+		// (S1, IdeaPocket, Moodyz, Madonna, Premium, Kawaii, plus overall trending).
 		feeds := []string{
 			"https://sukebei.nyaa.si/?page=rss&c=2_2&s=seeders&o=desc",
-			"https://sukebei.nyaa.si/?page=rss&c=2_2",
+			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=SONE",
+			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=IPZZ",
+			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=MIDV",
+			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=JUQ",
+			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=PRED",
+			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=CAWD",
+			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=MIDA",
 		}
-		seenCode := map[string]bool{}
-		var candidates []string
+		var (
+			fwg  sync.WaitGroup
+			fmu  sync.Mutex
+			seen = map[string]bool{}
+			all  = make([]string, 0, 120)
+		)
 		for _, feed := range feeds {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, feed, nil)
-			if err != nil {
-				continue
-			}
-			req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-			resp, err := s.httpClient().Do(req)
-			if err != nil {
-				continue
-			}
-			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			resp.Body.Close()
-			for _, m := range reStdAdultCode.FindAllStringSubmatch(string(raw), -1) {
-				if len(m) < 3 {
-					continue
+			fwg.Add(1)
+			go func(u string) {
+				defer fwg.Done()
+				fctx, fc := context.WithTimeout(ctx, 5*time.Second)
+				defer fc()
+				req, err := http.NewRequestWithContext(fctx, http.MethodGet, u, nil)
+				if err != nil {
+					return
 				}
-				prefix := strings.ToUpper(m[1])
-				if reResSkip.MatchString(prefix) {
-					continue
+				req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+				resp, err := s.httpClient().Do(req)
+				if err != nil {
+					return
 				}
-				code := prefix + "-" + m[2]
-				if !seenCode[code] && !owned[code] {
-					seenCode[code] = true
-					candidates = append(candidates, code)
+				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+				resp.Body.Close()
+				for _, m := range reStdAdultCode.FindAllStringSubmatch(string(raw), -1) {
+					if len(m) < 3 {
+						continue
+					}
+					prefix := strings.ToUpper(m[1])
+					if reResSkip.MatchString(prefix) {
+						continue
+					}
+					code := prefix + "-" + m[2]
+					fmu.Lock()
+					if !seen[code] && !owned[code] {
+						seen[code] = true
+						all = append(all, code)
+					}
+					fmu.Unlock()
+				}
+			}(feed)
+		}
+		fwg.Wait()
+		rand.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
+		adultDiscMu.Lock()
+		adultDiscCandidates = all
+		adultDiscPool = nil
+		adultDiscTried = map[string]bool{}
+		adultDiscAt = time.Now()
+		adultDiscMu.Unlock()
+	}
+
+	// Check how many un-excluded items are already enriched in pool.
+	adultDiscMu.Lock()
+	available := 0
+	for _, it := range adultDiscPool {
+		c := strings.ToUpper(it.Code)
+		if !owned[c] && !excluded[c] {
+			available++
+		}
+	}
+	var toFetch []string
+	if available < 6 {
+		for _, code := range adultDiscCandidates {
+			if !adultDiscTried[code] && !owned[code] && !excluded[code] {
+				adultDiscTried[code] = true
+				toFetch = append(toFetch, code)
+				if len(toFetch) >= 12 {
+					break
 				}
 			}
 		}
-		rand.Shuffle(len(candidates), func(i, j int) { candidates[i], candidates[j] = candidates[j], candidates[i] })
-		if len(candidates) > 20 {
-			candidates = candidates[:20]
-		}
+	}
+	adultDiscMu.Unlock()
+
+	if len(toFetch) > 0 {
 		var (
 			wg  sync.WaitGroup
 			mu  sync.Mutex
-			sem = make(chan struct{}, 4)
+			sem = make(chan struct{}, 6)
+			add []AdultDiscoverItem
 		)
-		pool = make([]AdultDiscoverItem, 0, len(candidates))
-		for _, code := range candidates {
+		for _, code := range toFetch {
 			wg.Add(1)
 			go func(c string) {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				tctx, tc := context.WithTimeout(ctx, 6*time.Second)
+				tctx, tc := context.WithTimeout(ctx, 5*time.Second)
 				defer tc()
 				if item, ok := s.fetchR18DiscoverDetail(tctx, c); ok {
 					mu.Lock()
-					pool = append(pool, *item)
+					add = append(add, *item)
 					mu.Unlock()
 				}
 			}(code)
 		}
 		wg.Wait()
-		if len(pool) > 0 {
+		if len(add) > 0 {
 			adultDiscMu.Lock()
-			adultDiscPool = append([]AdultDiscoverItem(nil), pool...)
-			adultDiscAt = time.Now()
+			adultDiscPool = append(adultDiscPool, add...)
 			adultDiscMu.Unlock()
 		}
 	}
 
-	// Exclude any newly owned codes, shuffle, and return up to 6 rich highlight cards.
-	filtered := make([]AdultDiscoverItem, 0, len(pool))
+	adultDiscMu.Lock()
+	pool := append([]AdultDiscoverItem(nil), adultDiscPool...)
+	adultDiscMu.Unlock()
+
+	// Prefer un-excluded items; only fall back to full pool if user cycled through everything.
+	fresh := make([]AdultDiscoverItem, 0, len(pool))
+	fallback := make([]AdultDiscoverItem, 0, len(pool))
 	for _, it := range pool {
-		if !owned[strings.ToUpper(it.Code)] {
-			filtered = append(filtered, it)
+		c := strings.ToUpper(it.Code)
+		if owned[c] {
+			continue
+		}
+		if !excluded[c] {
+			fresh = append(fresh, it)
+		} else {
+			fallback = append(fallback, it)
 		}
 	}
-	rand.Shuffle(len(filtered), func(i, j int) { filtered[i], filtered[j] = filtered[j], filtered[i] })
-	if len(filtered) > 6 {
-		filtered = filtered[:6]
+	chosen := fresh
+	if len(chosen) < 6 {
+		rand.Shuffle(len(fallback), func(i, j int) { fallback[i], fallback[j] = fallback[j], fallback[i] })
+		chosen = append(chosen, fallback...)
+	} else {
+		rand.Shuffle(len(chosen), func(i, j int) { chosen[i], chosen[j] = chosen[j], chosen[i] })
 	}
-	return filtered, nil
+	if len(chosen) > 6 {
+		chosen = chosen[:6]
+	}
+	return chosen, nil
 }
 
 // --- 6. Additional Verified High-Quality Adult Magnet Sources (ApiBay + Torrents-CSV) ---
