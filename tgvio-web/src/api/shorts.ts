@@ -39,6 +39,10 @@ export interface ShortsListResp {
   total_dirs: number;
   scan_error?: string;
   pending_thumbs?: number;
+  dedup_running?: boolean;
+  dedup_done?: number;
+  dedup_total?: number;
+  dedup_failed?: number;
 }
 
 export interface ShortsPlayResp {
@@ -61,7 +65,9 @@ export const shorts = {
   remove: (key: string) =>
     post<{ removed: string }>("/tgvio/shorts/delete", { key }, shortsQuery()),
   duplicates: () =>
-    get<{ groups: ShortItem[][] }>("/tgvio/shorts/duplicates", shortsQuery()),
+    get<{ groups: ShortItem[][]; dedup_running?: boolean; dedup_done?: number; dedup_total?: number; dedup_failed?: number }>("/tgvio/shorts/duplicates", shortsQuery()),
+  dedupAll: () =>
+    post<{ started: boolean; running: boolean; done: number; total: number; failed: number }>("/tgvio/shorts/dedup", {}, shortsQuery()),
   play: (key: string) =>
     get<ShortsPlayResp>("/tgvio/shorts/play", { ...shortsQuery(), key }),
 };

@@ -43,7 +43,6 @@ export function ShortsSection() {
   const [feedState, setFeedState] = useState<{ items: ShortItem[]; start: number } | null>(null);
   const [dupOpen, setDupOpen] = useState(false);
   const [deleting, setDeleting] = useState("");
-  const [dedupBusy, setDedupBusy] = useState<{ done: number; total: number } | null>(null);
   const [confirmDedupAll, setConfirmDedupAll] = useState(false);
 
   const listQuery = useQuery({
@@ -54,8 +53,7 @@ export function ShortsSection() {
     refetchInterval: query => {
       const d = query.state.data;
       if (!d) return false;
-      if (d.scanning) return 3500;
-      if ((d.pending_thumbs ?? 0) > 0 && query.state.dataUpdateCount < 20) return 4500;
+      if (d.scanning || d.dedup_running) return 3000;
       return false;
     },
   });
@@ -149,27 +147,23 @@ export function ShortsSection() {
   const dupGroups = dupQuery.data?.groups ?? [];
   const dupToRemove = useMemo(() => dupGroups.flatMap(g => g.slice(1)), [dupGroups]);
 
+  const dedupRunning = !!(data?.dedup_running || dupQuery.data?.dedup_running);
+  const dedupDone = data?.dedup_done ?? dupQuery.data?.dedup_done ?? 0;
+  const dedupTotal = data?.dedup_total ?? dupQuery.data?.dedup_total ?? 0;
+
   const dedupAll = async (): Promise<void> => {
-    if (!dupToRemove.length || dedupBusy) return;
+    if (!dupToRemove.length || dedupRunning) return;
     if (!confirmDedupAll) { setConfirmDedupAll(true); return; }
     setConfirmDedupAll(false);
-    setDedupBusy({ done: 0, total: dupToRemove.length });
-    let ok = 0;
-    let fail = 0;
-    for (let i = 0; i < dupToRemove.length; i++) {
-      try {
-        await shorts.remove(dupToRemove[i].key);
-        ok++;
-      } catch {
-        fail++;
-      }
-      setDedupBusy({ done: i + 1, total: dupToRemove.length });
+    try {
+      const r = await shorts.dedupAll();
+      setDupOpen(false);
+      void client.invalidateQueries({ queryKey: ["shorts-list"] });
+      void client.invalidateQueries({ queryKey: ["shorts-duplicates"] });
+      toast.success("已转入后台自动去重", `共 ${r.total || dupToRemove.length} 份，关掉页面或锁屏也会继续清理`);
+    } catch (e) {
+      toast.error("启动后台去重失败", e);
     }
-    setDedupBusy(null);
-    void client.invalidateQueries({ queryKey: ["shorts-duplicates"] });
-    void client.invalidateQueries({ queryKey: ["shorts-list"] });
-    if (fail > 0) toast.info(`一键去重完成：清理 ${ok} 份，失败 ${fail} 份`);
-    else toast.success("一键去重完成", `共清理 ${ok} 份重复短视频`);
   };
 
   return (
@@ -186,8 +180,9 @@ export function ShortsSection() {
               ? `限速索引中 ${data.scanned_dirs}/${data.total_dirs || "?"}`
               : "增量扫描"}
           </button>
-          <button type="button" className="btn btn-ghost h-9 px-2.5 text-[12.5px] text-muted hover:text-ink" onClick={() => setDupOpen(true)}>
-            <BroomIcon size={14} />去重
+          <button type="button" className={`btn btn-ghost h-9 px-2.5 text-[12.5px] ${dedupRunning ? "text-accent-text" : "text-muted hover:text-ink"}`} onClick={() => setDupOpen(true)}>
+            <BroomIcon size={14} className={dedupRunning ? "animate-pulse" : ""} />
+            {dedupRunning ? `后台去重 ${dedupDone}/${dedupTotal}` : "去重"}
           </button>
         </div>
         {data?.scanning && (
@@ -348,18 +343,18 @@ export function ShortsSection() {
 
       {/* Duplicate Short Videos Cleanup Sheet */}
       {dupOpen && (
-        <Sheet open onClose={() => { if (!dedupBusy) { setConfirmDedupAll(false); setDupOpen(false); } }} width={600} title="短视频去重清理"
-          footer={dupToRemove.length > 0 ? (
+        <Sheet open onClose={() => { setConfirmDedupAll(false); setDupOpen(false); }} width={600} title="短视频去重清理"
+          footer={(dupToRemove.length > 0 || dedupRunning) ? (
             <>
-              <button type="button" className="btn btn-ghost" disabled={!!dedupBusy} onClick={() => { setConfirmDedupAll(false); setDupOpen(false); }}>关闭</button>
-              <button type="button" disabled={!!dedupBusy} onClick={() => void dedupAll()}
+              <button type="button" className="btn btn-ghost" onClick={() => { setConfirmDedupAll(false); setDupOpen(false); }}>关闭</button>
+              <button type="button" disabled={dedupRunning} onClick={() => void dedupAll()}
                 className={`btn ml-auto ${confirmDedupAll ? "bg-danger text-white hover:opacity-90" : "btn-primary"}`}>
                 <TrashIcon size={14} />
-                {dedupBusy
-                  ? `正在去重 ${dedupBusy.done} / ${dedupBusy.total}…`
+                {dedupRunning
+                  ? `后台正在去重 ${dedupDone} / ${dedupTotal}（可关闭）`
                   : confirmDedupAll
-                    ? `确认删除 ${dupToRemove.length} 份重复文件`
-                    : `一键去重（删 ${dupToRemove.length} 份，各留第 1 份）`}
+                    ? `确认后台删除 ${dupToRemove.length} 份重复文件`
+                    : `后台一键去重（删 ${dupToRemove.length} 份，各留第 1 份）`}
               </button>
             </>
           ) : undefined}>

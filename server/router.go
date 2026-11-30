@@ -219,6 +219,7 @@ func Init(e *gin.Engine) {
 	auth.POST("/tgvio/shorts/tags", middlewares.AuthNotGuest, handles.TgvioShortsTags)
 	auth.POST("/tgvio/shorts/delete", middlewares.AuthNotGuest, handles.TgvioShortsDelete)
 	auth.GET("/tgvio/shorts/duplicates", middlewares.AuthNotGuest, handles.TgvioShortsDuplicates)
+	auth.POST("/tgvio/shorts/dedup", middlewares.AuthNotGuest, handles.TgvioShortsDedup)
 	auth.GET("/tgvio/shorts/play", middlewares.AuthNotGuest, handles.TgvioShortsPlay)
 	if flags.Debug || flags.Dev {
 		debug(g.Group("/debug"))

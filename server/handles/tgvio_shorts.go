@@ -40,8 +40,20 @@ var (
 	shortsTotalDirs   int
 	shortsLastError   string
 
+	shortsDedupMu      sync.Mutex
+	shortsDedupRunning bool
+	shortsDedupDone    int
+	shortsDedupTotal   int
+	shortsDedupFailed  int
+
 	reShortsDateDir = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 )
+
+func shortsDedupStatus() (running bool, done, total, failed int) {
+	shortsDedupMu.Lock()
+	defer shortsDedupMu.Unlock()
+	return shortsDedupRunning, shortsDedupDone, shortsDedupTotal, shortsDedupFailed
+}
 
 func shortsScanStatus() (running bool, scanned, total int, lastErr string) {
 	shortsScanMu.Lock()
@@ -678,6 +690,7 @@ func TgvioShortsList(c *gin.Context) {
 		}
 	}
 
+	dedupRunning, dedupDone, dedupTotal, dedupFailed := shortsDedupStatus()
 	common.SuccessResp(c, gin.H{
 		"paths":          shownPaths,
 		"items":          views,
@@ -688,6 +701,10 @@ func TgvioShortsList(c *gin.Context) {
 		"total_dirs":     total,
 		"scan_error":     lastErr,
 		"pending_thumbs": 0,
+		"dedup_running":  dedupRunning,
+		"dedup_done":     dedupDone,
+		"dedup_total":    dedupTotal,
+		"dedup_failed":   dedupFailed,
 	})
 }
 
@@ -797,7 +814,86 @@ func TgvioShortsDuplicates(c *gin.Context) {
 		}
 		out = append(out, row)
 	}
-	common.SuccessResp(c, gin.H{"groups": out})
+	dedupRunning, dedupDone, dedupTotal, dedupFailed := shortsDedupStatus()
+	common.SuccessResp(c, gin.H{
+		"groups":        out,
+		"dedup_running": dedupRunning,
+		"dedup_done":    dedupDone,
+		"dedup_total":   dedupTotal,
+		"dedup_failed":  dedupFailed,
+	})
+}
+
+// TgvioShortsDedup: POST /api/tgvio/shorts/dedup
+// Launches a background server-side deduplication job keeping the 1st item of every duplicate group.
+func TgvioShortsDedup(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	shortsDedupMu.Lock()
+	if shortsDedupRunning {
+		done, total, failed := shortsDedupDone, shortsDedupTotal, shortsDedupFailed
+		shortsDedupMu.Unlock()
+		common.SuccessResp(c, gin.H{"started": false, "running": true, "done": done, "total": total, "failed": failed})
+		return
+	}
+	store := shortsStore()
+	groups := store.Duplicates()
+	var targets []tgvio.ShortItem
+	for _, g := range groups {
+		if len(g) > 1 {
+			targets = append(targets, g[1:]...)
+		}
+	}
+	if len(targets) == 0 {
+		shortsDedupMu.Unlock()
+		common.SuccessResp(c, gin.H{"started": false, "running": false, "done": 0, "total": 0, "failed": 0})
+		return
+	}
+	shortsDedupRunning = true
+	shortsDedupDone = 0
+	shortsDedupTotal = len(targets)
+	shortsDedupFailed = 0
+	shortsDedupMu.Unlock()
+
+	go func(list []tgvio.ShortItem) {
+		defer func() {
+			store.SaveNow()
+			shortsDedupMu.Lock()
+			shortsDedupRunning = false
+			shortsDedupMu.Unlock()
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		for i, it := range list {
+			if ctx.Err() != nil {
+				return
+			}
+			if i > 0 && !pace115(ctx, 250*time.Millisecond) {
+				return
+			}
+			if !store.IsUnderShortsPath(it.Key) {
+				shortsDedupMu.Lock()
+				shortsDedupFailed++
+				shortsDedupDone++
+				shortsDedupMu.Unlock()
+				continue
+			}
+			if err := fs.Remove(ctx, it.Key); err != nil {
+				shortsDedupMu.Lock()
+				shortsDedupFailed++
+				shortsDedupDone++
+				shortsDedupMu.Unlock()
+				continue
+			}
+			store.Delete(it.Key)
+			shortsDedupMu.Lock()
+			shortsDedupDone++
+			shortsDedupMu.Unlock()
+		}
+	}(targets)
+
+	common.SuccessResp(c, gin.H{"started": true, "running": true, "done": 0, "total": len(targets), "failed": 0})
 }
 
 // TgvioShortsPlay: GET /api/tgvio/shorts/play?key=...
