@@ -35,6 +35,7 @@ type AdultConfig struct {
 	Blur          *bool    `json:"blur,omitempty"`
 	Aspect        string   `json:"aspect,omitempty"` // "landscape" | "portrait"
 	AutoScrape    *bool    `json:"auto_scrape,omitempty"`
+	AutoRename    *bool    `json:"auto_rename,omitempty"`
 	MetaTubeURL   string   `json:"metatube_url,omitempty"`
 	MetaTubeToken string   `json:"metatube_token,omitempty"`
 }
@@ -45,6 +46,10 @@ func (c AdultConfig) BlurEnabled() bool {
 
 func (c AdultConfig) AutoScrapeEnabled() bool {
 	return c.AutoScrape == nil || *c.AutoScrape
+}
+
+func (c AdultConfig) AutoRenameEnabled() bool {
+	return c.AutoRename == nil || *c.AutoRename
 }
 
 func (c AdultConfig) EffectiveAspect() string {
@@ -131,6 +136,7 @@ type AdultStore struct {
 	saveAt     *time.Timer
 	queue      chan adultJob
 	queued     map[string]bool
+	onScraped  func(AdultItem)
 	sessionMu  sync.Mutex
 	sessions   map[string]*adultUnlockSession // token -> session
 }
@@ -662,13 +668,21 @@ func (s *AdultStore) enqueue(key, code string) {
 	}
 }
 
+// SetOnScraped registers a callback fired after background scraping finishes an item.
+func (s *AdultStore) SetOnScraped(fn func(AdultItem)) {
+	s.mu.Lock()
+	s.onScraped = fn
+	s.mu.Unlock()
+}
+
 func (s *AdultStore) work() {
 	for job := range s.queue {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		_ = s.limiter.Wait(ctx)
 		metas, err := s.ScrapeCode(ctx, job.code)
+		var updated *AdultItem
 		if err == nil && len(metas) > 0 {
-			_, _ = s.ApplyMeta(ctx, job.key, metas[0], false)
+			updated, _ = s.ApplyMeta(ctx, job.key, metas[0], false)
 		} else {
 			s.mu.Lock()
 			if it, ok := s.items[job.key]; ok && !it.Manual {
@@ -680,7 +694,11 @@ func (s *AdultStore) work() {
 		cancel()
 		s.mu.Lock()
 		delete(s.queued, job.key)
+		fn := s.onScraped
 		s.mu.Unlock()
+		if updated != nil && fn != nil {
+			go fn(*updated)
+		}
 	}
 }
 

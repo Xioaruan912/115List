@@ -21,7 +21,15 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-func adultStore() *tgvio.AdultStore { return tgvio.Adult(flags.DataDir) }
+var adultHookOnce sync.Once
+
+func adultStore() *tgvio.AdultStore {
+	st := tgvio.Adult(flags.DataDir)
+	adultHookOnce.Do(func() {
+		st.SetOnScraped(onAdultItemScraped)
+	})
+	return st
+}
 
 func adultTokenFrom(c *gin.Context) string {
 	if tok := strings.TrimSpace(c.GetHeader("X-Adult-Token")); tok != "" {
@@ -368,7 +376,125 @@ func scanAdultPaths(ctx context.Context, paths []string) int {
 	for _, root := range paths {
 		walk(root, 0)
 	}
+	if adultStore().Config().AutoRenameEnabled() {
+		if renamed := autoRenameAdultLibrary(ctx); renamed > 0 {
+			log.Infof("tgvio adult auto-rename: standardized %d items", renamed)
+		}
+	}
 	return scanned
+}
+
+var adultRenameMu sync.Mutex
+
+func onAdultItemScraped(it tgvio.AdultItem) {
+	cfg := adultStore().Config()
+	if !cfg.Enabled || !cfg.AutoRenameEnabled() || it.Code == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	if autoRenameAdultItem(ctx, it, nil) {
+		log.Infof("tgvio adult auto-rename: standardized %s", it.Code)
+	}
+}
+
+// autoRenameAdultItem standardizes one scraped adult file or release folder to
+// "[演员] CODE [标签].ext" (or "CODE [标签].ext"), checking sibling names to avoid collisions.
+func autoRenameAdultItem(ctx context.Context, it tgvio.AdultItem, dirUsed map[string]map[string]bool) bool {
+	if it.Code == "" || isInternalAdultDir(it.Dir) {
+		return false
+	}
+	target := tgvio.BuildAdultRenameName(it, true)
+	if target == "" {
+		return false
+	}
+	adultRenameMu.Lock()
+	defer adultRenameMu.Unlock()
+
+	used := map[string]bool{}
+	dirKey := strings.ToLower(it.Dir)
+	if dirUsed != nil && dirUsed[dirKey] != nil {
+		used = dirUsed[dirKey]
+	} else if objs, err := fs.List(ctx, it.Dir, &fs.ListArgs{NoLog: true}); err == nil {
+		for _, o := range objs {
+			used[strings.ToLower(o.GetName())] = true
+		}
+		if dirUsed != nil {
+			dirUsed[dirKey] = used
+		}
+	} else {
+		return false
+	}
+
+	curName := it.Name
+	renamed := false
+	if target != curName {
+		if !used[strings.ToLower(target)] {
+			if err := fs.Rename(ctx, stdpath.Join(it.Dir, curName), target); err == nil {
+				delete(used, strings.ToLower(curName))
+				used[strings.ToLower(target)] = true
+				adultStore().Renamed(it.Dir, curName, target)
+				curName = target
+				renamed = true
+			}
+		}
+	}
+
+	// If this entry is a release folder, also standardize the single main video inside it.
+	if it.IsDir {
+		folderPath := stdpath.Join(it.Dir, curName)
+		if subObjs, err := fs.List(ctx, folderPath, &fs.ListArgs{NoLog: true}); err == nil {
+			cleanAdultDirObjects(ctx, folderPath, subObjs, false)
+			var mainVid model.Obj
+			vidCount := 0
+			subUsed := map[string]bool{}
+			for _, o := range subObjs {
+				if o.IsDir() {
+					continue
+				}
+				subUsed[strings.ToLower(o.GetName())] = true
+				if tgvio.IsVideo(o.GetName()) {
+					vidCount++
+					if mainVid == nil || o.GetSize() > mainVid.GetSize() {
+						mainVid = o
+					}
+				}
+			}
+			if mainVid != nil && (vidCount == 1 || mainVid.GetSize() >= 150<<20) {
+				ext := stdpath.Ext(mainVid.GetName())
+				vidTarget := curName + ext
+				if vidTarget != mainVid.GetName() && !subUsed[strings.ToLower(vidTarget)] {
+					if err := fs.Rename(ctx, stdpath.Join(folderPath, mainVid.GetName()), vidTarget); err == nil {
+						renamed = true
+					}
+				}
+			}
+		}
+	}
+	return renamed
+}
+
+func autoRenameAdultLibrary(ctx context.Context) int {
+	items := adultStore().Library()
+	dirUsed := map[string]map[string]bool{}
+	done := 0
+	for _, it := range items {
+		if ctx.Err() != nil {
+			break
+		}
+		if it.Code == "" || (!it.Scraped && !it.None) {
+			continue
+		}
+		if autoRenameAdultItem(ctx, it, dirUsed) {
+			done++
+			select {
+			case <-ctx.Done():
+				return done
+			case <-time.After(120 * time.Millisecond):
+			}
+		}
+	}
+	return done
 }
 
 // TgvioAdultScan: POST /api/tgvio/adult/scan — scans configured adult paths (1 level deep + subfolders)
@@ -663,6 +789,7 @@ func TgvioAdultAdmin(c *gin.Context) {
 			Blur          *bool    `json:"blur"`
 			Aspect        string   `json:"aspect"`
 			AutoScrape    *bool    `json:"auto_scrape"`
+			AutoRename    *bool    `json:"auto_rename"`
 			MetaTubeURL   *string  `json:"metatube_url"`
 			MetaTubeToken *string  `json:"metatube_token"`
 			NewPassword   *string  `json:"new_password"`
@@ -689,6 +816,9 @@ func TgvioAdultAdmin(c *gin.Context) {
 		}
 		if req.AutoScrape != nil {
 			cfg.AutoScrape = req.AutoScrape
+		}
+		if req.AutoRename != nil {
+			cfg.AutoRename = req.AutoRename
 		}
 		if req.MetaTubeURL != nil {
 			cfg.MetaTubeURL = *req.MetaTubeURL
@@ -729,6 +859,7 @@ func TgvioAdultAdmin(c *gin.Context) {
 			"blur":           cfg.BlurEnabled(),
 			"aspect":         cfg.EffectiveAspect(),
 			"auto_scrape":    cfg.AutoScrapeEnabled(),
+			"auto_rename":    cfg.AutoRenameEnabled(),
 			"metatube_url":   cfg.MetaTubeURL,
 			"metatube_token": cfg.MetaTubeToken != "",
 		},
@@ -750,7 +881,7 @@ func TgvioAdultAdminScan(c *gin.Context) {
 		common.SuccessResp(c, gin.H{"scanned": 0, "stats": adultStore().Stats()})
 		return
 	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 90*time.Second)
 	defer cancel()
 	scanned := scanAdultPaths(ctx, cfg.Paths)
 	common.SuccessResp(c, gin.H{"scanned": scanned, "stats": adultStore().Stats()})

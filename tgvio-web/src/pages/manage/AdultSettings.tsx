@@ -176,6 +176,12 @@ export default function AdultSettings() {
             onClick={() => void save({ auto_scrape: !config.auto_scrape }, config.auto_scrape ? "已关闭自动刮削" : "已开启自动刮削")} />
         </Row>
 
+        {/* Auto rename */}
+        <Row title="自动整理与命名" hint="有新增或刮削完成后，自动清理广告垃圾文件并将主视频与目录标准化命名为「[演员] 番号 [标签]」。">
+          <button type="button" role="switch" aria-checked={config.auto_rename} aria-label="自动整理与命名" className="switch"
+            onClick={() => void save({ auto_rename: !config.auto_rename }, config.auto_rename ? "已关闭自动整理命名" : "已开启自动整理命名")} />
+        </Row>
+
         {/* Optional MetaTube */}
         <div className="py-5">
           <p className="text-[14px] font-medium">可选外部 MetaTube 接口</p>

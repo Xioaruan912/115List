@@ -105,6 +105,7 @@ export interface AdultAdminConfig {
   blur: boolean;
   aspect: "landscape" | "portrait";
   auto_scrape: boolean;
+  auto_rename: boolean;
   metatube_url: string;
   metatube_token: boolean;
 }
