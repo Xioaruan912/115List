@@ -17,6 +17,7 @@ export interface ResourceHit {
   source: string;
   date?: string;
   tags?: string[];
+  cover?: string;
 }
 export interface SourceStatus { id: string; name: string; count: number; error?: string }
 export interface LibraryMatch { name: string; path: string; title?: string; year?: number; season?: number }

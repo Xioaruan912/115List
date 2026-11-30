@@ -186,6 +186,7 @@ func Init(e *gin.Engine) {
 	auth.POST("/tgvio/adult/search", middlewares.AuthNotGuest, handles.TgvioAdultSearch)
 	auth.POST("/tgvio/adult/set", middlewares.AuthNotGuest, handles.TgvioAdultSet)
 	auth.GET("/tgvio/adult/image/:file", middlewares.AuthNotGuest, handles.TgvioAdultImage)
+	auth.GET("/tgvio/adult/thumb", middlewares.AuthNotGuest, handles.TgvioAdultThumb)
 	auth.POST("/tgvio/adult/resources/search", middlewares.AuthNotGuest, handles.TgvioAdultResourceSearch)
 	auth.POST("/tgvio/adult/rename/plan", middlewares.AuthNotGuest, handles.TgvioAdultRenamePlan)
 	auth.POST("/tgvio/adult/rename/apply", middlewares.AuthNotGuest, handles.TgvioAdultRenameApply)

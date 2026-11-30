@@ -1,5 +1,5 @@
 import {
-  ArrowsClockwiseIcon, BroomIcon, EyeSlashIcon, FolderPlusIcon, FolderSimpleIcon, KeyIcon, LockKeyIcon, XIcon,
+  BroomIcon, EyeSlashIcon, FolderPlusIcon, FolderSimpleIcon, KeyIcon, LockKeyIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
@@ -30,7 +30,6 @@ export default function AdultSettings() {
     refetchInterval: q => (q.state.data && q.state.data.stats.total > q.state.data.stats.scraped && q.state.data.config.auto_scrape ? 5000 : false),
   });
   const [picking, setPicking] = useState(false);
-  const [scanning, setScanning] = useState(false);
   const [target, setTarget] = useState("/");
   const [pwdOpen, setPwdOpen] = useState(false);
   const [pwdDraft, setPwdDraft] = useState("");
@@ -99,25 +98,10 @@ export default function AdultSettings() {
 
       <div className="mt-4 divide-y divide-line">
         {/* Paths */}
-        <Row title="独立生效目录" hint="只扫描和展示这些路径下的视频，普通影视库和 TMDB 会自动跳过这些目录。添加目录后会自动在后台扫描并刮削。">
-          <div className="flex items-center gap-2">
-            {paths.length > 0 && config.enabled && (
-              <button className="btn btn-line h-9 px-3 text-[13px]" disabled={scanning} onClick={async () => {
-                setScanning(true);
-                try {
-                  const r = await adultAdmin.scan();
-                  void client.invalidateQueries({ queryKey: ["adult-admin"] });
-                  toast.success(`已扫描 ${r.scanned} 个视频`, "后台正在限速自动刮削，数字会自动更新");
-                } catch (e) { toast.error("扫描失败", e); }
-                finally { setScanning(false); }
-              }}>
-                <ArrowsClockwiseIcon size={15} className={scanning ? "animate-spin" : ""} />{scanning ? "扫描中…" : "后台扫描"}
-              </button>
-            )}
-            <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setTarget("/"); setPicking(true); }}>
-              <FolderPlusIcon size={15} />添加目录
-            </button>
-          </div>
+        <Row title="独立生效目录" hint="只扫描和展示这些路径下的视频，普通影视库和 TMDB 会自动跳过这些目录。添加目录后会在后台全自动扫描并刮削。">
+          <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setTarget("/"); setPicking(true); }}>
+            <FolderPlusIcon size={15} />添加目录
+          </button>
         </Row>
         {paths.length > 0 && (
           <div className="flex flex-wrap gap-2 py-3">

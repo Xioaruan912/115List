@@ -140,7 +140,7 @@ var (
 	adultInstance *AdultStore
 
 	reFC2Code      = regexp.MustCompile(`(?i)\bFC2[-_\s]*(?:PPV[-_\s]*)?(\d{5,8})\b`)
-	reStdAdultCode = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(\d{2,3}[a-z]{2,5}|[a-z]{2,6})[-_\s]?(\d{3,5})(?:[^a-z0-9]|$)`)
+	reStdAdultCode = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:\d{1,2})?(\d{3}[a-z]{2,5}|[a-z]{2,6})[-_\s]?(\d{3,5})(?:[^a-z0-9]|$)`)
 	reCodeNoise    = regexp.MustCompile(`(?i)(?:https?://)?(?:[\w-]+\.)+(?:com|net|org|cc|me|tv|xyz|top|vip)@?`)
 	reResSkip      = regexp.MustCompile(`(?i)^(2160p|1080p|720p|480p|x264|x265|h264|h265|hevc|avc|aac|mp4|mkv|avi|wmv|ts|web|hd|sd|bd|uhd|hdr)$`)
 	reTagSub       = regexp.MustCompile(`(?i)(?:[-_.\s\[]c(?:h)?(?:[-_.\s\]]|$)|中字|中文字幕|中文|字幕|\bchs\b|\bcht\b)`)
@@ -412,8 +412,10 @@ func (s *AdultStore) IndexFile(dir, name string, isDir bool, size int64) *AdultI
 		if len(tags) > 0 {
 			existing.FileTags = tags
 		}
-		if existing.Code == "" && code != "" {
+		if !existing.Scraped && code != "" && existing.Code != code {
 			existing.Code = code
+			existing.None = false
+			s.scheduleSaveLocked()
 		}
 		needScrape := s.cfg.AutoScrapeEnabled() && !existing.Scraped && !existing.None && existing.Code != ""
 		itemCopy := *existing
@@ -1072,6 +1074,204 @@ func ParseAdultNFO(body []byte) (*AdultMeta, error) {
 // --- Dedicated Adult Resource Search (Isolated from Normal ResourceFinder) ---
 
 // SearchAdultResources searches Sukebei Nyaa + BitSearch + Knaben for a code or actress.
+// adultChineseAliases maps common Chinese actress names (and frequent variants/typos)
+// to their Japanese and Romaji search terms so Chinese users get full results on
+// Sukebei, BitSearch, and Knaben without typing Japanese or English.
+var adultChineseAliases = map[string][2]string{
+	"深田咏美": {"深田えいみ", "Eimi Fukada"},
+	"深田优美": {"深田えいみ", "Eimi Fukada"},
+	"深田詠美": {"深田えいみ", "Eimi Fukada"},
+	"三上悠亚": {"三上悠亜", "Yua Mikami"},
+	"三上悠亜": {"三上悠亜", "Yua Mikami"},
+	"河北彩花": {"河北彩花", "Saika Kawakita"},
+	"河北彩伽": {"河北彩伽", "Saika Kawakita"},
+	"桥本有菜": {"橋本ありな", "Arina Hashimoto"},
+	"新有菜":  {"新ありな", "Arina Arata"},
+	"桃乃木香奈": {"桃乃木かな", "Kana Momonogi"},
+	"相泽南":  {"相沢みなみ", "Minami Aizawa"},
+	"枫可怜":  {"楓カレン", "Karen Kaede"},
+	"枫花恋":  {"楓カレン", "Karen Kaede"},
+	"明里紬":  {"明里つむぎ", "Tsumugi Akari"},
+	"明里䌷":  {"明里つむぎ", "Tsumugi Akari"},
+	"波多野结衣": {"波多野結衣", "Yui Hatano"},
+	"苍井空":  {"蒼井そら", "Sola Aoi"},
+	"明日花绮罗": {"明日花キララ", "Kirara Asuka"},
+	"吉泽明步": {"吉沢明歩", "Akiho Yoshizawa"},
+	"小宵虎南": {"小宵こなん", "Konan Koyoi"},
+	"石川澪":  {"石川澪", "Mio Ishikawa"},
+	"伊藤舞雪": {"伊藤舞雪", "Mayuki Ito"},
+	"松下纱荣子": {"松下紗栄子", "Saeko Matsushita"},
+	"筱田优":  {"篠田ゆう", "Yu Shinoda"},
+	"森泽佳奈": {"森沢かな", "Kana Morisawa"},
+	"白桃花":  {"白桃はな", "Hana Shirato"},
+	"凉森玲梦": {"涼森れむ", "Remu Suzumori"},
+	"七泽米亚": {"七沢みあ", "Mia Nanasawa"},
+	"樱空桃":  {"桜空もも", "Momo Sakura"},
+	"葵司":   {"葵つかさ", "Tsukasa Aoi"},
+	"天使萌":  {"天使もえ", "Moe Amatsuka"},
+	"架乃由罗": {"架乃ゆら", "Yura Kano"},
+	"美谷朱里": {"美谷朱里", "Akari Mitani"},
+	"本乡爱":  {"本郷愛", "Ai Hongo"},
+	"梦乃爱华": {"夢乃あいか", "Aika Yumeno"},
+	"高桥圣子": {"高橋しょう子", "Shoko Takahashi"},
+	"上原亚衣": {"上原亜衣", "Ai Uehara"},
+	"天海翼":  {"天海つばさ", "Tsubasa Amami"},
+	"水卜樱":  {"水卜さくら", "Sakura Miura"},
+	"木下凛凛子": {"木下凛々子", "Ririko Kinoshita"},
+	"白峰美羽": {"白峰ミウ", "Miu Shiramine"},
+	"神宫寺奈绪": {"神宮寺ナオ", "Nao Jinguji"},
+	"小野六花": {"小野六花", "Rikka Ono"},
+	"松本一香": {"松本いちか", "Ichika Matsumoto"},
+	"藤森里穗": {"藤森里穂", "Riho Fujimori"},
+	"弥生美月": {"弥生みづき", "Mizuki Yayoi"},
+	"仓本堇":  {"倉本すみれ", "Sumire Kuramoto"},
+	"沙月芽衣": {"沙月恵奈", "Ena Satsuki"},
+	"田中宁宁": {"田中ねね", "Nene Tanaka"},
+	"美园和花": {"美園和花", "Waka Misono"},
+	"八木奈奈": {"八木奈々", "Nana Yagi"},
+	"森日向子": {"森日向子", "Hinako Mori"},
+	"濑户环奈": {"瀬戸環奈", "Kanna Seto"},
+	"金松季步": {"金松季歩", "Kiho Kanamatsu"},
+	"山岸逢花": {"山岸逢花", "Aika Yamagishi"},
+	"山岸绮花": {"山岸あや花", "Ayaka Yamagishi"},
+	"椎名空":  {"椎名そら", "Sora Shiina"},
+	"铃村爱里": {"鈴村あいり", "Airi Suzumura"},
+	"小仓由菜": {"小倉由菜", "Yuna Ogura"},
+	"安斋拉拉": {"安齋らら", "Rara Anzai"},
+	"宇都宫紫苑": {"安齋らら", "Rara Anzai"},
+	"希岛爱理": {"希島あいり", "Airi Kijima"},
+	"北条麻妃": {"北条麻妃", "Maki Hojo"},
+	"大槻响":  {"大槻ひびき", "Hibiki Otsuki"},
+	"三宫椿":  {"三宮つばき", "Tsubaki Sannomiya"},
+	"未步奈奈": {"未歩なな", "Nana Miho"},
+	"宫下玲奈": {"宮下玲奈", "Rena Miyashita"},
+}
+
+var adultZhToJpKanji = strings.NewReplacer(
+	"亚", "亜", "泽", "沢", "桥", "橋", "樱", "桜", "苍", "蒼",
+	"纱", "紗", "荣", "栄", "筱", "篠", "铃", "鈴", "宫", "宮",
+	"绪", "緒", "濑", "瀬", "户", "戸", "穗", "穂", "优", "優",
+	"爱", "愛", "结", "結", "仓", "倉", "园", "園", "乡", "郷",
+	"梦", "夢", "凉", "涼", "枫", "楓", "岛", "島", "冈", "岡",
+	"广", "広", "东", "東", "斋", "斎", "滨", "浜", "咏", "詠",
+)
+
+// ExpandAdultChineseQuery converts Chinese actress names into Japanese and Romaji
+// search equivalents so Chinese queries yield rich results on BT indexers.
+func ExpandAdultChineseQuery(q string) (jp string, romaji string) {
+	trimmed := strings.TrimSpace(q)
+	if trimmed == "" || hasASCIIWord(trimmed) {
+		return "", ""
+	}
+	if pair, ok := adultChineseAliases[trimmed]; ok {
+		return pair[0], pair[1]
+	}
+	// Check if query contains a known Chinese actress name (e.g. "深田优美 中字").
+	for zh, pair := range adultChineseAliases {
+		if strings.Contains(trimmed, zh) {
+			return pair[0], pair[1]
+		}
+	}
+	// Fallback: convert simplified Chinese kanji to Japanese kanji if different.
+	if conv := adultZhToJpKanji.Replace(trimmed); conv != trimmed {
+		return conv, ""
+	}
+	return "", ""
+}
+
+var (
+	adultThumbMu       sync.Mutex
+	adultThumbCache    = map[string]string{} // code -> cached filename in posterDir
+	adultThumbInflight = map[string]chan struct{}{}
+)
+
+// ResolveCodeThumb returns the cached local cover image path for a release code,
+// fetching it on demand from the configured metadata scrapers if not yet cached.
+func (s *AdultStore) ResolveCodeThumb(ctx context.Context, rawCode string) (string, bool) {
+	code, _ := ParseAdultCode(rawCode)
+	if code == "" {
+		code = strings.ToUpper(strings.TrimSpace(rawCode))
+	}
+	if code == "" || len(code) > 32 {
+		return "", false
+	}
+	// 1. Check already-indexed item in library.
+	s.mu.Lock()
+	for _, it := range s.items {
+		if strings.EqualFold(it.Code, code) && it.CoverFile != "" {
+			cf := it.CoverFile
+			s.mu.Unlock()
+			if p, ok := s.ImagePath(cf); ok {
+				return p, true
+			}
+			s.mu.Lock()
+			break
+		}
+	}
+	s.mu.Unlock()
+
+	// 2. Check in-memory code->filename cache.
+	adultThumbMu.Lock()
+	if fn, ok := adultThumbCache[code]; ok {
+		adultThumbMu.Unlock()
+		if fn == "" {
+			return "", false
+		}
+		return s.ImagePath(fn)
+	}
+	// 3. Deduplicate concurrent fetches for the same code.
+	if ch, ok := adultThumbInflight[code]; ok {
+		adultThumbMu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return "", false
+		}
+		adultThumbMu.Lock()
+		fn := adultThumbCache[code]
+		adultThumbMu.Unlock()
+		if fn == "" {
+			return "", false
+		}
+		return s.ImagePath(fn)
+	}
+	ch := make(chan struct{})
+	adultThumbInflight[code] = ch
+	adultThumbMu.Unlock()
+	defer func() {
+		adultThumbMu.Lock()
+		delete(adultThumbInflight, code)
+		close(ch)
+		adultThumbMu.Unlock()
+	}()
+
+	results, err := s.ScrapeCode(ctx, code)
+	if err != nil || len(results) == 0 {
+		adultThumbMu.Lock()
+		adultThumbCache[code] = ""
+		adultThumbMu.Unlock()
+		return "", false
+	}
+	imgURL := results[0].CoverURL
+	if imgURL == "" {
+		imgURL = results[0].ThumbURL
+	}
+	if imgURL == "" {
+		adultThumbMu.Lock()
+		adultThumbCache[code] = ""
+		adultThumbMu.Unlock()
+		return "", false
+	}
+	saved, err := s.cacheImage(ctx, imgURL)
+	if err != nil || saved == "" {
+		return "", false
+	}
+	adultThumbMu.Lock()
+	adultThumbCache[code] = saved
+	adultThumbMu.Unlock()
+	return s.ImagePath(saved)
+}
+
 func (s *AdultStore) SearchAdultResources(ctx context.Context, query string) (SearchResult, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
@@ -1079,6 +1279,12 @@ func (s *AdultStore) SearchAdultResources(ctx context.Context, query string) (Se
 	}
 	searchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
+
+	jpQ, romajiQ := ExpandAdultChineseQuery(q)
+	skQuery := q
+	if jpQ != "" {
+		skQuery = jpQ
+	}
 
 	helper := &Resources{http: s.http}
 	type task struct {
@@ -1088,25 +1294,41 @@ func (s *AdultStore) SearchAdultResources(ctx context.Context, query string) (Se
 	}
 	tasks := []task{
 		{id: "sukebei", name: "Sukebei", fn: func(c context.Context) ([]ResourceHit, error) {
-			return s.searchSukebei(c, q)
+			return s.searchSukebei(c, skQuery)
 		}},
 		{id: "bitsearch", name: "BitSearch", fn: func(c context.Context) ([]ResourceHit, error) {
-			hits, err := helper.searchBitSearch(c, q)
+			bsQ := q
+			if jpQ != "" {
+				bsQ = jpQ
+			}
+			hits, err := helper.searchBitSearch(c, bsQ)
 			if err != nil {
 				return nil, err
 			}
-			return filterRelevantHits(hits, q, ""), nil
+			return filterRelevantHits(hits, bsQ, romajiQ), nil
 		}},
 		{id: "knaben", name: "Knaben", fn: func(c context.Context) ([]ResourceHit, error) {
-			if !hasASCIIWord(q) {
-				return nil, nil
+			knQ := q
+			if !hasASCIIWord(knQ) {
+				if romajiQ != "" {
+					knQ = romajiQ
+				} else {
+					return nil, nil
+				}
 			}
-			hits, err := helper.searchKnaben(c, q)
+			hits, err := helper.searchKnaben(c, knQ)
 			if err != nil {
 				return nil, err
 			}
-			return filterRelevantHits(hits, q, ""), nil
+			return filterRelevantHits(hits, knQ, jpQ), nil
 		}},
+	}
+	// If Chinese query was converted to Japanese, also search Sukebei with the original Chinese
+	// query to catch Chinese-subtitled releases tagged with the Chinese actress name.
+	if jpQ != "" && jpQ != q {
+		tasks = append(tasks, task{id: "sukebei-zh", name: "Sukebei (中文)", fn: func(c context.Context) ([]ResourceHit, error) {
+			return s.searchSukebei(c, q)
+		}})
 	}
 
 	statuses := make([]SourceStatus, len(tasks))
@@ -1130,10 +1352,13 @@ func (s *AdultStore) SearchAdultResources(ctx context.Context, query string) (Se
 	wg.Wait()
 
 	merged := dedupeHits(batches)
-	// Attach parsed adult release tags (中字, 4K, 破解, 无码) to each hit.
+	// Attach parsed adult release tags (中字, 4K, 破解, 无码) and cover thumbnail proxy URL.
 	for i := range merged {
-		_, tags := ParseAdultCode(merged[i].Title)
+		code, tags := ParseAdultCode(merged[i].Title)
 		merged[i].Tags = tags
+		if code != "" {
+			merged[i].Cover = "/api/tgvio/adult/thumb?code=" + url.QueryEscape(code)
+		}
 	}
 	return SearchResult{Items: merged, Sources: statuses}, nil
 }

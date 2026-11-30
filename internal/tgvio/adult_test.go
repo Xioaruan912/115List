@@ -86,3 +86,29 @@ func TestAdultParsersAndRename(t *testing.T) {
 		t.Fatalf("unexpected rename without actor: %q", got)
 	}
 }
+
+func TestParseAdultCodeOrderPrefixAndChineseExpand(t *testing.T) {
+	cases := [][2]string{
+		{"01ABW-074.mp4", "ABW-074"},
+		{"03SIRO-4329.mkv", "SIRO-4329"},
+		{"31ABW-041.mp4", "ABW-041"},
+		{"05BGN-061.mp4", "BGN-061"},
+		{"420HOI-390.mp4", "420HOI-390"},
+		{"374IMGN-040.mp4", "374IMGN-040"},
+	}
+	for _, tc := range cases {
+		got, _ := ParseAdultCode(tc[0])
+		if got != tc[1] {
+			t.Errorf("ParseAdultCode(%q) = %q, want %q", tc[0], got, tc[1])
+		}
+	}
+
+	jp, romaji := ExpandAdultChineseQuery("深田优美")
+	if jp != "深田えいみ" || romaji != "Eimi Fukada" {
+		t.Errorf("ExpandAdultChineseQuery(深田优美) = (%q, %q)", jp, romaji)
+	}
+	jp2, romaji2 := ExpandAdultChineseQuery("三上悠亚")
+	if jp2 != "三上悠亜" || romaji2 != "Yua Mikami" {
+		t.Errorf("ExpandAdultChineseQuery(三上悠亚) = (%q, %q)", jp2, romaji2)
+	}
+}

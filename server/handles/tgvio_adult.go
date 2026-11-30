@@ -322,6 +322,28 @@ func TgvioAdultImage(c *gin.Context) {
 	c.File(p)
 }
 
+// TgvioAdultThumb: GET /api/tgvio/adult/thumb?code=XXX — on-demand cached cover thumbnail
+// for adult resource search results, strictly gated by vault unlock.
+func TgvioAdultThumb(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	code := strings.TrimSpace(c.Query("code"))
+	if code == "" {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	p, ok := adultStore().ResolveCodeThumb(ctx, code)
+	if !ok {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.Header("Cache-Control", "private, max-age=86400")
+	c.File(p)
+}
+
 // TgvioAdultResourceSearch: POST /api/tgvio/adult/resources/search {q}
 func TgvioAdultResourceSearch(c *gin.Context) {
 	if _, ok := requireAdultUnlocked(c); !ok {

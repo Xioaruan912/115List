@@ -93,7 +93,31 @@ function VaultGate({ onUnlocked }: { onUnlocked: () => void }) {
   );
 }
 
-function AdultResourceSheet({ defaultDir, onClose }: { defaultDir: string; onClose: () => void }) {
+function AdultResourceThumb({ src, blur }: { src: string; blur: boolean }) {
+  const [failed, setFailed] = useState(false);
+  const [peek, setPeek] = useState(false);
+  if (!src || failed) return null;
+  const blurred = blur && !peek;
+  return (
+    <div
+      className="relative aspect-[16/10] w-[92px] shrink-0 overflow-hidden rounded-[8px] bg-surface hairline sm:w-[116px]"
+      onMouseEnter={() => setPeek(true)}
+      onMouseLeave={() => setPeek(false)}
+      onTouchStart={() => setPeek(true)}
+      onTouchEnd={() => setPeek(false)}
+    >
+      <img
+        src={adultImageSrc(src)}
+        alt=""
+        loading="lazy"
+        onError={() => setFailed(true)}
+        className={`size-full object-cover transition-[filter,transform] duration-200 ${blurred ? "scale-110 blur-[14px]" : "scale-100 blur-0"}`}
+      />
+    </div>
+  );
+}
+
+function AdultResourceSheet({ defaultDir, blur, onClose }: { defaultDir: string; blur: boolean; onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [searched, setSearched] = useState("");
   const [saving, setSaving] = useState<Set<string>>(new Set());
@@ -164,7 +188,8 @@ function AdultResourceSheet({ defaultDir, onClose }: { defaultDir: string; onClo
               const isSaving = saving.has(item.id);
               const isDone = done.has(item.id);
               return (
-                <li key={item.id} className="flex items-center gap-2.5 rounded-[12px] px-2.5 py-2 hover:bg-[var(--hover)]">
+                <li key={item.id} className="flex items-center gap-3 rounded-[12px] px-2.5 py-2 hover:bg-[var(--hover)]">
+                  {item.cover && <AdultResourceThumb src={item.cover} blur={blur} />}
                   <div className="min-w-0 flex-1">
                     <p className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[13.5px] font-medium leading-snug text-ink">{item.title}</p>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-faint tabular">
@@ -618,7 +643,7 @@ export default function AdultLibrary() {
         <AdultDetailSheet item={activeItem} blur={blur} onClose={() => setActiveItem(null)}
           onUpdated={() => void client.invalidateQueries({ queryKey: ["adult-library"] })} />
       )}
-      {finderOpen && <AdultResourceSheet defaultDir={defaultDir} onClose={() => setFinderOpen(false)} />}
+      {finderOpen && <AdultResourceSheet defaultDir={defaultDir} blur={blur} onClose={() => setFinderOpen(false)} />}
       {renameOpen && <AdultRenameSheet onClose={() => setRenameOpen(false)} onDone={() => void client.invalidateQueries({ queryKey: ["adult-library"] })} />}
     </div>
   );
