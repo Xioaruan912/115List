@@ -50,7 +50,10 @@ export function ResourceSettings() {
   if (query.isError) return <ErrorState compact className="mt-8" error={query.error} onRetry={() => query.refetch()} />;
   if (!draft || !query.data) return <div className="skeleton mt-8 h-40 rounded-[var(--radius-sheet)]" />;
   const saved = query.data.config;
-  const dirty = JSON.stringify(draft.sites) !== JSON.stringify(saved.sites);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  const pansouOn = draft.builtin_pansou !== false;
+  const btOn = draft.builtin_bt !== false;
+  const channelsText = (draft.pansou_channels ?? []).join(", ");
   const edit = (index: number, change: Partial<ResourceSite>): void =>
     setDraft({ ...draft, sites: draft.sites.map((site, i) => i === index ? { ...site, ...change } : site) });
 
@@ -99,6 +102,42 @@ export function ResourceSettings() {
         <p className="mt-2 text-[12px] text-faint">{target}</p>
       </Sheet>
 
+      {/* Built-in direct search engines: minimized PanSou + Cloudflare-free BT indexers */}
+      <div className="mt-4 space-y-2 rounded-[14px] p-3.5 hairline">
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <p className="text-[13.5px] font-medium">内置极简盘搜（115 秒存 + 磁力）</p>
+            <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">直接内置在服务端，并发检索公开 115 影视频道，搜到 115 分享链接可一键秒存。</p>
+          </div>
+          <button type="button" role="switch" aria-checked={pansouOn} aria-label="启用内置盘搜" className="switch shrink-0"
+            onClick={() => setDraft({ ...draft, builtin_pansou: !pansouOn })} />
+        </div>
+        {pansouOn && (
+          <div className="grid gap-2 pt-1 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block text-[12px] text-faint">TG 频道列表（逗号分隔，留空用默认频道）</span>
+              <input className="field h-9 font-mono text-[12px]" value={channelsText}
+                placeholder="vip115hot, Channel_Shares_115, Lsp115"
+                onChange={event => setDraft({ ...draft, pansou_channels: event.target.value.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean) })} />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-[12px] text-faint">外部 PanSou API 地址（可选，如 http://127.0.0.1:8888）</span>
+              <input className="field h-9 font-mono text-[12px]" value={draft.pansou_url ?? ""}
+                placeholder="留空则只用内置引擎"
+                onChange={event => setDraft({ ...draft, pansou_url: event.target.value })} />
+            </label>
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-4 border-t border-line pt-2.5">
+          <div className="min-w-0">
+            <p className="text-[13.5px] font-medium">内置免验证磁力直搜</p>
+            <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">直接聚合 Mikan 蜜柑、Nyaa、BitSearch 与 ApiBay，免人机验证，页内搜完一键离线。</p>
+          </div>
+          <button type="button" role="switch" aria-checked={btOn} aria-label="启用内置磁力直搜" className="switch shrink-0"
+            onClick={() => setDraft({ ...draft, builtin_bt: !btOn })} />
+        </div>
+      </div>
+
       <ul className="mt-4 space-y-2">
         {draft.sites.map((site, index) => {
           const result = probe.results.find(item => item.id === site.id);
@@ -110,7 +149,7 @@ export function ResourceSettings() {
                 <input className="field h-9 min-w-0 flex-1 basis-60 font-mono text-[12px]" value={site.search} onChange={event => edit(index, { search: event.target.value })}
                   aria-label="搜索地址" placeholder="https://example.com/search/{q}" spellCheck={false} />
                 <Select label="打开方式" className="h-9 w-[11.5rem] shrink-0 text-[13px]" value={site.reader ?? ""}
-                  options={[["", "浏览器打开"], ["seedhub", "服务器直接搜"]] as const}
+                  options={[["", "浏览器打开"], ["torznab", "Torznab 直搜"], ["seedhub", "SeedHub 直搜"]] as const}
                   onChange={reader => edit(index, { reader })} />
                 <button type="button" role="switch" aria-checked={site.enabled !== false} aria-label={`启用 ${site.name}`} className="switch shrink-0"
                   onClick={() => edit(index, { enabled: site.enabled === false })} />
@@ -127,7 +166,7 @@ export function ResourceSettings() {
           );
         })}
       </ul>
-      <p className="mt-2 text-[12px] leading-relaxed text-faint">地址里的 <span className="font-mono">{"{q}"}</span> 会换成片名。「服务器直接搜」只支持 SeedHub，失效时改回「浏览器打开」。</p>
+      <p className="mt-2 text-[12px] leading-relaxed text-faint">地址里的 <span className="font-mono">{"{q}"}</span> 会换成片名。支持填入 Prowlarr / Jackett 的 Torznab 地址实现直搜。</p>
 
       <div className="mt-3 flex flex-wrap gap-2">
         <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => setDraft({ ...draft, sites: [...draft.sites, { id: "", name: "", search: "https://", enabled: true }] })}><PlusIcon size={15} />添加网站</button>

@@ -33,7 +33,39 @@ func TgvioResources(c *gin.Context) {
 			sites = append(sites, resourceSiteView{ID: p.ID, Name: p.Name, Search: p.Search, Reader: p.Reader})
 		}
 	}
-	common.SuccessResp(c, gin.H{"enabled": cfg.Enabled && len(sites) > 0, "sites": sites, "folder": showFolder(c, cfg.Folder), "auto_organize": !cfg.ManualOrganize})
+	hasDirect := cfg.PanSouEnabled() || cfg.BTEnabled()
+	for _, s := range sites {
+		if s.Reader == "torznab" {
+			hasDirect = true
+		}
+	}
+	common.SuccessResp(c, gin.H{
+		"enabled":        cfg.Enabled && (len(sites) > 0 || hasDirect),
+		"sites":          sites,
+		"folder":         showFolder(c, cfg.Folder),
+		"auto_organize":  !cfg.ManualOrganize,
+		"direct_search":  hasDirect,
+		"builtin_pansou": cfg.PanSouEnabled(),
+		"builtin_bt":     cfg.BTEnabled(),
+	})
+}
+
+// TgvioResourceSearch: POST /api/tgvio/resources/search {q} — unified direct search
+// across built-in minimal PanSou, Cloudflare-free BT indexers, and Torznab sites.
+func TgvioResourceSearch(c *gin.Context) {
+	var req struct {
+		Query string `json:"q"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	res, err := resourceSites().Search(c.Request.Context(), req.Query)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	common.SuccessResp(c, res)
 }
 
 // TgvioResourcesAdmin: GET/POST /api/admin/tgvio/resources {enabled, sites}

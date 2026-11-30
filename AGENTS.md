@@ -116,3 +116,8 @@ bash tgvio/build.sh
 - **分支状态**：远端与本地已统一仅保留 `main` 分支（旧分支 `cc`、`tgvio`、`tgvio-web` 已确认合入并清理）。
 - **找资源配置**：生产环境 `/opt/openlist/data/tgvio/resources.json` 中 SeedHub 因开启 Cloudflare Managed Challenge，已切换为「浏览器打开」模式恢复立即可用（原配置已备份为 `resources.json.bak`）。
 - **README 与动效资产**：按苹果工作流重构 `README.md`（降低技术密度，面向普通用户），新增 `docs/media/hero-banner.svg` 与 `docs/media/cinema-flow.svg`，并通过 Playwright + Chromium 完成桌面 `1440px`（深/浅色）与手机 `390px` 两轮实测验收。
+
+### 2026-11-30 · 找资源重构：内置极简 PanSou + 免验证 BT 直搜 + 页内一键秒存/离线
+
+- **后端统一搜索**：新增 `internal/tgvio/resources_search.go` 与 `POST /api/tgvio/resources/search`，内置极简 PanSou（并发检索公开 115 TG 频道并自动拼接提取码，支持可选外部 PanSou API）、免验证 BT 直搜（Mikan / Nyaa / BitSearch / ApiBay）与可选 Torznab 直搜（Nullbr 域名已失效，未接入）。
+- **前端一步到位**：重构 `tgvio-web/src/components/ResourceFinder.tsx` 为页内直出结果 + 筛选胶囊 + 单行一键「秒存 / 离线」；`ResourceSettings.tsx` 同步新增内置盘搜频道与直搜开关，`errors.ts` 补齐资源站中文报错翻译。

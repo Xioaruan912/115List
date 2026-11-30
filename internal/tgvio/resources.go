@@ -52,6 +52,49 @@ type ResourceConfig struct {
 	// ManualOrganize: leave downloads as they land; otherwise the server
 	// organizes a folder 找资源 made once its downloads are done.
 	ManualOrganize bool `json:"manual_organize,omitempty"`
+	// BuiltInPanSou: minimized PanSou engine embedded in 115List (searches public 115 TG channels).
+	// Nil defaults to true so upgrading users get instant in-page 115 search without extra setup.
+	BuiltInPanSou  *bool    `json:"builtin_pansou,omitempty"`
+	PanSouChannels []string `json:"pansou_channels,omitempty"`
+	// PanSouURL: optional external fish2018/pansou instance (e.g. http://127.0.0.1:8888).
+	PanSouURL string `json:"pansou_url,omitempty"`
+	// BuiltInBT: direct Cloudflare-free BT indexers (Mikan, Nyaa, BitSearch, ApiBay).
+	BuiltInBT *bool `json:"builtin_bt,omitempty"`
+}
+
+func (c ResourceConfig) PanSouEnabled() bool {
+	return c.BuiltInPanSou == nil || *c.BuiltInPanSou
+}
+
+func (c ResourceConfig) BTEnabled() bool {
+	return c.BuiltInBT == nil || *c.BuiltInBT
+}
+
+func (c ResourceConfig) EffectivePanSouChannels() []string {
+	if len(c.PanSouChannels) > 0 {
+		return c.PanSouChannels
+	}
+	return DefaultPanSouChannels
+}
+
+func (c ResourceConfig) searchFingerprint() string {
+	var b strings.Builder
+	if c.PanSouEnabled() {
+		b.WriteString("ps:")
+		b.WriteString(strings.Join(c.EffectivePanSouChannels(), ","))
+		b.WriteString("|")
+		b.WriteString(c.PanSouURL)
+	}
+	if c.BTEnabled() {
+		b.WriteString("|bt")
+	}
+	for _, s := range c.Sites {
+		if s.Enabled && s.Reader == "torznab" {
+			b.WriteString("|tz:")
+			b.WriteString(s.ID)
+		}
+	}
+	return b.String()
 }
 
 // ProbeResult says how a site answered the server.
@@ -169,6 +212,7 @@ func (r *Resources) Config() ResourceConfig {
 	defer r.mu.Unlock()
 	cfg := r.cfg
 	cfg.Sites = append([]ResourceSite(nil), r.cfg.Sites...)
+	cfg.PanSouChannels = append([]string(nil), r.cfg.PanSouChannels...)
 	return cfg
 }
 
@@ -180,7 +224,7 @@ func (r *Resources) Save(cfg ResourceConfig) (ResourceConfig, error) {
 	for i, site := range cfg.Sites {
 		site.Name = strings.TrimSpace(site.Name)
 		site.Search = strings.TrimSpace(site.Search)
-		if site.Reader != "" && site.Reader != "seedhub" {
+		if site.Reader != "" && site.Reader != "seedhub" && site.Reader != "torznab" {
 			return cfg, fmt.Errorf("%s: unknown reader %q", site.Name, site.Reader)
 		}
 		if site.Name == "" {
@@ -207,6 +251,27 @@ func (r *Resources) Save(cfg ResourceConfig) (ResourceConfig, error) {
 			return cfg, fmt.Errorf("the default folder must be a path starting with /")
 		}
 		cfg.Folder = path.Clean(folder)
+	}
+	if len(cfg.PanSouChannels) > 0 {
+		clean := make([]string, 0, len(cfg.PanSouChannels))
+		seenCh := map[string]bool{}
+		for _, ch := range cfg.PanSouChannels {
+			ch = strings.TrimPrefix(strings.TrimSpace(ch), "@")
+			if ch != "" && !seenCh[strings.ToLower(ch)] {
+				seenCh[strings.ToLower(ch)] = true
+				clean = append(clean, ch)
+			}
+		}
+		cfg.PanSouChannels = clean
+	}
+	if u := strings.TrimSpace(cfg.PanSouURL); u != "" {
+		parsed, err := url.Parse(strings.ReplaceAll(u, "{q}", "q"))
+		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+			return cfg, fmt.Errorf("PanSou API 地址必须以 http(s):// 开头")
+		}
+		cfg.PanSouURL = u
+	} else {
+		cfg.PanSouURL = ""
 	}
 	raw, _ := json.MarshalIndent(cfg, "", "  ")
 	if err := os.MkdirAll(filepath.Dir(r.path), 0o700); err != nil {

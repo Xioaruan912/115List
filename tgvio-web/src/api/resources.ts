@@ -1,17 +1,50 @@
 import { get, post } from "../lib/api";
 
 /** A resource site: its search page, with {q} where the keywords go. */
-/** reader: how the server reads the site itself ("seedhub"); empty: the site only opens in the browser. */
-export interface ResourceSite { id: string; name: string; search: string; enabled?: boolean; reader?: "" | "seedhub" }
+/** reader: how the server reads the site itself ("seedhub" | "torznab"); empty: the site only opens in the browser. */
+export interface ResourceSite { id: string; name: string; search: string; enabled?: boolean; reader?: "" | "seedhub" | "torznab" }
 export interface ResourceTitle { id: string; title: string; year?: number; kind?: string; info?: string; image?: string; rating?: number; url: string }
 export interface ResourceSeed { id: string; title: string; size?: string; features?: string[]; date?: string }
+export interface ResourceHit {
+  id: string;
+  kind: "115" | "magnet";
+  title: string;
+  url: string;
+  size?: number;
+  size_str?: string;
+  seeders?: number;
+  source: string;
+  date?: string;
+  tags?: string[];
+}
+export interface SourceStatus { id: string; name: string; count: number; error?: string }
+export interface ResourceSearchResult { items: ResourceHit[]; sources: SourceStatus[] }
+
 /** folder: where downloads go by default, each title in its own folder inside. */
-export interface ResourceConfig { enabled: boolean; sites: ResourceSite[]; folder?: string; manual_organize?: boolean }
+export interface ResourceConfig {
+  enabled: boolean;
+  sites: ResourceSite[];
+  folder?: string;
+  manual_organize?: boolean;
+  builtin_pansou?: boolean;
+  pansou_channels?: string[];
+  pansou_url?: string;
+  builtin_bt?: boolean;
+}
 /** How a site answered the server: ok, a bot check (fine in a browser), or nothing. */
 export interface ProbeResult { id: string; state: "ok" | "challenge" | "down"; status?: number; ms: number; message?: string }
 
 export const resources = {
-  list: () => get<{ enabled: boolean; sites: ResourceSite[]; folder?: string; auto_organize?: boolean }>("/tgvio/resources"),
+  list: () => get<{
+    enabled: boolean;
+    sites: ResourceSite[];
+    folder?: string;
+    auto_organize?: boolean;
+    direct_search?: boolean;
+    builtin_pansou?: boolean;
+    builtin_bt?: boolean;
+  }>("/tgvio/resources"),
+  search: (q: string) => post<ResourceSearchResult>("/tgvio/resources/search", { q }),
   titles: (site: string, q: string) => post<{ items: ResourceTitle[] }>("/tgvio/resources/titles", { site, q }),
   seeds: (site: string, id: string) => post<{ items: ResourceSeed[] }>("/tgvio/resources/seeds", { site, id }),
   magnets: (site: string, seeds: string[]) => post<{ items: { seed: string; url?: string; error?: string }[] }>("/tgvio/resources/magnets", { site, seeds }),

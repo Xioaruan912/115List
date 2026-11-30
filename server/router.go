@@ -163,6 +163,7 @@ func Init(e *gin.Engine) {
 	auth.GET("/tgvio/library/news", middlewares.AuthNotGuest, handles.TgvioLibraryNews)
 	handles.StartTgvioAutoOrganize()
 	handles.StartTgvioStagedRecovery()
+	auth.POST("/tgvio/resources/search", middlewares.AuthNotGuest, handles.TgvioResourceSearch)
 	auth.POST("/tgvio/resources/titles", middlewares.AuthNotGuest, handles.TgvioResourceTitles)
 	auth.POST("/tgvio/resources/seeds", middlewares.AuthNotGuest, handles.TgvioResourceSeeds)
 	auth.POST("/tgvio/resources/magnets", middlewares.AuthNotGuest, handles.TgvioResourceMagnets)
