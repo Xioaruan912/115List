@@ -210,7 +210,6 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
   const list = useDir(dir);
   const sortKey = usePrefs(state => state.sortKey);
   const sortDesc = usePrefs(state => state.sortDesc);
-  const blur = usePrefs(state => state.blur);
   const me = useSession(state => state.me);
   const closeViewer = useUi(state => state.closeViewer);
   const openDialog = useUi(state => state.openDialog);
@@ -262,6 +261,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
   }, [videoName, files]);
   const strip = media && gallery.length > 1 && gallery.some(item => item.thumb) && !mobile && vh >= 500;
   const [aspects, setAspects] = useState<Record<string, number>>({});
+  const [landscapeFull, setLandscapeFull] = useState(false);
   // Videos start 16:9 (the tile they came from may be a square icon) until the metadata says otherwise.
   const aspect = obj ? aspects[obj.name] ?? (origin && kind !== "video" ? origin.width / origin.height : 16 / 9) : 16 / 9;
   const box = media ? fit(aspect, vw, vh, mobile, strip) : panelBox(vw, vh, mobile);
@@ -486,12 +486,14 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
           style={{ pointerEvents: "none" }}
         >
           <motion.div
-            className={`pointer-events-auto absolute overflow-hidden ${media ? "rounded-[14px] max-sm:rounded-none [@media(max-height:499px)]:rounded-none" : ""} ${blur && media ? "" : ""}`}
-            style={{ x, y, scale: combinedScale, touchAction: "none" }}
-            animate={{ left: box.left, top: box.top, width: box.width, height: box.height }}
+            className={`pointer-events-auto absolute overflow-hidden ${media && !landscapeFull ? "rounded-[14px] max-sm:rounded-none [@media(max-height:499px)]:rounded-none" : ""}`}
+            style={{ x, y, scale: combinedScale, touchAction: "none", zIndex: landscapeFull ? 90 : undefined }}
+            animate={landscapeFull
+              ? { left: (vw - vh) / 2, top: (vh - vw) / 2, width: vh, height: vw, rotate: 90 }
+              : { left: box.left, top: box.top, width: box.width, height: box.height, rotate: 0 }}
             initial={false}
             transition={spring.soft}
-            drag={draggable}
+            drag={landscapeFull ? false : draggable}
             dragDirectionLock
             dragElastic={0.9}
             dragMomentum={false}
@@ -504,6 +506,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
           >
             {kind === "image" && <ImageView key={obj.name} src={src} fallback={fallback} thumb={obj.thumb} zoom={zoom} panX={panX} panY={panY} onAspect={setAspect} />}
             {kind === "video" && <VideoPlayer key={obj.name} path={path} src={src} subtitles={subtitles}
+              onLandscapeChange={setLandscapeFull}
               onSearchSubtitles={canSearchSubtitles ? () => openDialog({ kind: "subtitle-search", path }) : undefined}
               meta={{ title: obj.name.replace(/\.[^.]+$/, ""), artist: dir.split("/").pop() || undefined, artwork: obj.thumb || undefined }}
               next={nextVideo ? { title: nextVideo.name.replace(/\.[^.]+$/, ""), thumb: nextVideo.thumb, play: () => { resetZoom(); setDirection(1); setCurrent(files.indexOf(nextVideo)); } } : undefined} fallback={fallback} thumb={obj.thumb} chrome={chrome} onAspect={setAspect} cloud={cloudCapable ? () => cloudVideo(path, passwordFor(dir)) : undefined} onDownload={() => actions.download(dir, obj)} onCopy={() => void actions.copyLinks(dir, [obj])} />}

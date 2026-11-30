@@ -148,8 +148,9 @@ function Scrubber({ video, time, duration, buffered, onSeek, onScrub }: {
 // Moving on to the next episode replaces the player; a fullscreen one asks the next to go fullscreen too.
 let carryFullscreen = false;
 
-export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitles, next, onSearchSubtitles, meta, onAspect, onDownload, onCopy }: {
+export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitles, next, onSearchSubtitles, meta, onAspect, onDownload, onCopy, onLandscapeChange }: {
   path: string;
+  onLandscapeChange?: (on: boolean) => void;
   /** What the lock screen and notifications show. */
   meta?: SessionMeta;
   /** Subtitle files beside the video and how to read one. */
@@ -382,17 +383,40 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     });
   };
 
+  const [cssLandscape, setCssLandscape] = useState(false);
+
+  const setRotatedLandscape = (on: boolean): void => {
+    setCssLandscape(on);
+    setFullscreen(on);
+    onLandscapeChange?.(on);
+  };
+
+  useEffect(() => () => { onLandscapeChange?.(false); }, [onLandscapeChange]);
+
   const toggleFullscreen = (): void => {
     const element = video() as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    if (cssLandscape) { setRotatedLandscape(false); return; }
     if (document.fullscreenElement) { void document.exitFullscreen(); return; }
-    if (root.current?.requestFullscreen) void root.current.requestFullscreen().then(landscape, () => element?.webkitEnterFullscreen?.());
-    else element?.webkitEnterFullscreen?.(); // iPhone: only the video element itself can go full screen
+    const isPortraitPhone = matchMedia("(pointer: coarse)").matches && window.innerHeight > window.innerWidth;
+    if (root.current?.requestFullscreen) {
+      void root.current.requestFullscreen().then(landscape, () => {
+        if (isPortraitPhone) setRotatedLandscape(true);
+        else element?.webkitEnterFullscreen?.();
+      });
+    } else if (isPortraitPhone) {
+      // iPhone Safari does not support Element.requestFullscreen or screen.orientation.lock:
+      // smoothly rotate the player 90deg into true full-screen landscape (works even with iOS Rotation Lock on).
+      setRotatedLandscape(true);
+    } else {
+      element?.webkitEnterFullscreen?.();
+    }
   };
-  // A phone held upright turns a wide video sideways in full screen (Android; elsewhere the lock is refused).
+  // A phone held upright turns a wide video sideways in full screen (Android; elsewhere falls back to CSS rotate).
   const landscape = (): void => {
     const element = video();
     const orientation = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
-    if (!element || element.videoWidth <= element.videoHeight || !matchMedia("(pointer: coarse) and (max-width: 639px)").matches) return;
+    const isPortraitVideo = !!element && element.videoHeight > element.videoWidth && element.videoWidth > 0;
+    if (isPortraitVideo || !matchMedia("(pointer: coarse)").matches) return;
     void orientation?.lock?.("landscape").catch(() => undefined);
   };
 
@@ -513,7 +537,8 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   const showCover = phase !== "ready" || (waiting && time === 0);
 
   return (
-    <div ref={root} className={`video-player absolute inset-0 overflow-hidden bg-stage-deep ${visible ? "" : "cursor-none"}`}>
+    <div ref={root}
+      className={`video-player absolute inset-0 overflow-hidden bg-stage-deep ${visible ? "" : "cursor-none"}`}>
       <video
         ref={node => { ref.current = node; setElement(node); }}
         {...{ "x-webkit-airplay": "allow" }}
