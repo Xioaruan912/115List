@@ -50,15 +50,15 @@ export function consumeSeekTarget(path: string): number | null {
   }
 }
 
+let adultTokenMem = "";
+
 export function getAdultToken(): string {
-  try { return sessionStorage.getItem(ADULT_TOKEN_KEY) ?? ""; } catch { return ""; }
+  return adultTokenMem;
 }
 
 export function setAdultToken(token: string): void {
-  try {
-    if (token) sessionStorage.setItem(ADULT_TOKEN_KEY, token);
-    else sessionStorage.removeItem(ADULT_TOKEN_KEY);
-  } catch { /* ignore */ }
+  adultTokenMem = token;
+  try { sessionStorage.removeItem(ADULT_TOKEN_KEY); } catch { /* ignore */ }
 }
 
 function adultQuery(): Record<string, string> | undefined {
@@ -157,6 +157,8 @@ export interface AdultAdminConfig {
   enabled: boolean;
   paths: string[];
   has_password: boolean;
+  password_enabled: boolean;
+  password_set: boolean;
   hide_nav: boolean;
   blur: boolean;
   aspect: "landscape" | "portrait";
@@ -269,7 +271,7 @@ export const adult = {
 
 export const adultAdmin = {
   get: () => get<{ config: AdultAdminConfig; stats: AdultStats }>("/admin/tgvio/adult"),
-  save: (patch: Partial<Omit<AdultAdminConfig, "has_password" | "metatube_token">> & { new_password?: string; metatube_token?: string }) =>
+  save: (patch: Partial<Omit<AdultAdminConfig, "has_password" | "password_set" | "metatube_token">> & { new_password?: string; metatube_token?: string }) =>
     post<{ config: AdultAdminConfig; stats: AdultStats }>("/admin/tgvio/adult", patch),
   scan: () => post<{ scanned: number; stats: AdultStats }>("/admin/tgvio/adult/scan", {}),
   reset: () => post<{ cleared: number }>("/admin/tgvio/adult/reset"),

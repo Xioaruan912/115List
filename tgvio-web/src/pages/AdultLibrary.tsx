@@ -6,7 +6,7 @@ import { motion } from "motion/react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { tasks } from "../api/admin";
-import { adult, adultImageSrc, setAdultPaths, setSeekTarget, type AdultItem } from "../api/adult";
+import { adult, adultImageSrc, getAdultToken, setAdultPaths, setAdultToken, setSeekTarget, type AdultItem } from "../api/adult";
 import { AdultDetailSheet, AdultFollowsSheet, AdultOrganizeSheet, AdultResourceSheet } from "../components/AdultSheets";
 import { ErrorState } from "../components/ErrorState";
 import { ThemeButton } from "../components/TopBar";
@@ -111,9 +111,29 @@ export default function AdultLibrary() {
   const statusQuery = useQuery({
     queryKey: ["adult-status"],
     queryFn: adult.status,
-    staleTime: 10_000,
+    staleTime: 0,
+    gcTime: 0,
     retry: false,
   });
+
+  // Always re-lock when leaving /@private or closing/reloading the page so reopening prompts for password.
+  useEffect(() => {
+    const lockQuietly = (): void => {
+      if (!getAdultToken()) return;
+      void adult.lock().catch(() => undefined);
+      setAdultToken("");
+    };
+    window.addEventListener("pagehide", lockQuietly);
+    return () => {
+      window.removeEventListener("pagehide", lockQuietly);
+      if (getAdultToken()) {
+        lockQuietly();
+        client.removeQueries({ queryKey: ["adult-library"] });
+        client.removeQueries({ queryKey: ["adult-status"] });
+        client.removeQueries({ queryKey: ["adult-follows"] });
+      }
+    };
+  }, [client]);
 
   const enabled = statusQuery.data?.enabled ?? false;
   const unlocked = statusQuery.data?.unlocked ?? false;

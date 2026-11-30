@@ -195,7 +195,7 @@ func TgvioAdultStatus(c *gin.Context) {
 	common.SuccessResp(c, gin.H{
 		"enabled":      cfg.Enabled,
 		"hide_nav":     cfg.HideNav,
-		"has_password": cfg.PasswordHash != "",
+		"has_password": cfg.PasswordActive(),
 		"unlocked":     unlocked,
 		"blur":         cfg.BlurEnabled(),
 		"aspect":       cfg.EffectiveAspect(),
@@ -988,10 +988,11 @@ func TgvioAdultAdmin(c *gin.Context) {
 			Aspect        string   `json:"aspect"`
 			AutoScrape    *bool    `json:"auto_scrape"`
 			AutoRename    *bool    `json:"auto_rename"`
-			ScrapeProxy   *string  `json:"scrape_proxy"`
-			MetaTubeURL   *string  `json:"metatube_url"`
-			MetaTubeToken *string  `json:"metatube_token"`
-			NewPassword   *string  `json:"new_password"`
+			ScrapeProxy     *string  `json:"scrape_proxy"`
+			MetaTubeURL     *string  `json:"metatube_url"`
+			MetaTubeToken   *string  `json:"metatube_token"`
+			NewPassword     *string  `json:"new_password"`
+			PasswordEnabled *bool    `json:"password_enabled"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			common.ErrorResp(c, err, 400)
@@ -1028,9 +1029,15 @@ func TgvioAdultAdmin(c *gin.Context) {
 		if req.MetaTubeToken != nil {
 			cfg.MetaTubeToken = *req.MetaTubeToken
 		}
+		if req.PasswordEnabled != nil {
+			cfg.PasswordEnabled = req.PasswordEnabled
+		}
 		if err := adultStore().SaveConfig(cfg); err != nil {
 			common.ErrorResp(c, err, 400)
 			return
+		}
+		if req.PasswordEnabled != nil {
+			adultStore().RevokeAllSessions()
 		}
 		if req.NewPassword != nil {
 			if err := adultStore().SetPassword(*req.NewPassword); err != nil {
@@ -1054,17 +1061,19 @@ func TgvioAdultAdmin(c *gin.Context) {
 	}
 	common.SuccessResp(c, gin.H{
 		"config": gin.H{
-			"enabled":        cfg.Enabled,
-			"paths":          paths,
-			"has_password":   cfg.PasswordHash != "",
-			"hide_nav":       cfg.HideNav,
-			"blur":           cfg.BlurEnabled(),
-			"aspect":         cfg.EffectiveAspect(),
-			"auto_scrape":    cfg.AutoScrapeEnabled(),
-			"auto_rename":    cfg.AutoRenameEnabled(),
-			"scrape_proxy":   cfg.ScrapeProxy,
-			"metatube_url":   cfg.MetaTubeURL,
-			"metatube_token": cfg.MetaTubeToken != "",
+			"enabled":          cfg.Enabled,
+			"paths":            paths,
+			"has_password":     cfg.PasswordActive(),
+			"password_enabled": cfg.PasswordActive(),
+			"password_set":     cfg.PasswordHash != "",
+			"hide_nav":         cfg.HideNav,
+			"blur":             cfg.BlurEnabled(),
+			"aspect":           cfg.EffectiveAspect(),
+			"auto_scrape":      cfg.AutoScrapeEnabled(),
+			"auto_rename":      cfg.AutoRenameEnabled(),
+			"scrape_proxy":     cfg.ScrapeProxy,
+			"metatube_url":     cfg.MetaTubeURL,
+			"metatube_token":   cfg.MetaTubeToken != "",
 		},
 		"stats": adultStore().Stats(),
 	})

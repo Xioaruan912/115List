@@ -28,17 +28,28 @@ import (
 
 // AdultConfig configures the isolated private adult media library.
 type AdultConfig struct {
-	Enabled       bool     `json:"enabled"`
-	Paths         []string `json:"paths"`
-	PasswordHash  string   `json:"password_hash,omitempty"`
-	HideNav       bool     `json:"hide_nav,omitempty"`
-	Blur          *bool    `json:"blur,omitempty"`
-	Aspect        string   `json:"aspect,omitempty"` // "landscape" | "portrait"
-	AutoScrape    *bool    `json:"auto_scrape,omitempty"`
-	AutoRename    *bool    `json:"auto_rename,omitempty"`
-	ScrapeProxy   string   `json:"scrape_proxy,omitempty"`
-	MetaTubeURL   string   `json:"metatube_url,omitempty"`
-	MetaTubeToken string   `json:"metatube_token,omitempty"`
+	Enabled         bool     `json:"enabled"`
+	Paths           []string `json:"paths"`
+	PasswordHash    string   `json:"password_hash,omitempty"`
+	PasswordEnabled *bool    `json:"password_enabled,omitempty"`
+	HideNav         bool     `json:"hide_nav,omitempty"`
+	Blur            *bool    `json:"blur,omitempty"`
+	Aspect          string   `json:"aspect,omitempty"` // "landscape" | "portrait"
+	AutoScrape      *bool    `json:"auto_scrape,omitempty"`
+	AutoRename      *bool    `json:"auto_rename,omitempty"`
+	ScrapeProxy     string   `json:"scrape_proxy,omitempty"`
+	MetaTubeURL     string   `json:"metatube_url,omitempty"`
+	MetaTubeToken   string   `json:"metatube_token,omitempty"`
+}
+
+func (c AdultConfig) PasswordActive() bool {
+	if c.PasswordHash == "" {
+		return false
+	}
+	if c.PasswordEnabled != nil {
+		return *c.PasswordEnabled
+	}
+	return true
 }
 
 func (c AdultConfig) BlurEnabled() bool {
@@ -338,11 +349,18 @@ func verifyAdultPassword(stored, plain string) bool {
 	return subtle.ConstantTimeCompare(got[:], want) == 1
 }
 
-// HasPassword reports whether an independent vault password is set.
+// HasPassword reports whether an independent vault password is active.
 func (s *AdultStore) HasPassword() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.cfg.PasswordHash != ""
+	return s.cfg.PasswordActive()
+}
+
+// RevokeAllSessions invalidates every active unlock token immediately.
+func (s *AdultStore) RevokeAllSessions() {
+	s.sessionMu.Lock()
+	s.sessions = map[string]*adultUnlockSession{}
+	s.sessionMu.Unlock()
 }
 
 // SetPassword sets a new independent password (empty string clears it) and revokes active unlock tokens.
@@ -351,25 +369,28 @@ func (s *AdultStore) SetPassword(plain string) error {
 	cfg := s.cfg
 	if strings.TrimSpace(plain) == "" {
 		cfg.PasswordHash = ""
+		off := false
+		cfg.PasswordEnabled = &off
 	} else {
 		cfg.PasswordHash = hashAdultPassword(plain)
+		on := true
+		cfg.PasswordEnabled = &on
 	}
 	s.mu.Unlock()
 	if err := s.SaveConfig(cfg); err != nil {
 		return err
 	}
-	s.sessionMu.Lock()
-	s.sessions = map[string]*adultUnlockSession{}
-	s.sessionMu.Unlock()
+	s.RevokeAllSessions()
 	return nil
 }
 
 // Unlock verifies the independent password and issues a 30-minute idle-timeout token for this user.
 func (s *AdultStore) Unlock(userID int64, password string) (string, bool) {
 	s.mu.Lock()
+	active := s.cfg.PasswordActive()
 	hash := s.cfg.PasswordHash
 	s.mu.Unlock()
-	if hash != "" && !verifyAdultPassword(hash, password) {
+	if active && !verifyAdultPassword(hash, password) {
 		return "", false
 	}
 	raw := make([]byte, 24)
@@ -394,7 +415,7 @@ func (s *AdultStore) Lock(tok string) {
 // IsUnlocked checks whether this user + token may access the private vault.
 func (s *AdultStore) IsUnlocked(userID int64, tok string) bool {
 	s.mu.Lock()
-	hasPwd := s.cfg.PasswordHash != ""
+	hasPwd := s.cfg.PasswordActive()
 	s.mu.Unlock()
 	if !hasPwd {
 		return true

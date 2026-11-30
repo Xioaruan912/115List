@@ -122,16 +122,29 @@ export default function AdultSettings() {
         )}
 
         {/* Independent Vault Password */}
-        <Row title="独立访问密码" hint={config.has_password
-          ? "已设置独立密码。进入 /@private、读取封面或私密找资源都需要先解锁，30 分钟无操作自动重新上锁。"
-          : "强烈建议设置独立访问密码，与普通登录密码分开保护隐私。"}>
-          <div className="flex items-center gap-2">
-            <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setPwdDraft(""); setPwdOpen(o => !o); }}>
-              <KeyIcon size={15} />{config.has_password ? "更改密码" : "设置密码"}
+        <Row title="独立访问密码" hint={config.password_enabled
+          ? "已开启密码保护。每次关闭或离开私密片库，重新打开时都需要输入密码。"
+          : config.password_set
+            ? "已暂停密码保护（已保存的密码仍保留，随时可重新开启）。"
+            : "开启后，每次离开或关闭私密片库再重新打开都需要输入独立密码。"}>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" role="switch" aria-checked={config.password_enabled} aria-label="开启私密片库密码" className="switch"
+              onClick={() => {
+                if (config.password_enabled) {
+                  void save({ password_enabled: false }, "已关闭私密片库密码");
+                } else if (config.password_set) {
+                  void save({ password_enabled: true }, "已开启私密片库密码");
+                } else {
+                  setPwdDraft("");
+                  setPwdOpen(true);
+                }
+              }} />
+            <button type="button" className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setPwdDraft(""); setPwdOpen(o => !o); }}>
+              <KeyIcon size={15} />{config.password_set ? "更改密码" : "设置密码"}
             </button>
-            {config.has_password && (
-              <button className="btn btn-ghost h-9 px-3 text-[13px] text-danger"
-                onClick={() => void save({ new_password: "" }, "已移除独立密码")}>移除</button>
+            {config.password_set && (
+              <button type="button" className="btn btn-ghost h-9 px-3 text-[13px] text-danger"
+                onClick={() => void save({ new_password: "" }, "已清除独立密码")}>清除</button>
             )}
           </div>
         </Row>
@@ -139,14 +152,14 @@ export default function AdultSettings() {
           <form className="flex gap-2 py-3" onSubmit={async e => {
             e.preventDefault();
             if (!pwdDraft.trim()) return;
-            if (await save({ new_password: pwdDraft.trim() }, "已保存独立访问密码")) {
+            if (await save({ new_password: pwdDraft.trim() }, "已保存并开启独立访问密码")) {
               setPwdDraft("");
               setPwdOpen(false);
             }
           }}>
             <input className="field h-10 text-[14px]" type="password" value={pwdDraft} onChange={e => setPwdDraft(e.target.value)}
               placeholder="输入新的独立访问密码" autoFocus />
-            <button type="submit" className="btn btn-primary h-10 shrink-0 px-4" disabled={!pwdDraft.trim()}>保存密码</button>
+            <button type="submit" className="btn btn-primary h-10 shrink-0 px-4" disabled={!pwdDraft.trim()}>保存并开启</button>
           </form>
         )}
 
