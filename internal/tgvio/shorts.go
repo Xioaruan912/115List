@@ -1,0 +1,432 @@
+package tgvio
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// ShortsConfig configures the isolated private short-video library.
+type ShortsConfig struct {
+	Paths []string `json:"paths"`
+}
+
+// ShortItem represents one indexed short video inside the private shorts roots.
+type ShortItem struct {
+	Key        string   `json:"key"`                   // canonical real full path
+	Dir        string   `json:"dir"`                   // real parent dir
+	Name       string   `json:"name"`                  // filename
+	Title      string   `json:"title,omitempty"`       // readable title (from manifest.json or folder/file)
+	Date       string   `json:"date,omitempty"`        // YYYY-MM-DD
+	BatchID    string   `json:"batch_id,omitempty"`    // parent batch dir path for grouping multi-clip posts
+	BatchIndex int      `json:"batch_index,omitempty"` // 1-based index inside batch
+	BatchTotal int      `json:"batch_total,omitempty"` // total videos in batch
+	Size       int64    `json:"size,omitempty"`
+	ModTime    int64    `json:"mod_time,omitempty"` // unix seconds
+	Width      int      `json:"width,omitempty"`
+	Height     int      `json:"height,omitempty"`
+	Duration   float64  `json:"duration,omitempty"` // seconds
+	Sha256     string   `json:"sha256,omitempty"`
+	Starred    bool     `json:"starred,omitempty"`
+	Tags       []string `json:"tags,omitempty"`
+	AddedAt    int64    `json:"added_at,omitempty"` // unix ms
+}
+
+type shortsDisk struct {
+	Items        map[string]*ShortItem `json:"items"`
+	CompleteDirs map[string]int64      `json:"complete_dirs,omitempty"` // leaf/date dir -> scanned unix sec
+	CustomTags   []string              `json:"custom_tags,omitempty"`
+}
+
+// ShortsStore persists the private short-video index and config on disk.
+type ShortsStore struct {
+	mu           sync.Mutex
+	dataDir      string
+	cfg          ShortsConfig
+	items        map[string]*ShortItem
+	completeDirs map[string]int64
+	customTags   []string
+	saveTimer    *time.Timer
+}
+
+var (
+	shortsOnce sync.Once
+	shortsInst *ShortsStore
+)
+
+// Shorts returns the singleton ShortsStore under dataDir/tgvio/.
+func Shorts(dataDir string) *ShortsStore {
+	shortsOnce.Do(func() {
+		shortsInst = newShortsStore(dataDir)
+	})
+	return shortsInst
+}
+
+func newShortsStore(dataDir string) *ShortsStore {
+	s := &ShortsStore{
+		dataDir:      dataDir,
+		items:        map[string]*ShortItem{},
+		completeDirs: map[string]int64{},
+	}
+	s.load()
+	return s
+}
+
+func (s *ShortsStore) configPath() string {
+	return filepath.Join(s.dataDir, "tgvio", "shorts_config.json")
+}
+
+func (s *ShortsStore) indexPath() string {
+	return filepath.Join(s.dataDir, "tgvio", "shorts.json")
+}
+
+func (s *ShortsStore) load() {
+	if raw, err := os.ReadFile(s.configPath()); err == nil {
+		_ = json.Unmarshal(raw, &s.cfg)
+	}
+	if len(s.cfg.Paths) == 0 {
+		// Sensible default matching the standard /115/Yello/短视频 layout.
+		s.cfg.Paths = []string{"/115/Yello/短视频"}
+	}
+	if raw, err := os.ReadFile(s.indexPath()); err == nil {
+		var d shortsDisk
+		if json.Unmarshal(raw, &d) == nil {
+			if d.Items != nil {
+				s.items = d.Items
+			}
+			if d.CompleteDirs != nil {
+				s.completeDirs = d.CompleteDirs
+			}
+			s.customTags = d.CustomTags
+		}
+	}
+}
+
+func (s *ShortsStore) scheduleSaveLocked() {
+	if s.saveTimer != nil {
+		s.saveTimer.Stop()
+	}
+	s.saveTimer = time.AfterFunc(400*time.Millisecond, s.SaveNow)
+}
+
+// SaveNow flushes the shorts index to disk atomically.
+func (s *ShortsStore) SaveNow() {
+	s.mu.Lock()
+	d := shortsDisk{
+		Items:        make(map[string]*ShortItem, len(s.items)),
+		CompleteDirs: make(map[string]int64, len(s.completeDirs)),
+		CustomTags:   append([]string(nil), s.customTags...),
+	}
+	for k, v := range s.items {
+		cp := *v
+		if v.Tags != nil {
+			cp.Tags = append([]string(nil), v.Tags...)
+		}
+		d.Items[k] = &cp
+	}
+	for k, v := range s.completeDirs {
+		d.CompleteDirs[k] = v
+	}
+	s.mu.Unlock()
+
+	raw, err := json.Marshal(d)
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(s.indexPath()), 0o755)
+	tmp := s.indexPath() + ".tmp"
+	if os.WriteFile(tmp, raw, 0o600) == nil {
+		_ = os.Rename(tmp, s.indexPath())
+	}
+}
+
+// Config returns a copy of the shorts configuration.
+func (s *ShortsStore) Config() ShortsConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cp := s.cfg
+	cp.Paths = append([]string(nil), s.cfg.Paths...)
+	return cp
+}
+
+// SaveConfig persists the shorts roots.
+func (s *ShortsStore) SaveConfig(cfg ShortsConfig) error {
+	clean := make([]string, 0, len(cfg.Paths))
+	seen := map[string]bool{}
+	for _, p := range cfg.Paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if !strings.HasPrefix(p, "/") {
+			p = "/" + p
+		}
+		p = strings.TrimRight(p, "/")
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		clean = append(clean, p)
+	}
+	cfg.Paths = clean
+
+	s.mu.Lock()
+	s.cfg = cfg
+	s.mu.Unlock()
+
+	raw, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	_ = os.MkdirAll(filepath.Dir(s.configPath()), 0o755)
+	tmp := s.configPath() + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.configPath())
+}
+
+// IsCompleteDir reports whether a leaf/date dir was already scanned as complete.
+func (s *ShortsStore) IsCompleteDir(dir string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.completeDirs[dir]
+	return ok
+}
+
+// MarkCompleteDir records that dir has _COMPLETE.json and need not be re-crawled.
+func (s *ShortsStore) MarkCompleteDir(dir string) {
+	s.mu.Lock()
+	s.completeDirs[dir] = time.Now().Unix()
+	s.scheduleSaveLocked()
+	s.mu.Unlock()
+}
+
+// ResetCompleteDirs clears the incremental scan cache for a forced full rescan.
+func (s *ShortsStore) ResetCompleteDirs() {
+	s.mu.Lock()
+	s.completeDirs = map[string]int64{}
+	s.scheduleSaveLocked()
+	s.mu.Unlock()
+}
+
+// Upsert merges a scanned ShortItem while preserving user-edited Starred and custom Tags.
+func (s *ShortsStore) Upsert(it ShortItem) {
+	if it.Key == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.items[it.Key]; ok {
+		it.Starred = existing.Starred || it.Starred
+		it.Tags = mergeUniqueTags(existing.Tags, it.Tags)
+		if existing.AddedAt > 0 {
+			it.AddedAt = existing.AddedAt
+		}
+		if it.Title == "" {
+			it.Title = existing.Title
+		}
+		if it.Duration == 0 {
+			it.Duration = existing.Duration
+		}
+		if it.Width == 0 {
+			it.Width = existing.Width
+		}
+		if it.Height == 0 {
+			it.Height = existing.Height
+		}
+		if it.Sha256 == "" {
+			it.Sha256 = existing.Sha256
+		}
+	} else if it.AddedAt == 0 {
+		it.AddedAt = time.Now().UnixMilli()
+	}
+	cp := it
+	if it.Tags != nil {
+		cp.Tags = append([]string(nil), it.Tags...)
+	}
+	s.items[it.Key] = &cp
+	s.scheduleSaveLocked()
+}
+
+func mergeUniqueTags(a, b []string) []string {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, t := range list {
+			t = strings.TrimSpace(t)
+			if t != "" && !seen[t] {
+				seen[t] = true
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+// Get returns a copy of a single ShortItem.
+func (s *ShortsStore) Get(key string) (ShortItem, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, ok := s.items[key]
+	if !ok {
+		return ShortItem{}, false
+	}
+	cp := *it
+	if it.Tags != nil {
+		cp.Tags = append([]string(nil), it.Tags...)
+	}
+	return cp, true
+}
+
+// List returns all indexed short videos sorted newest date first.
+func (s *ShortsStore) List() []ShortItem {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]ShortItem, 0, len(s.items))
+	for _, it := range s.items {
+		cp := *it
+		if it.Tags != nil {
+			cp.Tags = append([]string(nil), it.Tags...)
+		}
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Date != out[j].Date {
+			return out[i].Date > out[j].Date
+		}
+		if out[i].BatchID != out[j].BatchID {
+			return out[i].BatchID > out[j].BatchID
+		}
+		if out[i].BatchIndex != out[j].BatchIndex {
+			return out[i].BatchIndex < out[j].BatchIndex
+		}
+		return out[i].AddedAt > out[j].AddedAt
+	})
+	return out
+}
+
+// SetStar toggles favorite status on a short video.
+func (s *ShortsStore) SetStar(key string, starred bool) (*ShortItem, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, ok := s.items[key]
+	if !ok {
+		return nil, false
+	}
+	it.Starred = starred
+	s.scheduleSaveLocked()
+	cp := *it
+	if it.Tags != nil {
+		cp.Tags = append([]string(nil), it.Tags...)
+	}
+	return &cp, true
+}
+
+// SetTags replaces tags on a short video and remembers new tag names.
+func (s *ShortsStore) SetTags(key string, tags []string) (*ShortItem, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, ok := s.items[key]
+	if !ok {
+		return nil, false
+	}
+	clean := mergeUniqueTags(nil, tags)
+	it.Tags = clean
+	s.customTags = mergeUniqueTags(s.customTags, clean)
+	s.scheduleSaveLocked()
+	cp := *it
+	if it.Tags != nil {
+		cp.Tags = append([]string(nil), it.Tags...)
+	}
+	return &cp, true
+}
+
+// Delete removes a short video from the index.
+func (s *ShortsStore) Delete(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.items[key]; !ok {
+		return false
+	}
+	delete(s.items, key)
+	s.scheduleSaveLocked()
+	return true
+}
+
+// Duplicates groups short videos that share the same SHA-256 (or identical exact size >= 2MB).
+func (s *ShortsStore) Duplicates() [][]ShortItem {
+	items := s.List()
+	byHash := map[string][]ShortItem{}
+	bySize := map[int64][]ShortItem{}
+	for _, it := range items {
+		if it.Sha256 != "" {
+			byHash[it.Sha256] = append(byHash[it.Sha256], it)
+		} else if it.Size >= 2<<20 {
+			bySize[it.Size] = append(bySize[it.Size], it)
+		}
+	}
+	var groups [][]ShortItem
+	for _, g := range byHash {
+		if len(g) >= 2 {
+			groups = append(groups, g)
+		}
+	}
+	for _, g := range bySize {
+		if len(g) >= 2 {
+			groups = append(groups, g)
+		}
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		return len(groups[i]) > len(groups[j])
+	})
+	return groups
+}
+
+// AllTags returns all unique tag names across items + custom tags.
+func (s *ShortsStore) AllTags() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := map[string]int{}
+	for _, t := range s.customTags {
+		seen[t] += 0
+	}
+	for _, it := range s.items {
+		for _, t := range it.Tags {
+			seen[t]++
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for t := range seen {
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if seen[out[i]] != seen[out[j]] {
+			return seen[out[i]] > seen[out[j]]
+		}
+		return out[i] < out[j]
+	})
+	return out
+}
+
+// IsUnderShortsPath reports whether realPath lives inside any configured shorts root.
+func (s *ShortsStore) IsUnderShortsPath(realPath string) bool {
+	s.mu.Lock()
+	paths := append([]string(nil), s.cfg.Paths...)
+	s.mu.Unlock()
+	clean := strings.TrimRight(realPath, "/")
+	for _, root := range paths {
+		r := strings.TrimRight(root, "/")
+		if r != "" && (clean == r || strings.HasPrefix(clean, r+"/")) {
+			return true
+		}
+	}
+	return false
+}

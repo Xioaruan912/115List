@@ -9,6 +9,7 @@ import { tasks } from "../api/admin";
 import { adult, adultImageSrc, getAdultToken, setAdultPaths, setAdultToken, setSeekTarget, type AdultItem } from "../api/adult";
 import { AdultActorWorksSheet, AdultDetailSheet, AdultFollowsSheet, AdultOrganizeSheet, AdultResourceSheet } from "../components/AdultSheets";
 import { ErrorState } from "../components/ErrorState";
+import { ShortsSection } from "../components/ShortsSection";
 import { ThemeButton } from "../components/TopBar";
 import { rememberPassword } from "../hooks/useDir";
 import { formatBytes } from "../lib/format";
@@ -169,6 +170,7 @@ export default function AdultLibrary() {
     refetchInterval: q => ((q.state.data?.length ?? 0) > 0 ? 5000 : 30_000),
   });
 
+  const [section, setSection] = useState<"long" | "shorts">("long");
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<AdultFilter>("all");
   const [actor, setActor] = useState("");
@@ -361,10 +363,21 @@ export default function AdultLibrary() {
         <button className="icon-btn max-sm:size-8" onClick={() => navigate("/")} title="返回文件" aria-label="返回文件">
           <ArrowLeftIcon size={17} />
         </button>
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <LockSimpleIcon size={16} weight="fill" className="shrink-0 text-accent-text max-sm:hidden" />
-          <h1 className="whitespace-nowrap text-[14.5px] font-semibold tracking-[-0.02em] sm:text-[16px]">私密片库</h1>
-          <span className="shrink-0 text-[11.5px] text-faint tabular sm:text-[12px]">{items.length}</span>
+          <div className="inline-flex shrink-0 items-center rounded-full bg-surface p-0.5 hairline" role="tablist" aria-label="私密片库分区">
+            <button type="button" role="tab" aria-selected={section === "long"} onClick={() => setSection("long")}
+              className={`rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors sm:px-3 sm:text-[12.5px] ${section === "long" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"}`}>
+              长视频
+            </button>
+            <button type="button" role="tab" aria-selected={section === "shorts"} onClick={() => setSection("shorts")}
+              className={`rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors sm:px-3 sm:text-[12.5px] ${section === "shorts" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"}`}>
+              短视频
+            </button>
+          </div>
+          {section === "long" && (
+            <span className="shrink-0 text-[11.5px] text-faint tabular sm:text-[12px]">{items.length}</span>
+          )}
           {activeOffline.length > 0 && (
             <span className="hidden items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text sm:inline-flex tabular">
               <CloudArrowDownIcon size={12} />离线中 {activeOffline.length}
@@ -372,34 +385,38 @@ export default function AdultLibrary() {
           )}
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1.5">
-          <button className={`icon-btn max-sm:size-8 ${showContinue ? "text-accent-text" : ""}`} onClick={toggleShowContinue}
-            aria-pressed={showContinue} title={showContinue ? "隐藏继续观看" : "显示继续观看"} aria-label={showContinue ? "隐藏继续观看" : "显示继续观看"}>
-            <ClockCounterClockwiseIcon size={16} weight={showContinue ? "fill" : "regular"} />
-          </button>
-          <button className="icon-btn max-sm:size-8" onClick={pickRandom} title="随便看一部" aria-label="随便看一部">
-            <ShuffleIcon size={16} />
-          </button>
-          <button className="btn btn-primary h-8 px-2 text-[12.5px] sm:h-9 sm:px-3" onClick={() => setFinderQuery("")} aria-label="找资源">
-            <MagnetIcon size={15} /><span className="max-sm:hidden">找资源</span>
-          </button>
-          <button className="icon-btn max-sm:size-8" onClick={() => setOrganizeOpen(true)} title="整理（扁平化 / 归档 / 去重 / 命名）" aria-label="整理片库">
-            <SparkleIcon size={16} />
-          </button>
-          <button className="icon-btn relative max-sm:size-8" onClick={() => setFollowsOpen(true)} title="演员订阅追新" aria-label="演员订阅追新">
-            <BellIcon size={16} />
-            {unseenFollowReleases.length > 0 && <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-accent" />}
-          </button>
-          <button className="icon-btn max-sm:size-8" onClick={() => void triggerScan()} disabled={scanning} title="扫描新片" aria-label="扫描新片">
-            <ArrowsClockwiseIcon size={16} className={scanning ? "animate-spin" : ""} />
-          </button>
-          <button className="icon-btn max-sm:size-8" onClick={() => setViewMode(m => m === "grid" ? "deck" : "grid")}
-            title={viewMode === "grid" ? "切换横滑大卡模式" : "切换网格模式"} aria-label="切换浏览模式">
-            {viewMode === "grid" ? <CardsIcon size={16} /> : <SquaresFourIcon size={16} />}
-          </button>
-          <button className="icon-btn max-sm:hidden" onClick={() => setAspectOverride(aspect === "landscape" ? "portrait" : "landscape")}
-            title={aspect === "landscape" ? "切换竖版海报" : "切换横版封面"} aria-label="切换封面比例">
-            {aspect === "landscape" ? <SquareHalfIcon size={16} /> : <RectangleIcon size={16} />}
-          </button>
+          {section === "long" && (
+            <>
+              <button className={`icon-btn max-sm:size-8 ${showContinue ? "text-accent-text" : ""}`} onClick={toggleShowContinue}
+                aria-pressed={showContinue} title={showContinue ? "隐藏继续观看" : "显示继续观看"} aria-label={showContinue ? "隐藏继续观看" : "显示继续观看"}>
+                <ClockCounterClockwiseIcon size={16} weight={showContinue ? "fill" : "regular"} />
+              </button>
+              <button className="icon-btn max-sm:size-8" onClick={pickRandom} title="随便看一部" aria-label="随便看一部">
+                <ShuffleIcon size={16} />
+              </button>
+              <button className="btn btn-primary h-8 px-2 text-[12.5px] sm:h-9 sm:px-3" onClick={() => setFinderQuery("")} aria-label="找资源">
+                <MagnetIcon size={15} /><span className="max-sm:hidden">找资源</span>
+              </button>
+              <button className="icon-btn max-sm:size-8" onClick={() => setOrganizeOpen(true)} title="整理（扁平化 / 归档 / 去重 / 命名）" aria-label="整理片库">
+                <SparkleIcon size={16} />
+              </button>
+              <button className="icon-btn relative max-sm:size-8" onClick={() => setFollowsOpen(true)} title="演员订阅追新" aria-label="演员订阅追新">
+                <BellIcon size={16} />
+                {unseenFollowReleases.length > 0 && <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-accent" />}
+              </button>
+              <button className="icon-btn max-sm:size-8" onClick={() => void triggerScan()} disabled={scanning} title="扫描新片" aria-label="扫描新片">
+                <ArrowsClockwiseIcon size={16} className={scanning ? "animate-spin" : ""} />
+              </button>
+              <button className="icon-btn max-sm:size-8" onClick={() => setViewMode(m => m === "grid" ? "deck" : "grid")}
+                title={viewMode === "grid" ? "切换横滑大卡模式" : "切换网格模式"} aria-label="切换浏览模式">
+                {viewMode === "grid" ? <CardsIcon size={16} /> : <SquaresFourIcon size={16} />}
+              </button>
+              <button className="icon-btn max-sm:hidden" onClick={() => setAspectOverride(aspect === "landscape" ? "portrait" : "landscape")}
+                title={aspect === "landscape" ? "切换竖版海报" : "切换横版封面"} aria-label="切换封面比例">
+                {aspect === "landscape" ? <SquareHalfIcon size={16} /> : <RectangleIcon size={16} />}
+              </button>
+            </>
+          )}
           {statusQuery.data?.has_password && (
             <button className="icon-btn text-accent-text" onClick={() => void lockNow()} title="立即上锁" aria-label="立即上锁">
               <LockSimpleIcon size={16} weight="fill" />
@@ -410,6 +427,7 @@ export default function AdultLibrary() {
       </header>
 
       <main className="mx-auto max-w-[1400px] px-3 pb-24 pt-5 sm:px-8">
+        {section === "shorts" ? <ShortsSection /> : <>
         {/* Continue Watching (Isolated private progress, default OFF, compact strip) */}
         {showContinue && !q && filter === "all" && !actor && (
           <section className="mb-4">
@@ -648,6 +666,7 @@ export default function AdultLibrary() {
             })}
           </div>
         )}
+        </>}
       </main>
 
       {activeItem && (

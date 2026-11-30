@@ -4,6 +4,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { adultAdmin, type AdultAdminConfig } from "../../api/adult";
+import { shortsAdmin } from "../../api/shorts";
 import { FolderPicker } from "../../components/Dialogs";
 import { ErrorState } from "../../components/ErrorState";
 import { NumberRoll } from "../../components/NumberRoll";
@@ -29,7 +30,11 @@ export default function AdultSettings() {
     queryFn: adultAdmin.get,
     refetchInterval: q => (q.state.data && q.state.data.stats.total > q.state.data.stats.scraped && q.state.data.config.auto_scrape ? 5000 : false),
   });
-  const [picking, setPicking] = useState(false);
+  const shortsQuery = useQuery({
+    queryKey: ["shorts-admin"],
+    queryFn: shortsAdmin.get,
+  });
+  const [picking, setPicking] = useState<null | "long" | "shorts">(null);
   const [target, setTarget] = useState("/");
   const [pwdOpen, setPwdOpen] = useState(false);
   const [pwdDraft, setPwdDraft] = useState("");
@@ -58,13 +63,37 @@ export default function AdultSettings() {
     }
   };
 
+  const shortsPaths = shortsQuery.data?.config.paths ?? [];
+
   const addPath = async (): Promise<void> => {
-    if (paths.includes(target)) { setPicking(false); return; }
-    if (await save({ paths: [...paths, target] }, "已添加私密片库目录")) setPicking(false);
+    const clean = target.trim();
+    if (!clean) return;
+    if (picking === "shorts") {
+      if (shortsPaths.includes(clean)) { toast.info("这个短视频目录已经在列表里了"); setPicking(null); return; }
+      try {
+        await shortsAdmin.save([...shortsPaths, clean]);
+        void client.invalidateQueries({ queryKey: ["shorts-admin"] });
+        void client.invalidateQueries({ queryKey: ["shorts-list"] });
+        toast.success("已添加短视频目录并开始限速扫描", clean);
+        setPicking(null);
+      } catch (e) { toast.error("保存失败", e); }
+      return;
+    }
+    if (paths.includes(clean)) { setPicking(null); return; }
+    if (await save({ paths: [...paths, clean] }, "已添加私密片库目录")) setPicking(null);
   };
 
   const removePath = (p: string): void => {
     void save({ paths: paths.filter(x => x !== p) }, "已移除目录");
+  };
+
+  const removeShortsPath = async (p: string): Promise<void> => {
+    try {
+      await shortsAdmin.save(shortsPaths.filter(x => x !== p));
+      void client.invalidateQueries({ queryKey: ["shorts-admin"] });
+      void client.invalidateQueries({ queryKey: ["shorts-list"] });
+      toast.success("已移除短视频目录", p);
+    } catch (e) { toast.error("移除失败", e); }
   };
 
   return (
@@ -102,8 +131,8 @@ export default function AdultSettings() {
 
       <div className="mt-4 divide-y divide-line">
         {/* Paths */}
-        <Row title="独立生效目录" hint="只扫描和展示这些路径下的视频，普通影视库和 TMDB 会自动跳过这些目录。添加目录后会在后台全自动扫描并刮削。">
-          <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setTarget("/"); setPicking(true); }}>
+        <Row title="独立生效目录（长视频）" hint="只扫描和展示这些路径下的长视频，普通影视库和 TMDB 会自动跳过这些目录。添加目录后会在后台全自动扫描并刮削。">
+          <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setTarget("/"); setPicking("long"); }}>
             <FolderPlusIcon size={15} />添加目录
           </button>
         </Row>
@@ -114,6 +143,26 @@ export default function AdultSettings() {
                 <FolderSimpleIcon size={15} weight="duotone" className="text-accent-text" />
                 <span className="font-mono text-[12.5px]">{p}</span>
                 <button className="ml-1 text-faint hover:text-danger" aria-label={`移除 ${p}`} onClick={() => removePath(p)}>
+                  <XIcon size={13} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {/* Shorts roots */}
+        <Row title="短视频生效目录" hint="供私密片库「短视频」分区限速索引（自动解析 TGVIO manifest.json 与合集，默认 /115/Yello/短视频）。">
+          <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setTarget("/"); setPicking("shorts"); }}>
+            <FolderPlusIcon size={15} />添加目录
+          </button>
+        </Row>
+        {shortsPaths.length > 0 && (
+          <div className="flex flex-wrap gap-2 py-3">
+            {shortsPaths.map(p => (
+              <span key={p} className="inline-flex items-center gap-1.5 rounded-[10px] bg-surface px-3 py-1.5 text-[13px] hairline">
+                <FolderSimpleIcon size={15} weight="duotone" className="text-accent-text" />
+                <span className="font-mono text-[12.5px]">{p}</span>
+                <button className="ml-1 text-faint hover:text-danger" aria-label={`移除 ${p}`} onClick={() => void removeShortsPath(p)}>
                   <XIcon size={13} />
                 </button>
               </span>
@@ -253,8 +302,8 @@ export default function AdultSettings() {
         </Row>
       </div>
 
-      <Sheet open={picking} onClose={() => setPicking(false)} width={520} title="选择私密片库目录"
-        footer={<><button className="btn btn-ghost" onClick={() => setPicking(false)}>取消</button>
+      <Sheet open={picking !== null} onClose={() => setPicking(null)} width={520} title={picking === "shorts" ? "选择短视频目录" : "选择私密片库目录"}
+        footer={<><button className="btn btn-ghost" onClick={() => setPicking(null)}>取消</button>
           <button className="btn btn-primary" onClick={() => void addPath()}>添加这个目录</button></>}>
         <FolderPicker start="/" value={target} onChange={setTarget} />
         <p className="mt-2 font-mono text-[12px] text-faint">{target}</p>

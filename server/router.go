@@ -210,6 +210,15 @@ func Init(e *gin.Engine) {
 	auth.POST("/tgvio/adult/follows", middlewares.AuthNotGuest, handles.TgvioAdultFollowsAction)
 	auth.GET("/tgvio/adult/discover", middlewares.AuthNotGuest, handles.TgvioAdultDiscover)
 	auth.GET("/tgvio/adult/actor", middlewares.AuthNotGuest, handles.TgvioAdultActorWorks)
+
+	// Private Shorts (短视频专区 — shares adult vault password lock & isolation)
+	auth.GET("/tgvio/shorts/list", middlewares.AuthNotGuest, handles.TgvioShortsList)
+	auth.POST("/tgvio/shorts/scan", middlewares.AuthNotGuest, handles.TgvioShortsScan)
+	auth.POST("/tgvio/shorts/star", middlewares.AuthNotGuest, handles.TgvioShortsStar)
+	auth.POST("/tgvio/shorts/tags", middlewares.AuthNotGuest, handles.TgvioShortsTags)
+	auth.POST("/tgvio/shorts/delete", middlewares.AuthNotGuest, handles.TgvioShortsDelete)
+	auth.GET("/tgvio/shorts/duplicates", middlewares.AuthNotGuest, handles.TgvioShortsDuplicates)
+	auth.GET("/tgvio/shorts/play", middlewares.AuthNotGuest, handles.TgvioShortsPlay)
 	if flags.Debug || flags.Dev {
 		debug(g.Group("/debug"))
 	}
@@ -231,6 +240,7 @@ func admin(g *gin.RouterGroup) {
 	tgvioAdmin.POST("/posters/test", handles.TgvioPosterTest)
 	tgvioAdmin.POST("/posters/reset", handles.TgvioPosterReset)
 	tgvioAdmin.Any("/adult", handles.TgvioAdultAdmin)
+	tgvioAdmin.Any("/shorts", handles.TgvioShortsAdmin)
 	tgvioAdmin.POST("/adult/reset", handles.TgvioAdultAdminReset)
 	tgvioAdmin.POST("/adult/scan", handles.TgvioAdultAdminScan)
 	tgvioAdmin.GET("/115/sources", handles.TgvioMountSources)
