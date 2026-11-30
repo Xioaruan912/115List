@@ -783,60 +783,54 @@ func (s *AdultStore) DiscoverAdult(ctx context.Context, excludeCodes []string) (
 	adultDiscMu.Unlock()
 
 	if stale {
-		// Pull a broad, diverse pool of major studio & trending releases from Sukebei RSS
-		// (S1, IdeaPocket, Moodyz, Madonna, Premium, Kawaii, plus overall trending).
-		feeds := []string{
-			"https://sukebei.nyaa.si/?page=rss&c=2_2&s=seeders&o=desc",
-			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=SONE",
-			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=IPZZ",
-			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=MIDV",
-			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=JUQ",
-			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=PRED",
-			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=CAWD",
-			"https://sukebei.nyaa.si/?page=rss&c=2_2&q=MIDA",
+		// Sequentially pull a broad, diverse pool of major studio releases from Sukebei RSS
+		// (gentle 350ms pacing avoids Sukebei burst rate-limiting and yields 150-250 unique codes).
+		studios := []string{"SONE", "IPZZ", "MIDV", "JUQ", "PRED", "CAWD", "MIDA", "SSIS"}
+		rand.Shuffle(len(studios), func(i, j int) { studios[i], studios[j] = studios[j], studios[i] })
+		picked := studios[:4]
+		seen := map[string]bool{}
+		all := make([]string, 0, 200)
+		for idx, st := range picked {
+			if ctx.Err() != nil {
+				break
+			}
+			if idx > 0 {
+				select {
+				case <-ctx.Done():
+				case <-time.After(350 * time.Millisecond):
+				}
+			}
+			u := "https://sukebei.nyaa.si/?page=rss&c=2_2&q=" + url.QueryEscape(st)
+			fctx, fc := context.WithTimeout(ctx, 6*time.Second)
+			req, err := http.NewRequestWithContext(fctx, http.MethodGet, u, nil)
+			if err != nil {
+				fc()
+				continue
+			}
+			req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+			resp, err := s.httpClient().Do(req)
+			if err != nil {
+				fc()
+				continue
+			}
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+			resp.Body.Close()
+			fc()
+			for _, m := range reStdAdultCode.FindAllStringSubmatch(string(raw), -1) {
+				if len(m) < 3 {
+					continue
+				}
+				prefix := strings.ToUpper(m[1])
+				if reResSkip.MatchString(prefix) {
+					continue
+				}
+				code := prefix + "-" + m[2]
+				if !seen[code] && !owned[code] {
+					seen[code] = true
+					all = append(all, code)
+				}
+			}
 		}
-		var (
-			fwg  sync.WaitGroup
-			fmu  sync.Mutex
-			seen = map[string]bool{}
-			all  = make([]string, 0, 120)
-		)
-		for _, feed := range feeds {
-			fwg.Add(1)
-			go func(u string) {
-				defer fwg.Done()
-				fctx, fc := context.WithTimeout(ctx, 5*time.Second)
-				defer fc()
-				req, err := http.NewRequestWithContext(fctx, http.MethodGet, u, nil)
-				if err != nil {
-					return
-				}
-				req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-				resp, err := s.httpClient().Do(req)
-				if err != nil {
-					return
-				}
-				raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
-				resp.Body.Close()
-				for _, m := range reStdAdultCode.FindAllStringSubmatch(string(raw), -1) {
-					if len(m) < 3 {
-						continue
-					}
-					prefix := strings.ToUpper(m[1])
-					if reResSkip.MatchString(prefix) {
-						continue
-					}
-					code := prefix + "-" + m[2]
-					fmu.Lock()
-					if !seen[code] && !owned[code] {
-						seen[code] = true
-						all = append(all, code)
-					}
-					fmu.Unlock()
-				}
-			}(feed)
-		}
-		fwg.Wait()
 		rand.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
 		adultDiscMu.Lock()
 		adultDiscCandidates = all
@@ -873,7 +867,7 @@ func (s *AdultStore) DiscoverAdult(ctx context.Context, excludeCodes []string) (
 		var (
 			wg  sync.WaitGroup
 			mu  sync.Mutex
-			sem = make(chan struct{}, 6)
+			sem = make(chan struct{}, 2) // gentle concurrency avoids r18.dev burst throttling
 			add []AdultDiscoverItem
 		)
 		for _, code := range toFetch {
@@ -881,8 +875,11 @@ func (s *AdultStore) DiscoverAdult(ctx context.Context, excludeCodes []string) (
 			go func(c string) {
 				defer wg.Done()
 				sem <- struct{}{}
-				defer func() { <-sem }()
-				tctx, tc := context.WithTimeout(ctx, 5*time.Second)
+				defer func() {
+					time.Sleep(120 * time.Millisecond)
+					<-sem
+				}()
+				tctx, tc := context.WithTimeout(ctx, 6*time.Second)
 				defer tc()
 				if item, ok := s.fetchR18DiscoverDetail(tctx, c); ok {
 					mu.Lock()
