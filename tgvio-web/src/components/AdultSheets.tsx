@@ -17,6 +17,19 @@ import { encodePath } from "../lib/path";
 import { formatClock } from "../lib/progress";
 import { toast } from "../stores/toast";
 
+const DISC_SEEN_KEY = "tgvio-web:adult-discover-seen";
+
+function readSeenDisc(): string[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DISC_SEEN_KEY) ?? "[]");
+    return Array.isArray(raw) ? raw.filter((s): s is string => typeof s === "string") : [];
+  } catch { return []; }
+}
+
+function saveSeenDisc(codes: string[]): void {
+  try { localStorage.setItem(DISC_SEEN_KEY, JSON.stringify(codes.slice(-120))); } catch { /* ignore */ }
+}
+
 function upgradeSampleUrl(url: string): string {
   if (!url) return url;
   if (url.includes("dmm.co.jp/") && url.includes("/digital/video/") && !url.includes("jp-")) {
@@ -47,8 +60,8 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
   const [resSort, setResSort] = useState<ResSort>("default");
   const [saving, setSaving] = useState<Set<string>>(new Set());
   const [done, setDone] = useState<Set<string>>(new Set());
-  const [discRound, setDiscRound] = useState(0);
-  const seenDiscRef = useRef<string[]>([]);
+  const [discRound, setDiscRound] = useState(() => Date.now());
+  const seenDiscRef = useRef<string[]>(readSeenDisc());
   const [gallery, setGallery] = useState<{ images: string[]; index: number } | null>(null);
   const touchStartX = useRef<number | null>(null);
 
@@ -74,13 +87,16 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
   const discoverQuery = useQuery({
     queryKey: ["adult-discover", discRound],
     queryFn: async () => {
-      const res = await adult.discover(seenDiscRef.current.slice(-48));
+      const res = await adult.discover(seenDiscRef.current.slice(-120));
       const newCodes = (res.items ?? []).map(i => i.code).filter(Boolean);
-      seenDiscRef.current = Array.from(new Set([...seenDiscRef.current, ...newCodes]));
+      const merged = Array.from(new Set([...seenDiscRef.current, ...newCodes])).slice(-120);
+      seenDiscRef.current = merged;
+      saveSeenDisc(merged);
       return res;
     },
     enabled: !searched,
     staleTime: 0,
+    gcTime: 0,
     retry: false,
   });
 

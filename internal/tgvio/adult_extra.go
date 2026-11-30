@@ -788,12 +788,13 @@ func (s *AdultStore) DiscoverAdult(ctx context.Context, excludeCodes []string) (
 	stale := len(adultDiscCandidates) == 0 || time.Since(adultDiscAt) >= 2*time.Hour
 	adultDiscMu.Unlock()
 
-	if stale {
-		// Sequentially pull a broad, diverse pool of major studio releases from Sukebei RSS
-		// (gentle 350ms pacing avoids Sukebei burst rate-limiting and yields 150-250 unique codes).
-		studios := []string{"SONE", "IPZZ", "MIDV", "JUQ", "PRED", "CAWD", "MIDA", "SSIS"}
+	fetchStudioCandidates := func(count int) []string {
+		studios := []string{"SONE", "IPZZ", "MIDV", "JUQ", "PRED", "CAWD", "MIDA", "SSIS", "ABW", "STARS", "PPPE", "FSDSS", "MIAB", "DLDSS", "EBWH", "ADN"}
 		rand.Shuffle(len(studios), func(i, j int) { studios[i], studios[j] = studios[j], studios[i] })
-		picked := studios[:4]
+		if count > len(studios) {
+			count = len(studios)
+		}
+		picked := studios[:count]
 		seen := map[string]bool{}
 		all := make([]string, 0, 200)
 		for idx, st := range picked {
@@ -838,6 +839,11 @@ func (s *AdultStore) DiscoverAdult(ctx context.Context, excludeCodes []string) (
 			}
 		}
 		rand.Shuffle(len(all), func(i, j int) { all[i], all[j] = all[j], all[i] })
+		return all
+	}
+
+	if stale {
+		all := fetchStudioCandidates(4)
 		adultDiscMu.Lock()
 		adultDiscCandidates = all
 		adultDiscPool = nil
@@ -868,6 +874,27 @@ func (s *AdultStore) DiscoverAdult(ctx context.Context, excludeCodes []string) (
 		}
 	}
 	adultDiscMu.Unlock()
+
+	// If candidate pool ran dry after many "换一批" clicks, pull fresh codes from other studios.
+	if available < 6 && len(toFetch) < 6 {
+		more := fetchStudioCandidates(3)
+		adultDiscMu.Lock()
+		existing := map[string]bool{}
+		for _, c := range adultDiscCandidates {
+			existing[c] = true
+		}
+		for _, code := range more {
+			if !existing[code] {
+				adultDiscCandidates = append(adultDiscCandidates, code)
+				existing[code] = true
+			}
+			if len(toFetch) < 12 && !adultDiscTried[code] && !owned[code] && !excluded[code] {
+				adultDiscTried[code] = true
+				toFetch = append(toFetch, code)
+			}
+		}
+		adultDiscMu.Unlock()
+	}
 
 	if len(toFetch) > 0 {
 		var (
