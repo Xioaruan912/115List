@@ -740,6 +740,12 @@ func (s *AdultStore) fetchR18DiscoverDetail(ctx context.Context, code string) (*
 		img := strings.TrimSpace(g.ImageFull)
 		if img == "" {
 			img = strings.TrimSpace(g.ImageThumb)
+			// Upgrade DMM small sample thumb (.../abc123-1.jpg) to full-res (.../abc123jp-1.jpg).
+			if strings.Contains(img, "pics.dmm.co.jp/digital/video/") && !strings.Contains(img, "jp-") {
+				if idx := strings.LastIndex(img, "-"); idx > 0 {
+					img = img[:idx] + "jp" + img[idx:]
+				}
+			}
 		}
 		if img != "" {
 			samples = append(samples, img)

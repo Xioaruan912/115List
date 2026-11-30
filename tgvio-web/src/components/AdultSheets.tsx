@@ -3,6 +3,7 @@ import {
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import {
   adult, adultImageSrc, type AdultBookmark, type AdultDiscoverItem, type AdultFollow, type AdultItem, type AdultMeta, type AdultOrganizeStep, type AdultRenameStep, type AdultSubtitleHit,
@@ -188,8 +189,8 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
               ); })}
             </div>
           )}
-          {gallery && (
-            <div className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/90 p-4 select-none"
+          {gallery && createPortal(
+            <div className="fixed inset-0 z-[80] flex flex-col items-center justify-center bg-black/95 p-3 select-none"
               onClick={() => setGallery(null)}
               onTouchStart={e => { touchStartX.current = e.touches[0]?.clientX ?? null; }}
               onTouchEnd={e => {
@@ -213,21 +214,22 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose }: {
                 <>
                   <button type="button" aria-label="上一张"
                     onClick={e => { e.stopPropagation(); setGallery(g => g ? { ...g, index: (g.index - 1 + g.images.length) % g.images.length } : null); }}
-                    className="absolute left-3 top-1/2 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-white/15 text-white backdrop-blur-md hover:bg-white/25">
+                    className="absolute left-2.5 top-1/2 z-10 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/25">
                     <CaretLeftIcon size={20} />
                   </button>
                   <button type="button" aria-label="下一张"
                     onClick={e => { e.stopPropagation(); setGallery(g => g ? { ...g, index: (g.index + 1) % g.images.length } : null); }}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-white/15 text-white backdrop-blur-md hover:bg-white/25">
+                    className="absolute right-2.5 top-1/2 z-10 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/25">
                     <CaretRightIcon size={20} />
                   </button>
                 </>
               )}
               <img src={gallery.images[gallery.index]} alt="" referrerPolicy="no-referrer"
                 onClick={e => e.stopPropagation()}
-                className="max-h-[80dvh] max-w-full rounded-[12px] object-contain" />
+                className="w-[94vw] max-w-[960px] max-h-[82dvh] rounded-[12px] object-contain" />
               <p className="mt-3 text-[12px] text-white/60">左右滑动或点击箭头切换</p>
-            </div>
+            </div>,
+            document.body,
           )}
         </div>
       )}
