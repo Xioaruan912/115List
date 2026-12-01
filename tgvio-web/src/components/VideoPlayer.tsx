@@ -1,27 +1,31 @@
 import {
-  ArrowClockwiseIcon, BookmarkSimpleIcon, CaretLeftIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, LockOpenIcon, LockSimpleIcon, PauseIcon, PictureInPictureIcon, PlayIcon, SpeakerHighIcon,
-  ScreencastIcon, SkipForwardIcon, SpeakerLowIcon, SpeakerSlashIcon,
+  ArrowClockwiseIcon, BookmarkSimpleIcon, CaretLeftIcon, CheckIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, FlipHorizontalIcon, FrameCornersIcon, LockOpenIcon, LockSimpleIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, ScreencastIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import { adult, consumeSeekTarget, isAdultPath, type AdultBookmark } from "../api/adult";
 import type { CloudQuality, CloudVideo } from "../api/fs";
+import { useIsMobile } from "../hooks/useMedia";
+import { useCast, useMediaSession, type SessionMeta } from "../hooks/useMediaSession";
 import { apiBase } from "../lib/config";
 import { absolute } from "../lib/links";
 import { spring } from "../lib/motion";
+import {
+  LONG_SPEEDS, QUALITY_KEY, loadFit, loadSkipIntro, loadSound, loadSpeed, saveFit, saveSkipIntro, saveSound, saveSpeed, swipeSeekSeconds, type VideoFit,
+} from "../lib/playerPrefs";
 import { formatClock, resumeAt, saveProgress } from "../lib/progress";
 import { setSubtitlesOff, subtitlesOff, takePreferred, type SubtitleTrack } from "../lib/subtitles";
-import { NextUp, type NextEpisode } from "./NextUp";
-import { useCast, useMediaSession, type SessionMeta } from "../hooks/useMediaSession";
-import { SubtitleLayer, SubtitleMenu } from "./Subtitles";
 import { useUi } from "../stores/ui";
+import { NextUp, type NextEpisode } from "./NextUp";
+import { SubtitleLayer, SubtitleMenu } from "./Subtitles";
 
 /**
  * The video player inside the viewer: its own controls (scrubber with buffered
- * ranges and a hover time, volume, speed, picture in picture, full screen),
+ * ranges, bookmark markers, and hover/drag time preview, volume, persistent speed,
+ * picture in picture, full screen, swipe-to-seek, fill/mirror/sleep timer),
  * keyboard and double-tap seeking, resume, and honest states for the slow and
- * the unplayable. 115 hands out 4K H.265 files that many browsers cannot decode,
- * so "it will not play" gets a way out instead of an endless spinner.
+ * the unplayable.
  */
 
 /** Hand-off links for players that take a URL, per platform. */
@@ -56,11 +60,7 @@ export function externalPlayers(url: string): { label: string; href: string }[] 
 }
 
 type Phase = "loading" | "ready" | "blocked" | "failed";
-
-const SPEEDS = [0.75, 1, 1.25, 1.5, 2];
-const VOLUME_KEY = "tgvio-web:volume";
-const QUALITY_KEY = "tgvio-web:quality";
-
+type SleepMode = "off" | "episode" | 15 | 30 | 60;
 type Source = { kind: "origin" } | { kind: "cloud"; quality: CloudQuality };
 
 /** The cloud version that plays everywhere without eating bandwidth: 1080P or the nearest below. */
@@ -74,10 +74,6 @@ function firstSource(info: CloudVideo | null): Source {
   try { preferred = localStorage.getItem(QUALITY_KEY) ?? ""; } catch { /* ignore */ }
   if (!info || preferred === "origin") return { kind: "origin" };
   return { kind: "cloud", quality: info.qualities.find(q => q.name === preferred) ?? bestCloud(info.qualities) };
-}
-
-function savedVolume(): { volume: number; muted: boolean } {
-  try { return { volume: 1, muted: false, ...JSON.parse(localStorage.getItem(VOLUME_KEY) ?? "{}") }; } catch { return { volume: 1, muted: false }; }
 }
 
 function IconButton({ label, onClick, children, active = false }: { label: string; onClick: () => void; children: React.ReactNode; active?: boolean }) {
@@ -103,14 +99,16 @@ function Flash({ flash }: { flash: { id: number; kind: "play" | "pause" } | null
   );
 }
 
-function Scrubber({ video, time, duration, buffered, rotated = false, onSeek, onScrub }: {
+function Scrubber({ video, time, duration, buffered, bookmarks, rotated = false, onSeek, onScrub, onPreview }: {
   video: HTMLVideoElement | null;
   time: number;
   duration: number;
   buffered: [number, number][];
+  bookmarks: AdultBookmark[];
   rotated?: boolean;
   onSeek: (time: number) => void;
   onScrub: (active: boolean) => void;
+  onPreview: (time: number | null) => void;
 }) {
   const track = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
@@ -127,29 +125,66 @@ function Scrubber({ video, time, duration, buffered, rotated = false, onSeek, on
   return (
     <div
       ref={track}
-      className="group/scrub relative flex h-5 cursor-pointer touch-none items-center"
+      className="group/scrub relative flex h-6 cursor-pointer touch-none items-center"
       role="slider" aria-label="进度" aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(time)} tabIndex={-1}
-      onPointerDown={event => { if (!duration) return; event.currentTarget.setPointerCapture(event.pointerId); setDrag(at(event)); onScrub(true); }}
-      onPointerMove={event => { const value = at(event); setHover(value); if (drag !== null) setDrag(value); }}
-      onPointerUp={event => { if (drag !== null) { onSeek(at(event) * duration); setDrag(null); onScrub(false); } }}
-      onPointerCancel={() => { setDrag(null); onScrub(false); }}
+      onPointerDown={event => {
+        if (!duration) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        const v = at(event);
+        setDrag(v);
+        onScrub(true);
+        onPreview(v * duration);
+      }}
+      onPointerMove={event => {
+        const value = at(event);
+        setHover(value);
+        if (drag !== null) {
+          setDrag(value);
+          onPreview(value * duration);
+        }
+      }}
+      onPointerUp={event => {
+        if (drag !== null) {
+          onSeek(at(event) * duration);
+          setDrag(null);
+          onScrub(false);
+          onPreview(null);
+        }
+      }}
+      onPointerCancel={() => { setDrag(null); onScrub(false); onPreview(null); }}
       onPointerLeave={() => setHover(null)}
     >
-      <div className="relative h-[3px] w-full overflow-hidden rounded-full bg-white/18 transition-[height] duration-200 group-hover/scrub:h-[5px]">
+      <div className={`relative w-full overflow-hidden rounded-full bg-white/18 transition-[height] duration-200 ${drag !== null ? "h-[6px]" : "h-[3px] group-hover/scrub:h-[5px]"}`}>
         {duration > 0 && buffered.map(([start, end], index) => (
           <span key={index} className="absolute inset-y-0 bg-white/30" style={{ left: `${start / duration * 100}%`, width: `${(end - start) / duration * 100}%` }} />
         ))}
         {!duration && video && <span className="scrub-wait absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/45 to-transparent" />}
         <span className="absolute inset-y-0 left-0 origin-left bg-accent" style={{ width: "100%", transform: `scaleX(${shown})` }} />
       </div>
+      {/* Saved bookmark ticks */}
+      {duration > 0 && bookmarks.map(bm => {
+        const left = Math.min(100, Math.max(0, (bm.at / duration) * 100));
+        return (
+          <button
+            key={bm.at}
+            type="button"
+            title={`跳转书签 ${bm.label || formatClock(bm.at)}`}
+            aria-label={`跳转书签 ${bm.label || formatClock(bm.at)}`}
+            onPointerDown={e => e.stopPropagation()}
+            onClick={e => { e.stopPropagation(); onSeek(bm.at); }}
+            style={{ left: `${left}%` }}
+            className="absolute top-1/2 z-[1] size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white ring-2 ring-black/60 transition-transform hover:scale-150 hover:bg-accent"
+          />
+        );
+      })}
       {duration > 0 && (
-        <span className={`pointer-events-none absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent shadow-[0_0_0_4px_rgb(196_236_92/0.25)] transition-transform duration-200 ${drag !== null ? "scale-110" : "scale-0 group-hover/scrub:scale-100"}`}
+        <span className={`pointer-events-none absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent shadow-[0_0_0_4px_rgb(196_236_92/0.25)] transition-transform duration-200 ${drag !== null ? "scale-115" : "scale-0 group-hover/scrub:scale-100"}`}
           style={{ left: `${shown * 100}%` }} />
       )}
       <AnimatePresence>
-        {tip !== null && duration > 0 && (
-          <motion.span className="pointer-events-none absolute bottom-6 -translate-x-1/2 rounded-md bg-black/75 px-2 py-1 font-mono text-[11.5px] text-white backdrop-blur-md tabular"
-            style={{ left: `${tip * 100}%` }} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}>
+        {tip !== null && drag === null && duration > 0 && (
+          <motion.span className="pointer-events-none absolute bottom-7 -translate-x-1/2 rounded-md bg-black/75 px-2 py-1 font-mono text-[11.5px] text-white backdrop-blur-md tabular"
+            style={{ left: `${Math.min(95, Math.max(5, tip * 100))}%` }} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}>
             {formatClock(tip * duration)}
           </motion.span>
         )}
@@ -161,9 +196,10 @@ function Scrubber({ video, time, duration, buffered, rotated = false, onSeek, on
 // Moving on to the next episode replaces the player; a fullscreen one asks the next to go fullscreen too.
 let carryFullscreen = false;
 
-export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitles, next, onSearchSubtitles, meta, onAspect, onDownload, onCopy, onLandscapeChange, onToggleChrome }: {
+export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitles, next, onSearchSubtitles, meta, onAspect, onDownload, onCopy, onLandscapeChange, onLockedChange, onToggleChrome }: {
   path: string;
   onLandscapeChange?: (on: boolean) => void;
+  onLockedChange?: (locked: boolean) => void;
   onToggleChrome?: () => void;
   /** What the lock screen and notifications show. */
   meta?: SessionMeta;
@@ -186,6 +222,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
 }) {
   const root = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLVideoElement>(null);
+  const isMobile = useIsMobile();
   const [url, setUrl] = useState(src);
   const [phase, setPhase] = useState<Phase>("loading");
   const [playing, setPlaying] = useState(false);
@@ -193,18 +230,24 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState<[number, number][]>([]);
-  const [{ volume, muted }, setSound] = useState(savedVolume);
-  const [speed, setSpeed] = useState(1);
+  const [{ volume, muted }, setSound] = useState(loadSound);
+  const [speed, setSpeed] = useState(() => loadSpeed(LONG_SPEEDS, 1));
+  const [fitMode, setFitMode] = useState<VideoFit>(() => loadFit("long"));
+  const [mirrored, setMirrored] = useState(false);
   const [speedMenu, setSpeedMenu] = useState(false);
+  const [toolsMenu, setToolsMenu] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
+  const [scrubPreview, setScrubPreview] = useState<number | null>(null);
+  const [sleepMode, setSleepMode] = useState<SleepMode>("off");
+  const [sleepRemain, setSleepRemain] = useState(0); // seconds left for timed sleep
   const [flash, setFlash] = useState<{ id: number; kind: "play" | "pause" } | null>(null);
   useEffect(() => {
     if (!flash) return;
     const timer = window.setTimeout(() => setFlash(null), 420);
     return () => clearTimeout(timer);
   }, [flash]);
-  const [skip, setSkip] = useState<{ id: number; side: -1 | 1 } | null>(null);
+  const [skip, setSkip] = useState<{ id: number; side: -1 | 1; secs: number } | null>(null);
   const [resumed, setResumed] = useState(0);
   const [stuck, setStuck] = useState(false);
   const [size, setSize] = useState("");
@@ -234,22 +277,31 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   // A subtitle saved from the online search shows as soon as the folder lists it.
   const trackNames = tracks.map(item => item.name).join("\n");
   useEffect(() => {
-    const saved = takePreferred(trackNames.split("\n"));
-    if (saved) setTrackName(saved);
+    const savedSub = takePreferred(trackNames.split("\n"));
+    if (savedSub) setTrackName(savedSub);
   }, [trackNames]);
   const [subDelay, setSubDelay] = useState(0);
   const [subMenu, setSubMenu] = useState(false);
   const [ended, setEnded] = useState(false);
   const [locked, setLocked] = useState(false);
   const [lockHint, setLockHint] = useState(false);
+  const lockHintTimer = useRef(0);
+  const flashLockHint = useCallback((ms = 2200) => {
+    clearTimeout(lockHintTimer.current);
+    setLockHint(true);
+    lockHintTimer.current = window.setTimeout(() => setLockHint(false), ms);
+  }, []);
+  useEffect(() => { onLockedChange?.(locked); }, [locked, onLockedChange]);
+  useEffect(() => () => { clearTimeout(lockHintTimer.current); onLockedChange?.(false); }, [onLockedChange]);
+
   const folderKey = path.slice(0, Math.max(1, path.lastIndexOf("/")));
-  const [introSecs, setIntroSecs] = useState<number>(() => {
-    try {
-      const map = JSON.parse(localStorage.getItem("tgvio-web:skip-intro") ?? "{}") as Record<string, number>;
-      return map[folderKey] || 90;
-    } catch { return 90; }
-  });
+  const [introSecs, setIntroSecs] = useState<number>(() => loadSkipIntro(folderKey, 90));
   const [introSkipped, setIntroSkipped] = useState(false);
+  const updateIntroSecs = (next: number): void => {
+    const savedVal = saveSkipIntro(folderKey, next);
+    setIntroSecs(savedVal);
+    setNotice(`片头跳过已设为 ${savedVal} 秒`);
+  };
   const skipIntroNow = (): void => {
     const v = video();
     if (!v || !duration) return;
@@ -257,15 +309,40 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     v.currentTime = target;
     setTime(target);
     setIntroSkipped(true);
-    try {
-      const map = JSON.parse(localStorage.getItem("tgvio-web:skip-intro") ?? "{}") as Record<string, number>;
-      map[folderKey] = introSecs;
-      const entries = Object.entries(map).slice(-120);
-      localStorage.setItem("tgvio-web:skip-intro", JSON.stringify(Object.fromEntries(entries)));
-    } catch { /* ignore */ }
-    setIntroSecs(introSecs);
+    saveSkipIntro(folderKey, introSecs);
     setNotice(`已跳过片头 +${introSecs}s`);
   };
+
+  // Sleep timer countdown.
+  const applySleep = (mode: SleepMode): void => {
+    setSleepMode(mode);
+    if (typeof mode === "number") {
+      setSleepRemain(mode * 60);
+      setNotice(`定时停止：${mode} 分钟后暂停`);
+    } else if (mode === "episode") {
+      setSleepRemain(0);
+      setNotice("定时停止：播完本集后暂停");
+    } else {
+      setSleepRemain(0);
+      setNotice("已关闭定时停止");
+    }
+  };
+  useEffect(() => {
+    if (typeof sleepMode !== "number") return;
+    const timer = window.setInterval(() => {
+      setSleepRemain(prev => {
+        if (prev <= 1) {
+          ref.current?.pause();
+          setSleepMode("off");
+          setNotice("定时已到，已自动暂停");
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [sleepMode]);
+
   const playNext = (): void => {
     if (!next) return;
     carryFullscreen = !!document.fullscreenElement;
@@ -274,13 +351,6 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   const [element, setElement] = useState<HTMLVideoElement | null>(null);
   useMediaSession(element, meta ?? { title: path.split("/").pop() ?? "", artwork: thumb }, playing, next ? playNext : undefined);
   const cast = useCast(element);
-  const latest = useRef({ playNext, tracks });
-  latest.current = { playNext, tracks };
-  useEffect(() => {
-    if (!carryFullscreen) return;
-    carryFullscreen = false;
-    void root.current?.requestFullscreen?.().catch(() => setNotice("已到下一集 · 按 F 回到全屏"));
-  }, []);
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
 
   // Ask which cloud versions exist before loading anything: a 4K original would
@@ -298,20 +368,36 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   }, [cloudInfo, source]);
   useEffect(() => {
     if (!notice) return;
-    const timer = window.setTimeout(() => setNotice(""), 4200);
+    const timer = window.setTimeout(() => setNotice(""), 4000);
     return () => clearTimeout(timer);
   }, [notice]);
   useEffect(() => () => hlsRef.current?.destroy(), []);
 
   const video = (): HTMLVideoElement | null => ref.current;
 
-  const switchTo = useCallback((next: Source, message = "") => {
-    const element = video();
-    pendingSeek.current = element && element.currentTime > 1 ? { time: element.currentTime } : null;
+  const applySpeed = useCallback((nextSpeed: number) => {
+    setSpeed(nextSpeed);
+    saveSpeed(nextSpeed);
+    const v = ref.current;
+    if (v) v.playbackRate = nextSpeed;
+  }, []);
+
+  const toggleFit = useCallback(() => {
+    setFitMode(cur => {
+      const next: VideoFit = cur === "contain" ? "cover" : "contain";
+      saveFit("long", next);
+      setNotice(next === "cover" ? "画面：铺满裁剪" : "画面：完整适应");
+      return next;
+    });
+  }, []);
+
+  const switchTo = useCallback((nextSource: Source, message = "") => {
+    const v = video();
+    pendingSeek.current = v && v.currentTime > 1 ? { time: v.currentTime } : null;
     setPhase("loading"); setWaiting(true); setStuck(false); setQualityMenu(false);
-    setSource(next);
+    setSource(nextSource);
     if (message) setNotice(message);
-    try { localStorage.setItem(QUALITY_KEY, next.kind === "origin" ? "origin" : next.quality.name); } catch { /* ignore */ }
+    try { localStorage.setItem(QUALITY_KEY, nextSource.kind === "origin" ? "origin" : nextSource.quality.name); } catch { /* ignore */ }
   }, []);
 
   // The original will not play: the cloud version is the way out, if there is one.
@@ -323,58 +409,70 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   // Load the chosen source. Start inside the tap that opened the viewer, so
   // mobile browsers count playback as user initiated.
   useEffect(() => {
-    const element = video();
-    if (!element || !source) return;
+    const v = video();
+    if (!v || !source) return;
     hlsRef.current?.destroy();
     hlsRef.current = null;
     let cancelled = false;
+    let retryTimer = 0;
     const start = (): void => {
-      element.volume = volume;
-      element.muted = muted;
+      v.volume = volume;
+      v.muted = muted;
+      v.playbackRate = speed;
       progressAt.current = performance.now();
-      element.play().catch((error: unknown) => {
+      v.play().catch((error: unknown) => {
         if (error instanceof DOMException && error.name === "NotAllowedError") setPhase(state => state === "failed" ? state : "blocked");
       });
     };
     if (source.kind === "origin") {
-      element.src = url;
+      v.src = url;
       start();
       return () => { cancelled = true; };
     }
     const playlist = `${apiBase}/tgvio/hls/${cloudInfo!.ticket}/${encodeURIComponent(source.quality.id)}/index.m3u8`;
-    const native = element.canPlayType("application/vnd.apple.mpegurl") !== "" && /Apple/.test(navigator.vendor);
+    const native = v.canPlayType("application/vnd.apple.mpegurl") !== "" && /Apple/.test(navigator.vendor);
     if (native) {
-      element.src = playlist; // Safari and iPhone play HLS themselves
-      element.load();
+      v.src = playlist; // Safari and iPhone play HLS themselves
+      v.load();
       start();
     } else {
       void import("hls.js").then(({ default: Hls }) => {
         if (cancelled) return;
         if (!Hls.isSupported()) {
-          if (element.canPlayType("application/vnd.apple.mpegurl")) { element.src = playlist; element.load(); start(); } else setPhase("failed");
+          if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = playlist; v.load(); start(); } else setPhase("failed");
           return;
         }
-        const hls = new Hls({ maxBufferLength: 40, backBufferLength: 30, fragLoadingMaxRetry: 4 });
+        const hls = new Hls({ maxBufferLength: 45, backBufferLength: 30, fragLoadingMaxRetry: 4, manifestLoadingMaxRetry: 3 });
         hlsRef.current = hls;
+        let netRetries = 0;
+        let mediaRetries = 0;
         hls.on(Hls.Events.ERROR, (_event, data) => {
           if (!data.fatal) return;
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-          else setPhase("failed");
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+            mediaRetries++;
+            hls.recoverMediaError();
+          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 2) {
+            netRetries++;
+            clearTimeout(retryTimer);
+            retryTimer = window.setTimeout(() => { if (!cancelled) hls.startLoad(); }, 800 * netRetries);
+          } else {
+            setPhase("failed");
+          }
         });
         hls.loadSource(playlist);
-        hls.attachMedia(element);
+        hls.attachMedia(v);
         start();
       }).catch(() => setPhase("failed"));
     }
-    return () => { cancelled = true; };
+    return () => { cancelled = true; clearTimeout(retryTimer); };
   }, [source, url, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Nothing arriving for a long while: offer the way out, without stopping the attempt.
   useEffect(() => {
     if (phase === "failed") return;
     const timer = window.setInterval(() => {
-      const element = video();
-      if (!element) return;
+      const v = video();
+      if (!v) return;
       const quiet = performance.now() - progressAt.current;
       setStuck(waiting && quiet > (duration ? 20_000 : 14_000));
     }, 1000);
@@ -382,8 +480,8 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   }, [waiting, duration, phase]);
 
   useEffect(() => () => {
-    const element = video();
-    if (element && element.currentTime > 0) saveProgress(path, element.currentTime, element.duration);
+    const v = video();
+    if (v && v.currentTime > 0) saveProgress(path, v.currentTime, v.duration);
   }, [path]);
 
   useEffect(() => {
@@ -402,32 +500,34 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   }, []);
 
   const toggle = useCallback(() => {
-    const element = video();
-    if (!element || phase === "failed") return;
-    if (element.paused) {
+    const v = video();
+    if (!v || phase === "failed") return;
+    if (v.paused) {
       if (phase === "blocked") { setPhase("loading"); setWaiting(true); progressAt.current = performance.now(); }
-      void element.play().catch(() => setPhase("blocked"));
+      void v.play().catch(() => setPhase("blocked"));
       setFlash({ id: Date.now(), kind: "play" });
+    } else {
+      v.pause();
+      setFlash({ id: Date.now(), kind: "pause" });
     }
-    else { element.pause(); setFlash({ id: Date.now(), kind: "pause" }); }
   }, [phase]);
 
   const seekBy = useCallback((delta: number) => {
-    const element = video();
-    if (!element || !element.duration) return;
-    element.currentTime = Math.min(element.duration - 0.5, Math.max(0, element.currentTime + delta));
-    setSkip({ id: Date.now(), side: delta < 0 ? -1 : 1 });
+    const v = video();
+    if (!v || !v.duration) return;
+    v.currentTime = Math.min(v.duration - 0.5, Math.max(0, v.currentTime + delta));
+    setSkip({ id: Date.now(), side: delta < 0 ? -1 : 1, secs: Math.abs(delta) });
   }, []);
 
-  const setVolume = (next: { volume?: number; muted?: boolean }): void => {
+  const setVolume = useCallback((nextSound: { volume?: number; muted?: boolean }): void => {
     setSound(state => {
-      const value = { ...state, ...next };
-      const element = video();
-      if (element) { element.volume = value.volume; element.muted = value.muted; }
-      try { localStorage.setItem(VOLUME_KEY, JSON.stringify(value)); } catch { /* ignore */ }
+      const value = { ...state, ...nextSound };
+      const v = ref.current;
+      if (v) { v.volume = value.volume; v.muted = value.muted; }
+      saveSound(value);
       return value;
     });
-  };
+  }, []);
 
   const [cssLandscape, setCssLandscape] = useState(false);
 
@@ -439,66 +539,53 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
 
   useEffect(() => () => { onLandscapeChange?.(false); }, [onLandscapeChange]);
 
-  const toggleFullscreen = (): void => {
-    const element = video() as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+  const landscape = (): void => {
+    const v = video();
+    const orientation = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+    const isPortraitVideo = !!v && v.videoHeight > v.videoWidth && v.videoWidth > 0;
+    if (isPortraitVideo || !matchMedia("(pointer: coarse)").matches) return;
+    void orientation?.lock?.("landscape").catch(() => undefined);
+  };
+
+  const toggleFullscreen = useCallback((): void => {
+    const v = ref.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     if (cssLandscape) { setRotatedLandscape(false); return; }
     if (document.fullscreenElement) { void document.exitFullscreen(); return; }
     const isPortraitPhone = matchMedia("(pointer: coarse)").matches && window.innerHeight > window.innerWidth;
     if (root.current?.requestFullscreen) {
       void root.current.requestFullscreen().then(landscape, () => {
         if (isPortraitPhone) setRotatedLandscape(true);
-        else element?.webkitEnterFullscreen?.();
+        else v?.webkitEnterFullscreen?.();
       });
     } else if (isPortraitPhone) {
-      // iPhone Safari does not support Element.requestFullscreen or screen.orientation.lock:
-      // smoothly rotate the player 90deg into true full-screen landscape (works even with iOS Rotation Lock on).
       setRotatedLandscape(true);
     } else {
-      element?.webkitEnterFullscreen?.();
+      v?.webkitEnterFullscreen?.();
     }
-  };
-  // A phone held upright turns a wide video sideways in full screen (Android; elsewhere falls back to CSS rotate).
-  const landscape = (): void => {
-    const element = video();
-    const orientation = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
-    const isPortraitVideo = !!element && element.videoHeight > element.videoWidth && element.videoWidth > 0;
-    if (isPortraitVideo || !matchMedia("(pointer: coarse)").matches) return;
-    void orientation?.lock?.("landscape").catch(() => undefined);
-  };
+  }, [cssLandscape]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pip = typeof document !== "undefined" && document.pictureInPictureEnabled;
-
-  // Keys while the player is open. They win over the viewer's (arrows seek instead of paging).
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent): void => {
-      if (useUi.getState().dialog || event.metaKey || event.ctrlKey || event.altKey) return;
-      const element = video();
-      if (!element) return;
-      const key = event.key.toLowerCase();
-      const handled = () => { event.preventDefault(); event.stopImmediatePropagation(); };
-      if (key === " " || key === "k") { handled(); toggle(); }
-      else if (key === "arrowleft" && !event.shiftKey) { handled(); seekBy(-5); }
-      else if (key === "arrowright" && !event.shiftKey) { handled(); seekBy(5); }
-      else if (key === "j") { handled(); seekBy(-10); }
-      else if (key === "l") { handled(); seekBy(10); }
-      else if (key === "m") { handled(); setVolume({ muted: !element.muted }); }
-      else if (key === "f") { handled(); toggleFullscreen(); }
-      else if (key === "n" && event.shiftKey) { handled(); latest.current.playNext(); }
-      else if (key === "c" && latest.current.tracks.length) {
-        handled();
-        setTrackName(name => { const on = name ? null : latest.current.tracks[0].name; setSubtitlesOff(!on); return on; });
-      }
-      else if (key === "arrowup") { handled(); setVolume({ volume: Math.min(1, element.volume + 0.1), muted: false }); }
-      else if (key === "arrowdown") { handled(); setVolume({ volume: Math.max(0, element.volume - 0.1) }); }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [toggle, seekBy]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const adultVideo = isAdultPath(path);
   const [hold2x, setHold2x] = useState(false);
   const holdRef = useRef<{ timer: number; active: boolean; prevSpeed: number }>({ timer: 0, active: false, prevSpeed: 1 });
+  const [bookmarks, setBookmarks] = useState<AdultBookmark[]>([]);
   const adultBookmarksRef = useRef<AdultBookmark[] | null>(null);
+
+  // Load saved adult bookmarks so they render as clickable markers on the scrubber.
+  useEffect(() => {
+    if (!adultVideo) { setBookmarks([]); adultBookmarksRef.current = null; return; }
+    let alive = true;
+    adult.library().then(lib => {
+      if (!alive) return;
+      const clean = path.replace(/\/+$/, "");
+      const match = lib.items.find(it => it.path === clean || (it.is_dir && clean.startsWith(it.path + "/")));
+      const list = match?.bookmarks ?? [];
+      adultBookmarksRef.current = list;
+      setBookmarks(list);
+    }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [adultVideo, path]);
 
   const persistProgress = useCallback((pos: number, dur: number) => {
     if (adultVideo) {
@@ -520,28 +607,95 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         const match = lib.items.find(it => it.path === clean || (it.is_dir && clean.startsWith(it.path + "/")));
         existing = match?.bookmarks ?? [];
       }
-      const next = [...existing.filter(b => Math.abs(b.at - at) >= 5), { at, label: formatClock(at) }].sort((a, b) => a.at - b.at);
-      adultBookmarksRef.current = next;
-      await adult.bookmarks({ path }, next);
+      const nextList = [...existing.filter(b => Math.abs(b.at - at) >= 5), { at, label: formatClock(at) }].sort((a, b) => a.at - b.at);
+      adultBookmarksRef.current = nextList;
+      setBookmarks(nextList);
+      await adult.bookmarks({ path }, nextList);
       setNotice(`已添加书签 ${formatClock(at)}`);
     } catch {
       setNotice("书签保存失败");
     }
   }, [adultVideo, path]);
 
-  // Touch: tap shows or hides the controls; double tap on a side seeks 10 s (30 s for long videos >= 45 min).
-  // Long-press (350ms) engages temporary 2x playback speed until released.
+  const latest = useRef({ playNext, tracks, speed, locked, adultVideo, addAdultBookmark, toggleFit, applySpeed });
+  latest.current = { playNext, tracks, speed, locked, adultVideo, addAdultBookmark, toggleFit, applySpeed };
+
+  useEffect(() => {
+    if (!carryFullscreen) return;
+    carryFullscreen = false;
+    void root.current?.requestFullscreen?.().catch(() => setNotice("已到下一集 · 按 F 回到全屏"));
+  }, []);
+
+  // Keys while the player is open. They win over the viewer's (arrows seek instead of paging).
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      if (useUi.getState().dialog || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      const v = ref.current;
+      if (!v) return;
+      const key = event.key.toLowerCase();
+      const handled = () => { event.preventDefault(); event.stopImmediatePropagation(); };
+      if (latest.current.locked) {
+        handled();
+        if (key === "escape") { setLocked(false); setLockHint(false); setNotice("已解锁屏幕"); }
+        else flashLockHint(2000);
+        return;
+      }
+      if (key === " " || key === "k") { handled(); toggle(); }
+      else if (key === "arrowleft" && !event.shiftKey) { handled(); seekBy(-5); }
+      else if (key === "arrowright" && !event.shiftKey) { handled(); seekBy(5); }
+      else if (key === "j") { handled(); seekBy(-10); }
+      else if (key === "l") { handled(); seekBy(10); }
+      else if (key === "m") { handled(); setVolume({ muted: !v.muted }); }
+      else if (key === "f") { handled(); toggleFullscreen(); }
+      else if (key === "z") { handled(); latest.current.toggleFit(); }
+      else if (key === "b" && latest.current.adultVideo) { handled(); void latest.current.addAdultBookmark(); }
+      else if (key === "[" || key === "]") {
+        handled();
+        const curIdx = LONG_SPEEDS.indexOf(latest.current.speed as (typeof LONG_SPEEDS)[number]);
+        const baseIdx = curIdx >= 0 ? curIdx : LONG_SPEEDS.indexOf(1);
+        const nextIdx = Math.min(LONG_SPEEDS.length - 1, Math.max(0, baseIdx + (key === "]" ? 1 : -1)));
+        const nextSpd = LONG_SPEEDS[nextIdx];
+        latest.current.applySpeed(nextSpd);
+        setNotice(`播放速度 ${nextSpd}×`);
+      } else if (/^[0-9]$/.test(key) && v.duration > 0) {
+        handled();
+        const pct = Number(key) * 10;
+        const target = (pct / 100) * v.duration;
+        v.currentTime = target;
+        setTime(target);
+        setNotice(`已跳转至 ${pct}%（${formatClock(target)}）`);
+      } else if (key === "n" && event.shiftKey) { handled(); latest.current.playNext(); }
+      else if (key === "c" && latest.current.tracks.length) {
+        handled();
+        setTrackName(name => { const on = name ? null : latest.current.tracks[0].name; setSubtitlesOff(!on); return on; });
+      }
+      else if (key === "arrowup") { handled(); setVolume({ volume: Math.min(1, v.volume + 0.1), muted: false }); }
+      else if (key === "arrowdown") { handled(); setVolume({ volume: Math.max(0, v.volume - 0.1) }); }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [toggle, seekBy, setVolume, toggleFullscreen, flashLockHint]);
+
+  // Touch & swipe gestures on video stage:
+  // - Horizontal drag seeks continuously with centered time HUD (respecting rotated cssLandscape)
+  // - Long-press (350ms) engages temporary 2x playback speed until released
+  // - Double tap on left/right seeks seekStep; single tap toggles controls
   const taps = useRef({ at: 0, x: 0, timer: 0, touch: false, shown: true });
+  const swipeRef = useRef<{ pointerId: number; x: number; y: number; startTime: number; active: boolean } | null>(null);
+  const swipeCommitAt = useRef(0);
+  const [swipeHud, setSwipeHud] = useState<{ target: number; delta: number } | null>(null);
   const seekStep = duration >= 2700 ? 30 : 10;
+
   const startHold2x = (): void => {
-    if (phase !== "ready" || !playing) return;
+    if (locked || phase !== "ready" || !playing) return;
     clearTimeout(holdRef.current.timer);
     holdRef.current.timer = window.setTimeout(() => {
       const v = ref.current;
-      if (!v || v.paused) return;
+      if (!v || v.paused || swipeRef.current?.active) return;
       holdRef.current.prevSpeed = v.playbackRate;
       holdRef.current.active = true;
-      v.playbackRate = 2;
+      v.playbackRate = Math.max(2, speed);
       setHold2x(true);
     }, 350);
   };
@@ -549,15 +703,73 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     clearTimeout(holdRef.current.timer);
     if (holdRef.current.active) {
       const v = ref.current;
-      if (v) v.playbackRate = holdRef.current.prevSpeed || 1;
+      if (v) v.playbackRate = holdRef.current.prevSpeed || speed || 1;
       setHold2x(false);
       window.setTimeout(() => { holdRef.current.active = false; }, 60);
     }
   };
+
+  const onStagePointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    if (locked) return;
+    const isTouch = event.pointerType !== "mouse";
+    taps.current.touch = isTouch;
+    taps.current.shown = visibleRef.current;
+    if (isTouch && duration > 0 && phase === "ready") {
+      swipeRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, startTime: ref.current?.currentTime ?? time, active: false };
+    } else {
+      swipeRef.current = null;
+    }
+    startHold2x();
+  };
+
+  const onStagePointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
+    const st = swipeRef.current;
+    if (!st || st.pointerId !== event.pointerId || holdRef.current.active) return;
+    const dx = event.clientX - st.x;
+    const dy = event.clientY - st.y;
+    const primary = cssLandscape ? dy : dx;
+    const cross = cssLandscape ? dx : dy;
+    if (!st.active) {
+      if (Math.abs(primary) > 16 && Math.abs(primary) > Math.abs(cross) * 1.25) {
+        clearTimeout(holdRef.current.timer);
+        st.active = true;
+        try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+      } else if (Math.abs(cross) > 18) {
+        clearTimeout(holdRef.current.timer);
+        swipeRef.current = null;
+        return;
+      } else {
+        return;
+      }
+    }
+    const delta = swipeSeekSeconds(dx, dy, cssLandscape, duration);
+    const target = Math.min(Math.max(0, duration - 0.5), Math.max(0, st.startTime + delta));
+    setSwipeHud({ target, delta: Math.round(target - st.startTime) });
+  };
+
+  const finishSwipe = (commit: boolean): void => {
+    endHold2x();
+    const st = swipeRef.current;
+    swipeRef.current = null;
+    if (st?.active) {
+      if (commit && swipeHud) {
+        const v = ref.current;
+        if (v) v.currentTime = swipeHud.target;
+        setTime(swipeHud.target);
+      }
+      swipeCommitAt.current = Date.now();
+      setSwipeHud(null);
+    }
+  };
+
   const onSurfaceClick = (event: React.MouseEvent<HTMLDivElement>): void => {
-    if (holdRef.current.active) return;
+    if (locked || holdRef.current.active || Date.now() - swipeCommitAt.current < 180) return;
     if (phase !== "ready" && phase !== "loading") return;
-    if (!taps.current.touch) { toggle(); return; } // mouse: click plays or pauses at once, double click is full screen
+    if (speedMenu || qualityMenu || subMenu || toolsMenu) {
+      setSpeedMenu(false); setQualityMenu(false); setSubMenu(false); setToolsMenu(false);
+      return;
+    }
+    if (!taps.current.touch) { toggle(); return; }
     const rect = event.currentTarget.getBoundingClientRect();
     const x = cssLandscape
       ? (event.clientY - rect.top) / rect.height
@@ -580,24 +792,28 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     }, 260);
   };
 
-  const visible = (chrome ?? active) || !playing || scrubbing || speedMenu || qualityMenu || subMenu;
+  const closeAllMenus = (): void => { setSpeedMenu(false); setQualityMenu(false); setSubMenu(false); setToolsMenu(false); };
+  const visible = !locked && ((chrome ?? active) || !playing || scrubbing || speedMenu || qualityMenu || subMenu || toolsMenu);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const players = externalPlayers(absolute(src));
   const VolumeIcon = muted || volume === 0 ? SpeakerSlashIcon : volume < 0.5 ? SpeakerLowIcon : SpeakerHighIcon;
   const showCover = phase !== "ready" || (waiting && time === 0);
+  const activePreview = swipeHud ? { target: swipeHud.target, delta: swipeHud.delta } : scrubPreview !== null ? { target: scrubPreview, delta: null as number | null } : null;
 
   return (
     <div ref={root}
-      className={`video-player absolute inset-0 overflow-hidden bg-stage-deep ${visible ? "" : "cursor-none"}`}>
+      className={`video-player absolute inset-0 overflow-hidden bg-stage-deep ${visible || locked ? "" : "cursor-none"}`}>
       <video
         ref={node => { ref.current = node; setElement(node); }}
         {...{ "x-webkit-airplay": "allow" }}
         playsInline
         preload="metadata"
-        className="absolute inset-0 size-full object-contain"
+        className={`absolute inset-0 size-full transition-transform duration-200 ${fitMode === "cover" ? "object-cover" : "object-contain"}`}
+        style={mirrored ? { transform: "scaleX(-1)" } : undefined}
         onLoadedMetadata={event => {
           const v = event.currentTarget;
+          v.playbackRate = speed;
           setDuration(v.duration || 0);
           if (v.videoWidth) { onAspect?.(v.videoWidth / v.videoHeight); setSize(`${v.videoWidth}×${v.videoHeight}`); }
           if (pendingSeek.current) { v.currentTime = pendingSeek.current.time; pendingSeek.current = null; }
@@ -614,11 +830,10 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
           progressAt.current = performance.now();
         }}
         onDurationChange={event => setDuration(event.currentTarget.duration || 0)}
-        onPlay={() => { setPlaying(true); setEnded(false); }}
+        onPlay={event => { event.currentTarget.playbackRate = holdRef.current.active ? Math.max(2, speed) : speed; setPlaying(true); setEnded(false); }}
         onPause={event => { setPlaying(false); persistProgress(event.currentTarget.currentTime, event.currentTarget.duration); }}
         onPlaying={event => {
           setWaiting(false); setStuck(false);
-          // Sound and no picture: the codec (usually H.265) is not supported here.
           if (event.currentTarget.videoWidth === 0) { event.currentTarget.pause(); if (source?.kind === "origin") originFailed(); else setPhase("failed"); }
           else setPhase("ready");
         }}
@@ -637,10 +852,20 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
           saved.current = v.currentTime;
           persistProgress(v.currentTime, v.duration);
         }}
-        onRateChange={event => setSpeed(event.currentTarget.playbackRate)}
-        onEnded={event => { setPlaying(false); setEnded(true); persistProgress(event.currentTarget.duration, event.currentTarget.duration); }}
+        onRateChange={event => { if (!holdRef.current.active) setSpeed(event.currentTarget.playbackRate); }}
+        onEnded={event => {
+          setPlaying(false);
+          persistProgress(event.currentTarget.duration, event.currentTarget.duration);
+          if (sleepMode === "episode") {
+            setSleepMode("off");
+            setEnded(false);
+            setNotice("本集已播完，定时停止生效");
+            return;
+          }
+          setEnded(true);
+        }}
         onError={() => {
-          if (source?.kind !== "origin") { if (!hlsRef.current) setPhase("failed"); return; } // hls.js reports its own errors
+          if (source?.kind !== "origin") { if (!hlsRef.current) setPhase("failed"); return; }
           if (cloudInfo) { originFailed(); return; }
           if (url !== fallback) { setUrl(fallback); setPhase("loading"); setWaiting(true); progressAt.current = performance.now(); }
           else setPhase("failed");
@@ -662,22 +887,53 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         )}
       </AnimatePresence>
 
-      <div className="absolute inset-0" onPointerDown={event => { taps.current.touch = event.pointerType !== "mouse"; taps.current.shown = visibleRef.current; startHold2x(); }}
-        onPointerUp={endHold2x} onPointerCancel={endHold2x} onPointerLeave={endHold2x}
+      {/* Interactive touch/mouse stage */}
+      <div
+        className="absolute inset-0 touch-none"
+        onPointerDown={onStagePointerDown}
+        onPointerMove={onStagePointerMove}
+        onPointerUp={() => finishSwipe(true)}
+        onPointerCancel={() => finishSwipe(false)}
+        onPointerLeave={() => endHold2x()}
         onClick={onSurfaceClick}
-        onDoubleClick={event => { if (!taps.current.touch) { event.preventDefault(); toggle(); toggleFullscreen(); } }} />
+        onDoubleClick={event => { if (!taps.current.touch && !locked) { event.preventDefault(); toggle(); toggleFullscreen(); } }}
+      />
 
+      {/* Centered swipe-to-seek / scrubber-drag HUD */}
       <AnimatePresence>
-        {hold2x && (
-          <motion.div key="hold2x" className="pointer-events-none absolute left-1/2 top-16 -translate-x-1/2 flex items-center gap-1.5 rounded-full bg-black/75 px-3.5 py-1.5 text-[12.5px] font-medium text-accent backdrop-blur-xl"
-            initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}>
-            <FastForwardIcon size={14} weight="fill" />2× 倍速播放中
+        {activePreview && duration > 0 && (
+          <motion.div key="seek-hud"
+            initial={{ opacity: 0, scale: 0.92, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.94 }}
+            transition={{ duration: 0.14 }}
+            className="pointer-events-none absolute left-1/2 top-1/2 z-[5] w-48 -translate-x-1/2 -translate-y-1/2 rounded-[14px] bg-black/75 px-4 py-3 text-center text-white backdrop-blur-xl"
+            style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.14)" }}>
+            <div className="font-mono text-[16px] font-semibold tabular">
+              {formatClock(activePreview.target)}
+              <span className="text-[12px] font-normal text-white/50"> / {formatClock(duration)}</span>
+            </div>
+            {activePreview.delta !== null && (
+              <p className="mt-0.5 font-mono text-[12px] font-medium text-accent tabular">
+                {activePreview.delta >= 0 ? `+${activePreview.delta}s` : `${activePreview.delta}s`}
+              </p>
+            )}
+            <div className="mt-2 h-[3px] w-full overflow-hidden rounded-full bg-white/20">
+              <div className="h-full origin-left bg-accent" style={{ transform: `scaleX(${Math.min(1, Math.max(0, activePreview.target / duration))})` }} />
+            </div>
           </motion.div>
         )}
       </AnimatePresence>
 
       <AnimatePresence>
-        {phase !== "failed" && waiting && !stuck && phase !== "blocked" && (
+        {hold2x && (
+          <motion.div key="hold2x" className="pointer-events-none absolute left-1/2 top-16 -translate-x-1/2 flex items-center gap-1.5 rounded-full bg-black/75 px-3.5 py-1.5 text-[12.5px] font-medium text-accent backdrop-blur-xl"
+            initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}>
+            <FastForwardIcon size={14} weight="fill" />{Math.max(2, speed)}× 倍速播放中
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {phase !== "failed" && waiting && !stuck && phase !== "blocked" && !activePreview && (
           <motion.div key="wait" className="pointer-events-none absolute inset-0 grid place-items-center"
             initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { delay: 0.25 } }} exit={{ opacity: 0 }}>
             <div className="flex flex-col items-center gap-3 text-white">
@@ -691,7 +947,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
       <Flash flash={flash} />
 
       <AnimatePresence>
-        {!playing && phase === "ready" && !flash && !scrubbing && (
+        {!playing && phase === "ready" && !flash && !scrubbing && !locked && !activePreview && (
           <motion.button key="paused" type="button" aria-label="播放" onClick={toggle}
             className="absolute left-1/2 top-1/2 -ml-9 -mt-9 grid size-18 place-items-center rounded-full bg-white/14 text-white backdrop-blur-xl transition-colors hover:bg-accent hover:text-accent-ink"
             style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.18), 0 20px 50px -20px rgb(0 0 0 / 0.7)" }}
@@ -706,7 +962,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
           <motion.span key={skip.id} className={`pointer-events-none absolute top-1/2 -mt-8 grid size-16 place-items-center rounded-full bg-white/12 text-[13px] font-semibold text-white backdrop-blur-md ${skip.side < 0 ? "left-[14%]" : "right-[14%]"}`}
             initial={{ opacity: 0, scale: 0.7, x: skip.side * -10 }} animate={{ opacity: 1, scale: 1, x: 0 }} exit={{ opacity: 0, scale: 1.2, x: skip.side * 16 }} transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
             onAnimationComplete={() => window.setTimeout(() => setSkip(current => current?.id === skip.id ? null : current), 250)}>
-            {skip.side < 0 ? "-" : "+"}{seekStep}s
+            {skip.side < 0 ? "-" : "+"}{skip.secs}s
           </motion.span>
         )}
       </AnimatePresence>
@@ -736,6 +992,11 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
                   <PlayIcon size={15} weight="fill" />用网盘云端 {bestCloud(cloudInfo.qualities).name} 播放
                 </button>
               )}
+              {source?.kind === "cloud" && (
+                <button className="btn btn-line mt-3 w-full text-white" onClick={() => switchTo({ kind: "origin" }, "已尝试切换原画直连")}>
+                  切回原画试试
+                </button>
+              )}
               <div className="mt-4 flex flex-wrap justify-center gap-2">
                 {players.map(player => (
                   <a key={player.label} href={player.href} className="rounded-full bg-white/12 px-3.5 py-1.5 text-[13px] font-medium transition-colors hover:bg-white/20">{player.label}</a>
@@ -759,8 +1020,8 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
       </AnimatePresence>
 
       <AnimatePresence>
-        {notice && (
-          <motion.div key="notice" className="absolute left-1/2 top-3 z-[1] -translate-x-1/2 whitespace-nowrap rounded-full bg-black/65 px-3.5 py-1.5 text-[13px] text-white backdrop-blur-xl"
+        {notice && !toolsMenu && !speedMenu && !qualityMenu && !subMenu && (
+          <motion.div key="notice" className="pointer-events-none absolute left-1/2 top-3 z-[3] -translate-x-1/2 whitespace-nowrap rounded-full bg-black/72 px-3.5 py-1.5 text-[13px] text-white backdrop-blur-xl"
             initial={{ opacity: 0, y: -12, scale: 0.9 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -8 }} transition={spring.pop}>
             {notice}
           </motion.div>
@@ -768,8 +1029,8 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
       </AnimatePresence>
 
       <AnimatePresence>
-        {resumed > 0 && !notice && (
-          <motion.div key="resume" className="absolute left-1/2 top-3 flex -translate-x-1/2 items-center gap-1 rounded-full bg-black/60 py-1 pl-3.5 pr-1 text-[13px] text-white backdrop-blur-xl"
+        {resumed > 0 && !notice && !toolsMenu && !speedMenu && !qualityMenu && !subMenu && (
+          <motion.div key="resume" className="absolute left-1/2 top-3 z-[3] flex -translate-x-1/2 items-center gap-1 rounded-full bg-black/60 py-1 pl-3.5 pr-1 text-[13px] text-white backdrop-blur-xl"
             initial={{ opacity: 0, y: -12, scale: 0.9 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -8 }} transition={spring.pop}>
             <span className="tabular">从 {formatClock(resumed)} 继续</span>
             <button className="rounded-full px-2.5 py-1 text-accent hover:bg-white/10" onClick={() => { const v = video(); if (v) v.currentTime = 0; setResumed(0); }}>从头播放</button>
@@ -778,23 +1039,22 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
       </AnimatePresence>
 
       <AnimatePresence>
-        {ended && next && phase === "ready" && !subMenu && !speedMenu && !qualityMenu && <NextUp key="next" next={next} onPlay={playNext} onCancel={() => setEnded(false)} />}
+        {ended && next && phase === "ready" && !subMenu && !speedMenu && !qualityMenu && !toolsMenu && <NextUp key="next" next={next} onPlay={playNext} onCancel={() => setEnded(false)} />}
       </AnimatePresence>
 
       {/* Screen lock shield: blocks accidental touches until user taps Unlock */}
       {locked && (
         <div
-          className="absolute inset-0 z-[4] flex items-end justify-center pb-12"
+          className="absolute inset-0 z-[6] flex items-end justify-center pb-12"
           onClick={e => {
             e.stopPropagation();
-            setLockHint(true);
-            window.setTimeout(() => setLockHint(false), 2400);
+            flashLockHint(2400);
           }}
         >
           <AnimatePresence>
             {lockHint && (
               <motion.button type="button"
-                onClick={e => { e.stopPropagation(); setLocked(false); setLockHint(false); }}
+                onClick={e => { e.stopPropagation(); clearTimeout(lockHintTimer.current); setLocked(false); setLockHint(false); }}
                 initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
                 className="inline-flex items-center gap-1.5 rounded-full bg-black/75 px-4 py-2 text-[13px] font-medium text-white backdrop-blur-md"
                 style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.16)" }}>
@@ -831,19 +1091,26 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
             <CaretLeftIcon size={18} weight="bold" />
           </motion.button>
           <p className="min-w-0 flex-1 truncate text-[14px] font-medium">{meta?.title || path.split("/").pop()}</p>
+          {sleepMode !== "off" && (
+            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-black/55 px-2.5 py-1 font-mono text-[11px] text-accent tabular">
+              <MoonIcon size={12} weight="fill" />
+              {sleepMode === "episode" ? "本集完" : formatClock(sleepRemain)}
+            </span>
+          )}
         </motion.div>
       )}
 
       {/* Control bar: a floating glass strip, scrubber on top. */}
       {phase !== "failed" && phase !== "blocked" && !locked && (
         <motion.div
-          className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent pt-10 ${cssLandscape ? "pb-3 pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))]" : "px-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4"}`}
+          className={`absolute inset-x-0 bottom-0 z-[2] bg-gradient-to-t from-black/75 via-black/30 to-transparent pt-10 ${cssLandscape ? "pb-3 pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))]" : "px-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4"}`}
           initial={false}
           animate={{ opacity: visible ? 1 : 0, y: visible ? 0 : 12 }}
           transition={spring.snappy}
           style={{ pointerEvents: visible ? "auto" : "none" }}
         >
-          <Scrubber video={ref.current} time={time} duration={duration} buffered={buffered} rotated={cssLandscape} onScrub={setScrubbing}
+          <Scrubber video={ref.current} time={time} duration={duration} buffered={buffered} bookmarks={bookmarks} rotated={cssLandscape} onScrub={setScrubbing}
+            onPreview={setScrubPreview}
             onSeek={value => { const v = video(); if (v) v.currentTime = value; setTime(value); }} />
           <div className="mt-0.5 flex items-center gap-0.5 text-white">
             <IconButton label={playing ? "暂停" : "播放"} onClick={toggle}>
@@ -863,73 +1130,242 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
             <span className="ml-1 shrink-0 whitespace-nowrap font-mono text-[11.5px] text-white/85 tabular sm:ml-1.5 sm:text-[12px]">
               {formatClock(time)}<span className="text-white/45"> / {duration ? formatClock(duration) : "--:--"}</span>
             </span>
+            {sleepMode !== "off" && !cssLandscape && (
+              <span className="ml-2 hidden items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 font-mono text-[11px] text-accent tabular sm:inline-flex">
+                <MoonIcon size={11} weight="fill" />
+                {sleepMode === "episode" ? "本集完" : formatClock(sleepRemain)}
+              </span>
+            )}
             <span className="flex-1" />
             {cloudInfo ? (
               <div className="relative">
-                <motion.button type="button" whileTap={{ scale: 0.9 }} onClick={() => { setQualityMenu(open => !open); setSpeedMenu(false); setSubMenu(false); }} aria-label="清晰度"
+                <motion.button type="button" whileTap={{ scale: 0.9 }} onClick={() => { const nextOpen = !qualityMenu; closeAllMenus(); setQualityMenu(nextOpen); }} aria-label="清晰度"
                   className="flex h-9 items-center gap-1.5 rounded-full px-2.5 sm:touch:h-11 text-[12.5px] font-medium text-white transition-colors hover:bg-white/12">
                   {source?.kind === "cloud" && <span className="size-1.5 rounded-full bg-accent" aria-hidden />}
                   {source?.kind === "cloud" ? source.quality.name : "原画"}
                 </motion.button>
-                <AnimatePresence>
-                  {qualityMenu && (
-                    <motion.div className="absolute bottom-11 right-0 sm:touch:bottom-13 w-44 overflow-hidden rounded-[12px] bg-black/80 p-1 backdrop-blur-xl" style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.1)", transformOrigin: "100% 100%" }}
-                      initial={{ opacity: 0, scale: 0.85, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.9 }} transition={spring.snappy}>
-                      <p className="px-3 pb-1 pt-1.5 text-[11px] text-white/45">网盘云端转码</p>
+                {(() => {
+                  const mobileSheet = !cssLandscape && isMobile;
+                  const body = (
+                    <>
+                      <p className="px-3 pb-1.5 pt-1 text-[11.5px] text-white/45">网盘云端转码</p>
                       {[...cloudInfo.qualities].sort((a, b) => b.height - a.height).map(q => {
-                        const active = source?.kind === "cloud" && source.quality.id === q.id;
+                        const activeQ = source?.kind === "cloud" && source.quality.id === q.id;
                         return (
-                          <button key={q.id} className={`flex w-full items-center justify-between rounded-[8px] px-3 py-1.5 text-left text-[13px] touch:py-2.5 hover:bg-white/12 ${active ? "text-accent" : "text-white"}`}
-                            onClick={() => { if (!active) switchTo({ kind: "cloud", quality: q }); else setQualityMenu(false); }}>
-                            {q.name}<span className="font-mono text-[11px] text-white/40">{(q.bandwidth / 1e6).toFixed(1)}M</span>
+                          <button key={q.id} type="button" className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13.5px] sm:py-1.5 sm:text-[13px] hover:bg-white/12 ${activeQ ? "text-accent font-medium" : "text-white"}`}
+                            onClick={() => { if (!activeQ) switchTo({ kind: "cloud", quality: q }); else setQualityMenu(false); }}>
+                            {q.name}<span className="font-mono text-[11px] text-white/45 tabular">{(q.bandwidth / 1e6).toFixed(1)}M</span>
                           </button>
                         );
                       })}
-                      <div className="mx-2 my-1 h-px bg-white/10" />
-                      <button className={`flex w-full items-center justify-between rounded-[8px] px-3 py-1.5 text-left text-[13px] touch:py-2.5 hover:bg-white/12 ${source?.kind === "origin" ? "text-accent" : "text-white"}`}
+                      <div className="mx-2 my-1.5 h-px bg-white/10" />
+                      <button type="button" className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13.5px] sm:py-1.5 sm:text-[13px] hover:bg-white/12 ${source?.kind === "origin" ? "text-accent font-medium" : "text-white"}`}
                         onClick={() => { if (source?.kind !== "origin") switchTo({ kind: "origin" }); else setQualityMenu(false); }}>
-                        原画<span className="text-[11px] text-white/40">原文件</span>
+                        原画<span className="text-[11px] text-white/45">原文件</span>
                       </button>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
+                    </>
+                  );
+                  if (mobileSheet) {
+                    return createPortal(
+                      <AnimatePresence>
+                        {qualityMenu && (
+                          <motion.div className="fixed inset-0 z-[70] flex items-end bg-black/50 backdrop-blur-[2px]"
+                            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                            onClick={() => setQualityMenu(false)}>
+                            <motion.div className="w-full rounded-t-[22px] bg-[#141416]/96 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-white backdrop-blur-xl"
+                              style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.12)" }}
+                              initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }} transition={spring.snappy}
+                              onClick={e => e.stopPropagation()}>
+                              <div className="mx-auto mb-3 h-1 w-9 rounded-full bg-white/20" aria-hidden />
+                              {body}
+                            </motion.div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>,
+                      document.body,
+                    );
+                  }
+                  return (
+                    <AnimatePresence>
+                      {qualityMenu && (
+                        <motion.div className="absolute bottom-11 right-0 sm:touch:bottom-13 max-h-[65vh] w-44 overflow-y-auto rounded-[12px] bg-black/85 p-1 backdrop-blur-xl" style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.1)", transformOrigin: "100% 100%" }}
+                          initial={{ opacity: 0, scale: 0.85, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.9 }} transition={spring.snappy}>
+                          {body}
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  );
+                })()}
               </div>
             ) : size ? <span className="mr-1 rounded-md bg-white/10 px-1.5 py-0.5 font-mono text-[10.5px] text-white/70 max-sm:hidden">{size.split("×")[1]}p</span> : null}
             <div className="relative">
-              <motion.button type="button" whileTap={{ scale: 0.9 }} onClick={() => { setSpeedMenu(open => !open); setQualityMenu(false); setSubMenu(false); }} aria-label="播放速度"
+              <motion.button type="button" whileTap={{ scale: 0.9 }} onClick={() => { const nextOpen = !speedMenu; closeAllMenus(); setSpeedMenu(nextOpen); }} aria-label="播放速度"
                 className={`h-9 rounded-full px-2.5 font-mono sm:touch:h-11 text-[12.5px] font-medium transition-colors hover:bg-white/12 ${speed !== 1 ? "text-accent" : "text-white"}`}>
                 {speed}×
               </motion.button>
-              <AnimatePresence>
-                {speedMenu && (
-                  <motion.div className="absolute bottom-11 right-0 sm:touch:bottom-13 flex flex-col overflow-hidden rounded-[12px] bg-black/80 p-1 backdrop-blur-xl" style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.1)", transformOrigin: "100% 100%" }}
-                    initial={{ opacity: 0, scale: 0.85, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.9 }} transition={spring.snappy}>
-                    {SPEEDS.map(value => (
-                      <button key={value} className={`rounded-[8px] px-4 py-1.5 text-left font-mono touch:py-2.5 text-[12.5px] hover:bg-white/12 ${value === speed ? "text-accent" : "text-white"}`}
-                        onClick={() => { const v = video(); if (v) v.playbackRate = value; setSpeedMenu(false); }}>
-                        {value}×
-                      </button>
-                    ))}
-                  </motion.div>
-                )}
-              </AnimatePresence>
+              {(() => {
+                const mobileSheet = !cssLandscape && isMobile;
+                if (mobileSheet) {
+                  return createPortal(
+                    <AnimatePresence>
+                      {speedMenu && (
+                        <motion.div className="fixed inset-0 z-[70] flex items-end bg-black/50 backdrop-blur-[2px]"
+                          initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                          onClick={() => setSpeedMenu(false)}>
+                          <motion.div className="w-full rounded-t-[22px] bg-[#141416]/96 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-white backdrop-blur-xl"
+                            style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.12)" }}
+                            initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }} transition={spring.snappy}
+                            onClick={e => e.stopPropagation()}>
+                            <div className="mx-auto mb-3 h-1 w-9 rounded-full bg-white/20" aria-hidden />
+                            <p className="mb-2.5 px-1 text-[12px] text-white/55">播放倍速</p>
+                            <div className="grid grid-cols-4 gap-2">
+                              {LONG_SPEEDS.map(value => (
+                                <button key={value} type="button"
+                                  className={`rounded-[10px] py-2.5 text-center font-mono text-[13.5px] transition-colors ${value === speed ? "bg-accent text-accent-ink font-semibold" : "bg-white/8 text-white hover:bg-white/15"}`}
+                                  onClick={() => { applySpeed(value); setSpeedMenu(false); }}>
+                                  {value}×
+                                </button>
+                              ))}
+                            </div>
+                          </motion.div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>,
+                    document.body,
+                  );
+                }
+                return (
+                  <AnimatePresence>
+                    {speedMenu && (
+                      <motion.div className="absolute bottom-11 right-0 sm:touch:bottom-13 flex max-h-[65vh] flex-col overflow-y-auto rounded-[12px] bg-black/85 p-1 backdrop-blur-xl" style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.1)", transformOrigin: "100% 100%" }}
+                        initial={{ opacity: 0, scale: 0.85, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.9 }} transition={spring.snappy}>
+                        {LONG_SPEEDS.map(value => (
+                          <button key={value} type="button" className={`flex items-center justify-between gap-4 rounded-[8px] px-3.5 py-1.5 text-left font-mono text-[12.5px] hover:bg-white/12 ${value === speed ? "text-accent" : "text-white"}`}
+                            onClick={() => { applySpeed(value); setSpeedMenu(false); }}>
+                            <span>{value}×</span>
+                            {value === speed && <CheckIcon size={12} weight="bold" />}
+                          </button>
+                        ))}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                );
+              })()}
             </div>
             <SubtitleMenu tracks={tracks} current={track} delay={subDelay} open={subMenu}
-              onOpen={open => { setSubMenu(open); if (open) { setSpeedMenu(false); setQualityMenu(false); } }}
+              onOpen={open => { if (open) closeAllMenus(); setSubMenu(open); }}
               onPick={picked => { setTrackName(picked?.name ?? null); setSubtitlesOff(!picked); setSubMenu(false); }}
               onDelay={value => setSubDelay(Math.round(value * 10) / 10)}
               onSearch={onSearchSubtitles ? () => {
                 setSubMenu(false);
                 video()?.pause();
-                // The search sheet cannot show over fullscreen: step out of it first.
                 if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
                 onSearchSubtitles();
               } : undefined} />
             {adultVideo && (
-              <IconButton label="添加时间点书签" onClick={() => void addAdultBookmark()}>
-                <BookmarkSimpleIcon size={19} />
+              <IconButton label="添加时间点书签" onClick={() => void addAdultBookmark()} active={bookmarks.length > 0}>
+                <BookmarkSimpleIcon size={19} weight={bookmarks.length > 0 ? "fill" : "regular"} />
               </IconButton>
             )}
+            {/* Compact playback tools popover (desktop/landscape) or bottom sheet (narrow portrait phone) */}
+            <div className="relative">
+              <IconButton label="画面与播放选项" active={toolsMenu || fitMode === "cover" || mirrored || sleepMode !== "off"}
+                onClick={() => { const nextOpen = !toolsMenu; closeAllMenus(); setToolsMenu(nextOpen); }}>
+                <SlidersHorizontalIcon size={18} />
+              </IconButton>
+              {(() => {
+                const mobileSheet = !cssLandscape && isMobile;
+                const toolsBody = (
+                  <>
+                    <div className="flex items-center justify-between gap-2 px-1 py-1.5">
+                      <span className="inline-flex items-center gap-1.5 text-white/75"><FrameCornersIcon size={15} />画面填充</span>
+                      <div className="flex rounded-full bg-white/10 p-0.5 text-[12px]">
+                        {(["contain", "cover"] as const).map(mode => (
+                          <button key={mode} type="button" onClick={() => { setFitMode(mode); saveFit("long", mode); }}
+                            className={`rounded-full px-3 py-1 transition-colors ${fitMode === mode ? "bg-accent text-accent-ink font-medium" : "text-white/75 hover:text-white"}`}>
+                            {mode === "contain" ? "适应" : "铺满"}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-2 px-1 py-1.5">
+                      <span className="inline-flex items-center gap-1.5 text-white/75"><FlipHorizontalIcon size={15} />水平镜像</span>
+                      <button type="button" onClick={() => setMirrored(m => !m)}
+                        className={`rounded-full px-3 py-1 text-[12px] transition-colors ${mirrored ? "bg-accent text-accent-ink font-medium" : "bg-white/10 text-white/75 hover:text-white"}`}>
+                        {mirrored ? "已开启" : "关闭"}
+                      </button>
+                    </div>
+                    <div className="mt-2 border-t border-white/10 pt-2.5">
+                      <p className="mb-2 flex items-center gap-1.5 px-1 text-[12px] text-white/60"><MoonIcon size={13} />定时停止</p>
+                      <div className="grid grid-cols-5 gap-1.5">
+                        {([
+                          ["off", "关"],
+                          [15, "15分"],
+                          [30, "30分"],
+                          [60, "60分"],
+                          ["episode", "本集"],
+                        ] as const).map(([val, label]) => (
+                          <button key={String(val)} type="button" onClick={() => applySleep(val)}
+                            className={`rounded-[9px] py-1.5 text-center text-[11.5px] transition-colors ${sleepMode === val ? "bg-accent text-accent-ink font-medium" : "bg-white/8 text-white/80 hover:bg-white/15"}`}>
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {duration > 600 && (
+                      <div className="mt-2.5 border-t border-white/10 pt-2.5">
+                        <div className="flex items-center justify-between px-1">
+                          <span className="text-[12px] text-white/60">跳过片头</span>
+                          <span className="font-mono text-[12px] text-accent tabular">{introSecs}s</span>
+                        </div>
+                        <div className="mt-1.5 flex items-center gap-1.5">
+                          <button type="button" onClick={() => updateIntroSecs(introSecs - 15)} className="flex-1 rounded-[9px] bg-white/8 py-1.5 text-[12px] hover:bg-white/15">-15s</button>
+                          <button type="button" onClick={() => updateIntroSecs(introSecs + 15)} className="flex-1 rounded-[9px] bg-white/8 py-1.5 text-[12px] hover:bg-white/15">+15s</button>
+                          {time >= 15 && time <= 600 && (
+                            <button type="button" onClick={() => updateIntroSecs(Math.round(time))} className="flex-1 rounded-[9px] bg-accent/20 py-1.5 text-[12px] text-accent hover:bg-accent/30">设为当前</button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+                if (mobileSheet) {
+                  return createPortal(
+                    <AnimatePresence>
+                      {toolsMenu && (
+                        <motion.div className="fixed inset-0 z-[70] flex items-end bg-black/50 backdrop-blur-[2px]"
+                          initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+                          onClick={() => setToolsMenu(false)}>
+                          <motion.div
+                            className="w-full rounded-t-[22px] bg-[#141416]/96 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-[13px] text-white backdrop-blur-xl"
+                            style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.12)" }}
+                            initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }} transition={spring.snappy}
+                            onClick={e => e.stopPropagation()}
+                          >
+                            <div className="mx-auto mb-3 h-1 w-9 rounded-full bg-white/20" aria-hidden />
+                            {toolsBody}
+                          </motion.div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>,
+                    document.body,
+                  );
+                }
+                return (
+                  <AnimatePresence>
+                    {toolsMenu && (
+                      <motion.div
+                        className="absolute bottom-11 right-0 sm:touch:bottom-13 w-64 overflow-hidden rounded-[14px] bg-black/88 p-2.5 text-[12.5px] text-white backdrop-blur-xl"
+                        style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)", transformOrigin: "100% 100%" }}
+                        initial={{ opacity: 0, scale: 0.88, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.92 }} transition={spring.snappy}
+                      >
+                        {toolsBody}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                );
+              })()}
+            </div>
             {next && (
               <span className={cssLandscape ? "" : "max-sm:hidden"}>
                 <IconButton label="下一集" onClick={playNext}><SkipForwardIcon size={19} weight="fill" /></IconButton>
@@ -946,7 +1382,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
                 <IconButton label="画中画" onClick={() => { const v = video(); if (v) void (document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture()).catch(() => undefined); }}><PictureInPictureIcon size={19} /></IconButton>
               </span>
             )}
-            <IconButton label="锁定屏幕防误触" onClick={() => { setLocked(true); setLockHint(true); window.setTimeout(() => setLockHint(false), 1800); }}>
+            <IconButton label="锁定屏幕防误触" onClick={() => { closeAllMenus(); setLocked(true); flashLockHint(1800); }}>
               <LockSimpleIcon size={18} />
             </IconButton>
             <IconButton label={fullscreen ? "退出全屏" : "全屏"} onClick={toggleFullscreen}>{fullscreen ? <CornersInIcon size={19} /> : <CornersOutIcon size={19} />}</IconButton>

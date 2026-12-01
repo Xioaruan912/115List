@@ -273,6 +273,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
   const strip = media && gallery.length > 1 && gallery.some(item => item.thumb) && !mobile && vh >= 500;
   const [aspects, setAspects] = useState<Record<string, number>>({});
   const [landscapeFull, setLandscapeFull] = useState(false);
+  const [playerLocked, setPlayerLocked] = useState(false);
   // Videos start 16:9 (the tile they came from may be a square icon) until the metadata says otherwise.
   const aspect = obj ? aspects[obj.name] ?? (origin && kind !== "video" ? origin.width / origin.height : 16 / 9) : 16 / 9;
   const box = media ? fit(aspect, vw, vh, mobile, strip) : panelBox(vw, vh, mobile);
@@ -289,8 +290,8 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
   const [zoomed, setZoomed] = useState(false);
   const [chrome, setChrome] = useState(true);
   const [closing, setClosing] = useState(false);
-  const [more, setMore] = useState(false);
-  const [extMenu, setExtMenu] = useState(false);
+  const [more, setMore] = useState<{ open: boolean; x: number; y: number }>({ open: false, x: 0, y: 0 });
+  const [extMenu, setExtMenu] = useState<{ open: boolean; x: number; y: number }>({ open: false, x: 0, y: 0 });
   const [comicMode, setComicMode] = useState(false);
   const imageFiles = useMemo(() => files.filter(item => kindOf(item) === "image"), [files]);
 
@@ -558,6 +559,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
             {kind === "image" && <ImageView key={obj.name} src={src} fallback={fallback} thumb={obj.thumb} zoom={zoom} panX={panX} panY={panY} onAspect={setAspect} />}
             {kind === "video" && <VideoPlayer key={obj.name} path={path} src={src} subtitles={subtitles}
               onLandscapeChange={setLandscapeFull}
+              onLockedChange={setPlayerLocked}
               onToggleChrome={() => bumpChrome(!chrome)}
               onSearchSubtitles={canSearchSubtitles ? () => openDialog({ kind: "subtitle-search", path }) : undefined}
               meta={{ title: obj.name.replace(/\.[^.]+$/, ""), artist: dir.split("/").pop() || undefined, artwork: obj.thumb || undefined }}
@@ -585,9 +587,9 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
       <motion.header
         className={`absolute inset-x-0 top-0 z-[2] flex items-center gap-2 ${tone.bar} px-3 pb-8 pt-[max(0.6rem,env(safe-area-inset-top))] ${tone.text} sm:px-5`}
         initial={{ opacity: 0, y: -16 }}
-        animate={{ opacity: chrome && !closing && !landscapeFull ? 1 : 0, y: chrome && !closing && !landscapeFull ? 0 : -16 }}
+        animate={{ opacity: chrome && !closing && !landscapeFull && !playerLocked ? 1 : 0, y: chrome && !closing && !landscapeFull && !playerLocked ? 0 : -16 }}
         transition={spring.snappy}
-        style={{ pointerEvents: chrome && !landscapeFull ? "auto" : "none" }}
+        style={{ pointerEvents: chrome && !landscapeFull && !playerLocked ? "auto" : "none" }}
       >
         <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.chip} backdrop-blur-md transition-transform ${tone.hover} active:scale-90`} onClick={close} aria-label="关闭"><XIcon size={18} /></button>
         <div className="min-w-0 flex-1 px-1">
@@ -604,7 +606,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
         {kind === "video" && (
           <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover}`}
             aria-label="外部播放器打开" title="外部播放器打开（Infuse / SenPlayer / VidHub / IINA）"
-            onClick={() => setExtMenu(true)}>
+            onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setExtMenu({ open: true, x: r.right, y: r.bottom + 6 }); }}>
             <MonitorPlayIcon size={18} />
           </button>
         )}
@@ -622,14 +624,14 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
         )}
         <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover} max-sm:hidden`} onClick={() => openDialog({ kind: "info", dir, obj })} aria-label="属性"><InfoIcon size={18} /></button>
         <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover} sm:hidden`} aria-label="更多"
-          onClick={() => setMore(true)}><DotsThreeIcon size={20} weight="bold" /></button>
+          onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setMore({ open: true, x: r.right, y: r.bottom + 6 }); }}><DotsThreeIcon size={20} weight="bold" /></button>
         {can(me, Perm.Remove) && (
           <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.danger} ${tone.hover} max-sm:hidden`} aria-label="删除"
             onClick={() => openDialog({ kind: "delete", dir, names: [obj.name] })}><TrashIcon size={18} /></button>
         )}
       </motion.header>
 
-      {!mobile && files.length > 1 && !comicMode && (
+      {!mobile && files.length > 1 && !comicMode && !playerLocked && (
         <>
           {[-1, 1].map(delta => (
             <motion.button key={delta}
@@ -643,7 +645,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
         </>
       )}
 
-      <Menu open={extMenu} x={0} y={0} onClose={() => setExtMenu(false)} entries={[
+      <Menu open={extMenu.open} x={extMenu.x} y={extMenu.y} onClose={() => setExtMenu(s => ({ ...s, open: false }))} entries={[
         { heading: "用本地播放器打开" },
         ...externalPlayers(absolute(src)).map(p => ({
           label: p.label,
@@ -654,9 +656,9 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
         { label: "复制直链地址", icon: <LinkIcon size={15} />, run: () => void actions.copyLinks(dir, [obj]) },
       ]} />
 
-      <Menu open={more} x={0} y={0} onClose={() => setMore(false)} entries={[
+      <Menu open={more.open} x={more.x} y={more.y} onClose={() => setMore(s => ({ ...s, open: false }))} entries={[
         { heading: obj.name },
-        ...(kind === "video" ? [{ label: "外部播放器打开", icon: <MonitorPlayIcon size={15} />, run: () => setExtMenu(true) }] : []),
+        ...(kind === "video" ? [{ label: "外部播放器打开", icon: <MonitorPlayIcon size={15} />, run: () => setExtMenu({ open: true, x: more.x, y: more.y }) }] : []),
         ...(kind === "image" && imageFiles.length > 1 ? [{ label: comicMode ? "退出长图模式" : "长图/漫画模式", icon: <RowsIcon size={15} />, run: () => { resetZoom(); setComicMode(m => !m); } }] : []),
         { label: "属性", icon: <InfoIcon size={15} />, run: () => openDialog({ kind: "info", dir, obj }) },
         { label: "在新标签页打开", icon: <ArrowSquareOutIcon size={15} />, run: () => { window.open(src, "_blank", "noopener"); } },
@@ -664,7 +666,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
         ...(can(me, Perm.Remove) ? ["divider" as const, { label: "删除", icon: <TrashIcon size={15} />, danger: true, run: () => openDialog({ kind: "delete", dir, names: [obj.name] }) }] : []),
       ]} />
 
-      {strip && !landscapeFull && !comicMode && (
+      {strip && !landscapeFull && !comicMode && !playerLocked && (
         <motion.footer className="absolute inset-x-0 bottom-0 z-[2] flex justify-center bg-gradient-to-t from-black/60 to-transparent pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-6"
           initial={{ opacity: 0, y: 20 }} animate={{ opacity: chrome && !closing ? 1 : 0, y: chrome && !closing ? 0 : 20 }} transition={spring.snappy}
           style={{ pointerEvents: chrome ? "auto" : "none" }}>
