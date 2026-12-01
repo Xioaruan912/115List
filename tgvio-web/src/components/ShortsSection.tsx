@@ -231,17 +231,6 @@ export function ShortsSection() {
     }
   };
 
-  const toggleWarmThumbs = async (): Promise<void> => {
-    const running = !!data?.thumb_warming;
-    try {
-      await shorts.warmThumbs(running);
-      void client.invalidateQueries({ queryKey: ["shorts-list"] });
-      toast.info(running ? "已暂停缩略图后台预热" : "已启动缩略图后台静默预热", running ? undefined : "单并发温和限速，随时可关页面");
-    } catch (e) {
-      toast.error("操作失败", e);
-    }
-  };
-
   const clearWatched = async (): Promise<void> => {
     try {
       const r = await shorts.clearWatched();
@@ -366,11 +355,13 @@ export function ShortsSection() {
             <ArrowsClockwiseIcon size={14} className={data?.scanning ? "animate-spin" : ""} />
             {data?.scanning ? `索引中 ${data.scanned_dirs}/${data.total_dirs || "?"}` : "增量扫描"}
           </button>
-          <button type="button" onClick={() => void toggleWarmThumbs()}
-            className={`btn btn-ghost h-9 px-2.5 text-[12.5px] ${warmRunning ? "text-accent-text" : "text-muted hover:text-ink"}`}>
-            <FireIcon size={14} className={warmRunning ? "animate-pulse" : ""} />
-            {warmRunning ? `预热封面 ${warmDone}/${warmTotal}` : "预热封面"}
-          </button>
+          {warmRunning && (
+            <span className="inline-flex h-9 items-center gap-1 rounded-full bg-surface px-2.5 text-[11.5px] text-muted hairline tabular"
+              title="服务器正在后台自动补全短视频封面，无需手动操作">
+              <FireIcon size={13} className="animate-pulse text-accent-text" />
+              自动补全封面 {warmDone}/{warmTotal}
+            </span>
+          )}
           <button type="button" className={`btn btn-ghost h-9 px-2.5 text-[12.5px] ${dedupRunning ? "text-accent-text" : "text-muted hover:text-ink"}`} onClick={() => setDupOpen(true)}>
             <BroomIcon size={14} className={dedupRunning ? "animate-pulse" : ""} />
             {dedupRunning ? `后台去重 ${dedupDone}/${dedupTotal}` : "去重"}

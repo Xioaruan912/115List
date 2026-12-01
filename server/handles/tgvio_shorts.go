@@ -173,6 +173,8 @@ func startShortsScan(force bool) bool {
 			shortsScanMu.Lock()
 			shortsScanning = false
 			shortsScanMu.Unlock()
+			// Automatically pre-warm covers for any newly indexed short videos
+			startShortsThumbWarm()
 		}()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
@@ -1085,36 +1087,20 @@ func warmCaptureOneShort(ctx context.Context, it tgvio.ShortItem, dir string) bo
 	return false
 }
 
-// TgvioShortsThumbWarm: POST /api/tgvio/shorts/thumbs/warm {stop?: bool}
-// Starts or stops a gentle single-concurrency background thumbnail pre-warmer (1.2s pacing).
-func TgvioShortsThumbWarm(c *gin.Context) {
-	if _, ok := requireAdultUnlocked(c); !ok {
-		return
-	}
-	var req struct {
-		Stop bool `json:"stop"`
-	}
-	_ = c.ShouldBindJSON(&req)
-
+// startShortsThumbWarm starts a gentle single-concurrency background thumbnail pre-warmer (1.4s pacing).
+// Safe to call repeatedly: no-op if already running or if there are no indexed items.
+func startShortsThumbWarm() (running bool, done, total int) {
 	shortsWarmMu.Lock()
-	if req.Stop {
-		if shortsWarmCancel != nil {
-			shortsWarmCancel()
-			shortsWarmCancel = nil
-		}
-		shortsWarmRunning = false
-		done, total := shortsWarmDone, shortsWarmTotal
-		shortsWarmMu.Unlock()
-		common.SuccessResp(c, gin.H{"running": false, "done": done, "total": total})
-		return
-	}
 	if shortsWarmRunning {
-		done, total := shortsWarmDone, shortsWarmTotal
+		done, total = shortsWarmDone, shortsWarmTotal
 		shortsWarmMu.Unlock()
-		common.SuccessResp(c, gin.H{"running": true, "done": done, "total": total})
-		return
+		return true, done, total
 	}
 	items := shortsStore().List()
+	if len(items) == 0 {
+		shortsWarmMu.Unlock()
+		return false, 0, 0
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	shortsWarmRunning = true
 	shortsWarmDone = 0
@@ -1135,7 +1121,6 @@ func TgvioShortsThumbWarm(c *gin.Context) {
 			if ctx.Err() != nil {
 				return
 			}
-			// Fast-skip already cached thumbs without sleeping
 			storage, actual, err := op.GetStorageAndActualPath(it.Key)
 			alreadyCached := false
 			if err == nil {
@@ -1150,7 +1135,7 @@ func TgvioShortsThumbWarm(c *gin.Context) {
 				tctx, tc := context.WithTimeout(ctx, 20*time.Second)
 				_ = warmCaptureOneShort(tctx, it, dir)
 				tc()
-				if !pace115(ctx, 1200*time.Millisecond) {
+				if !pace115(ctx, 1400*time.Millisecond) {
 					return
 				}
 			}
@@ -1160,7 +1145,45 @@ func TgvioShortsThumbWarm(c *gin.Context) {
 		}
 	}(items)
 
-	common.SuccessResp(c, gin.H{"running": true, "done": 0, "total": len(items)})
+	return true, 0, len(items)
+}
+
+var shortsAutoWarmOnce sync.Once
+
+// StartShortsAutoWarm kicks off automatic background cover pre-warming shortly after server boot.
+func StartShortsAutoWarm() {
+	shortsAutoWarmOnce.Do(func() {
+		go func() {
+			time.Sleep(15 * time.Second)
+			startShortsThumbWarm()
+		}()
+	})
+}
+
+// TgvioShortsThumbWarm: POST /api/tgvio/shorts/thumbs/warm {stop?: bool}
+func TgvioShortsThumbWarm(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	var req struct {
+		Stop bool `json:"stop"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	if req.Stop {
+		shortsWarmMu.Lock()
+		if shortsWarmCancel != nil {
+			shortsWarmCancel()
+			shortsWarmCancel = nil
+		}
+		shortsWarmRunning = false
+		done, total := shortsWarmDone, shortsWarmTotal
+		shortsWarmMu.Unlock()
+		common.SuccessResp(c, gin.H{"running": false, "done": done, "total": total})
+		return
+	}
+	running, done, total := startShortsThumbWarm()
+	common.SuccessResp(c, gin.H{"running": running, "done": done, "total": total})
 }
 
 // TgvioShortsPlay: GET /api/tgvio/shorts/play?key=...
