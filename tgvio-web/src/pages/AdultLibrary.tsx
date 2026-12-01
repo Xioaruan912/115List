@@ -1,5 +1,5 @@
 import {
-  ArrowLeftIcon, ArrowsClockwiseIcon, BellIcon, CardsIcon, ClockCounterClockwiseIcon, CloudArrowDownIcon, DotsThreeIcon, FilmSlateIcon, LockKeyIcon, LockSimpleIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, RectangleIcon, ShuffleIcon, SparkleIcon, SquareHalfIcon, SquaresFourIcon, StarIcon, UserIcon, XIcon,
+  ArrowLeftIcon, ArrowsClockwiseIcon, BellIcon, CardsIcon, ClockCounterClockwiseIcon, CloudArrowDownIcon, DotsThreeIcon, FilmSlateIcon, LockKeyIcon, LockSimpleIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, RectangleIcon, ShuffleIcon, SparkleIcon, SquareHalfIcon, SquaresFourIcon, StarIcon, UserIcon, UsersIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
@@ -177,7 +177,7 @@ export default function AdultLibrary() {
   const [actor, setActor] = useState("");
   const [sortBy, setSortBy] = useState<AdultSort>("recent");
   const [aspectOverride, setAspectOverride] = useState<"landscape" | "portrait" | null>(null);
-  const [viewMode, setViewMode] = useState<"grid" | "deck">("grid");
+  const [viewMode, setViewMode] = useState<"grid" | "deck" | "actors">("grid");
   const [scanning, setScanning] = useState(false);
   const [activeItem, setActiveItem] = useState<AdultItem | null>(null);
   const [finderQuery, setFinderQuery] = useState<string | null>(null);
@@ -274,6 +274,27 @@ export default function AdultLibrary() {
     }
     return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
   }, [items]);
+
+  const actorCards = useMemo(() => {
+    const followedSet = new Set((followsQuery.data?.follows ?? []).map(f => f.actor));
+    const map = new Map<string, { name: string; count: number; cover: string; followed: boolean }>();
+    for (const it of items) {
+      const cover = it.cover || it.thumb || "";
+      for (const name of it.actors ?? []) {
+        const cur = map.get(name);
+        if (cur) {
+          cur.count += 1;
+          if (!cur.cover && cover) cur.cover = cover;
+        } else {
+          map.set(name, { name, count: 1, cover, followed: followedSet.has(name) });
+        }
+      }
+    }
+    const needle = q.trim().toLowerCase();
+    return [...map.values()]
+      .filter(a => !needle || a.name.toLowerCase().includes(needle))
+      .sort((a, b) => (b.followed ? 1 : 0) - (a.followed ? 1 : 0) || b.count - a.count || a.name.localeCompare(b.name));
+  }, [items, followsQuery.data, q]);
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -409,9 +430,14 @@ export default function AdultLibrary() {
               <button className="icon-btn max-sm:hidden" onClick={() => void triggerScan()} disabled={scanning} title="扫描新片" aria-label="扫描新片">
                 <ArrowsClockwiseIcon size={16} className={scanning ? "animate-spin" : ""} />
               </button>
-              <button className="icon-btn max-sm:hidden" onClick={() => setViewMode(m => m === "grid" ? "deck" : "grid")}
-                title={viewMode === "grid" ? "切换横滑大卡模式" : "切换网格模式"} aria-label="切换浏览模式">
-                {viewMode === "grid" ? <CardsIcon size={16} /> : <SquaresFourIcon size={16} />}
+              <button className={`icon-btn max-sm:hidden ${viewMode === "actors" ? "text-accent-text" : ""}`}
+                onClick={() => setViewMode(m => m === "actors" ? "grid" : "actors")}
+                title={viewMode === "actors" ? "返回影片列表" : "演员墙视图"} aria-label="演员墙视图">
+                <UsersIcon size={16} weight={viewMode === "actors" ? "fill" : "regular"} />
+              </button>
+              <button className="icon-btn max-sm:hidden" onClick={() => setViewMode(m => m === "deck" ? "grid" : "deck")}
+                title={viewMode === "deck" ? "切换网格模式" : "切换横滑大卡模式"} aria-label="切换浏览模式">
+                {viewMode === "deck" ? <SquaresFourIcon size={16} /> : <CardsIcon size={16} />}
               </button>
               <button className="icon-btn max-sm:hidden" onClick={() => setAspectOverride(aspect === "landscape" ? "portrait" : "landscape")}
                 title={aspect === "landscape" ? "切换竖版海报" : "切换横版封面"} aria-label="切换封面比例">
@@ -438,7 +464,8 @@ export default function AdultLibrary() {
         { label: "整理片库（扁平化 / 去重 / 命名）", icon: <SparkleIcon size={15} />, run: () => setOrganizeOpen(true) },
         { label: unseenFollowReleases.length > 0 ? `演员订阅追新（${unseenFollowReleases.length} 新）` : "演员订阅追新", icon: <BellIcon size={15} />, run: () => setFollowsOpen(true) },
         { label: scanning ? "正在扫描新片…" : "扫描新片", icon: <ArrowsClockwiseIcon size={15} />, run: () => void triggerScan() },
-        { label: viewMode === "grid" ? "切换横滑大卡模式" : "切换网格模式", icon: viewMode === "grid" ? <CardsIcon size={15} /> : <SquaresFourIcon size={15} />, run: () => setViewMode(m => m === "grid" ? "deck" : "grid") },
+        { label: viewMode === "actors" ? "返回影片网格" : "演员墙视图", icon: viewMode === "actors" ? <SquaresFourIcon size={15} /> : <UsersIcon size={15} />, run: () => setViewMode(m => m === "actors" ? "grid" : "actors") },
+        { label: viewMode === "deck" ? "切换网格模式" : "切换横滑大卡模式", icon: viewMode === "deck" ? <SquaresFourIcon size={15} /> : <CardsIcon size={15} />, run: () => setViewMode(m => m === "deck" ? "grid" : "deck") },
       ]} />
 
       <main className="mx-auto max-w-[1400px] px-3 pb-24 pt-5 sm:px-8">
@@ -546,7 +573,11 @@ export default function AdultLibrary() {
         {/* Actor quick chips */}
         {topActors.length > 0 && (
           <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none]">
-            <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-faint"><UserIcon size={13} />演员</span>
+            <button type="button" onClick={() => setViewMode(m => m === "actors" ? "grid" : "actors")}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] transition-colors ${viewMode === "actors" ? "bg-accent text-accent-ink font-medium" : "bg-surface text-muted hairline hover:text-ink"}`}>
+              <UsersIcon size={12} weight={viewMode === "actors" ? "fill" : "regular"} />演员墙
+            </button>
+            <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-faint"><UserIcon size={13} /></span>
             {actor && (
               <>
                 <button type="button" onClick={() => setActor("")} className="shrink-0 rounded-full bg-surface px-2.5 py-0.5 text-[12px] text-muted hairline hover:text-ink">
@@ -559,7 +590,7 @@ export default function AdultLibrary() {
               </>
             )}
             {topActors.map(([name, cnt]) => (
-              <button key={name} type="button" onClick={() => setActor(cur => cur === name ? "" : name)}
+              <button key={name} type="button" onClick={() => { setActor(cur => cur === name ? "" : name); if (viewMode === "actors") setViewMode("grid"); }}
                 className={`shrink-0 rounded-full px-2.5 py-0.5 text-[12px] transition-colors tabular ${actor === name ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
                 {name} {cnt}
               </button>
@@ -574,13 +605,64 @@ export default function AdultLibrary() {
           </div>
         )}
         {libQuery.isError && <ErrorState className="mt-6" error={libQuery.error} onRetry={() => libQuery.refetch()} />}
-        {!libQuery.isPending && !libQuery.isError && filtered.length === 0 && (
+        {!libQuery.isPending && !libQuery.isError && viewMode !== "actors" && filtered.length === 0 && (
           <div className="mt-16 text-center">
             <FilmSlateIcon size={36} className="mx-auto text-faint" />
             <p className="mt-3 text-[14px] text-muted">
               {items.length === 0 ? "私密片库里还没有影片。点右上角「扫描」读取目录，或点「找资源」直接离线添加。" : "没有符合当前筛选条件的影片。"}
             </p>
           </div>
+        )}
+
+        {/* Actress Wall Mode */}
+        {!libQuery.isPending && !libQuery.isError && viewMode === "actors" && (
+          actorCards.length === 0 ? (
+            <div className="mt-16 text-center">
+              <UsersIcon size={36} className="mx-auto text-faint" />
+              <p className="mt-3 text-[14px] text-muted">
+                {items.length === 0 ? "片库里还没有演员记录。" : "没有匹配的演员。"}
+              </p>
+            </div>
+          ) : (
+            <div className="mt-5 grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+              {actorCards.map((a, idx) => {
+                const img = a.cover ? adultImageSrc(a.cover) : "";
+                return (
+                  <motion.div key={a.name}
+                    className="overflow-hidden rounded-[14px] bg-surface hairline"
+                    style={{ boxShadow: "var(--shadow-lift)" }}
+                    initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.soft, delay: Math.min(idx, 16) * 0.015 }}>
+                    <button type="button" onClick={() => { setActor(a.name); setViewMode("grid"); }}
+                      className="group relative block aspect-[16/10] w-full overflow-hidden bg-bg text-left">
+                      {img
+                        ? <img src={img} alt="" loading="lazy" decoding="async" className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" />
+                        : <span className="grid size-full place-items-center text-faint"><UserIcon size={28} /></span>}
+                      <span className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
+                      {a.followed && (
+                        <span className="absolute left-2 top-2 rounded-full bg-accent px-2 py-0.5 text-[10.5px] font-semibold text-accent-ink">已订阅</span>
+                      )}
+                      <span className="absolute bottom-2 right-2 rounded-[6px] bg-black/65 px-1.5 py-0.5 font-mono text-[10.5px] text-white backdrop-blur-md tabular">
+                        {a.count} 部
+                      </span>
+                    </button>
+                    <div className="p-2.5 sm:p-3">
+                      <p className="truncate text-[13.5px] font-semibold text-ink">{a.name}</p>
+                      <div className="mt-2 flex items-center gap-1.5">
+                        <button type="button" onClick={() => { setActor(a.name); setViewMode("grid"); }}
+                          className="btn btn-line h-8 flex-1 px-2 text-[11.5px]">
+                          库内作品
+                        </button>
+                        <button type="button" onClick={() => setActorWorksTarget(a.name)}
+                          className="btn btn-ghost h-8 shrink-0 px-2 text-[11.5px] text-accent-text hover:bg-accent-soft">
+                          找其他
+                        </button>
+                      </div>
+                    </div>
+                  </motion.div>
+                );
+              })}
+            </div>
+          )
         )}
 
         {/* Swipe Deck Mode (horizontal large-card browsing) */}

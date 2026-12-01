@@ -1,5 +1,5 @@
 import {
-  ArrowsClockwiseIcon, BroomIcon, CalendarBlankIcon, CheckCircleIcon, CheckSquareIcon, EyeSlashIcon, FilmSlateIcon, FireIcon, HeartIcon, MagnifyingGlassIcon, PlayIcon, ShuffleIcon, StackIcon, TagIcon, TrashIcon, XIcon,
+  ArrowsClockwiseIcon, BroomIcon, CalendarBlankIcon, CheckCircleIcon, CheckSquareIcon, ClockCounterClockwiseIcon, EyeSlashIcon, FilmSlateIcon, FireIcon, HeartIcon, MagnifyingGlassIcon, PlayIcon, ShuffleIcon, StackIcon, TagIcon, TrashIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
@@ -123,6 +123,7 @@ export function ShortsSection() {
   const [batchBusy, setBatchBusy] = useState(false);
   const [hoveredKey, setHoveredKey] = useState("");
   const [feedState, setFeedState] = useState<{ items: ShortItem[]; start: number } | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [dupOpen, setDupOpen] = useState(false);
   const [deleting, setDeleting] = useState("");
   const [confirmDedupAll, setConfirmDedupAll] = useState(false);
@@ -151,7 +152,13 @@ export function ShortsSection() {
   const items = data?.items ?? [];
   const allTags = useMemo(() => sortShortTags(data?.tags ?? []), [data?.tags]);
   const dates = data?.dates ?? [];
-  const watchedCount = useMemo(() => items.filter(i => (i.watched_at ?? 0) > 0).length, [items]);
+  const recentWatched = useMemo(() =>
+    items
+      .filter(i => (i.watched_at ?? 0) > 0)
+      .sort((a, b) => (b.watched_at ?? 0) - (a.watched_at ?? 0))
+      .slice(0, 60),
+  [items]);
+  const watchedCount = recentWatched.length;
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
@@ -367,8 +374,8 @@ export function ShortsSection() {
             {dedupRunning ? `后台去重 ${dedupDone}/${dedupTotal}` : "去重"}
           </button>
           {watchedCount > 0 && (
-            <button type="button" className="btn btn-ghost h-9 px-2.5 text-[12px] text-faint hover:text-ink" onClick={() => void clearWatched()}>
-              <EyeSlashIcon size={13} />清空已看 ({watchedCount})
+            <button type="button" className="btn btn-ghost h-9 px-2.5 text-[12.5px] text-muted hover:text-ink tabular" onClick={() => setHistoryOpen(true)}>
+              <ClockCounterClockwiseIcon size={14} />最近看过 ({watchedCount})
             </button>
           )}
         </div>
@@ -616,6 +623,54 @@ export function ShortsSection() {
           onClose={() => setFeedState(null)}
           onMutate={() => void client.invalidateQueries({ queryKey: ["shorts-list"] })}
         />
+      )}
+
+      {/* Recently Watched Short Videos Drawer */}
+      {historyOpen && (
+        <Sheet open onClose={() => setHistoryOpen(false)} width={560} title={`最近看过（${recentWatched.length}）`}
+          footer={
+            <>
+              <button type="button" className="btn btn-ghost text-muted hover:text-ink" onClick={() => { setHistoryOpen(false); void clearWatched(); }}>
+                <EyeSlashIcon size={14} />清空已看记录
+              </button>
+              <button type="button" className="btn btn-line ml-auto" onClick={() => setHistoryOpen(false)}>关闭</button>
+            </>
+          }>
+          {recentWatched.length === 0 ? (
+            <p className="py-8 text-center text-[13.5px] text-muted">还没有观看记录。</p>
+          ) : (
+            <div className="max-h-[58dvh] space-y-2 overflow-y-auto pr-0.5">
+              {recentWatched.map((it, idx) => {
+                const thumb = it.thumb ? adultImageSrc(it.thumb) : "";
+                return (
+                  <button key={it.key} type="button"
+                    onClick={() => { setHistoryOpen(false); setFeedState({ items: recentWatched, start: idx }); }}
+                    className="flex w-full items-center gap-3 rounded-[10px] bg-surface/60 p-2 text-left hairline transition-colors hover:border-[var(--accent)]">
+                    <div className="relative h-[46px] w-[74px] shrink-0 overflow-hidden rounded-[7px] bg-surface">
+                      {thumb
+                        ? <img src={thumb} alt="" loading="lazy" className="size-full object-cover" />
+                        : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={18} /></span>}
+                      {it.duration ? (
+                        <span className="absolute bottom-1 left-1 rounded-[4px] bg-black/70 px-1 py-px font-mono text-[9.5px] text-white tabular">
+                          {formatClock(it.duration)}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13px] font-medium text-ink">{it.title || it.name}</p>
+                      <p className="mt-0.5 truncate text-[11.5px] text-faint tabular">
+                        {[it.date, it.size ? formatBytes(it.size) : "", (it.tags ?? []).slice(0, 2).map(t => `#${prettyShortTag(t)}`).join(" ")].filter(Boolean).join(" · ")}
+                      </p>
+                    </div>
+                    <span className="grid size-8 shrink-0 place-items-center rounded-full bg-surface text-muted">
+                      <PlayIcon size={14} weight="fill" className="translate-x-px" />
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </Sheet>
       )}
 
       {/* Duplicate Short Videos Cleanup Sheet */}

@@ -1150,12 +1150,30 @@ func startShortsThumbWarm() (running bool, done, total int) {
 
 var shortsAutoWarmOnce sync.Once
 
-// StartShortsAutoWarm kicks off automatic background cover pre-warming shortly after server boot.
+// StartShortsAutoWarm kicks off the unattended background autopilot:
+//   - 15s after boot: gently pre-warms any uncached short-video covers
+//   - every 2 hours: runs incremental short-video scan (auto-warms new covers)
+//     and scans private long-video paths so new offline downloads auto-scrape & rename.
 func StartShortsAutoWarm() {
 	shortsAutoWarmOnce.Do(func() {
 		go func() {
 			time.Sleep(15 * time.Second)
 			startShortsThumbWarm()
+
+			ticker := time.NewTicker(2 * time.Hour)
+			defer ticker.Stop()
+			for range ticker.C {
+				if len(shortsStore().Config().Paths) > 0 {
+					startShortsScan(false)
+				}
+				cfg := adultStore().Config()
+				if cfg.Enabled && len(cfg.Paths) > 0 {
+					pathsCopy := append([]string(nil), cfg.Paths...)
+					ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+					scanAdultPaths(ctx, pathsCopy)
+					cancel()
+				}
+			}
 		}()
 	})
 }

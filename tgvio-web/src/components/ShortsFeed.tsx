@@ -54,6 +54,7 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
   const [localTags, setLocalTags] = useState<Record<string, string[]>>({});
   const [playInfo, setPlayInfo] = useState<ShortsPlayResp | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [dragOffset, setDragOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
@@ -338,12 +339,19 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
         onTouchMove={e => {
           const st = touchRef.current;
           const t = e.touches[0];
-          if (st && t && (Math.abs(t.clientX - st.x) > 14 || Math.abs(t.clientY - st.y) > 14)) {
+          if (!st || !t || tagDrawer || batchDrawer) return;
+          const dx = t.clientX - st.x;
+          const dy = t.clientY - st.y;
+          if (Math.abs(dx) > 14 || Math.abs(dy) > 14) {
             clearTimeout(holdRef.current.timer);
+            const damp = (v: number) => Math.sign(v) * Math.min(Math.abs(v) * 0.55, 140);
+            if (Math.abs(dx) >= Math.abs(dy)) setDragOffset({ x: damp(dx), y: 0 });
+            else setDragOffset({ x: 0, y: damp(dy) });
           }
         }}
         onTouchEnd={e => {
           endHold();
+          setDragOffset({ x: 0, y: 0 });
           const st = touchRef.current;
           touchRef.current = null;
           if (!st || tagDrawer || batchDrawer) return;
@@ -357,6 +365,8 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
           }
         }}
       >
+        <div className="absolute inset-0 transition-transform duration-150 ease-out"
+          style={dragOffset.x !== 0 || dragOffset.y !== 0 ? { transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)`, transition: "none" } : undefined}>
         {/* Blurred backdrop thumb while buffering */}
         {thumbUrl && waiting && (
           <img src={thumbUrl} alt="" className="pointer-events-none absolute inset-0 size-full scale-105 object-cover opacity-35 blur-2xl" />
@@ -391,6 +401,7 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
 
         {/* Tap surface */}
         <div className="absolute inset-0" onClick={onStageClick} onPointerDown={e => { if (e.pointerType === "mouse") startHold(); }} onPointerUp={endHold} onPointerLeave={endHold} />
+        </div>
 
         {/* Top bar */}
         {!cleanMode && (
