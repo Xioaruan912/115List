@@ -46,8 +46,20 @@ var (
 	shortsDedupTotal   int
 	shortsDedupFailed  int
 
+	shortsWarmMu      sync.Mutex
+	shortsWarmRunning bool
+	shortsWarmDone    int
+	shortsWarmTotal   int
+	shortsWarmCancel  context.CancelFunc
+
 	reShortsDateDir = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 )
+
+func shortsWarmStatus() (running bool, done, total int) {
+	shortsWarmMu.Lock()
+	defer shortsWarmMu.Unlock()
+	return shortsWarmRunning, shortsWarmDone, shortsWarmTotal
+}
 
 func shortsDedupStatus() (running bool, done, total, failed int) {
 	shortsDedupMu.Lock()
@@ -702,20 +714,24 @@ func TgvioShortsList(c *gin.Context) {
 	}
 
 	dedupRunning, dedupDone, dedupTotal, dedupFailed := shortsDedupStatus()
+	warmRunning, warmDone, warmTotal := shortsWarmStatus()
 	common.SuccessResp(c, gin.H{
-		"paths":          shownPaths,
-		"items":          views,
-		"tags":           store.AllTags(),
-		"dates":          dates,
-		"scanning":       running,
-		"scanned_dirs":   scanned,
-		"total_dirs":     total,
-		"scan_error":     lastErr,
-		"pending_thumbs": 0,
-		"dedup_running":  dedupRunning,
-		"dedup_done":     dedupDone,
-		"dedup_total":    dedupTotal,
-		"dedup_failed":   dedupFailed,
+		"paths":            shownPaths,
+		"items":            views,
+		"tags":             store.AllTags(),
+		"dates":            dates,
+		"scanning":         running,
+		"scanned_dirs":     scanned,
+		"total_dirs":       total,
+		"scan_error":       lastErr,
+		"pending_thumbs":   0,
+		"dedup_running":    dedupRunning,
+		"dedup_done":       dedupDone,
+		"dedup_total":      dedupTotal,
+		"dedup_failed":     dedupFailed,
+		"thumb_warming":    warmRunning,
+		"thumb_warm_done":  warmDone,
+		"thumb_warm_total": warmTotal,
 	})
 }
 
@@ -905,6 +921,246 @@ func TgvioShortsDedup(c *gin.Context) {
 	}(targets)
 
 	common.SuccessResp(c, gin.H{"started": true, "running": true, "done": 0, "total": len(targets), "failed": 0})
+}
+
+// TgvioShortsWatched: POST /api/tgvio/shorts/watched {key?: string, clear?: bool}
+func TgvioShortsWatched(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	var req struct {
+		Key   string `json:"key"`
+		Clear bool   `json:"clear"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	if req.Clear {
+		n := shortsStore().ClearWatched()
+		common.SuccessResp(c, gin.H{"cleared": n})
+		return
+	}
+	if req.Key == "" {
+		common.ErrorStrResp(c, "key is required", 400)
+		return
+	}
+	ok := shortsStore().MarkWatched(req.Key)
+	common.SuccessResp(c, gin.H{"ok": ok})
+}
+
+// TgvioShortsBatch: POST /api/tgvio/shorts/batch {keys, action: "star"|"unstar"|"tag"|"delete", tags?}
+func TgvioShortsBatch(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	var req struct {
+		Keys   []string `json:"keys"`
+		Action string   `json:"action"`
+		Tags   []string `json:"tags"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.Keys) == 0 {
+		common.ErrorStrResp(c, "keys and action are required", 400)
+		return
+	}
+	store := shortsStore()
+	switch req.Action {
+	case "star":
+		n := store.BatchStar(req.Keys, true)
+		common.SuccessResp(c, gin.H{"done": n})
+	case "unstar":
+		n := store.BatchStar(req.Keys, false)
+		common.SuccessResp(c, gin.H{"done": n})
+	case "tag":
+		n := store.BatchAddTags(req.Keys, req.Tags)
+		common.SuccessResp(c, gin.H{"done": n, "all_tags": store.AllTags()})
+	case "delete":
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Minute)
+		defer cancel()
+		done, failed := 0, 0
+		for i, k := range req.Keys {
+			if i > 0 && !pace115(ctx, 200*time.Millisecond) {
+				break
+			}
+			it, ok := store.Get(k)
+			if !ok || !store.IsUnderShortsPath(it.Key) {
+				failed++
+				continue
+			}
+			if err := fs.Remove(ctx, it.Key); err != nil {
+				failed++
+				continue
+			}
+			store.Delete(it.Key)
+			done++
+		}
+		common.SuccessResp(c, gin.H{"done": done, "failed": failed})
+	default:
+		common.ErrorStrResp(c, "unsupported batch action", 400)
+	}
+}
+
+func warmCaptureOneShort(ctx context.Context, it tgvio.ShortItem, dir string) bool {
+	storage, actual, err := op.GetStorageAndActualPath(it.Key)
+	if err != nil {
+		return false
+	}
+	tKey := tgvio.ThumbKey(storage.GetStorage().ID, actual, it.Size, time.Unix(it.ModTime, 0))
+	if _, ok := tgvio.VideoThumbs(flags.DataDir).File(tKey); ok {
+		return true
+	}
+	outPath := filepath.Join(dir, tKey+".jpg")
+	if info, err := os.Stat(outPath); err == nil && info.Size() > 0 {
+		return true
+	}
+	// Already cached check done; now gently capture 1 frame.
+	if it.Size >= 35<<20 {
+		if cloud, ok := storage.(tgvio.CloudVideo); ok {
+			if obj, err := op.Get(ctx, storage, actual); err == nil && obj != nil {
+				if qs, err := cloud.CloudQualities(ctx, obj); err == nil && len(qs) > 0 {
+					smallest := qs[0]
+					for _, q := range qs {
+						if q.Height > 0 && (smallest.Height == 0 || q.Height < smallest.Height) {
+							smallest = q
+						}
+					}
+					if pl, err := cloud.CloudPlaylist(ctx, obj, smallest.ID); err == nil && len(pl.Segments) > 0 {
+						if resp, err := cloud.CloudSegmentGet(ctx, pl.Segments[0].URL, ""); err == nil {
+							if resp.StatusCode == 200 || resp.StatusCode == 206 {
+								if seg, err := os.CreateTemp(dir, "wseg-*.ts"); err == nil {
+									_, copyErr := io.Copy(seg, io.LimitReader(resp.Body, 32<<20))
+									seg.Close()
+									if copyErr == nil && tgvio.Frame(ctx, seg.Name(), outPath) == nil {
+										_ = os.Remove(seg.Name())
+										resp.Body.Close()
+										return true
+									}
+									_ = os.Remove(seg.Name())
+								}
+							}
+							resp.Body.Close()
+						}
+					}
+				}
+			}
+		}
+	}
+	link, _, err := op.Link(ctx, storage, actual, model.LinkArgs{})
+	if err != nil || link == nil || link.URL == "" {
+		return false
+	}
+	var hdrs strings.Builder
+	hasUA := false
+	for k, vals := range link.Header {
+		if strings.EqualFold(k, "User-Agent") {
+			hasUA = true
+		}
+		for _, v := range vals {
+			hdrs.WriteString(k)
+			hdrs.WriteString(": ")
+			hdrs.WriteString(v)
+			hdrs.WriteString("\r\n")
+		}
+	}
+	if !hasUA {
+		hdrs.WriteString("User-Agent: Mozilla/5.0\r\n")
+	}
+	tmp := outPath + ".wtmp.jpg"
+	for _, seek := range []string{"1", "0"} {
+		args := []string{"-hide_banner", "-loglevel", "error", "-y"}
+		if hdrs.Len() > 0 {
+			args = append(args, "-headers", hdrs.String())
+		}
+		args = append(args, "-ss", seek, "-i", link.URL, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", tmp)
+		cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+		if err := cmd.Run(); err == nil {
+			if info, statErr := os.Stat(tmp); statErr == nil && info.Size() > 0 {
+				if os.Rename(tmp, outPath) == nil {
+					return true
+				}
+			}
+		}
+		_ = os.Remove(tmp)
+	}
+	return false
+}
+
+// TgvioShortsThumbWarm: POST /api/tgvio/shorts/thumbs/warm {stop?: bool}
+// Starts or stops a gentle single-concurrency background thumbnail pre-warmer (1.2s pacing).
+func TgvioShortsThumbWarm(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	var req struct {
+		Stop bool `json:"stop"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	shortsWarmMu.Lock()
+	if req.Stop {
+		if shortsWarmCancel != nil {
+			shortsWarmCancel()
+			shortsWarmCancel = nil
+		}
+		shortsWarmRunning = false
+		done, total := shortsWarmDone, shortsWarmTotal
+		shortsWarmMu.Unlock()
+		common.SuccessResp(c, gin.H{"running": false, "done": done, "total": total})
+		return
+	}
+	if shortsWarmRunning {
+		done, total := shortsWarmDone, shortsWarmTotal
+		shortsWarmMu.Unlock()
+		common.SuccessResp(c, gin.H{"running": true, "done": done, "total": total})
+		return
+	}
+	items := shortsStore().List()
+	ctx, cancel := context.WithCancel(context.Background())
+	shortsWarmRunning = true
+	shortsWarmDone = 0
+	shortsWarmTotal = len(items)
+	shortsWarmCancel = cancel
+	shortsWarmMu.Unlock()
+
+	go func(list []tgvio.ShortItem) {
+		defer func() {
+			shortsWarmMu.Lock()
+			shortsWarmRunning = false
+			shortsWarmCancel = nil
+			shortsWarmMu.Unlock()
+		}()
+		dir := filepath.Join(flags.DataDir, "tgvio", "shorts_thumbs")
+		_ = os.MkdirAll(dir, 0o700)
+		for _, it := range list {
+			if ctx.Err() != nil {
+				return
+			}
+			// Fast-skip already cached thumbs without sleeping
+			storage, actual, err := op.GetStorageAndActualPath(it.Key)
+			alreadyCached := false
+			if err == nil {
+				tKey := tgvio.ThumbKey(storage.GetStorage().ID, actual, it.Size, time.Unix(it.ModTime, 0))
+				if _, ok := tgvio.VideoThumbs(flags.DataDir).File(tKey); ok {
+					alreadyCached = true
+				} else if info, err := os.Stat(filepath.Join(dir, tKey+".jpg")); err == nil && info.Size() > 0 {
+					alreadyCached = true
+				}
+			}
+			if !alreadyCached {
+				tctx, tc := context.WithTimeout(ctx, 20*time.Second)
+				_ = warmCaptureOneShort(tctx, it, dir)
+				tc()
+				if !pace115(ctx, 1200*time.Millisecond) {
+					return
+				}
+			}
+			shortsWarmMu.Lock()
+			shortsWarmDone++
+			shortsWarmMu.Unlock()
+		}
+	}(items)
+
+	common.SuccessResp(c, gin.H{"running": true, "done": 0, "total": len(items)})
 }
 
 // TgvioShortsPlay: GET /api/tgvio/shorts/play?key=...

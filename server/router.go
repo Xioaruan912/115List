@@ -220,6 +220,9 @@ func Init(e *gin.Engine) {
 	auth.POST("/tgvio/shorts/delete", middlewares.AuthNotGuest, handles.TgvioShortsDelete)
 	auth.GET("/tgvio/shorts/duplicates", middlewares.AuthNotGuest, handles.TgvioShortsDuplicates)
 	auth.POST("/tgvio/shorts/dedup", middlewares.AuthNotGuest, handles.TgvioShortsDedup)
+	auth.POST("/tgvio/shorts/watched", middlewares.AuthNotGuest, handles.TgvioShortsWatched)
+	auth.POST("/tgvio/shorts/batch", middlewares.AuthNotGuest, handles.TgvioShortsBatch)
+	auth.POST("/tgvio/shorts/thumbs/warm", middlewares.AuthNotGuest, handles.TgvioShortsThumbWarm)
 	auth.GET("/tgvio/shorts/play", middlewares.AuthNotGuest, handles.TgvioShortsPlay)
 	if flags.Debug || flags.Dev {
 		debug(g.Group("/debug"))

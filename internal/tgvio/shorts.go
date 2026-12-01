@@ -33,7 +33,8 @@ type ShortItem struct {
 	Sha256     string   `json:"sha256,omitempty"`
 	Starred    bool     `json:"starred,omitempty"`
 	Tags       []string `json:"tags,omitempty"`
-	AddedAt    int64    `json:"added_at,omitempty"` // unix ms
+	WatchedAt  int64    `json:"watched_at,omitempty"` // unix ms when last watched
+	AddedAt    int64    `json:"added_at,omitempty"`   // unix ms
 }
 
 type shortsDisk struct {
@@ -224,6 +225,9 @@ func (s *ShortsStore) Upsert(it ShortItem) {
 	if existing, ok := s.items[it.Key]; ok {
 		it.Starred = existing.Starred || it.Starred
 		it.Tags = mergeUniqueTags(existing.Tags, it.Tags)
+		if existing.WatchedAt > 0 && it.WatchedAt == 0 {
+			it.WatchedAt = existing.WatchedAt
+		}
 		if existing.AddedAt > 0 {
 			it.AddedAt = existing.AddedAt
 		}
@@ -328,6 +332,75 @@ func (s *ShortsStore) SetStar(key string, starred bool) (*ShortItem, bool) {
 		cp.Tags = append([]string(nil), it.Tags...)
 	}
 	return &cp, true
+}
+
+// MarkWatched records that a short video has been watched.
+func (s *ShortsStore) MarkWatched(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, ok := s.items[key]
+	if !ok {
+		return false
+	}
+	it.WatchedAt = time.Now().UnixMilli()
+	s.scheduleSaveLocked()
+	return true
+}
+
+// ClearWatched resets WatchedAt across all short videos.
+func (s *ShortsStore) ClearWatched() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, it := range s.items {
+		if it.WatchedAt > 0 {
+			it.WatchedAt = 0
+			n++
+		}
+	}
+	if n > 0 {
+		s.scheduleSaveLocked()
+	}
+	return n
+}
+
+// BatchStar sets starred on multiple keys at once.
+func (s *ShortsStore) BatchStar(keys []string, starred bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, k := range keys {
+		if it, ok := s.items[k]; ok {
+			it.Starred = starred
+			n++
+		}
+	}
+	if n > 0 {
+		s.scheduleSaveLocked()
+	}
+	return n
+}
+
+// BatchAddTags appends tags onto multiple keys at once.
+func (s *ShortsStore) BatchAddTags(keys, tags []string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	clean := mergeUniqueTags(nil, tags)
+	if len(clean) == 0 {
+		return 0
+	}
+	n := 0
+	for _, k := range keys {
+		if it, ok := s.items[k]; ok {
+			it.Tags = mergeUniqueTags(it.Tags, clean)
+			n++
+		}
+	}
+	if n > 0 {
+		s.customTags = mergeUniqueTags(s.customTags, clean)
+		s.scheduleSaveLocked()
+	}
+	return n
 }
 
 // SetTags replaces tags on a short video and remembers new tag names.

@@ -1,12 +1,12 @@
 import {
-  ArrowsClockwiseIcon, CaretLeftIcon, CaretRightIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, HeartIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, SkipForwardIcon, StackIcon, TagIcon, TrashIcon, XIcon,
+  ArrowsClockwiseIcon, CaretLeftIcon, CaretRightIcon, CornersInIcon, CornersOutIcon, EyeIcon, EyeSlashIcon, FastForwardIcon, HeartIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, SkipForwardIcon, StackIcon, TagIcon, TrashIcon, XIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { adultImageSrc } from "../api/adult";
 import type { CloudQuality } from "../api/fs";
-import { shorts, type ShortItem, type ShortsPlayResp } from "../api/shorts";
+import { prettyShortTag, shorts, sortShortTags, type ShortItem, type ShortsPlayResp } from "../api/shorts";
 import { apiBase } from "../lib/config";
 import { formatBytes } from "../lib/format";
 import { spring } from "../lib/motion";
@@ -19,7 +19,9 @@ function pickQuality(qs?: CloudQuality[]): CloudQuality | null {
   return sorted.find(q => q.height > 0 && q.height <= 1080) ?? sorted[sorted.length - 1];
 }
 
-export function ShortsFeed({ items, allItems, allTags, startIndex, onClose, onMutate }: {
+const FEED_SPEEDS = [1, 1.25, 1.5, 2];
+
+export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex, onClose, onMutate }: {
   items: ShortItem[];
   allItems: ShortItem[];
   allTags: string[];
@@ -27,9 +29,14 @@ export function ShortsFeed({ items, allItems, allTags, startIndex, onClose, onMu
   onClose: () => void;
   onMutate: () => void;
 }) {
-  const [index, setIndex] = useState(() => Math.max(0, Math.min(startIndex, items.length - 1)));
+  const [playlistItems, setPlaylistItems] = useState<ShortItem[]>(initialItems);
+  const [activeTagFeed, setActiveTagFeed] = useState<string>("");
+  const items = playlistItems;
+  const [index, setIndex] = useState(() => Math.max(0, Math.min(startIndex, initialItems.length - 1)));
   const current = items[index];
   const [loop, setLoop] = useState(true);
+  const [cleanMode, setCleanMode] = useState(false);
+  const [speed, setSpeed] = useState(1);
   const [landscape, setLandscape] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [waiting, setWaiting] = useState(true);
@@ -51,6 +58,7 @@ export function ShortsFeed({ items, allItems, allTags, startIndex, onClose, onMu
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
   const preloadCache = useRef<Map<string, Promise<ShortsPlayResp>>>(new Map());
+  const watchedSentRef = useRef<Set<string>>(new Set());
   const touchRef = useRef<{ x: number; y: number; at: number } | null>(null);
   const tapRef = useRef<{ at: number; timer: number }>({ at: 0, timer: 0 });
   const holdRef = useRef<{ timer: number; active: boolean }>({ timer: 0, active: false });
@@ -252,11 +260,33 @@ export function ShortsFeed({ items, allItems, allTags, startIndex, onClose, onMu
     clearTimeout(holdRef.current.timer);
     if (holdRef.current.active) {
       const v = videoRef.current;
-      if (v) v.playbackRate = 1;
+      if (v) v.playbackRate = speed;
       setHold2x(false);
       window.setTimeout(() => { holdRef.current.active = false; }, 60);
     }
   };
+
+  const cycleSpeed = (): void => {
+    const next = FEED_SPEEDS[(FEED_SPEEDS.indexOf(speed) + 1) % FEED_SPEEDS.length];
+    setSpeed(next);
+    if (videoRef.current) videoRef.current.playbackRate = next;
+  };
+
+  const switchToTagFeed = (t: string): void => {
+    const matched = allItems.filter(it => (localTags[it.key] ?? it.tags ?? []).includes(t));
+    if (matched.length === 0) return;
+    const curIdx = matched.findIndex(it => it.key === current.key);
+    setPlaylistItems(matched);
+    setIndex(curIdx >= 0 ? curIdx : 0);
+    setActiveTagFeed(t);
+    toast.info(`已切换至 #${prettyShortTag(t)} 连刷（${matched.length} 条）`);
+  };
+
+  const markWatchedOnce = useCallback((key: string) => {
+    if (watchedSentRef.current.has(key)) return;
+    watchedSentRef.current.add(key);
+    void shorts.markWatched(key).then(() => onMutate()).catch(() => undefined);
+  }, [onMutate]);
 
   const onStageClick = (): void => {
     if (holdRef.current.active) return;
@@ -288,7 +318,7 @@ export function ShortsFeed({ items, allItems, allTags, startIndex, onClose, onMu
   const pct = duration > 0 ? Math.min(100, (time / duration) * 100) : 0;
   const vw = typeof window !== "undefined" ? window.innerWidth : 390;
   const vh = typeof window !== "undefined" ? window.innerHeight : 844;
-  const tagCandidates = Array.from(new Set([...allTags, ...tags]));
+  const tagCandidates = sortShortTags(Array.from(new Set([...allTags, ...tags])));
 
   return createPortal(
     <div className="fixed inset-0 z-[75] select-none overflow-hidden bg-black text-white" role="dialog" aria-modal="true" aria-label="短视频刷片">
@@ -338,14 +368,24 @@ export function ShortsFeed({ items, allItems, allTags, startIndex, onClose, onMu
           loop={loop}
           preload="auto"
           className="absolute inset-0 size-full object-contain"
-          onLoadedMetadata={e => setDuration(e.currentTarget.duration || current.duration || 0)}
-          onPlay={() => { setPlaying(true); setBlocked(false); }}
+          onLoadedMetadata={e => {
+            e.currentTarget.playbackRate = speed;
+            setDuration(e.currentTarget.duration || current.duration || 0);
+          }}
+          onPlay={e => { e.currentTarget.playbackRate = speed; setPlaying(true); setBlocked(false); }}
           onPause={() => setPlaying(false)}
           onPlaying={() => { setWaiting(false); setFailed(false); setBlocked(false); }}
           onWaiting={() => setWaiting(true)}
           onCanPlay={() => setWaiting(false)}
-          onTimeUpdate={e => setTime(e.currentTarget.currentTime)}
-          onEnded={() => { if (!loop) go(1); }}
+          onTimeUpdate={e => {
+            const t = e.currentTarget.currentTime;
+            setTime(t);
+            if (t >= 5 && current) markWatchedOnce(current.key);
+          }}
+          onEnded={() => {
+            if (current) markWatchedOnce(current.key);
+            if (!loop) go(1);
+          }}
           onError={() => { if (!hlsRef.current) { setFailed(true); setWaiting(false); } }}
         />
 
@@ -353,19 +393,45 @@ export function ShortsFeed({ items, allItems, allTags, startIndex, onClose, onMu
         <div className="absolute inset-0" onClick={onStageClick} onPointerDown={e => { if (e.pointerType === "mouse") startHold(); }} onPointerUp={endHold} onPointerLeave={endHold} />
 
         {/* Top bar */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-between bg-gradient-to-b from-black/70 to-transparent px-3 pb-8 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5">
-          <button type="button" onClick={landscape ? () => setLandscape(false) : onClose} aria-label={landscape ? "退出横屏" : "关闭"}
-            className="pointer-events-auto grid size-9 place-items-center rounded-full bg-white/12 text-white backdrop-blur-md hover:bg-white/20">
-            {landscape ? <CaretLeftIcon size={18} weight="bold" /> : <XIcon size={18} />}
+        {!cleanMode && (
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-2 bg-gradient-to-b from-black/70 to-transparent px-3 pb-8 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5">
+            <button type="button" onClick={landscape ? () => setLandscape(false) : onClose} aria-label={landscape ? "退出横屏" : "关闭"}
+              className="pointer-events-auto grid size-9 shrink-0 place-items-center rounded-full bg-white/12 text-white backdrop-blur-md hover:bg-white/20">
+              {landscape ? <CaretLeftIcon size={18} weight="bold" /> : <XIcon size={18} />}
+            </button>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="rounded-full bg-black/45 px-2.5 py-1 font-mono text-[11.5px] text-white/80 backdrop-blur-md tabular">
+                {index + 1} / {items.length}
+              </span>
+              {activeTagFeed && (
+                <button type="button" onClick={() => { setPlaylistItems(initialItems); setActiveTagFeed(""); setIndex(0); }}
+                  className="pointer-events-auto truncate rounded-full bg-accent px-2.5 py-1 text-[11.5px] font-medium text-accent-ink">
+                  #{prettyShortTag(activeTagFeed)} ×
+                </button>
+              )}
+            </div>
+            <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
+              <button type="button" onClick={cycleSpeed} title="切换播放倍速"
+                className={`inline-flex h-8 items-center rounded-full px-2.5 font-mono text-[11.5px] backdrop-blur-md transition-colors ${speed !== 1 ? "bg-accent text-accent-ink font-medium" : "bg-white/12 text-white/85"}`}>
+                {speed}×
+              </button>
+              <button type="button" onClick={() => setLoop(l => !l)} title={loop ? "当前：单条循环" : "当前：播完自动下一条"}
+                className={`inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[11.5px] backdrop-blur-md transition-colors ${loop ? "bg-white/12 text-white/85" : "bg-accent text-accent-ink font-medium"}`}>
+                {loop ? <><RepeatIcon size={13} />循环</> : <><SkipForwardIcon size={13} weight="fill" />连播</>}
+              </button>
+              <button type="button" onClick={() => setCleanMode(true)} title="清屏模式" aria-label="清屏模式"
+                className="grid size-8 place-items-center rounded-full bg-white/12 text-white/85 backdrop-blur-md hover:bg-white/20">
+                <EyeSlashIcon size={15} />
+              </button>
+            </div>
+          </div>
+        )}
+        {cleanMode && (
+          <button type="button" onClick={() => setCleanMode(false)} aria-label="退出清屏"
+            className="absolute bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-20 inline-flex items-center gap-1 rounded-full bg-black/50 px-3 py-1.5 text-[12px] text-white/80 backdrop-blur-md hover:bg-black/75">
+            <EyeIcon size={14} />还原
           </button>
-          <span className="rounded-full bg-black/45 px-3 py-1 font-mono text-[12px] text-white/80 backdrop-blur-md tabular">
-            {index + 1} / {items.length}
-          </span>
-          <button type="button" onClick={() => setLoop(l => !l)} title={loop ? "当前：单条循环" : "当前：播完自动下一条"}
-            className={`pointer-events-auto inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[11.5px] backdrop-blur-md transition-colors ${loop ? "bg-white/12 text-white/85" : "bg-accent text-accent-ink font-medium"}`}>
-            {loop ? <><RepeatIcon size={13} />循环</> : <><SkipForwardIcon size={13} weight="fill" />连播</>}
-          </button>
-        </div>
+        )}
 
         {/* 2x Speed Indicator */}
         <AnimatePresence>
@@ -437,6 +503,7 @@ export function ShortsFeed({ items, allItems, allTags, startIndex, onClose, onMu
         )}
 
         {/* Right-side Action Rail */}
+        {!cleanMode && (
         <div className="absolute bottom-24 right-3 z-20 flex flex-col items-center gap-3.5 sm:right-5">
           <button type="button" onClick={() => void toggleStar()} className="flex flex-col items-center gap-0.5" aria-label={starred ? "取消收藏" : "收藏"}>
             <span className={`grid size-11 place-items-center rounded-full backdrop-blur-md transition-transform active:scale-90 ${starred ? "bg-accent text-accent-ink" : "bg-black/45 text-white hover:bg-white/15"}`}>
@@ -475,15 +542,20 @@ export function ShortsFeed({ items, allItems, allTags, startIndex, onClose, onMu
             <span className="text-[10.5px] text-white/80">{confirmDel ? "确认删" : "删除"}</span>
           </button>
         </div>
+        )}
 
         {/* Bottom Info + Scrubber */}
+        {!cleanMode && (
         <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-4 pb-[max(0.9rem,env(safe-area-inset-bottom))] pt-14 pr-18 sm:px-6 sm:pr-24">
           <p className="line-clamp-2 text-[14.5px] font-medium leading-snug text-white">{current.title || current.name}</p>
           <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-white/65 tabular">
             {current.date && <span>{current.date}</span>}
             {current.size ? <span>· {formatBytes(current.size)}</span> : null}
             {tags.map(t => (
-              <span key={t} className="rounded-full bg-white/15 px-2 py-px text-[11px] text-white">#{t}</span>
+              <button key={t} type="button" onClick={() => switchToTagFeed(t)}
+                className="rounded-full bg-white/15 px-2 py-px text-[11px] text-white transition-colors hover:bg-accent hover:text-accent-ink">
+                #{prettyShortTag(t)}
+              </button>
             ))}
           </div>
 
@@ -503,6 +575,7 @@ export function ShortsFeed({ items, allItems, allTags, startIndex, onClose, onMu
             </span>
           </div>
         </div>
+        )}
 
         {/* Quick Tag Drawer */}
         <AnimatePresence>
@@ -521,7 +594,7 @@ export function ShortsFeed({ items, allItems, allTags, startIndex, onClose, onMu
                   return (
                     <button key={t} type="button" onClick={() => void saveTags(active ? tags.filter(x => x !== t) : [...tags, t])}
                       className={`rounded-full px-3 py-1 text-[12.5px] transition-colors ${active ? "bg-accent text-accent-ink font-medium" : "bg-white/10 text-white/80 hover:bg-white/20"}`}>
-                      #{t}
+                      #{prettyShortTag(t)}
                     </button>
                   );
                 })}

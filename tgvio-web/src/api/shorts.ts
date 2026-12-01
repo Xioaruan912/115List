@@ -26,7 +26,25 @@ export interface ShortItem {
   starred?: boolean;
   tags?: string[];
   thumb?: string;
+  watched_at?: number;
   added_at?: number;
+}
+
+export function prettyShortTag(raw: string): string {
+  return raw.replace(/--\d+$/, "").trim() || raw;
+}
+
+export function sortShortTags(tags: string[]): string[] {
+  const numOf = (t: string): number => {
+    const m = /--(\d+)$/.exec(t);
+    return m ? Number(m[1]) : 9999;
+  };
+  return [...tags].sort((a, b) => {
+    const na = numOf(a);
+    const nb = numOf(b);
+    if (na !== nb) return na - nb;
+    return a.localeCompare(b, "zh-Hans-CN");
+  });
 }
 
 export interface ShortsListResp {
@@ -43,6 +61,9 @@ export interface ShortsListResp {
   dedup_done?: number;
   dedup_total?: number;
   dedup_failed?: number;
+  thumb_warming?: boolean;
+  thumb_warm_done?: number;
+  thumb_warm_total?: number;
 }
 
 export interface ShortsPlayResp {
@@ -68,6 +89,14 @@ export const shorts = {
     get<{ groups: ShortItem[][]; dedup_running?: boolean; dedup_done?: number; dedup_total?: number; dedup_failed?: number }>("/tgvio/shorts/duplicates", shortsQuery()),
   dedupAll: () =>
     post<{ started: boolean; running: boolean; done: number; total: number; failed: number }>("/tgvio/shorts/dedup", {}, shortsQuery()),
+  markWatched: (key: string) =>
+    post<{ ok: boolean }>("/tgvio/shorts/watched", { key }, shortsQuery()),
+  clearWatched: () =>
+    post<{ cleared: number }>("/tgvio/shorts/watched", { clear: true }, shortsQuery()),
+  batch: (keys: string[], action: "star" | "unstar" | "tag" | "delete", tags?: string[]) =>
+    post<{ done: number; failed?: number; all_tags?: string[] }>("/tgvio/shorts/batch", { keys, action, tags }, shortsQuery()),
+  warmThumbs: (stop = false) =>
+    post<{ running: boolean; done: number; total: number }>("/tgvio/shorts/thumbs/warm", { stop }, shortsQuery()),
   play: (key: string) =>
     get<ShortsPlayResp>("/tgvio/shorts/play", { ...shortsQuery(), key }),
 };
