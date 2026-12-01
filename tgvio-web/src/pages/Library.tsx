@@ -1,4 +1,4 @@
-import { ArrowLeftIcon, ArrowUUpLeftIcon, CheckIcon, FilmSlateIcon, FolderOpenIcon, MagnetIcon, MagnifyingGlassIcon, StackIcon, StarIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowUUpLeftIcon, CheckIcon, FilmSlateIcon, FolderOpenIcon, MagnetIcon, MagnifyingGlassIcon, ShuffleIcon, StackIcon, StarIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "motion/react";
 import { lazy, memo, Suspense, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -283,6 +283,45 @@ function ContinueRow({ items, onPlay }: { items: LibraryItem[]; onPlay: (path: s
   );
 }
 
+/** 刚入库: horizontal shelf of the 14 most recently added films & series. */
+function RecentRow({ items, onOpen }: { items: LibraryItem[]; onOpen: (item: LibraryItem) => void }) {
+  const newest = useMemo(() => [...items].sort((a, b) => b.at - a.at).slice(0, 14), [items]);
+  if (newest.length < 4) return null;
+  const weekAgo = Math.floor(Date.now() / 1000) - 7 * 86400;
+  return (
+    <section className="mt-8">
+      <div className="mb-3 flex items-baseline justify-between px-2 sm:px-0">
+        <h2 className="text-[17px] font-semibold tracking-tight">刚入库</h2>
+        <span className="text-[12px] text-faint tabular">最近 {newest.length} 部</span>
+      </div>
+      <Strip className="-mx-3 flex snap-x scroll-px-3 gap-3 overflow-x-auto px-3 pb-2 [scrollbar-width:none] sm:-mx-8 sm:scroll-px-8 sm:px-8">
+        {newest.map((item, index) => (
+          <motion.button key={item.path} type="button" onClick={() => onOpen(item)}
+            className="tile group/rec w-[124px] shrink-0 snap-start text-left sm:w-[138px]"
+            initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.soft, delay: Math.min(index, 8) * 0.03 }}>
+            <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] group-hover/rec:-translate-y-1"
+              style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}>
+              {item.poster
+                ? <img src={posterSrc(item.poster, "w342")} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
+                : <span className="absolute inset-0 grid place-items-center text-faint"><FilmSlateIcon size={28} /></span>}
+              {item.at >= weekAgo && (
+                <span className="absolute left-2 top-2 rounded-full bg-accent px-2 py-0.5 text-[10px] font-semibold text-accent-ink">新</span>
+              )}
+              {item.rating ? (
+                <span className="absolute bottom-2 right-2 inline-flex items-center gap-0.5 rounded-full bg-black/65 px-1.5 py-0.5 font-mono text-[10.5px] text-white backdrop-blur-md tabular">
+                  <StarIcon size={9} weight="fill" className="text-accent" />{item.rating.toFixed(1)}
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-1.5 line-clamp-1 px-0.5 text-[12.5px] font-medium">{item.title}</p>
+            <p className="px-0.5 text-[11px] text-muted tabular">{item.year || ""}</p>
+          </motion.button>
+        ))}
+      </Strip>
+    </section>
+  );
+}
+
 export default function Library() {
   const [, navigate] = useLocation();
   const blur = usePrefs(state => state.blur);
@@ -374,6 +413,22 @@ export default function Library() {
             <ArrowUUpLeftIcon size={17} /><span className="max-sm:hidden">返回文件</span>
           </button>
           <span className="flex-1" />
+          <button type="button" className="icon-btn shrink-0" title="随便看一部" aria-label="随便看一部"
+            disabled={!items.length}
+            onClick={() => {
+              const pool = items.filter(it => !(it.file && watched(it.path) >= 1));
+              const src = pool.length ? pool : items;
+              if (!src.length) return;
+              open(src[Math.floor(Math.random() * src.length)]);
+            }}>
+            <ShuffleIcon size={17} />
+          </button>
+          {resourceRoot.enabled && (
+            <button type="button" className="btn btn-primary h-9 shrink-0 px-3 text-[12.5px]"
+              onClick={() => useUi.getState().openDialog({ kind: "resources", base: resourceRoot.folder })}>
+              <MagnetIcon size={14} /><span className="max-sm:hidden">找资源</span>
+            </button>
+          )}
           <label className="flex h-9 w-full max-w-72 items-center gap-2 rounded-[11px] bg-surface px-3 text-muted hairline focus-within:text-ink">
             <MagnifyingGlassIcon size={16} className="shrink-0" />
             <input value={search} onChange={event => setSearch(event.target.value)} placeholder="搜片名、原名" aria-label="搜索片库"
@@ -413,6 +468,8 @@ export default function Library() {
         {query.data && !deferred && !shelfDir && <ContinueRow items={all} onPlay={path => {
           useUi.getState().openViewer(parent(path), basename(path), null);
         }} />}
+
+        {query.data && !deferred && !shelfDir && chosen === "all" && all.length >= 8 && <RecentRow items={all} onOpen={open} />}
 
         {query.isPending && (
           <div className="mt-8 grid grid-cols-3 gap-x-2.5 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-x-5 sm:gap-y-7">

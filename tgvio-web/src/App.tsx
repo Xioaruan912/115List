@@ -3,6 +3,9 @@ import { MotionConfig, motion } from "motion/react";
 import { lazy, Suspense, useEffect } from "react";
 import { Redirect, Router, useLocation } from "wouter";
 import { applyTheme } from "./components/theme";
+import { MiniAudioPlayer } from "./components/MiniAudioPlayer";
+import { MobileNav } from "./components/MobileNav";
+import { NetworkBanner } from "./components/NetworkBanner";
 import { Toaster } from "./components/Toaster";
 import * as actions from "./lib/actions";
 import { basePath } from "./lib/config";
@@ -94,7 +97,10 @@ export function App() {
       <MotionConfig reducedMotion={lite ? "always" : "user"}>
         <Router base={basePath}>
           <Routes />
+          <MobileNav />
         </Router>
+        <NetworkBanner />
+        <MiniAudioPlayer />
         <Toaster />
         {!lite && <div className="grain" aria-hidden />}
       </MotionConfig>

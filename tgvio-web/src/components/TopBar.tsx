@@ -1,4 +1,4 @@
-import { ArrowUUpLeftIcon, FilmReelIcon, FilmSlateIcon, CaretRightIcon, GearIcon, ListBulletsIcon, LockKeyIcon, MagnifyingGlassIcon, MoonIcon, ShareNetworkIcon, SignOutIcon, SquaresFourIcon, SunIcon, UserIcon, HouseIcon, DesktopIcon, SparkleIcon } from "@phosphor-icons/react";
+import { ArrowUUpLeftIcon, FilmReelIcon, FilmSlateIcon, CaretRightIcon, GearIcon, ListBulletsIcon, LockKeyIcon, MagnifyingGlassIcon, MoonIcon, PushPinIcon, ShareNetworkIcon, SignOutIcon, SquaresFourIcon, SunIcon, UserIcon, HouseIcon, DesktopIcon, SparkleIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { useState, type DragEvent } from "react";
@@ -11,7 +11,9 @@ import { encodePath, parent, segments } from "../lib/path";
 import { useViewMode } from "../hooks/useViewMode";
 import { can, isAdmin, isGuest, Perm } from "../lib/perm";
 import { resolvedTheme, usePrefs, type Theme } from "../stores/prefs";
+import { usePins } from "../stores/pins";
 import { useSession } from "../stores/session";
+import { toast } from "../stores/toast";
 import { useUi } from "../stores/ui";
 import { Mark } from "./Mark";
 import { useLibraryScope } from "../hooks/useLibraryScope";
@@ -170,6 +172,9 @@ export function TopBar({ path }: { path: string }) {
   const title = useSession(state => state.settings.site_title) || "OpenList";
   const me = useSession(state => state.me);
   const library = useLibraryScope();
+  const pinned = usePins(state => state.pinned);
+  const togglePin = usePins(state => state.togglePin);
+  const isPinned = path !== "/" && pinned.includes(path);
   const adultStatus = useQuery({
     queryKey: ["adult-status"],
     queryFn: adult.status,
@@ -196,6 +201,14 @@ export function TopBar({ path }: { path: string }) {
           )}
         </AnimatePresence>
         <div className="min-w-0 flex-1"><Breadcrumbs path={path} /></div>
+        {path !== "/" && (
+          <motion.button className={`icon-btn max-sm:hidden ${isPinned ? "text-accent-text" : ""}`}
+            aria-label={isPinned ? "取消置顶此目录" : "置顶此目录"} title={isPinned ? "取消置顶此目录" : "置顶此目录到快捷入口"}
+            whileTap={{ scale: 0.9 }}
+            onClick={() => { togglePin(path); toast.info(isPinned ? "已取消目录置顶" : "已置顶此目录（按 / 可随时直达）"); }}>
+            <PushPinIcon size={16} weight={isPinned ? "fill" : "regular"} />
+          </motion.button>
+        )}
         {!palette && (
           <motion.button
             layoutId="palette"

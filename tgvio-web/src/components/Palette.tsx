@@ -1,6 +1,6 @@
 import {
-  ArrowRightIcon, CloudArrowDownIcon, LinkIcon, DesktopIcon, EyeIcon, EyeSlashIcon, FolderPlusIcon, GaugeIcon, GearIcon, HardDrivesIcon,
-  ListBulletsIcon, ListChecksIcon, MagnifyingGlassIcon, MoonIcon, SignOutIcon, SquaresFourIcon, SunIcon, UploadSimpleIcon, UsersIcon,
+  ArrowRightIcon, ClockCounterClockwiseIcon, CloudArrowDownIcon, FilmReelIcon, FolderIcon, LinkIcon, DesktopIcon, EyeIcon, EyeSlashIcon, FolderPlusIcon, GaugeIcon, GearIcon, HardDrivesIcon,
+  ListBulletsIcon, ListChecksIcon, LockKeyIcon, MagnifyingGlassIcon, MoonIcon, PushPinIcon, SignOutIcon, SquaresFourIcon, SunIcon, UploadSimpleIcon, UsersIcon,
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
@@ -8,12 +8,13 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import { search, siteSearch } from "../api/fs";
+import { library as fetchLibrary, posterSrc } from "../api/posters";
 import { passwordFor, useDir } from "../hooks/useDir";
 import { kindOf } from "../lib/kind";
 import { spring } from "../lib/motion";
-import { encodePath, join } from "../lib/path";
+import { basename, encodePath, join, parent } from "../lib/path";
 import { can, isAdmin, isGuest, Perm } from "../lib/perm";
-import { posterSrc } from "../api/posters";
+import { usePins } from "../stores/pins";
 import { usePrefs } from "../stores/prefs";
 import { useSession } from "../stores/session";
 import { useUi } from "../stores/ui";
@@ -72,6 +73,8 @@ function PaletteBody({ path }: { path: string }) {
   const me = useSession(state => state.me);
   const settings = useSession(state => state.settings);
   const list = useDir(path);
+  const pinned = usePins(state => state.pinned);
+  const recent = usePins(state => state.recent);
   const view = usePrefs(state => state.view);
   const blur = usePrefs(state => state.blur);
   const [query, setQuery] = useState("");
@@ -79,6 +82,14 @@ function PaletteBody({ path }: { path: string }) {
   const listRef = useRef<HTMLDivElement>(null);
   const debounced = useDebounced(query.trim(), 320);
   const indexed = !!settings.search_index && settings.search_index !== "none";
+
+  const cinemaLib = useQuery({
+    queryKey: ["library"],
+    queryFn: fetchLibrary,
+    enabled: !isGuest(me),
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
 
   const remote = useQuery({
     queryKey: ["search", path, debounced],
@@ -117,6 +128,62 @@ function PaletteBody({ path }: { path: string }) {
           if (item.is_dir) navigate(encodePath(join(path, item.name)));
           else useUi.getState().openViewer(path, item.name, null);
         },
+      });
+    }
+    // Instant client-side search across Cinema Poster Library
+    if (q && cinemaLib.data?.items?.length) {
+      const libHits = cinemaLib.data.items
+        .map(it => ({ it, s: score(`${it.title} ${it.original ?? ""} ${basename(it.path)}`, q) }))
+        .filter(h => h.s >= 0)
+        .sort((a, b) => b.s - a.s)
+        .slice(0, 8);
+      for (const { it } of libHits) {
+        out.push({
+          id: `lib:${it.path}`,
+          section: "影视片库",
+          label: `${it.title}${it.year ? ` (${it.year})` : ""}`,
+          detail: it.path,
+          icon: it.poster
+            ? <img src={posterSrc(it.poster, "w185")} alt="" className="h-[22px] w-[15px] rounded-[3px] object-cover" />
+            : <FilmReelIcon size={16} />,
+          run: () => {
+            close();
+            if (it.file) {
+              const dir = parent(it.path);
+              navigate(encodePath(dir));
+              setTimeout(() => useUi.getState().openViewer(dir, basename(it.path), null), 350);
+            } else {
+              navigate(encodePath(it.path));
+            }
+          },
+        });
+      }
+    }
+    // Pinned & Recent folders
+    const matchedPins = q
+      ? pinned.filter(p => score(p, q) >= 0)
+      : pinned;
+    for (const p of matchedPins) {
+      out.push({
+        id: `pin:${p}`,
+        section: "置顶目录",
+        label: basename(p) || p,
+        detail: p,
+        icon: <PushPinIcon size={15} weight="fill" className="text-accent-text" />,
+        run: () => { close(); navigate(encodePath(p)); },
+      });
+    }
+    const recentFiltered = recent
+      .filter(p => p !== path && !pinned.includes(p) && (!q || score(p, q) >= 0))
+      .slice(0, q ? 4 : 5);
+    for (const p of recentFiltered) {
+      out.push({
+        id: `recent:${p}`,
+        section: "最近目录",
+        label: basename(p) || p,
+        detail: p,
+        icon: <ClockCounterClockwiseIcon size={15} />,
+        run: () => { close(); navigate(encodePath(p)); },
       });
     }
     for (const hit of site.data?.items ?? []) {
@@ -159,6 +226,15 @@ function PaletteBody({ path }: { path: string }) {
       ] : []),
       ...(can(me, Perm.Offline) ? [{ id: "offline", label: "离线下载", icon: <CloudArrowDownIcon size={16} />, run: () => useUi.getState().openDialog({ kind: "offline", dir: path }) }] : []),
       ...(writable && /115/.test(list.data?.provider ?? "") ? [{ id: "share115", label: "转存 115 分享", icon: <LinkIcon size={16} />, run: () => useUi.getState().openDialog({ kind: "share115", dir: path }) }] : []),
+      ...(path !== "/" ? [{
+        id: "pin-dir",
+        label: pinned.includes(path) ? "取消置顶当前目录" : "置顶当前目录",
+        icon: <PushPinIcon size={16} weight={pinned.includes(path) ? "fill" : "regular"} />,
+        run: () => { usePins.getState().togglePin(path); close(); },
+      }] : []),
+      { id: "go-library", label: "打开影视片库", icon: <FilmReelIcon size={16} />, run: () => { close(); navigate("/@library"); } },
+      { id: "go-private", label: "打开私密片库", icon: <LockKeyIcon size={16} />, run: () => { close(); navigate("/@private"); } },
+      { id: "go-root", label: "返回网盘根目录", icon: <FolderIcon size={16} />, run: () => { close(); navigate("/"); } },
       { id: "view", label: view === "grid" ? "切换到列表视图" : "切换到网格视图", icon: view === "grid" ? <ListBulletsIcon size={16} /> : <SquaresFourIcon size={16} />, run: () => { usePrefs.getState().setView(view === "grid" ? "list" : "grid"); close(); } },
       { id: "blur", label: blur ? "显示封面" : "模糊封面", icon: blur ? <EyeIcon size={16} /> : <EyeSlashIcon size={16} />, run: () => { usePrefs.getState().setBlur(!blur); close(); } },
       { id: "dark", label: "深色主题", icon: <MoonIcon size={16} />, run: () => { close(); switchTheme("dark"); } },
@@ -179,7 +255,7 @@ function PaletteBody({ path }: { path: string }) {
     }
     out.push(...matched.map(command => ({ ...command, section: "命令" })));
     return out;
-  }, [query, list.data, remote.data, site.data, me, path, view, blur, navigate]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [query, list.data, remote.data, site.data, cinemaLib.data, pinned, recent, me, path, view, blur, navigate]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { setActive(0); }, [query]);
   useEffect(() => {

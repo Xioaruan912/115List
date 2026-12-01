@@ -1,5 +1,5 @@
 import {
-  ArrowClockwiseIcon, BookmarkSimpleIcon, CaretLeftIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, PauseIcon, PictureInPictureIcon, PlayIcon, SpeakerHighIcon,
+  ArrowClockwiseIcon, BookmarkSimpleIcon, CaretLeftIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, LockOpenIcon, LockSimpleIcon, PauseIcon, PictureInPictureIcon, PlayIcon, SpeakerHighIcon,
   ScreencastIcon, SkipForwardIcon, SpeakerLowIcon, SpeakerSlashIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
@@ -31,6 +31,8 @@ export function externalPlayers(url: string): { label: string; href: string }[] 
   if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) {
     return [
       { label: "Infuse", href: `infuse://x-callback-url/play?url=${encoded}` },
+      { label: "SenPlayer", href: `senplayer://x-callback-url/play?url=${encoded}` },
+      { label: "VidHub", href: `open-vidhub://x-callback-url/open?url=${encoded}` },
       { label: "nPlayer", href: `nplayer-${url}` },
       { label: "VLC", href: `vlc-x-callback://x-callback-url/stream?url=${encoded}` },
     ];
@@ -42,7 +44,14 @@ export function externalPlayers(url: string): { label: string; href: string }[] 
       { label: "其他播放器", href: `intent:${url}#Intent;type=video/*;end` },
     ];
   }
-  if (/Macintosh/.test(ua)) return [{ label: "IINA", href: `iina://weblink?url=${encoded}` }, { label: "VLC", href: `vlc://${url}` }];
+  if (/Macintosh/.test(ua)) {
+    return [
+      { label: "IINA", href: `iina://weblink?url=${encoded}` },
+      { label: "Infuse", href: `infuse://x-callback-url/play?url=${encoded}` },
+      { label: "VidHub", href: `open-vidhub://x-callback-url/open?url=${encoded}` },
+      { label: "VLC", href: `vlc://${url}` },
+    ];
+  }
   return [{ label: "PotPlayer", href: `potplayer://${url}` }, { label: "VLC", href: `vlc://${url}` }];
 }
 
@@ -231,6 +240,32 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   const [subDelay, setSubDelay] = useState(0);
   const [subMenu, setSubMenu] = useState(false);
   const [ended, setEnded] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [lockHint, setLockHint] = useState(false);
+  const folderKey = path.slice(0, Math.max(1, path.lastIndexOf("/")));
+  const [introSecs, setIntroSecs] = useState<number>(() => {
+    try {
+      const map = JSON.parse(localStorage.getItem("tgvio-web:skip-intro") ?? "{}") as Record<string, number>;
+      return map[folderKey] || 90;
+    } catch { return 90; }
+  });
+  const [introSkipped, setIntroSkipped] = useState(false);
+  const skipIntroNow = (): void => {
+    const v = video();
+    if (!v || !duration) return;
+    const target = Math.min(duration - 5, time + introSecs);
+    v.currentTime = target;
+    setTime(target);
+    setIntroSkipped(true);
+    try {
+      const map = JSON.parse(localStorage.getItem("tgvio-web:skip-intro") ?? "{}") as Record<string, number>;
+      map[folderKey] = introSecs;
+      const entries = Object.entries(map).slice(-120);
+      localStorage.setItem("tgvio-web:skip-intro", JSON.stringify(Object.fromEntries(entries)));
+    } catch { /* ignore */ }
+    setIntroSecs(introSecs);
+    setNotice(`已跳过片头 +${introSecs}s`);
+  };
   const playNext = (): void => {
     if (!next) return;
     carryFullscreen = !!document.fullscreenElement;
@@ -746,8 +781,44 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         {ended && next && phase === "ready" && !subMenu && !speedMenu && !qualityMenu && <NextUp key="next" next={next} onPlay={playNext} onCancel={() => setEnded(false)} />}
       </AnimatePresence>
 
+      {/* Screen lock shield: blocks accidental touches until user taps Unlock */}
+      {locked && (
+        <div
+          className="absolute inset-0 z-[4] flex items-end justify-center pb-12"
+          onClick={e => {
+            e.stopPropagation();
+            setLockHint(true);
+            window.setTimeout(() => setLockHint(false), 2400);
+          }}
+        >
+          <AnimatePresence>
+            {lockHint && (
+              <motion.button type="button"
+                onClick={e => { e.stopPropagation(); setLocked(false); setLockHint(false); }}
+                initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+                className="inline-flex items-center gap-1.5 rounded-full bg-black/75 px-4 py-2 text-[13px] font-medium text-white backdrop-blur-md"
+                style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.16)" }}>
+                <LockOpenIcon size={15} className="text-accent" />已锁定屏幕 · 点此解锁
+              </motion.button>
+            )}
+          </AnimatePresence>
+        </div>
+      )}
+
+      {/* Skip Intro pill for series / long videos during first 3.5 minutes */}
+      <AnimatePresence>
+        {!locked && !introSkipped && phase === "ready" && duration > 600 && time >= 2 && time < 210 && (
+          <motion.button type="button" onClick={skipIntroNow}
+            initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring.snappy}
+            className="absolute bottom-20 right-3 z-[3] inline-flex items-center gap-1.5 rounded-full bg-black/70 px-3.5 py-1.5 text-[12.5px] font-medium text-white backdrop-blur-md hover:bg-black/85 sm:bottom-24 sm:right-5"
+            style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.16)" }}>
+            <FastForwardIcon size={14} weight="fill" className="text-accent" />跳过片头 +{introSecs}s
+          </motion.button>
+        )}
+      </AnimatePresence>
+
       {/* Rotated landscape top bar on mobile: exit fullscreen + title, clear of notch/home indicator */}
-      {cssLandscape && (
+      {cssLandscape && !locked && (
         <motion.div
           className="absolute inset-x-0 top-0 z-[2] flex items-center gap-2 bg-gradient-to-b from-black/70 via-black/30 to-transparent pb-8 pt-3 pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))] text-white"
           initial={false}
@@ -764,7 +835,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
       )}
 
       {/* Control bar: a floating glass strip, scrubber on top. */}
-      {phase !== "failed" && phase !== "blocked" && (
+      {phase !== "failed" && phase !== "blocked" && !locked && (
         <motion.div
           className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/75 via-black/30 to-transparent pt-10 ${cssLandscape ? "pb-3 pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))]" : "px-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4"}`}
           initial={false}
@@ -875,6 +946,9 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
                 <IconButton label="画中画" onClick={() => { const v = video(); if (v) void (document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture()).catch(() => undefined); }}><PictureInPictureIcon size={19} /></IconButton>
               </span>
             )}
+            <IconButton label="锁定屏幕防误触" onClick={() => { setLocked(true); setLockHint(true); window.setTimeout(() => setLockHint(false), 1800); }}>
+              <LockSimpleIcon size={18} />
+            </IconButton>
             <IconButton label={fullscreen ? "退出全屏" : "全屏"} onClick={toggleFullscreen}>{fullscreen ? <CornersInIcon size={19} /> : <CornersOutIcon size={19} />}</IconButton>
           </div>
         </motion.div>

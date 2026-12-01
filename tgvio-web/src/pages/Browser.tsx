@@ -12,6 +12,7 @@ import { useDir } from "../hooks/useDir";
 import { encodePath, parent } from "../lib/path";
 import { can, isGuest, Perm } from "../lib/perm";
 import { useToasts } from "../stores/toast";
+import { usePins } from "../stores/pins";
 import { useUploads } from "../stores/uploads";
 import { usePrefs } from "../stores/prefs";
 import { useSession } from "../stores/session";
@@ -103,6 +104,7 @@ export function Browser({ path }: { path: string }) {
   useEffect(() => {
     const title = useSession.getState().settings.site_title || "OpenList";
     document.title = path === "/" ? title : `${path.split("/").pop()} - ${title}`;
+    usePins.getState().visit(path);
   }, [path]);
 
   return (

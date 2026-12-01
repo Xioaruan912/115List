@@ -1,6 +1,6 @@
 import {
   ArrowSquareOutIcon, CaretLeftIcon, DotsThreeIcon, CaretRightIcon, DownloadSimpleIcon, InfoIcon, LinkIcon, MagnifyingGlassMinusIcon,
-  MagnifyingGlassPlusIcon, ShareNetworkIcon, TrashIcon, XIcon,
+  MagnifyingGlassPlusIcon, MonitorPlayIcon, MusicNoteIcon, RowsIcon, ShareNetworkIcon, TrashIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { animate, AnimatePresence, motion, useMotionValue, useTransform, type MotionValue, type PanInfo } from "motion/react";
@@ -12,7 +12,7 @@ import { useIsMobile } from "../hooks/useMedia";
 import * as actions from "../lib/actions";
 import { formatBytes, formatDate } from "../lib/format";
 import { galleryKind, kindOf, type Kind } from "../lib/kind";
-import { downloadUrl, proxyUrl } from "../lib/links";
+import { downloadUrl, absolute, proxyUrl } from "../lib/links";
 import { spring } from "../lib/motion";
 import { extname, join } from "../lib/path";
 import { can, Perm } from "../lib/perm";
@@ -20,12 +20,13 @@ import { sortObjs } from "../lib/sort";
 import { subtitlesFor } from "../lib/subtitles";
 import { onlineSubtitles } from "../api/subtitles";
 import type { Obj } from "../lib/types";
+import { useAudio } from "../stores/audio";
 import { usePrefs } from "../stores/prefs";
 import { useSession } from "../stores/session";
 import { rectOf, useUi, type Rect } from "../stores/ui";
 import { ArchiveView } from "./ArchiveView";
 import { KindIcon } from "./KindIcon";
-import { VideoPlayer } from "./VideoPlayer";
+import { externalPlayers, VideoPlayer } from "./VideoPlayer";
 import { Menu } from "./Menu";
 import { ErrorState } from "./ErrorState";
 
@@ -116,8 +117,9 @@ function ImageView({ src, fallback, thumb, zoom, panX, panY, onAspect }: {
   );
 }
 
-function AudioView({ obj, src }: { obj: Obj; src: string }) {
+function AudioView({ dir, obj, src, onMinimize }: { dir: string; obj: Obj; src: string; onMinimize: (time: number) => void }) {
   const [playing, setPlaying] = useState(false);
+  const audioRef = useRef<HTMLAudioElement>(null);
   return (
     <div className="absolute inset-0 flex flex-col items-center justify-center gap-6 rounded-[22px] bg-raised p-6 hairline">
       <div className="flex h-24 items-end gap-1.5" aria-hidden>
@@ -127,7 +129,16 @@ function AudioView({ obj, src }: { obj: Obj; src: string }) {
         ))}
       </div>
       <p className="max-w-full truncate text-center text-lg font-semibold tracking-tight">{obj.name}</p>
-      <audio src={src} controls autoPlay className="w-full max-w-md" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} />
+      <audio ref={audioRef} src={src} controls autoPlay className="w-full max-w-md" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => setPlaying(false)} />
+      <button type="button" className="btn btn-line h-9 px-3.5 text-[13px]"
+        onClick={() => {
+          const t = audioRef.current?.currentTime ?? 0;
+          audioRef.current?.pause();
+          useAudio.getState().play({ dir, name: obj.name, src }, t);
+          onMinimize(t);
+        }}>
+        <MusicNoteIcon size={15} />后台悬浮播放
+      </button>
     </div>
   );
 }
@@ -279,6 +290,9 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
   const [chrome, setChrome] = useState(true);
   const [closing, setClosing] = useState(false);
   const [more, setMore] = useState(false);
+  const [extMenu, setExtMenu] = useState(false);
+  const [comicMode, setComicMode] = useState(false);
+  const imageFiles = useMemo(() => files.filter(item => kindOf(item) === "image"), [files]);
 
   // Opening: grow out of the tile that was tapped.
   const opened = useRef(false);
@@ -364,9 +378,9 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
     };
   }, [media, current, bumpChrome]);
 
-  // Warm the neighbours.
+  // Warm the 2 neighbours on both sides for instant gallery flipping.
   useEffect(() => {
-    for (const offset of [1, -1]) {
+    for (const offset of [1, 2, -1, -2]) {
       const near = files[current + offset];
       if (near && kindOf(near) === "image") { const img = new Image(); img.referrerPolicy = "no-referrer"; img.src = downloadUrl(join(dir, near.name), near); }
     }
@@ -483,6 +497,29 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
         <motion.div className={`absolute inset-0 ${darkStage ? "bg-stage-deep" : "bg-scrim backdrop-blur-xl"}`} style={{ opacity: scrim }} />
       </motion.div>
 
+      {comicMode && kind === "image" && imageFiles.length > 1 ? (
+        <div
+          className="absolute inset-0 z-[1] overflow-y-auto px-0 pb-16 pt-16 sm:px-6"
+          onClick={() => bumpChrome(!chrome)}
+        >
+          <div className="mx-auto flex max-w-[920px] flex-col items-center gap-1.5">
+            {imageFiles.map(item => {
+              const p = join(dir, item.name);
+              return (
+                <img
+                  key={item.name}
+                  src={downloadUrl(p, item)}
+                  alt={item.name}
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  className="w-full max-w-full bg-black/20 object-contain"
+                />
+              );
+            })}
+          </div>
+        </div>
+      ) : (
       <AnimatePresence initial={false} custom={direction}>
         <motion.div
           key={obj.name}
@@ -525,13 +562,14 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
               onSearchSubtitles={canSearchSubtitles ? () => openDialog({ kind: "subtitle-search", path }) : undefined}
               meta={{ title: obj.name.replace(/\.[^.]+$/, ""), artist: dir.split("/").pop() || undefined, artwork: obj.thumb || undefined }}
               next={nextVideo ? { title: nextVideo.name.replace(/\.[^.]+$/, ""), thumb: nextVideo.thumb, play: () => { resetZoom(); setDirection(1); setCurrent(files.indexOf(nextVideo)); } } : undefined} fallback={fallback} thumb={obj.thumb} chrome={chrome} onAspect={setAspect} cloud={cloudCapable ? () => cloudVideo(path, passwordFor(dir)) : undefined} onDownload={() => actions.download(dir, obj)} onCopy={() => void actions.copyLinks(dir, [obj])} />}
-            {kind === "audio" && <AudioView obj={obj} src={src} />}
+            {kind === "audio" && <AudioView dir={dir} obj={obj} src={src} onMinimize={() => closeViewer()} />}
             {(kind === "text" || kind === "code" || kind === "markdown") && <TextView obj={obj} url={fallback} kind={kind} />}
             {kind === "archive" && can(me, Perm.ReadArchives) && <ArchiveView dir={dir} obj={obj} />}
             {!media && kind !== "audio" && kind !== "text" && kind !== "code" && kind !== "markdown" && !(kind === "archive" && can(me, Perm.ReadArchives)) && <OtherView obj={obj} dir={dir} />}
           </motion.div>
         </motion.div>
       </AnimatePresence>
+      )}
 
       {zoomed && kind === "image" && (
         <motion.div className="absolute inset-0 z-[1]" style={{ cursor: "grab" }}
@@ -556,7 +594,21 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
           <p className="truncate text-[14px] font-medium">{obj.name}</p>
           <p className={`truncate text-[12px] ${tone.sub} tabular`}>{current + 1} / {files.length}，{formatBytes(obj.size)}{extname(obj.name) ? `，${extname(obj.name).toUpperCase()}` : ""}</p>
         </div>
-        {kind === "image" && !mobile && (
+        {kind === "image" && imageFiles.length > 1 && (
+          <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${comicMode ? "bg-accent text-accent-ink" : tone.hover}`}
+            aria-label={comicMode ? "退出长图模式" : "长图/漫画模式"} title={comicMode ? "退出长图模式" : "长图/漫画模式"}
+            onClick={() => { resetZoom(); setComicMode(m => !m); }}>
+            <RowsIcon size={18} />
+          </button>
+        )}
+        {kind === "video" && (
+          <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover}`}
+            aria-label="外部播放器打开" title="外部播放器打开（Infuse / SenPlayer / VidHub / IINA）"
+            onClick={() => setExtMenu(true)}>
+            <MonitorPlayIcon size={18} />
+          </button>
+        )}
+        {kind === "image" && !mobile && !comicMode && (
           <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover}`} aria-label={zoomed ? "缩小" : "放大"}
             onClick={() => { if (zoomed) resetZoom(); else { animate(zoom, 2, spring.snappy); setZoomed(true); } }}>
             {zoomed ? <MagnifyingGlassMinusIcon size={18} /> : <MagnifyingGlassPlusIcon size={18} />}
@@ -577,7 +629,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
         )}
       </motion.header>
 
-      {!mobile && files.length > 1 && (
+      {!mobile && files.length > 1 && !comicMode && (
         <>
           {[-1, 1].map(delta => (
             <motion.button key={delta}
@@ -591,15 +643,28 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
         </>
       )}
 
+      <Menu open={extMenu} x={0} y={0} onClose={() => setExtMenu(false)} entries={[
+        { heading: "用本地播放器打开" },
+        ...externalPlayers(absolute(src)).map(p => ({
+          label: p.label,
+          icon: <MonitorPlayIcon size={15} />,
+          run: () => { window.location.href = p.href; },
+        })),
+        "divider" as const,
+        { label: "复制直链地址", icon: <LinkIcon size={15} />, run: () => void actions.copyLinks(dir, [obj]) },
+      ]} />
+
       <Menu open={more} x={0} y={0} onClose={() => setMore(false)} entries={[
         { heading: obj.name },
+        ...(kind === "video" ? [{ label: "外部播放器打开", icon: <MonitorPlayIcon size={15} />, run: () => setExtMenu(true) }] : []),
+        ...(kind === "image" && imageFiles.length > 1 ? [{ label: comicMode ? "退出长图模式" : "长图/漫画模式", icon: <RowsIcon size={15} />, run: () => { resetZoom(); setComicMode(m => !m); } }] : []),
         { label: "属性", icon: <InfoIcon size={15} />, run: () => openDialog({ kind: "info", dir, obj }) },
         { label: "在新标签页打开", icon: <ArrowSquareOutIcon size={15} />, run: () => { window.open(src, "_blank", "noopener"); } },
         ...(can(me, Perm.Share) ? [{ label: "分享", icon: <ShareNetworkIcon size={15} />, run: () => openDialog({ kind: "share", dir, names: [obj.name] }) }] : []),
         ...(can(me, Perm.Remove) ? ["divider" as const, { label: "删除", icon: <TrashIcon size={15} />, danger: true, run: () => openDialog({ kind: "delete", dir, names: [obj.name] }) }] : []),
       ]} />
 
-      {strip && !landscapeFull && (
+      {strip && !landscapeFull && !comicMode && (
         <motion.footer className="absolute inset-x-0 bottom-0 z-[2] flex justify-center bg-gradient-to-t from-black/60 to-transparent pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-6"
           initial={{ opacity: 0, y: 20 }} animate={{ opacity: chrome && !closing ? 1 : 0, y: chrome && !closing ? 0 : 20 }} transition={spring.snappy}
           style={{ pointerEvents: chrome ? "auto" : "none" }}>
