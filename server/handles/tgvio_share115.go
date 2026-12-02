@@ -24,26 +24,53 @@ import (
 // items. The user needs write access to the folder.
 
 var (
-	shareCodeRe = regexp.MustCompile(`(?i)(?:115(?:cdn)?\.com|anxia\.com)/s/([a-z0-9]+)`)
+	shareCodeRe = regexp.MustCompile(`(?i)(?:115(?:cdn|an)?\.com|anxia\.com)/s/([a-z0-9]+)`)
 	sharePassRe = regexp.MustCompile(`(?i)(?:password=|pwd=|提取码|访问码|密码)[\s:：=]*([a-z0-9]{4})\b`)
 	shareTailRe = regexp.MustCompile(`^[#?]([a-zA-Z0-9]{4})(?:[^a-zA-Z0-9]|$)`)
 )
 
 // parseShareLink reads a share code and its receive code from a pasted link or message.
+// 115 receive codes are case-sensitive, so the original casing is preserved.
 func parseShareLink(text string) (code, pass string, ok bool) {
 	m := shareCodeRe.FindStringSubmatch(text)
 	if m == nil {
 		return "", "", false
 	}
 	if p := sharePassRe.FindStringSubmatch(text); p != nil {
-		pass = strings.ToLower(p[1])
+		pass = p[1]
 	} else if i := strings.Index(text, m[0]); i >= 0 {
 		// "115.com/s/abc#wxyz" and "…/s/abc?wxyz"
 		if t := shareTailRe.FindStringSubmatch(text[i+len(m[0]):]); t != nil {
-			pass = strings.ToLower(t[1])
+			pass = t[1]
 		}
 	}
 	return m[1], pass, true
+}
+
+func is115WrongPassErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "4100008") || strings.Contains(msg, "访问码错误")
+}
+
+// shareSnapWithCaseFallback tries the exact receive_code first, then falls back to
+// all-lowercase / all-uppercase if 115 rejects it with 4100008 (wrong access code).
+func shareSnapWithCaseFallback(ctx context.Context, pan *_115.Pan115, code, pass, dir string) (*_115.ShareSnapshot, string, error) {
+	snap, err := pan.ShareSnap(ctx, code, pass, dir)
+	if err == nil || pass == "" || !is115WrongPassErr(err) {
+		return snap, pass, err
+	}
+	for _, alt := range []string{strings.ToLower(pass), strings.ToUpper(pass)} {
+		if alt == pass {
+			continue
+		}
+		if s2, e2 := pan.ShareSnap(ctx, code, alt, dir); e2 == nil {
+			return s2, alt, nil
+		}
+	}
+	return nil, pass, err
 }
 
 type shareReq struct {
@@ -102,7 +129,7 @@ func Tgvio115SharePeek(c *gin.Context) {
 	if !ok {
 		return
 	}
-	snap, err := pan.ShareSnap(c.Request.Context(), code, pass, req.Dir)
+	snap, pass, err := shareSnapWithCaseFallback(c.Request.Context(), pan, code, pass, req.Dir)
 	if err != nil {
 		common.ErrorResp(c, err, 502)
 		return
@@ -235,7 +262,7 @@ func receiveShareLink(ctx context.Context, libDir, link string) (saved int, hand
 	if !ok {
 		return 0, false, nil
 	}
-	snap, err := pan.ShareSnap(ctx, code, pass, "")
+	snap, pass, err := shareSnapWithCaseFallback(ctx, pan, code, pass, "")
 	if err != nil {
 		return 0, true, err
 	}
@@ -266,7 +293,7 @@ func Tgvio115ShareSave(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	snap, err := pan.ShareSnap(ctx, code, pass, req.Dir)
+	snap, pass, err := shareSnapWithCaseFallback(ctx, pan, code, pass, req.Dir)
 	if err != nil {
 		common.ErrorResp(c, err, 502)
 		return

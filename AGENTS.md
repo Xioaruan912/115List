@@ -166,3 +166,7 @@ bash tgvio/build.sh
 - **共享偏好与工具模块**：新增 `tgvio-web/src/lib/playerPrefs.ts`（含 `playerPrefs.test.ts`），统一持久化音量/静音、倍速、长/短画面填充模式、按文件夹片头跳过秒数，并封装 90° 横屏旋转坐标映射与划屏快进算法。
 - **长视频播放器（`VideoPlayer.tsx` / `Viewer.tsx`）**：新增触屏划屏快进/快退（居中时间 HUD、兼容 90° 横屏）、进度条私密书签刻度点与拖动大字浮窗、紧凑「画面与播放选项」面板（适应/铺满、水平镜像、定时停止、片头秒数自定义；手机竖屏下倍速/清晰度/选项全部升级为底部抽屉防裁切）、倍速持久化与 `0–9`/`[`/`]`/`Z`/`B` 快捷键、HLS 断流退避重连；修复锁屏未隐藏 `Viewer` 顶栏与解锁提示定时器冲突、修复桌面端外链菜单定位飞到 `(0,0)` 的 Bug。
 - **短视频播放器（`ShortsFeed.tsx`）**：拖拽手势改用 `useMotionValue` 60fps 零重渲染并修复横屏滑动方向与 `resize` 适配；新增双向邻近票据与封面预热、HLS 断流自愈及自动回退 `origin_url` 签名直连、清晰度切换、静音同步、适应/铺满切换、桌面滚轮切条、拖动大字时间浮窗、清屏 2px 进度线、全套键盘快捷键及删除防幽灵条。
+
+### 2026-12-02 · 修复 115 分享访问码强转小写导致含大写字母提取码报错（`4100008`）
+
+- **根因与修复**：实测确认 115 `webapi/share/snap` 的 `receive_code` 严格区分大小写；移除 [tgvio_share115.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_share115.go) `parseShareLink` 对访问码的 `strings.ToLower` 强转，补充 `115an.com` 域名识别与 `shareSnapWithCaseFallback`（先按原始大小写请求，遇 `4100008` 再自动尝试全小写/全大写，且 `save` 同步复用命中的大小写），并更新 [tgvio_share115_test.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_share115_test.go) 回归测试。
