@@ -888,6 +888,15 @@ func TgvioAdultResourceSearch(c *gin.Context) {
 	if _, ok := requireAdultUnlocked(c); !ok {
 		return
 	}
+	runAdultResourceSearch(c)
+}
+
+// TgvioAdultAdminResourceSearch: POST /api/admin/tgvio/adult/resources/search {q}
+func TgvioAdultAdminResourceSearch(c *gin.Context) {
+	runAdultResourceSearch(c)
+}
+
+func runAdultResourceSearch(c *gin.Context) {
 	var req struct {
 		Query string `json:"q"`
 	}

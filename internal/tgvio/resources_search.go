@@ -66,11 +66,12 @@ type SearchResult struct {
 // DefaultPanSouChannels are verified public Telegram channels sharing 115 links & magnets.
 // Kept to 5 high-ROI channels to stay well below Telegram's per-IP burst limit.
 var DefaultPanSouChannels = []string{
-	"Lsp115",
-	"QukanMovie",
-	"vip115hot",
 	"Channel_Shares_115",
-	"gimy100",
+	"QukanMovie",
+	"gimy115iso",
+	"yeqingjie_GJG666",
+	"Lsp115",
+	"vip115hot",
 }
 
 type cachedSearch struct {
@@ -80,19 +81,20 @@ type cachedSearch struct {
 }
 
 type cachedShareSnap struct {
-	alive bool
-	title string
-	size  int64
-	at    time.Time
+	alive        bool
+	title        string
+	size         int64
+	resolvedPass string
+	at           time.Time
 }
 
 var (
 	resourceSearchCache sync.Map // cacheKey -> cachedSearch
 	shareSnapCache      sync.Map // "code:pass" -> cachedShareSnap
-	re115Share          = regexp.MustCompile(`https?://(?:[\w-]+\.)?(?:115\.com|115cdn\.com|anxia\.com)/s/([A-Za-z0-9]+)(?:\?[^\s"'<>#]*)?`)
-	re115ShareURLPass   = regexp.MustCompile(`(?i)(?:password|pwd)=([A-Za-z0-9]{4})\b`)
+	re115Share          = regexp.MustCompile(`(?i)(?:https?://)?(?:[\w-]+\.)?(?:115(?:cdn|an|vod)?\.com|anxia\.com)/s/([A-Za-z0-9]+)(?:\?[^\s"'<>#]*)?`)
+	re115ShareURLPass   = regexp.MustCompile(`(?i)(?:password|pwd|receive_code)=([A-Za-z0-9]{4})(?:[^A-Za-z0-9]|$)`)
 	re115ShareTailPass  = regexp.MustCompile(`^#([A-Za-z0-9]{4})(?:[^A-Za-z0-9]|$)`)
-	reShareCode         = regexp.MustCompile(`(?i)(?:提取码|访问码|密码|口令|password|code)\s*[:：=]?\s*([A-Za-z0-9]{4})\b`)
+	reShareCode         = regexp.MustCompile("(?i)(?:提取码|访问码|取码|密码|口令|receive_code|password|pwd|code)[\\s:：=`\"'*「『【\\[(\\x{3000}]*([A-Za-z0-9]{4})(?:[^A-Za-z0-9]|$)")
 	reOtherPan          = regexp.MustCompile(`(?i)pan\.(?:baidu|quark)\.com|aliyundrive\.com|alipan\.com|pan\.xunlei\.com|cloud\.189\.cn|drive\.uc\.cn`)
 	reMagnetLink        = regexp.MustCompile(`(?i)magnet:\?[^\s"'<>]*xt=urn:btih:([a-z0-9]{32,40})[^\s"'<>]*`)
 	reInfoHash          = regexp.MustCompile(`(?i)xt=urn:btih:([a-z0-9]{32,40})`)
@@ -140,7 +142,7 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 		}
 	}
 
-	searchCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	searchCtx, cancel := context.WithTimeout(ctx, 11*time.Second)
 	defer cancel()
 
 	// English/ASCII query for international engines (ApiBay strips non-ASCII and returns Top 100!).
@@ -166,19 +168,37 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 			id:   "pansou",
 			name: "内置盘搜",
 			fn: func(c context.Context) ([]ResourceHit, error) {
-				hits, err := r.searchPanSou(c, q, channels, extURL)
-				if err == nil {
-					hits = filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason)
-				}
-				// When searching a season-specific query ("庆余年 第二季", "花儿与少年5"),
-				// TG posts often use "S01-S02" or "全1-6季" under the base title.
-				if baseQ != "" && len(hits) < 3 {
-					if baseHits, berr := r.searchPanSou(c, baseQ, channels, extURL); berr == nil {
-						hits = append(hits, filterRelevantHitsForSeason(baseHits, q, alt, baseQ, wantSeason)...)
-						err = nil
+				var (
+					hits, baseHits []ResourceHit
+					err, berr      error
+					pwg            sync.WaitGroup
+				)
+				pwg.Add(1)
+				go func() {
+					defer pwg.Done()
+					hits, err = r.searchPanSou(c, q, channels, extURL)
+					if err == nil {
+						hits = filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason)
 					}
+				}()
+				// When searching a season-specific query ("庆余年 第二季", "花儿与少年5"),
+				// run base title concurrently so verify115Shares has full time budget.
+				if baseQ != "" {
+					pwg.Add(1)
+					go func() {
+						defer pwg.Done()
+						baseHits, berr = r.searchPanSou(c, baseQ, channels, extURL)
+						if berr == nil {
+							baseHits = filterRelevantHitsForSeason(baseHits, q, alt, baseQ, wantSeason)
+						}
+					}()
 				}
-				if err != nil {
+				pwg.Wait()
+				if len(baseHits) > 0 {
+					hits = append(hits, baseHits...)
+					err = nil
+				}
+				if err != nil && len(hits) == 0 {
 					return nil, err
 				}
 				hits = r.verify115Shares(c, hits, q, alt, baseQ, wantSeason)
@@ -255,6 +275,16 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 				}
 				return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
 			}},
+			task{id: "torrentscsv", name: "Torrents-CSV", fn: func(c context.Context) ([]ResourceHit, error) {
+				if asciiQuery == "" {
+					return nil, nil
+				}
+				hits, err := r.searchTorrentsCSV(c, asciiQuery)
+				if err != nil {
+					return nil, err
+				}
+				return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
+			}},
 		)
 	}
 	for _, site := range cfg.Sites {
@@ -285,8 +315,8 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 			defer wg.Done()
 			taskTimeout := 5 * time.Second
 			if t.id == "pansou" {
-				taskTimeout = 7 * time.Second
-			} else if t.id == "apibay" || t.id == "knaben" {
+				taskTimeout = 9500 * time.Millisecond
+			} else if t.id == "apibay" || t.id == "knaben" || t.id == "torrentscsv" {
 				taskTimeout = 3500 * time.Millisecond
 			}
 			tctx, tcancel := context.WithTimeout(searchCtx, taskTimeout)
@@ -536,7 +566,11 @@ func cleanCandidateURL(u string) string {
 			u = u[:idx]
 		}
 	}
-	return strings.TrimRight(u, ".,;)]}》】&#?")
+	u = strings.TrimRight(u, ".,;)]}》】&#?")
+	if u != "" && !strings.Contains(u, "://") && !strings.HasPrefix(strings.ToLower(u), "magnet:") && re115Share.MatchString(u) {
+		u = "https://" + u
+	}
+	return u
 }
 
 func extractPassFromShareURL(rawURL string) string {
@@ -610,7 +644,7 @@ func (r *Resources) verify115Shares(ctx context.Context, hits []ResourceHit, que
 		if !ok {
 			continue
 		}
-		pair := strings.ToLower(code) + ":" + strings.ToLower(pass)
+		pair := strings.ToLower(code) + ":" + pass
 		if seenPair[pair] {
 			continue
 		}
@@ -627,7 +661,7 @@ func (r *Resources) verify115Shares(ctx context.Context, hits []ResourceHit, que
 	sem := make(chan struct{}, 6)
 
 	for _, item := range toCheck {
-		pair := strings.ToLower(item.code) + ":" + strings.ToLower(item.pass)
+		pair := strings.ToLower(item.code) + ":" + item.pass
 		if v, ok := shareSnapCache.Load(pair); ok {
 			snap := v.(cachedShareSnap)
 			if time.Since(snap.at) < 30*time.Minute {
@@ -668,27 +702,48 @@ func (r *Resources) verify115Shares(ctx context.Context, hits []ResourceHit, que
 		if !ok {
 			continue
 		}
-		pair := strings.ToLower(code) + ":" + strings.ToLower(pass)
+		pair := strings.ToLower(code) + ":" + pass
 		snap, checked := results[pair]
 		if checked {
 			if !snap.alive {
 				continue
 			}
+			if snap.resolvedPass != "" && snap.resolvedPass != pass {
+				h.URL = canonicalShareURL(code, snap.resolvedPass)
+			}
 			if snap.size > 0 && h.Size == 0 {
 				h.Size = snap.size
+			}
+			if snap.size > 0 && h.SizeStr == "" {
+				h.SizeStr = formatShareSize(snap.size)
 			}
 			if snap.title != "" {
 				h.shareTitle = snap.title
 				// If the actual 115 share has a concrete non-generic title that contradicts
-				// the search query (e.g. a multi-movie TG digest post), drop it.
+				// the search query (e.g. a multi-movie TG digest post), drop it — unless it's the
+				// parent series title for a season query ("庆余年" for "庆余年 第二季").
 				if isConcreteTitle(snap.title) && !matchesForSeason(snap.title, query, altQuery, baseQuery, wantSeason) {
-					continue
+					keepParentSeries := baseQuery != "" && matchesQuery(snap.title, baseQuery) && (SeasonOf(snap.title) == 0 || SeasonOf(snap.title) == wantSeason)
+					if !keepParentSeries {
+						continue
+					}
 				}
 			}
 		}
 		out = append(out, h)
 	}
 	return out
+}
+
+func formatShareSize(sz int64) string {
+	if sz <= 0 {
+		return ""
+	}
+	const giB = 1024 * 1024 * 1024
+	if sz >= giB {
+		return fmt.Sprintf("%.2f GB", float64(sz)/float64(giB))
+	}
+	return fmt.Sprintf("%.1f MB", float64(sz)/(1024*1024))
 }
 
 func (r *Resources) probe115ShareSnap(ctx context.Context, code, pass string) (cachedShareSnap, bool) {
@@ -700,15 +755,32 @@ func (r *Resources) probe115ShareSnap(ctx context.Context, code, pass string) (c
 	if err != nil {
 		return cachedShareSnap{}, false
 	}
-	snap, ok := parse115ShareSnapJSON(body)
+	snap, errno, ok := parse115ShareSnapJSON(body)
 	if !ok {
 		return cachedShareSnap{}, false
 	}
+	if !snap.alive && errno == 4100008 && pass != "" && pass != strings.ToLower(pass) {
+		lowPass := strings.ToLower(pass)
+		retryURL := fmt.Sprintf("https://webapi.115.com/share/snap?share_code=%s&receive_code=%s&offset=0&limit=1",
+			url.QueryEscape(code), url.QueryEscape(lowPass))
+		if b2, err2 := r.fetchBytes(reqCtx, retryURL, 128<<10); err2 == nil {
+			if s2, _, ok2 := parse115ShareSnapJSON(b2); ok2 && s2.alive {
+				s2.resolvedPass = lowPass
+				s2.at = time.Now()
+				return s2, true
+			}
+		}
+	}
+	if !snap.alive && errno == 4100012 && pass == "" {
+		// Share exists and merely requires a password; keep it so user can input code if needed.
+		return cachedShareSnap{alive: true, at: time.Now()}, true
+	}
+	snap.resolvedPass = pass
 	snap.at = time.Now()
 	return snap, true
 }
 
-func parse115ShareSnapJSON(body []byte) (cachedShareSnap, bool) {
+func parse115ShareSnapJSON(body []byte) (cachedShareSnap, int, bool) {
 	var resp struct {
 		State bool   `json:"state"`
 		Errno int    `json:"errno"`
@@ -723,20 +795,20 @@ func parse115ShareSnapJSON(body []byte) (cachedShareSnap, bool) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return cachedShareSnap{}, false
+		return cachedShareSnap{}, 0, false
 	}
 	if !resp.State {
-		return cachedShareSnap{alive: false}, true
+		return cachedShareSnap{alive: false}, resp.Errno, true
 	}
 	if strings.TrimSpace(resp.Data.Shareinfo.ForbidReason) != "" && resp.Data.Count == 0 {
-		return cachedShareSnap{alive: false}, true
+		return cachedShareSnap{alive: false}, resp.Errno, true
 	}
 	sz := parseFlexInt64(resp.Data.Shareinfo.FileSize)
 	return cachedShareSnap{
 		alive: true,
 		title: strings.TrimSpace(resp.Data.Shareinfo.ShareTitle),
 		size:  sz,
-	}, true
+	}, 0, true
 }
 
 func parseFlexInt64(raw json.RawMessage) int64 {
@@ -1001,6 +1073,10 @@ var englishStopWords = map[string]bool{
 	"in": true, "on": true, "to": true, "for": true, "at": true, "by": true,
 }
 
+var releaseNoiseWords = map[string]bool{
+	"end": true, "part": true, "vol": true, "episode": true, "season": true, "final": true, "raw": true,
+}
+
 func matchesQuery(title, query string) bool {
 	q := strings.TrimSpace(query)
 	if q == "" {
@@ -1035,6 +1111,10 @@ func matchesQuery(title, query string) bool {
 	}
 	if len(sig) == 0 {
 		sig = tokens
+	}
+	if len(sig) == 2 && isPureASCII(q) && (releaseNoiseWords[sig[0]] || releaseNoiseWords[sig[1]]) {
+		// Short English titles with generic release words like "Another End" must match contiguously.
+		return false
 	}
 	titleTokens := map[string]bool{}
 	for _, tok := range reSplitTokens.Split(strings.ToLower(title), -1) {
@@ -1400,7 +1480,7 @@ func parseKnabenJSON(body []byte) ([]ResourceHit, error) {
 }
 
 func (r *Resources) searchDMHY(ctx context.Context, query string) ([]ResourceHit, error) {
-	body, err := r.fetchBytes(ctx, "https://share.dmhy.org/topics/rss/rss.xml?keyword="+url.QueryEscape(query), 1<<20)
+	body, err := r.fetchBytes(ctx, "https://share.dmhy.org/topics/rss/rss.xml?keyword="+url.QueryEscape(query), 4<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -1408,7 +1488,7 @@ func (r *Resources) searchDMHY(ctx context.Context, query string) ([]ResourceHit
 }
 
 func parseDMHYRSS(body []byte) ([]ResourceHit, error) {
-	var rss struct {
+	type dmhyRSS struct {
 		Items []struct {
 			Title     string `xml:"title"`
 			PubDate   string `xml:"pubDate"`
@@ -1417,8 +1497,18 @@ func parseDMHYRSS(body []byte) ([]ResourceHit, error) {
 			} `xml:"enclosure"`
 		} `xml:"channel>item"`
 	}
+	var rss dmhyRSS
 	if err := xml.Unmarshal(body, &rss); err != nil {
-		return nil, err
+		// Recover cleanly if feed was truncated near buffer limit by trimming after the last </item>.
+		if idx := strings.LastIndex(string(body), "</item>"); idx > 0 {
+			rss = dmhyRSS{}
+			repaired := string(body[:idx+len("</item>")]) + "\n</channel></rss>"
+			if err2 := xml.Unmarshal([]byte(repaired), &rss); err2 != nil {
+				return nil, err
+			}
+		} else {
+			return nil, err
+		}
 	}
 	var out []ResourceHit
 	for _, it := range rss.Items {
@@ -1441,6 +1531,41 @@ func parseDMHYRSS(body []byte) ([]ResourceHit, error) {
 		if len(out) >= 20 {
 			break
 		}
+	}
+	return out, nil
+}
+
+func (r *Resources) searchTorrentsCSV(ctx context.Context, query string) ([]ResourceHit, error) {
+	body, err := r.fetchBytes(ctx, "https://torrents-csv.com/service/search?q="+url.QueryEscape(query)+"&size=25", 1<<20)
+	if err != nil {
+		return nil, err
+	}
+	var payload struct {
+		Torrents []struct {
+			InfoHash string `json:"infohash"`
+			Name     string `json:"name"`
+			Size     int64  `json:"size_bytes"`
+			Seeders  int    `json:"seeders"`
+		} `json:"torrents"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return nil, err
+	}
+	out := make([]ResourceHit, 0, len(payload.Torrents))
+	for _, it := range payload.Torrents {
+		mag := buildMagnet(it.InfoHash, it.Name)
+		if mag == "" {
+			continue
+		}
+		out = append(out, ResourceHit{
+			ID:      "magnet:" + strings.ToLower(it.InfoHash),
+			Kind:    "magnet",
+			Title:   strings.TrimSpace(it.Name),
+			URL:     mag,
+			Size:    it.Size,
+			Seeders: it.Seeders,
+			Source:  "Torrents-CSV",
+		})
 	}
 	return out, nil
 }
@@ -1578,9 +1703,50 @@ func parseRSSDate(raw string) string {
 	return ""
 }
 
+func enrichHitTags(h *ResourceHit) int {
+	low := strings.ToLower(h.Title)
+	score := 0
+	var tags []string
+	if strings.Contains(low, "中字") || strings.Contains(low, "简繁") || strings.Contains(low, "简中") || strings.Contains(low, "繁中") || strings.Contains(low, "chs") || strings.Contains(low, "cht") {
+		tags = append(tags, "中字")
+		score += 40
+	}
+	if strings.Contains(low, "国语") || strings.Contains(low, "国粤") || strings.Contains(low, "双语") {
+		tags = append(tags, "国语")
+		score += 20
+	}
+	if strings.Contains(low, "2160p") || strings.Contains(low, "4k") || strings.Contains(low, "uhd") {
+		tags = append(tags, "4K")
+		score += 25
+	} else if strings.Contains(low, "1080p") || strings.Contains(low, "1080i") {
+		tags = append(tags, "1080P")
+		score += 18
+	}
+	if strings.Contains(low, "remux") {
+		tags = append(tags, "REMUX")
+		score += 10
+	}
+	if reAllSeasonsPack.MatchString(h.Title) || reMultiSeasonRange.MatchString(h.Title) {
+		tags = append(tags, "合集")
+		score += 35
+	}
+	if len(h.Tags) == 0 && len(tags) > 0 {
+		h.Tags = tags
+	}
+	if h.Seeders > 0 {
+		sd := h.Seeders
+		if sd > 200 {
+			sd = 200
+		}
+		score += 50 + sd
+	}
+	return score
+}
+
 func dedupeHits(batches [][]ResourceHit) []ResourceHit {
 	seen := map[string]bool{}
 	out := make([]ResourceHit, 0, 64)
+	scores := map[string]int{}
 	for _, batch := range batches {
 		for _, item := range batch {
 			key := item.ID
@@ -1591,13 +1757,27 @@ func dedupeHits(batches [][]ResourceHit) []ResourceHit {
 				continue
 			}
 			seen[key] = true
+			scores[key] = enrichHitTags(&item)
 			out = append(out, item)
 		}
 	}
-	// Put 115 shares first, then higher seeders, preserving source order within ties.
+	// Put 115 shares first (preferring verified size/title), then ranked magnets by health + quality.
 	sort.SliceStable(out, func(i, j int) bool {
 		if (out[i].Kind == "115") != (out[j].Kind == "115") {
 			return out[i].Kind == "115"
+		}
+		if out[i].Kind == "115" {
+			iHasMeta := out[i].Size > 0 || out[i].SizeStr != ""
+			jHasMeta := out[j].Size > 0 || out[j].SizeStr != ""
+			if iHasMeta != jHasMeta {
+				return iHasMeta
+			}
+			return scores[out[i].ID] > scores[out[j].ID]
+		}
+		si := scores[out[i].ID]
+		sj := scores[out[j].ID]
+		if si != sj {
+			return si > sj
 		}
 		return out[i].Seeders > out[j].Seeders
 	})

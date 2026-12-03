@@ -267,6 +267,8 @@ func admin(g *gin.RouterGroup) {
 	// 115 keeps finished/failed cloud download records and refuses the same
 	// link again (任务已存在); this clears them without touching the files.
 	tgvioAdmin.POST("/offline/clean", handles.TgvioOfflineClean)
+	tgvioAdmin.POST("/offline/status", handles.TgvioOfflineStatus)
+	tgvioAdmin.POST("/adult/resources/search", handles.TgvioAdultAdminResourceSearch)
 	tgvioAdmin.GET("/trakt", handles.TgvioTraktGet)
 	tgvioAdmin.POST("/trakt", handles.TgvioTraktSet)
 	tgvioAdmin.POST("/trakt/connect", handles.TgvioTraktConnect)

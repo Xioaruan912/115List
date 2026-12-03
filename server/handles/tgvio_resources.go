@@ -76,11 +76,19 @@ func TgvioResourceSearch(c *gin.Context) {
 		}
 		if results, err := posters().Search(tctx, clean, year); err == nil {
 			tmdbHits = results
-			if alt == "" && !tgvio.IsLatinTitle(q) {
-				for _, p := range results {
-					if p != nil && tgvio.IsLatinTitle(p.Original) {
-						alt = strings.TrimSpace(p.Original)
-						break
+			if alt == "" && !tgvio.IsLatinTitle(q) && len(results) > 0 {
+				top := results[0]
+				if top != nil && tgvio.Fold(top.Title) == tgvio.Fold(clean) && !tgvio.IsLatinTitle(top.Original) {
+					// Native CJK film/show (e.g. "再见爱人"); do not hijack an unrelated lower-ranked hit's English title.
+					alt = ""
+				} else if top != nil && tgvio.IsLatinTitle(top.Original) {
+					alt = strings.TrimSpace(top.Original)
+				} else {
+					for _, p := range results {
+						if p != nil && tgvio.Fold(p.Title) == tgvio.Fold(clean) && tgvio.IsLatinTitle(p.Original) {
+							alt = strings.TrimSpace(p.Original)
+							break
+						}
 					}
 				}
 			}

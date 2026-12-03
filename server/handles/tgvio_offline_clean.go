@@ -104,3 +104,76 @@ func TgvioOfflineClean(c *gin.Context) {
 	}
 	common.SuccessResp(c, gin.H{"removed": removed, "kept": kept, "drives": drives, "failed": failed, "keptNames": lastKept})
 }
+
+type offlineStatusReq struct {
+	Hashes []string `json:"hashes"`
+}
+
+type offlineStatusItem struct {
+	InfoHash string  `json:"info_hash"`
+	Name     string  `json:"name"`
+	Size     int64   `json:"size"`
+	Peers    int64   `json:"peers"`
+	Rate     float64 `json:"rate"`
+	Percent  float64 `json:"percent"`
+	Status   string  `json:"status"`
+	Done     bool    `json:"done"`
+	Failed   bool    `json:"failed"`
+	Running  bool    `json:"running"`
+}
+
+// TgvioOfflineStatus: POST /api/admin/tgvio/offline/status {hashes}
+// Reads Pan115 offline task status once per 115 drive so TGVIO can report
+// instant completions or 0% dead-seed warnings without polling 115 aggressively.
+func TgvioOfflineStatus(c *gin.Context) {
+	var req offlineStatusReq
+	_ = c.ShouldBindJSON(&req)
+	targetSet := normalizeOfflineHashes(req.Hashes)
+	ctx := c.Request.Context()
+	items := make([]offlineStatusItem, 0)
+	seen := make(map[string]struct{})
+	drives, failed := 0, 0
+	for _, storage := range op.GetAllStorages() {
+		pan, ok := storage.(*_115.Pan115)
+		if !ok {
+			continue
+		}
+		drives++
+		tasks, err := pan.OfflineList(ctx)
+		if err != nil {
+			log.Warnf("tgvio offline status: list %s: %v", pan.GetStorage().MountPath, err)
+			failed++
+			continue
+		}
+		for _, task := range tasks {
+			norm := strings.ToLower(strings.TrimSpace(task.InfoHash))
+			if norm == "" {
+				continue
+			}
+			if _, dup := seen[norm]; dup {
+				continue
+			}
+			if len(targetSet) > 0 {
+				if _, matched := targetSet[norm]; !matched {
+					continue
+				}
+			} else if len(items) >= 50 {
+				break
+			}
+			seen[norm] = struct{}{}
+			items = append(items, offlineStatusItem{
+				InfoHash: norm,
+				Name:     task.Name,
+				Size:     task.Size,
+				Peers:    task.Peers,
+				Rate:     task.RateDownload,
+				Percent:  task.Percent,
+				Status:   task.GetStatus(),
+				Done:     task.IsDone(),
+				Failed:   task.IsFailed(),
+				Running:  task.IsRunning(),
+			})
+		}
+	}
+	common.SuccessResp(c, gin.H{"tasks": items, "drives": drives, "failed": failed})
+}
