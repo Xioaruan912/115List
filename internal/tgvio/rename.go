@@ -85,8 +85,9 @@ var (
 	subtitleExt = regexp.MustCompile(`(?i)\.(srt|ass|ssa|vtt|sub|idx|sup|nfo)$`)
 	badChars    = regexp.MustCompile(`[/\\:*?"<>|\x00-\x1f]+`)
 
-	epSxxEyy  = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,4})(?:[^0-9]|$)`)
-	epCN      = regexp.MustCompile(`第\s*(\d{1,4}|[一二三四五六七八九十百]{1,4})\s*[集话話]`)
+	epSxxEyy    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,4})(?:[^0-9]|$)`)
+	epSeasonNum = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})(?:[._]|\s+-\s+)(\d{1,3})(?:v\d)?(?:$|[\s._\-\[\]()（）【】])`)
+	epCN        = regexp.MustCompile(`第\s*(\d{1,4}|[一二三四五六七八九十百]{1,4})\s*[集话話]`)
 	epTag     = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:ep?|episode)[ ._-]?(\d{1,4})(?:[^0-9]|$)`)
 	epBracket = regexp.MustCompile(`[\[【(（]\s*(\d{1,4})(?:v\d)?\s*(?:END|完)?\s*[\]】)）]`)
 	epDash    = regexp.MustCompile(`\s-\s(\d{1,4})(?:v\d)?(?:\s|$|[\[(.])`)
@@ -295,6 +296,17 @@ func ParseEpisode(name string) (season, episode int) {
 		season, _ = strconv.Atoi(m[1])
 		episode, _ = strconv.Atoi(m[2])
 		return season, episode
+	}
+	if m := epSeasonNum.FindStringSubmatch(base); m != nil {
+		season, _ = strconv.Atoi(m[1])
+		episode, _ = strconv.Atoi(m[2])
+		switch episode {
+		case 264, 265, 360, 480, 576, 720:
+		default:
+			if season > 0 && episode > 0 {
+				return season, episode
+			}
+		}
 	}
 	if m := epCN.FindStringSubmatch(base); m != nil {
 		return SeasonOf(base), cnNumber(m[1])

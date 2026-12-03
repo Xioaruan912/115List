@@ -186,9 +186,12 @@ var (
 	seasonCN    = regexp.MustCompile(`第\s*([0-9一二三四五六七八九十]{1,3})\s*[季部]`)
 	seasonEN    = regexp.MustCompile(`(?i)\bseason[ ._-]?(\d{1,2})\b`)
 	seasonShort = regexp.MustCompile(`(?i)(?:^|[\s._\-\[(])s(\d{1,2})(?:e\d{1,3})?(?:$|[\s._\-\])])`)
-	episodeTag  = regexp.MustCompile(`(?i)s\d{1,2}[ ._-]?e\d{1,3}|(?:^|[\s._\-\[])e[p]?\d{1,3}(?:$|[\s._\-\]])|第\s*\d{1,4}\s*[集话話]`)
+	episodeTag  = regexp.MustCompile(`(?i)s\d{1,2}[ ._-]?e\d{1,3}|(?:^|[\s._\-\[(])s\d{1,2}(?:[._]|\s+-\s+)\d{1,3}(?:v\d)?(?:$|[^\da-z])|(?:^|[\s._\-\[])e[p]?\d{1,3}(?:$|[\s._\-\]])|第\s*\d{1,4}\s*[集话話]`)
 	adultCode   = regexp.MustCompile(`(?i)^(?:[\w.]+@)?[a-z]{2,6}-?\d{3,5}(?:[^\d]|$)`)
 	videoExt    = regexp.MustCompile(`(?i)\.(mp4|mkv|avi|mov|wmv|flv|ts|m2ts|rmvb|webm|m4v)$`)
+	auxExt      = regexp.MustCompile(`(?i)\.(nfo|srt|ass|ssa|vtt|sub|idx|sup|jpg|jpeg|png|webp|gif|bmp|svg|txt|url|html|htm|torrent|bdmv|mpls|clpi)$`)
+	bdMenuTag   = regexp.MustCompile(`(?i)\[menu\]\[b\d+\]`)
+	specialS0   = regexp.MustCompile(`(?i)^(?:season\s*0+|s0+|第\s*[0零]\s*季)$`)
 )
 
 func cnNumber(s string) int {
@@ -227,13 +230,27 @@ func SeasonOf(name string) int {
 	return 0
 }
 
-// Skip reports names not worth asking a film database about: episode files
-// (the series folder carries the poster) and adult release codes.
+// Skip reports names not worth asking a film database about: episode files,
+// adult codes, internal cache folders, extras/bonus folders, and non-media sidecars.
 func Skip(name string) bool {
-	if adultCode.MatchString(name) {
+	trimmed := strings.TrimSpace(name)
+	if IsInternalName(trimmed) || extrasFolder.MatchString(trimmed) || specialS0.MatchString(trimmed) || auxExt.MatchString(trimmed) {
+		return true
+	}
+	if adultCode.MatchString(name) || bdMenuTag.MatchString(name) {
 		return true
 	}
 	return videoExt.MatchString(name) && episodeTag.MatchString(extension.ReplaceAllString(name, ""))
+}
+
+func hasExtrasOrInternalDir(dir string) bool {
+	for _, seg := range strings.Split(strings.Trim(dir, "/"), "/") {
+		s := strings.TrimSpace(seg)
+		if s != "" && (IsInternalName(s) || extrasFolder.MatchString(s) || specialS0.MatchString(s)) {
+			return true
+		}
+	}
+	return false
 }
 
 // Key is how a name is stored: case and spacing do not make a new entry.
@@ -304,14 +321,25 @@ func Posters(dataDir string) *TMDB {
 			// "Nothing found" entries from before folders were recorded can never
 			// be pruned when their folder goes away: forget them, they come back
 			// (with their folder) the next time they are seen.
+			pruned := false
 			for key, entry := range t.entries {
-				if entry.None && !entry.Manual && entry.Dir == "" {
+				if entry.None && !entry.Manual && (entry.Dir == "" || Skip(entry.Name) || hasExtrasOrInternalDir(entry.Dir)) {
 					delete(t.entries, key)
+					pruned = true
 				}
+			}
+			if pruned {
+				defer t.save()
 			}
 		}
 		go t.work()
 		go t.enrichWork()
+		if t.Enabled() {
+			go func() {
+				time.Sleep(15 * time.Second)
+				_, _, _ = t.News()
+			}()
+		}
 		tmdbInstance = t
 	})
 	return tmdbInstance

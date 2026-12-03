@@ -5,13 +5,17 @@ import (
 	stdpath "path"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
+	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
@@ -23,14 +27,75 @@ import (
 
 func names() *tgvio.NameIndex { return tgvio.Names(flags.DataDir) }
 
+var (
+	namesPruneMu   sync.Mutex
+	lastNamesPrune time.Time
+)
+
+func dirMatchesActiveMounts(dir string, mounts []string) bool {
+	if len(mounts) == 0 {
+		return true
+	}
+	dir = stdpath.Clean(dir)
+	if dir == "/" {
+		return true
+	}
+	for _, m := range mounts {
+		m = stdpath.Clean(m)
+		if dir == m || utils.IsSubPath(m, dir) || utils.IsSubPath(dir, m) {
+			return true
+		}
+	}
+	return false
+}
+
+func maybePruneNames() {
+	namesPruneMu.Lock()
+	if time.Since(lastNamesPrune) < 10*time.Minute {
+		namesPruneMu.Unlock()
+		return
+	}
+	lastNamesPrune = time.Now()
+	namesPruneMu.Unlock()
+
+	var mounts []string
+	if db.GetDb() != nil {
+		if storages, _, err := db.GetStorages(1, 200); err == nil {
+			for _, st := range storages {
+				if !st.Disabled && st.MountPath != "" {
+					mounts = append(mounts, st.MountPath)
+				}
+			}
+		}
+	}
+	names().Prune(func(dir string) bool {
+		if isPrivateOrLockedRealPath(dir) {
+			return true
+		}
+		if len(mounts) > 0 && !dirMatchesActiveMounts(dir, mounts) {
+			return true
+		}
+		return false
+	})
+}
+
 func init() {
 	op.RegisterObjsUpdateHook(func(_ context.Context, parent string, objs []model.Obj) {
+		if tgvio.HasInternalSegment(parent) || isPrivateOrLockedRealPath(parent) {
+			return
+		}
 		entries := make([]tgvio.NameEntry, 0, len(objs))
 		for _, obj := range objs {
 			entries = append(entries, tgvio.NameEntry{Name: obj.GetName(), Dir: obj.IsDir(), Size: obj.GetSize()})
 		}
 		names().Record(parent, entries)
 	})
+	go func() {
+		time.Sleep(5 * time.Second)
+		if db.GetDb() != nil {
+			maybePruneNames()
+		}
+	}()
 }
 
 type searchHit struct {
@@ -44,6 +109,7 @@ type searchHit struct {
 // TgvioSearch: GET /api/tgvio/search?q=&limit= searches names and TMDB titles
 // in what the user may open without a password, under the paths they see.
 func TgvioSearch(c *gin.Context) {
+	maybePruneNames()
 	q := strings.TrimSpace(c.Query("q"))
 	limit, _ := strconv.Atoi(c.Query("limit"))
 	if limit <= 0 || limit > 200 {

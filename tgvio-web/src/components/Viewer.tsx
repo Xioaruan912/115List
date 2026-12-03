@@ -1,6 +1,6 @@
 import {
-  ArrowSquareOutIcon, CaretDownIcon, CaretLeftIcon, DotsThreeIcon, CaretRightIcon, DownloadSimpleIcon, InfoIcon, LinkIcon, MagnifyingGlassMinusIcon,
-  MagnifyingGlassPlusIcon, MonitorPlayIcon, MusicNoteIcon, RowsIcon, ShareNetworkIcon, TrashIcon, XIcon,
+  ArrowSquareOutIcon, CaretDownIcon, CaretLeftIcon, DiscIcon, DotsThreeIcon, CaretRightIcon, DownloadSimpleIcon, InfoIcon, LinkIcon, MagnifyingGlassMinusIcon,
+  MagnifyingGlassPlusIcon, MagnetIcon, MonitorPlayIcon, MusicNoteIcon, RowsIcon, ShareNetworkIcon, TrashIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { animate, AnimatePresence, motion, useMotionValue, useTransform, type MotionValue, type PanInfo } from "motion/react";
@@ -9,6 +9,7 @@ import { createPortal } from "react-dom";
 import { cloudVideo } from "../api/fs";
 import { passwordFor, useDir } from "../hooks/useDir";
 import { useIsMobile } from "../hooks/useMedia";
+import { useResourceRoot } from "../hooks/useResourceRoot";
 import * as actions from "../lib/actions";
 import { formatBytes, formatDate } from "../lib/format";
 import { galleryKind, kindOf, type Kind } from "../lib/kind";
@@ -175,6 +176,65 @@ function TextView({ obj, url, kind }: { obj: Obj; url: string; kind: Kind }) {
   );
 }
 
+function cleanIsoQuery(name: string): string {
+  return name
+    .replace(/\.iso$/i, "")
+    .replace(/[（(](?:19|20)\d{2}[)）]/g, " ")
+    .replace(/\b(2160p|1080p|4k|uhd|bdmv|bluray|blu-ray|remux|iso|3d)\b/gi, " ")
+    .replace(/[._\[\]【】]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function IsoDiscView({ obj, dir, src, preferredExt, onPickExt, onFindMkv }: {
+  obj: Obj;
+  dir: string;
+  src: string;
+  preferredExt: string;
+  onPickExt: (label: string) => void;
+  onFindMkv?: (query: string) => void;
+}) {
+  const players = sortExternalPlayers(externalPlayers(absolute(src)), preferredExt);
+  return (
+    <div className="absolute inset-0 flex flex-col items-center justify-center gap-5 overflow-y-auto rounded-[22px] bg-raised p-6 text-center hairline sm:p-8">
+      <motion.span initial={{ rotate: -18, scale: 0.7 }} animate={{ rotate: 0, scale: 1 }} transition={spring.pop}
+        className="grid size-16 place-items-center rounded-[18px] bg-accent-soft text-accent-text">
+        <DiscIcon size={38} weight="duotone" />
+      </motion.span>
+      <div className="max-w-[44ch]">
+        <span className="inline-block rounded-full bg-surface px-2.5 py-0.5 font-mono text-[11px] font-semibold text-accent-text hairline">蓝光原盘镜像 · ISO</span>
+        <p className="mt-2 break-all text-[17px] font-semibold tracking-tight">{obj.name}</p>
+        <p className="mt-1 text-[13px] text-muted tabular">{formatBytes(obj.size)} · {formatDate(obj.modified)}</p>
+        <p className="mt-2.5 text-[12.5px] leading-relaxed text-muted">
+          浏览器与云端转码不支持直接解析 ISO 原盘。可用支持 BDMV 的外部播放器直连播放，或搜索 MKV 重编码版本洗版。
+        </p>
+      </div>
+      <div className="flex max-w-[440px] flex-wrap items-center justify-center gap-2">
+        {players.slice(0, 4).map((p, idx) => (
+          <a key={p.label} href={p.href} onClick={() => onPickExt(p.label)}
+            className={`btn h-9 px-3.5 text-[13px] ${idx === 0 ? "btn-primary" : "btn-line"}`}>
+            <MonitorPlayIcon size={15} />
+            <span>用 {p.label} 播放{p.label === preferredExt ? "（常用）" : ""}</span>
+          </a>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center justify-center gap-2">
+        <button type="button" className="btn btn-ghost h-9 px-3 text-[13px]" onClick={() => void actions.copyLinks(dir, [obj])}>
+          <LinkIcon size={15} />复制直链
+        </button>
+        <button type="button" className="btn btn-ghost h-9 px-3 text-[13px]" onClick={() => actions.download(dir, obj)}>
+          <DownloadSimpleIcon size={15} />下载
+        </button>
+        {onFindMkv && (
+          <button type="button" className="btn btn-line h-9 px-3 text-[13px] text-accent-text" onClick={() => onFindMkv(cleanIsoQuery(obj.name))}>
+            <MagnetIcon size={15} />搜 MKV 洗版
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function OtherView({ obj, dir }: { obj: Obj; dir: string }) {
   const kind = kindOf(obj);
   return (
@@ -226,9 +286,11 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
   const closeViewer = useUi(state => state.closeViewer);
   const openDialog = useUi(state => state.openDialog);
   const mobile = useIsMobile();
+  const resourceRoot = useResourceRoot();
   const { w: vw, h: vh } = useViewport();
 
   const files = useMemo(() => sortObjs((list.data?.content ?? []).filter(item => !item.is_dir), sortKey, sortDesc), [list.data, sortKey, sortDesc]);
+  const subFolder = useMemo(() => (list.data?.content ?? []).find(item => item.is_dir && /^(subs?|subtitles?|字幕)$/i.test(item.name)), [list.data]);
   // The file on show is held by name: a listing that changes underneath (a
   // subtitle saved beside the video, a rename, someone else's upload) must not
   // move the viewer to whatever now sits at the same position.
@@ -248,25 +310,36 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
     if (current >= files.length) setCurrent(files.length - 1);
   }, [files, current, list.data, closeViewer]);
   const obj = files[current] as Obj | undefined;
+  const isIso = !!obj && /\.iso$/i.test(obj.name);
   const kind = obj ? kindOf(obj) : "file";
   const media = kind === "image" || kind === "video";
+  const subDirList = useDir(subFolder ? join(dir, subFolder.name) : "", kind === "video" && !!subFolder);
   // The thumbnail strip is for pictures and videos only: documents and archives
   // page with the arrows, the keys and the wheel, but never look like a gallery.
   const gallery = useMemo(() => files.filter(item => galleryKind(kindOf(item)) === "media"), [files]);
-  // Subtitles beside the video, and the next episode by name (S01E02 after
-  // S01E01) whatever the folder is sorted by.
+  // Subtitles beside the video (and inside Subs/Subtitles subfolder), and the next episode by name.
   const videoName = obj && kind === "video" ? obj.name : "";
   const subtitles = useMemo(() => {
-    if (!videoName) return undefined;
-    const tracks = subtitlesFor(videoName, files);
+    if (!videoName || !obj) return undefined;
+    const subFiles = (subDirList.data?.content ?? []).filter(item => !item.is_dir);
+    const dirTracks = subtitlesFor(videoName, files);
+    let subTracks = subFolder && subFiles.length ? subtitlesFor(videoName, subFiles) : [];
+    if (subFolder && subFiles.length && !subTracks.length && files.filter(item => kindOf(item) === "video").length === 1) {
+      subTracks = subtitlesFor(videoName, [...subFiles, obj]);
+    }
+    const tracks = [
+      ...dirTracks,
+      ...subTracks.map(t => ({ ...t, name: `${subFolder!.name}/${t.name}` })),
+    ];
     if (!tracks.length) return undefined;
-    const byName = new Map(files.map(item => [item.name, item]));
-    return { tracks, urlOf: (name: string) => proxyUrl(join(dir, name), byName.get(name) ?? { sign: "" }) };
-  }, [videoName, files, dir]);
-  // Online subtitles: when 射手网 is set up and the folder takes new files.
-  const online = useQuery({ queryKey: ["subtitles-online"], queryFn: onlineSubtitles.status, staleTime: 10 * 60_000, enabled: kind === "video", retry: false });
+    const byName = new Map<string, Obj>(files.map(item => [item.name, item]));
+    if (subFolder) {
+      for (const item of subFiles) byName.set(`${subFolder.name}/${item.name}`, item);
+    }
+    return { tracks, urlOf: (n: string) => proxyUrl(join(dir, n), byName.get(n) ?? { sign: "" }) };
+  }, [videoName, obj, files, subDirList.data, subFolder, dir]);
   const canWriteFolder = can(me, Perm.Write, list.data?.write);
-  const canSearchSubtitles = !!online.data?.enabled && canWriteFolder;
+  const canSearchSubtitles = canWriteFolder;
   const [preferredExt, setPreferredExt] = useState(loadPreferredExternal);
   const nextVideo = useMemo(() => {
     if (!videoName) return undefined;
@@ -575,8 +648,14 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
               next={nextVideo ? { title: nextVideo.name.replace(/\.[^.]+$/, ""), thumb: nextVideo.thumb, play: () => { resetZoom(); setDirection(1); setCurrent(files.indexOf(nextVideo)); } } : undefined} fallback={fallback} thumb={obj.thumb} chrome={chrome} onAspect={setAspect} cloud={cloudCapable ? () => cloudVideo(path, passwordFor(dir)) : undefined} onDownload={() => actions.download(dir, obj)} onCopy={() => void actions.copyLinks(dir, [obj])} />}
             {kind === "audio" && <AudioView dir={dir} obj={obj} src={src} onMinimize={() => closeViewer()} />}
             {(kind === "text" || kind === "code" || kind === "markdown") && <TextView obj={obj} url={fallback} kind={kind} />}
-            {kind === "archive" && can(me, Perm.ReadArchives) && <ArchiveView dir={dir} obj={obj} />}
-            {!media && kind !== "audio" && kind !== "text" && kind !== "code" && kind !== "markdown" && !(kind === "archive" && can(me, Perm.ReadArchives)) && <OtherView obj={obj} dir={dir} />}
+            {isIso && <IsoDiscView obj={obj} dir={dir} src={src} preferredExt={preferredExt}
+              onPickExt={label => { savePreferredExternal(label); setPreferredExt(label); }}
+              onFindMkv={resourceRoot.enabled ? q => {
+                closeViewer();
+                openDialog({ kind: "resources", query: q, base: resourceRoot.folder });
+              } : undefined} />}
+            {!isIso && kind === "archive" && can(me, Perm.ReadArchives) && <ArchiveView dir={dir} obj={obj} />}
+            {!isIso && !media && kind !== "audio" && kind !== "text" && kind !== "code" && kind !== "markdown" && !(kind === "archive" && can(me, Perm.ReadArchives)) && <OtherView obj={obj} dir={dir} />}
           </motion.div>
         </motion.div>
       </AnimatePresence>
@@ -612,7 +691,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
             <RowsIcon size={18} />
           </button>
         )}
-        {kind === "video" && (() => {
+        {(kind === "video" || isIso) && (() => {
           const sortedPlayers = sortExternalPlayers(externalPlayers(absolute(src)), preferredExt);
           const primary = preferredExt ? sortedPlayers.find(p => p.label === preferredExt) : undefined;
           return (
@@ -696,7 +775,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
 
       <Menu open={more.open} x={more.x} y={more.y} onClose={() => setMore(s => ({ ...s, open: false }))} entries={[
         { heading: obj.name },
-        ...(kind === "video" ? [{ label: "外部播放器打开", icon: <MonitorPlayIcon size={15} />, run: () => setExtMenu({ open: true, x: more.x, y: more.y }) }] : []),
+        ...(kind === "video" || isIso ? [{ label: "外部播放器打开", icon: <MonitorPlayIcon size={15} />, run: () => setExtMenu({ open: true, x: more.x, y: more.y }) }] : []),
         ...(kind === "image" && imageFiles.length > 1 ? [{ label: comicMode ? "退出长图模式" : "长图/漫画模式", icon: <RowsIcon size={15} />, run: () => { resetZoom(); setComicMode(m => !m); } }] : []),
         { label: "属性", icon: <InfoIcon size={15} />, run: () => openDialog({ kind: "info", dir, obj }) },
         { label: "在新标签页打开", icon: <ArrowSquareOutIcon size={15} />, run: () => { window.open(src, "_blank", "noopener"); } },

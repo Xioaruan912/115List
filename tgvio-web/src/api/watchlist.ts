@@ -44,4 +44,17 @@ export interface LibraryDupGroup {
   copies: LibraryDupCopy[];
 }
 
-export const libraryDuplicates = () => get<{ groups: LibraryDupGroup[] }>("/tgvio/library/duplicates");
+export interface MisplacedItem {
+  path: string;
+  dir: string;
+  name: string;
+  title: string;
+  year?: number;
+  kind: "movie" | "tv";
+  parent_path: string;
+  parent_title: string;
+  parent_year?: number;
+}
+
+export const libraryDuplicates = () =>
+  get<{ groups: LibraryDupGroup[]; misplaced?: MisplacedItem[] }>("/tgvio/library/duplicates");

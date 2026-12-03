@@ -5,6 +5,7 @@ import (
 	"os"
 	stdpath "path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -104,6 +105,18 @@ func (s *ShortsStore) load() {
 				s.completeDirs = d.CompleteDirs
 			}
 			s.customTags = d.CustomTags
+			backfilled := false
+			for _, it := range s.items {
+				if len(it.Tags) == 0 && it.Title != "" {
+					if inferred := InferShortTags(it.Title); len(inferred) > 0 {
+						it.Tags = inferred
+						backfilled = true
+					}
+				}
+			}
+			if backfilled {
+				s.scheduleSaveLocked()
+			}
 		}
 	}
 }
@@ -268,11 +281,64 @@ func (s *ShortsStore) Upsert(it ShortItem) {
 		it.AddedAt = time.Now().UnixMilli()
 	}
 	cp := it
-	if it.Tags != nil {
+	if len(it.Tags) == 0 && it.Title != "" {
+		cp.Tags = InferShortTags(it.Title)
+	} else if it.Tags != nil {
 		cp.Tags = append([]string(nil), it.Tags...)
 	}
 	s.items[it.Key] = &cp
 	s.scheduleSaveLocked()
+}
+
+var (
+	shortHashTagRe    = regexp.MustCompile(`#([\p{Han}A-Za-z0-9_]{2,12})`)
+	shortBracketTagRe = regexp.MustCompile(`[\[【]([^\]】]{2,10})[\]】]`)
+	shortTagNoiseRe   = regexp.MustCompile(`(?i)^(?:\d+|1080p|2160p|720p|4k|8k|hd|mp4|hevc|h26[45]|hdr|aac|complete|part\s*\d+|p\d+)$`)
+)
+
+// InferShortTags extracts up to 4 concise #hashtag or [bracket] category tags from a short clip title.
+func InferShortTags(title string) []string {
+	if title == "" {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		if len(out) >= 4 {
+			return
+		}
+		t := strings.TrimSpace(raw)
+		if t == "" || shortTagNoiseRe.MatchString(t) || strings.Contains(t, "http") || strings.Contains(t, ".com") {
+			return
+		}
+		if r := len([]rune(t)); r < 2 || r > 10 {
+			return
+		}
+		if !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	for _, m := range shortHashTagRe.FindAllStringSubmatch(title, -1) {
+		add(m[1])
+	}
+	for _, m := range shortBracketTagRe.FindAllStringSubmatch(title, -1) {
+		add(m[1])
+	}
+	return out
+}
+
+// SetDuration saves a probed duration (seconds) onto an indexed short clip when missing.
+func (s *ShortsStore) SetDuration(key string, dur float64) {
+	if key == "" || dur <= 0 {
+		return
+	}
+	s.mu.Lock()
+	if it, ok := s.items[key]; ok && it.Duration <= 0 {
+		it.Duration = dur
+		s.scheduleSaveLocked()
+	}
+	s.mu.Unlock()
 }
 
 func mergeUniqueTags(a, b []string) []string {

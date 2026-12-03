@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -609,6 +610,15 @@ func TgvioShortsThumb(c *gin.Context) {
 						}
 					}
 					if pl, err := cloud.CloudPlaylist(ctx, obj, smallest.ID); err == nil && len(pl.Segments) > 0 {
+						if it.Duration == 0 {
+							var totalDur float64
+							for _, seg := range pl.Segments {
+								totalDur += seg.Duration
+							}
+							if totalDur > 0 {
+								shortsStore().SetDuration(it.Key, totalDur)
+							}
+						}
 						if resp, err := cloud.CloudSegmentGet(ctx, pl.Segments[0].URL, ""); err == nil {
 							if resp.StatusCode == 200 || resp.StatusCode == 206 {
 								if seg, err := os.CreateTemp(dir, "seg-*.ts"); err == nil {
@@ -659,6 +669,9 @@ func TgvioShortsThumb(c *gin.Context) {
 					if info, statErr := os.Stat(tmp); statErr == nil && info.Size() > 0 {
 						if os.Rename(tmp, outPath) == nil {
 							captured = true
+							if it.Duration == 0 {
+								go probeShortDuration(it.Key, link.URL, hdrs.String())
+							}
 							break
 						}
 					}
@@ -674,6 +687,23 @@ func TgvioShortsThumb(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "private, max-age=604800")
 	c.File(outPath)
+}
+
+func probeShortDuration(key, rawURL, headers string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	args := []string{"-v", "error"}
+	if headers != "" {
+		args = append(args, "-headers", headers)
+	}
+	args = append(args, "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", rawURL)
+	out, err := exec.CommandContext(ctx, "ffprobe", args...).Output()
+	if err != nil {
+		return
+	}
+	if dur, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64); err == nil && dur > 0 {
+		shortsStore().SetDuration(key, dur)
+	}
 }
 
 // TgvioShortsList: GET /api/tgvio/shorts/list
@@ -1027,6 +1057,15 @@ func warmCaptureOneShort(ctx context.Context, it tgvio.ShortItem, dir string) bo
 						}
 					}
 					if pl, err := cloud.CloudPlaylist(ctx, obj, smallest.ID); err == nil && len(pl.Segments) > 0 {
+						if it.Duration == 0 {
+							var totalDur float64
+							for _, seg := range pl.Segments {
+								totalDur += seg.Duration
+							}
+							if totalDur > 0 {
+								shortsStore().SetDuration(it.Key, totalDur)
+							}
+						}
 						if resp, err := cloud.CloudSegmentGet(ctx, pl.Segments[0].URL, ""); err == nil {
 							if resp.StatusCode == 200 || resp.StatusCode == 206 {
 								if seg, err := os.CreateTemp(dir, "wseg-*.ts"); err == nil {

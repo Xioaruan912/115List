@@ -378,8 +378,22 @@ func groupLibraryDuplicates(items []rawDupItem) []LibraryDupGroup {
 	return groups
 }
 
+// MisplacedItem flags a film or series sitting inside another film's/series' year-tagged folder
+// (e.g. a sequel file left inside the first film's folder).
+type MisplacedItem struct {
+	Path        string `json:"path"`
+	Dir         string `json:"dir"`
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Year        int    `json:"year,omitempty"`
+	Kind        string `json:"kind"`
+	ParentPath  string `json:"parent_path"`
+	ParentTitle string `json:"parent_title"`
+	ParentYear  int    `json:"parent_year,omitempty"`
+}
+
 // TgvioLibraryDuplicates: GET /api/tgvio/library/duplicates — finds multiple copies
-// of the same movie or TV season across the user's visible library (zero 115 requests).
+// of the same movie or TV season and misplaced items across the user's visible library (zero 115 requests).
 func TgvioLibraryDuplicates(c *gin.Context) {
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
 	allowed := map[string]bool{}
@@ -394,6 +408,16 @@ func TgvioLibraryDuplicates(c *gin.Context) {
 	}
 
 	var raw []rawDupItem
+	type visibleEntry struct {
+		entry tgvio.Poster
+		real  string
+		shown string
+		dir   string
+		key   string
+	}
+	foldersByReal := map[string]tgvio.Poster{}
+	var allVisible []visibleEntry
+
 	for _, entry := range posters().Library() {
 		if entry.None || entry.ID <= 0 || entry.Dir == "" || entry.Name == "" {
 			continue
@@ -413,6 +437,12 @@ func TgvioLibraryDuplicates(c *gin.Context) {
 		if !okDir {
 			shownDir = stdpath.Dir(shown)
 		}
+		tKey := entry.Kind + "/" + strconv.Itoa(entry.ID)
+		if !tgvio.IsMediaFile(entry.Name) {
+			foldersByReal[real] = entry
+		}
+		allVisible = append(allVisible, visibleEntry{entry: entry, real: real, shown: shown, dir: shownDir, key: tKey})
+
 		isFile := tgvio.IsVideo(entry.Name)
 		var sz int64
 		if hits := names().Search(entry.Name, 20, func(dir string) bool { return dir == entry.Dir }); len(hits) > 0 {
@@ -445,5 +475,47 @@ func TgvioLibraryDuplicates(c *gin.Context) {
 	if groups == nil {
 		groups = []LibraryDupGroup{}
 	}
-	common.SuccessResp(c, gin.H{"groups": groups})
+
+	var misplaced []MisplacedItem
+	seenMis := map[string]bool{}
+	for _, item := range allVisible {
+		anc := item.entry.Dir
+		for anc != "" && anc != "/" && posters().InLibrary(anc) {
+			if ancEntry, ok := foldersByReal[anc]; ok && ancEntry.ID > 0 && hasExplicitYearSuffix(anc) {
+				ancKey := ancEntry.Kind + "/" + strconv.Itoa(ancEntry.ID)
+				if ancKey != item.key && !seenMis[item.shown] {
+					if ancShown, okAnc := user.ShowPath(anc); okAnc {
+						seenMis[item.shown] = true
+						misplaced = append(misplaced, MisplacedItem{
+							Path:        item.shown,
+							Dir:         item.dir,
+							Name:        item.entry.Name,
+							Title:       item.entry.Title,
+							Year:        item.entry.Year,
+							Kind:        item.entry.Kind,
+							ParentPath:  ancShown,
+							ParentTitle: ancEntry.Title,
+							ParentYear:  ancEntry.Year,
+						})
+						break
+					}
+				}
+			}
+			next := stdpath.Dir(anc)
+			if next == anc {
+				break
+			}
+			anc = next
+		}
+	}
+	sort.Slice(misplaced, func(i, j int) bool {
+		if misplaced[i].ParentPath != misplaced[j].ParentPath {
+			return misplaced[i].ParentPath < misplaced[j].ParentPath
+		}
+		return misplaced[i].Path < misplaced[j].Path
+	})
+	if misplaced == nil {
+		misplaced = []MisplacedItem{}
+	}
+	common.SuccessResp(c, gin.H{"groups": groups, "misplaced": misplaced})
 }

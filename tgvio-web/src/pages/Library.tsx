@@ -1,4 +1,4 @@
-import { ArrowLeftIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CheckCircleIcon, CheckIcon, FilmSlateIcon, FolderOpenIcon, MagnetIcon, MagnifyingGlassIcon, ShuffleIcon, StackIcon, StarIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, MagnetIcon, MagnifyingGlassIcon, ShuffleIcon, StackIcon, StarIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
 import { lazy, memo, Suspense, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -6,7 +6,7 @@ import { useLocation } from "wouter";
 import { adult, isAdultPath } from "../api/adult";
 import * as fs from "../api/fs";
 import { categoryCounts, categoryOf, library, libraryNews, posterSrc, type Category, type LibraryItem, type NewsItem } from "../api/posters";
-import { libraryDuplicates, watchlist, type LibraryDupCopy, type LibraryDupGroup, type WatchlistItem } from "../api/watchlist";
+import { libraryDuplicates, watchlist, type LibraryDupCopy, type LibraryDupGroup, type MisplacedItem, type WatchlistItem } from "../api/watchlist";
 import { CategoryFilter } from "../components/CategoryFilter";
 import { ErrorState } from "../components/ErrorState";
 import { Mark } from "../components/Mark";
@@ -75,6 +75,10 @@ const Card = memo(function Card({ item, index, onOpen }: { item: LibraryItem; in
         )}
         {item.seasons ? (
           <span className="absolute left-2 top-2 rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-md tabular">{item.seasons} 季</span>
+        ) : item.iso ? (
+          <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 font-mono text-[10.5px] font-medium text-white backdrop-blur-md">
+            <DiscIcon size={11} className="text-accent" />ISO
+          </span>
         ) : null}
         {seen > 0 && seen < 1 && (
           <span className="absolute inset-x-2 bottom-2 h-[3px] overflow-hidden rounded-full bg-black/40">
@@ -417,10 +421,11 @@ function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
   );
 }
 
-/** 洗版 / 重复体检弹窗: lists movies or TV seasons with >=2 separate copies so users can reclaim 115 space. */
-function LibraryDuplicatesSheet({ open, groups, loading, onClose, onOpenDir, onDeleted }: {
+/** 洗版 / 重复与错放体检弹窗: lists duplicate copies and misplaced items inside mismatched year folders. */
+function LibraryDuplicatesSheet({ open, groups, misplaced, loading, onClose, onOpenDir, onDeleted }: {
   open: boolean;
   groups: LibraryDupGroup[];
+  misplaced: MisplacedItem[];
   loading: boolean;
   onClose: () => void;
   onOpenDir: (dir: string) => void;
@@ -444,82 +449,111 @@ function LibraryDuplicatesSheet({ open, groups, loading, onClose, onOpenDir, onD
   };
 
   return (
-    <Sheet open={open} onClose={onClose} width={680} title="影视库洗版与重复体检">
+    <Sheet open={open} onClose={onClose} width={680} title="片库体检：重复与错放">
       <p className="text-[12.5px] leading-relaxed text-muted">
-        直接从本地 TMDB 海报索引比对（不消耗 115 列表配额），找出同一部电影或同一季剧集的多份拷贝。删除会安全移入 115 回收站。
+        从本地 TMDB 海报索引比对（零 115 请求），找出套错片名目录的「串门影片」以及同片多版本。删除仅安全移入 115 回收站。
       </p>
       {loading && (
         <div className="mt-4 space-y-2">
           {[0, 1, 2].map(i => <div key={i} className="skeleton h-20 rounded-[12px]" />)}
         </div>
       )}
-      {!loading && groups.length === 0 && (
+      {!loading && groups.length === 0 && misplaced.length === 0 && (
         <div className="py-12 text-center">
           <CheckCircleIcon size={34} weight="fill" className="mx-auto text-accent-text" />
-          <p className="mt-2.5 text-[14px] font-medium">没有发现重复影片</p>
-          <p className="mt-1 text-[12.5px] text-muted">每部已识别的电影和分季目前都是唯一版本。</p>
+          <p className="mt-2.5 text-[14px] font-medium">片库结构整洁</p>
+          <p className="mt-1 text-[12.5px] text-muted">未发现串门错放或重复入库的影片。</p>
         </div>
       )}
-      {!loading && groups.length > 0 && (
-        <div className="mt-4 max-h-[60dvh] space-y-3 overflow-y-auto pr-0.5">
-          {groups.map(group => (
-            <div key={group.key} className="rounded-[14px] bg-surface p-3 hairline">
-              <div className="flex items-center gap-3">
-                <div className="relative aspect-[2/3] w-10 shrink-0 overflow-hidden rounded-[8px] bg-[var(--hover)]">
-                  {group.poster
-                    ? <img src={posterSrc(group.poster, "w185")} alt="" className="size-full object-cover" />
-                    : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={16} /></span>}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[14px] font-semibold">
-                    {group.title}{group.season ? ` 第 ${group.season} 季` : ""}
-                  </p>
-                  <p className="text-[12px] text-muted tabular">
-                    {group.year ? `${group.year} · ` : ""}{group.copies.length} 份版本
-                  </p>
-                </div>
+      {!loading && (misplaced.length > 0 || groups.length > 0) && (
+        <div className="mt-4 max-h-[62dvh] space-y-4 overflow-y-auto pr-0.5">
+          {misplaced.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
+                <WarningCircleIcon size={15} weight="fill" className="text-accent-text" />
+                <span>疑似串门错放 ({misplaced.length})</span>
               </div>
-              <ul className="mt-2.5 divide-y divide-line rounded-[10px] bg-[var(--hover)]/45">
-                {group.copies.map(copy => {
-                  const asking = confirmPath === copy.path;
-                  const busy = busyPath === copy.path;
-                  return (
-                    <li key={copy.path} className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
-                      <div className="min-w-0 flex-1">
-                        <p className="break-all text-[13px] font-medium leading-snug sm:truncate" title={copy.path}>{copy.name}</p>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted">
-                          <span className="max-w-full truncate text-faint sm:max-w-[260px]" title={copy.dir}>{copy.dir}</span>
-                          {copy.size ? <span className="font-mono tabular text-ink">{formatBytes(copy.size)}</span> : null}
-                          {copy.tags?.map(tag => (
-                            <span key={tag} className={`rounded-[5px] px-1.5 py-px text-[10.5px] ${tag === "4K" || tag === "杜比视界" || tag === "中字" ? "bg-accent-soft text-accent-text font-medium" : "hairline text-muted"}`}>
-                              {tag}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center justify-end gap-1.5 sm:justify-start">
-                        <button type="button" className="btn btn-ghost h-8 px-2 text-[12px]" onClick={() => { onClose(); onOpenDir(copy.file ? copy.dir : copy.path); }}>
-                          <FolderOpenIcon size={14} />打开
-                        </button>
-                        {asking ? (
-                          <>
-                            <button type="button" disabled={busy} className="btn btn-danger h-8 px-2.5 text-[12px]" onClick={() => void removeCopy(copy)}>
-                              {busy ? "删除中…" : "确认移入回收站"}
-                            </button>
-                            <button type="button" className="btn btn-ghost h-8 px-2 text-[12px]" onClick={() => setConfirmPath("")}>取消</button>
-                          </>
-                        ) : (
-                          <button type="button" className="btn btn-ghost h-8 px-2 text-[12px] text-danger" onClick={() => setConfirmPath(copy.path)}>
-                            <TrashIcon size={14} />删除
-                          </button>
-                        )}
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
+              {misplaced.map(m => (
+                <div key={m.path} className="flex flex-col gap-2 rounded-[14px] bg-surface p-3 hairline sm:flex-row sm:items-center sm:justify-between">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[13.5px] font-medium">
+                      「{m.title}{m.year ? ` (${m.year})` : ""}」套在「{m.parent_title}{m.parent_year ? ` (${m.parent_year})` : ""}」内
+                    </p>
+                    <p className="mt-0.5 truncate font-mono text-[11.5px] text-muted" title={m.path}>{m.path}</p>
+                  </div>
+                  <button type="button" className="btn btn-line h-8 shrink-0 self-start px-2.5 text-[12px] sm:self-center"
+                    onClick={() => { onClose(); onOpenDir(m.dir); }}>
+                    <FolderOpenIcon size={14} />打开移出
+                  </button>
+                </div>
+              ))}
             </div>
-          ))}
+          )}
+          {groups.length > 0 && (
+            <div className="space-y-3">
+              {misplaced.length > 0 && (
+                <p className="text-[12.5px] font-semibold text-ink">多版本重复 ({groups.length} 组)</p>
+              )}
+              {groups.map(group => (
+                <div key={group.key} className="rounded-[14px] bg-surface p-3 hairline">
+                  <div className="flex items-center gap-3">
+                    <div className="relative aspect-[2/3] w-10 shrink-0 overflow-hidden rounded-[8px] bg-[var(--hover)]">
+                      {group.poster
+                        ? <img src={posterSrc(group.poster, "w185")} alt="" className="size-full object-cover" />
+                        : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={16} /></span>}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[14px] font-semibold">
+                        {group.title}{group.season ? ` 第 ${group.season} 季` : ""}
+                      </p>
+                      <p className="text-[12px] text-muted tabular">
+                        {group.year ? `${group.year} · ` : ""}{group.copies.length} 份版本
+                      </p>
+                    </div>
+                  </div>
+                  <ul className="mt-2.5 divide-y divide-line rounded-[10px] bg-[var(--hover)]/45">
+                    {group.copies.map(copy => {
+                      const asking = confirmPath === copy.path;
+                      const busy = busyPath === copy.path;
+                      return (
+                        <li key={copy.path} className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
+                          <div className="min-w-0 flex-1">
+                            <p className="break-all text-[13px] font-medium leading-snug sm:truncate" title={copy.path}>{copy.name}</p>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted">
+                              <span className="max-w-full truncate text-faint sm:max-w-[260px]" title={copy.dir}>{copy.dir}</span>
+                              {copy.size ? <span className="font-mono tabular text-ink">{formatBytes(copy.size)}</span> : null}
+                              {copy.tags?.map(tag => (
+                                <span key={tag} className={`rounded-[5px] px-1.5 py-px text-[10.5px] ${tag === "4K" || tag === "杜比视界" || tag === "中字" ? "bg-accent-soft text-accent-text font-medium" : "hairline text-muted"}`}>
+                                  {tag}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center justify-end gap-1.5 sm:justify-start">
+                            <button type="button" className="btn btn-ghost h-8 px-2 text-[12px]" onClick={() => { onClose(); onOpenDir(copy.file ? copy.dir : copy.path); }}>
+                              <FolderOpenIcon size={14} />打开
+                            </button>
+                            {asking ? (
+                              <>
+                                <button type="button" disabled={busy} className="btn btn-danger h-8 px-2.5 text-[12px]" onClick={() => void removeCopy(copy)}>
+                                  {busy ? "删除中…" : "确认移入回收站"}
+                                </button>
+                                <button type="button" className="btn btn-ghost h-8 px-2 text-[12px]" onClick={() => setConfirmPath("")}>取消</button>
+                              </>
+                            ) : (
+                              <button type="button" className="btn btn-ghost h-8 px-2 text-[12px] text-danger" onClick={() => setConfirmPath(copy.path)}>
+                                <TrashIcon size={14} />删除
+                              </button>
+                            )}
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </Sheet>
@@ -537,6 +571,8 @@ export default function Library() {
   const libStealth = useStealthTrigger(!!adultStatus.data?.enabled, () => navigate("/@space"), { allowTriple: true });
   const [dupOpen, setDupOpen] = useState(false);
   const dupGroups = dupQuery.data?.groups ?? [];
+  const dupMisplaced = dupQuery.data?.misplaced ?? [];
+  const auditCount = dupGroups.length + dupMisplaced.length;
   const saved = useMemo(savedView, []);
   const [search, setSearch] = useState(saved.search ?? "");
   // Not in the library: look it up on the resource sites, from the folder downloads go to.
@@ -626,12 +662,12 @@ export default function Library() {
             <ArrowUUpLeftIcon size={17} /><span className="max-sm:hidden">返回文件</span>
           </button>
           <span className="hidden flex-1 sm:block" />
-          <button type="button" className="icon-btn relative shrink-0" title={dupGroups.length ? `洗版与重复体检（${dupGroups.length} 组重复）` : "洗版与重复体检"} aria-label="洗版与重复体检"
+          <button type="button" className="icon-btn relative shrink-0" title={auditCount ? `片库体检（${auditCount} 项待处理）` : "片库体检"} aria-label="片库体检"
             onClick={() => setDupOpen(true)}>
             <BroomIcon size={17} />
-            {dupGroups.length > 0 && (
+            {auditCount > 0 && (
               <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-accent px-1 font-mono text-[10px] font-semibold text-accent-ink tabular">
-                {dupGroups.length > 9 ? "9+" : dupGroups.length}
+                {auditCount > 9 ? "9+" : auditCount}
               </span>
             )}
           </button>
@@ -744,6 +780,7 @@ export default function Library() {
       <LibraryDuplicatesSheet
         open={dupOpen}
         groups={dupGroups}
+        misplaced={dupMisplaced}
         loading={dupQuery.isPending}
         onClose={() => setDupOpen(false)}
         onOpenDir={dir => navigate(encodePath(dir))}

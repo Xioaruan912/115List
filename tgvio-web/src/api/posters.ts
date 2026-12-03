@@ -44,6 +44,8 @@ export interface LibraryItem extends Poster {
   path: string;
   /** A video file rather than a folder. */
   file?: boolean;
+  /** Disc image (.iso) that requires an external player or MKV wash-up. */
+  iso?: boolean;
   /** Season folders found for a series. */
   seasons?: number;
   /** When it was first matched (ms). */

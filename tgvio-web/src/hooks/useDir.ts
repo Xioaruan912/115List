@@ -52,10 +52,11 @@ export function fetchDir(path: string, refresh = false, signal?: AbortSignal) {
   return listDir(path, passwordFor(path), refresh, signal);
 }
 
-export function useDir(path: string) {
+export function useDir(path: string, enabled = true) {
   return useQuery({
     queryKey: dirKey(path),
     queryFn: ({ signal }) => fetchDir(path, false, signal),
+    enabled: enabled && !!path,
     staleTime: 20_000,
     retry: (count, error) => !needsPassword(error) && !(error instanceof ApiError && error.code < 500) && count < 1,
   });

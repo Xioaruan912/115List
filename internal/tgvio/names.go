@@ -53,6 +53,26 @@ var (
 	namesInstance *NameIndex
 )
 
+// IsInternalName reports whether a folder or file name is an internal cache,
+// thumbnail, staging, or hidden dot entry that should not enter search or posters.
+func IsInternalName(name string) bool {
+	s := strings.TrimSpace(name)
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	return strings.HasPrefix(s, ".") || strings.EqualFold(s, "_thumbnails")
+}
+
+// HasInternalSegment reports whether any path segment of dir is an internal folder/file.
+func HasInternalSegment(dir string) bool {
+	for _, seg := range strings.Split(strings.Trim(dir, "/"), "/") {
+		if seg != "" && IsInternalName(seg) {
+			return true
+		}
+	}
+	return false
+}
+
 // Names returns the process-wide name index rooted in the data directory.
 func Names(dataDir string) *NameIndex {
 	namesOnce.Do(func() {
@@ -64,13 +84,29 @@ func Names(dataDir string) *NameIndex {
 			}
 			f.Close()
 		}
-		for _, d := range n.dirs {
-			n.total += len(d.Entries)
-			for i := range d.Entries {
-				d.Entries[i].fold = Fold(d.Entries[i].Name)
+		dirty := false
+		for dir, d := range n.dirs {
+			if HasInternalSegment(dir) {
+				delete(n.dirs, dir)
+				dirty = true
+				continue
 			}
+			kept := d.Entries[:0]
+			for _, e := range d.Entries {
+				if IsInternalName(e.Name) {
+					dirty = true
+					continue
+				}
+				e.fold = Fold(e.Name)
+				kept = append(kept, e)
+			}
+			d.Entries = kept
+			n.total += len(d.Entries)
 		}
 		namesInstance = n
+		if dirty {
+			n.save()
+		}
 	})
 	return namesInstance
 }
@@ -85,9 +121,18 @@ func (n *NameIndex) Folders() int {
 // Record replaces what is known of a folder with a fresh listing.
 func (n *NameIndex) Record(parent string, entries []NameEntry) {
 	parent = cleanDir(parent)
-	for i := range entries {
-		entries[i].fold = Fold(entries[i].Name)
+	if HasInternalSegment(parent) {
+		return
 	}
+	clean := make([]NameEntry, 0, len(entries))
+	for _, e := range entries {
+		if IsInternalName(e.Name) {
+			continue
+		}
+		e.fold = Fold(e.Name)
+		clean = append(clean, e)
+	}
+	entries = clean
 	n.mu.Lock()
 	present := map[string]bool{}
 	for _, e := range entries {
@@ -110,6 +155,39 @@ func (n *NameIndex) Record(parent string, entries []NameEntry) {
 	}
 	n.mu.Unlock()
 	n.save()
+}
+
+// Prune removes indexed directories that match internal/dot rules or the caller's drop predicate,
+// and drops internal entries inside surviving directories.
+func (n *NameIndex) Prune(drop func(dir string) bool) int {
+	n.mu.Lock()
+	removed := 0
+	total := 0
+	dirty := false
+	for dir, d := range n.dirs {
+		if HasInternalSegment(dir) || (drop != nil && drop(dir)) {
+			delete(n.dirs, dir)
+			removed++
+			dirty = true
+			continue
+		}
+		kept := d.Entries[:0]
+		for _, e := range d.Entries {
+			if IsInternalName(e.Name) {
+				dirty = true
+				continue
+			}
+			kept = append(kept, e)
+		}
+		d.Entries = kept
+		total += len(d.Entries)
+	}
+	n.total = total
+	n.mu.Unlock()
+	if dirty {
+		n.save()
+	}
+	return removed
 }
 
 func (n *NameIndex) dropTreeLocked(dir string) {

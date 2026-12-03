@@ -2,7 +2,10 @@ package tgvio
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	stdpath "path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,24 +46,53 @@ type newsState struct {
 	items   []NewsItem
 	at      time.Time
 	running bool
+	loaded  bool
+}
+
+type newsDisk struct {
+	At    time.Time  `json:"at"`
+	Items []NewsItem `json:"items"`
 }
 
 var news newsState
 
 const newsEvery = 12 * time.Hour
 
+func (t *TMDB) newsPath() string {
+	return filepath.Join(t.dir, "library_news.json")
+}
+
 // News returns what is known, and starts working it out again when it is old.
 func (t *TMDB) News() (items []NewsItem, computing bool, at time.Time) {
 	news.mu.Lock()
 	defer news.mu.Unlock()
+	if !news.loaded && t.dir != "" {
+		news.loaded = true
+		if raw, err := os.ReadFile(t.newsPath()); err == nil {
+			var d newsDisk
+			if json.Unmarshal(raw, &d) == nil {
+				news.at, news.items = d.At, d.Items
+			}
+		}
+	}
 	if !news.running && time.Since(news.at) > newsEvery && t.Enabled() {
 		news.running = true
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 			defer cancel()
 			out := t.computeNews(ctx)
+			now := time.Now()
+			if t.dir != "" {
+				if raw, err := json.Marshal(newsDisk{At: now, Items: out}); err == nil {
+					_ = os.MkdirAll(t.dir, 0o700)
+					tmp := t.newsPath() + ".tmp"
+					if os.WriteFile(tmp, raw, 0o600) == nil {
+						_ = os.Rename(tmp, t.newsPath())
+					}
+				}
+			}
 			news.mu.Lock()
-			news.items, news.at, news.running = out, time.Now(), false
+			news.items, news.at, news.running = out, now, false
 			news.mu.Unlock()
 		}()
 	}

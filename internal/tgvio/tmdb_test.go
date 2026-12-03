@@ -40,7 +40,9 @@ func TestSeasonAndSkip(t *testing.T) {
 		}
 	}
 	skips := map[string]bool{"Off.Campus.S01E01.2160p.AMZN.WEB-DL.mkv": true, "frieren.beyond.journeys.end.s02e01.shall.we.go.mkv": true, "miaa-354.mp4": true,
-		"www.98t.la@snos-309_restored.mp4": true, "ipzz-814【非常好看】": true, "第03集.mp4": true, "爱情公寓": false, "Avatar.2009.1080p.BluRay.x264.mkv": false, "东京喰种 (2014)": false}
+		"www.98t.la@snos-309_restored.mp4": true, "ipzz-814【非常好看】": true, "第03集.mp4": true, "刃牙.S1_23.mkv": true, "Baki S3 - 01.mkv": true,
+		"_thumbnails": true, "Scans": true, "season.nfo": true, "banner.jpg": true, "S00": true, "[DBD-Raws][黑色五叶草][menu][B10][D1][01].mkv": true,
+		"爱情公寓": false, "Avatar.2009.1080p.BluRay.x264.mkv": false, "东京喰种 (2014)": false}
 	for name, want := range skips {
 		if got := Skip(name); got != want {
 			t.Errorf("Skip(%q) = %v, want %v", name, got, want)

@@ -15,6 +15,8 @@ func TestParseEpisode(t *testing.T) {
 		{"EP07.mp4", 0, 7},
 		{"07.mkv", 0, 7},
 		{"Show 1080p x265 12.mkv", 0, 12},
+		{"刃牙.S1_23.mkv", 1, 23},
+		{"Baki S3 - 01.mkv", 3, 1},
 		{"最后孤屋 (2026).mkv", 0, 0},
 		{"Movie.2023.1080p.BluRay.x264.mkv", 0, 0},
 	}

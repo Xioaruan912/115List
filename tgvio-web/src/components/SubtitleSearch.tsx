@@ -21,9 +21,17 @@ export function SubtitleSearch({ path, onClose }: { path: string; onClose: () =>
   const [query, setQuery] = useState("");
   const [chosen, setChosen] = useState<SubtitleResult | null>(null);
   const [saving, setSaving] = useState("");
+  const statusQuery = useQuery({
+    queryKey: ["subtitles-online"],
+    queryFn: onlineSubtitles.status,
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
+  const tokenMissing = statusQuery.data?.enabled === false;
   const results = useQuery({
     queryKey: ["subtitle-search", path, query],
     queryFn: () => onlineSubtitles.search(path, passwordFor(dir), query),
+    enabled: !tokenMissing,
     staleTime: 10 * 60_000,
     retry: false,
   });
@@ -63,7 +71,16 @@ export function SubtitleSearch({ path, onClose }: { path: string; onClose: () =>
       </form>
       <p className="mt-2 text-[12.5px] text-muted">{query ? `按「${query}」搜索` : "先按文件名匹配同一个版本的字幕；不准的话输入片名和集数再搜，比如「老友记 S04E24」。"}</p>
 
-      {!chosen && (
+      {!chosen && tokenMissing && (
+        <div className="mt-4 rounded-[14px] bg-surface p-4 hairline">
+          <p className="text-[14px] font-medium">尚未配置射手网 (assrt.net) 字幕令牌</p>
+          <p className="mt-1 text-[12.5px] leading-relaxed text-muted">
+            在线字幕搜索需要免费的 assrt API 令牌。前往「管理 → 设置 → 影视库」填入令牌后即可直接按片名/文件名匹配下载；也可以点击控制栏字幕按钮里的「本地上传字幕」先手动挂入。
+          </p>
+        </div>
+      )}
+
+      {!chosen && !tokenMissing && (
         <div className="mt-4">
           {results.isPending && <div className="space-y-2">{Array.from({ length: 4 }, (_, i) => <div key={i} className="skeleton h-14 rounded-[12px]" />)}</div>}
           {results.isError && <ErrorState compact error={results.error} onRetry={() => results.refetch()} />}

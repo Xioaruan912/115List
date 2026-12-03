@@ -27,11 +27,18 @@ type libraryItem struct {
 	*posterOut
 	Path    string `json:"path"`
 	File    bool   `json:"file,omitempty"`    // a video file, not a folder
+	ISO     bool   `json:"iso,omitempty"`     // disc image (.iso)
 	Seasons int    `json:"seasons,omitempty"` // season folders found for a series
 	At      int64  `json:"at"`
 	// Places: every folder or file the title was found as (season folders
 	// elsewhere, a copy of the film), so a video can be traced to its title.
 	Places []string `json:"places,omitempty"`
+}
+
+var explicitYearRe = regexp.MustCompile(`\((?:19|20)\d{2}\)\s*$`)
+
+func hasExplicitYearSuffix(path string) bool {
+	return explicitYearRe.MatchString(stdpath.Base(path))
 }
 
 const libraryLimit = 5000
@@ -281,10 +288,11 @@ func TgvioLibrary(c *gin.Context) {
 	for key, p := range picks {
 		// The card goes to the best place that is no shelf: a series' folder named
 		// for its first film ("哈利·波特" as 魔法石) leaves the card to the film's own folder.
+		// Folders ending with an explicit "(YYYY)" belong to that title even if a misplaced file sits inside.
 		var best *cand
 		for i := range cands[key] {
 			c := &cands[key][i]
-			if !c.file && shelf(c.path, key) && !shareRoots[c.path] {
+			if !c.file && shelf(c.path, key) && !shareRoots[c.path] && !hasExplicitYearSuffix(c.path) {
 				continue
 			}
 			if best == nil || better(&pick{entry: best.entry, path: best.path, file: best.file}, c.file, c.entry, c.path) {
@@ -303,7 +311,25 @@ func TgvioLibrary(c *gin.Context) {
 			}
 			entry.Season = 0
 		}
-		items = append(items, libraryItem{posterOut: toPosterOut(&entry), Path: p.path, File: p.file, Seasons: len(p.seasons), At: p.first, Places: p.places})
+		isIso := strings.HasSuffix(strings.ToLower(p.path), ".iso")
+		if !isIso && !p.file {
+			hasNonIso := false
+			for _, pl := range p.places {
+				if pl == p.path || !strings.HasPrefix(pl, p.path+"/") {
+					continue
+				}
+				lp := strings.ToLower(pl)
+				if strings.HasSuffix(lp, ".iso") {
+					isIso = true
+				} else if tgvio.IsVideo(stdpath.Base(pl)) {
+					hasNonIso = true
+				}
+			}
+			if hasNonIso {
+				isIso = false
+			}
+		}
+		items = append(items, libraryItem{posterOut: toPosterOut(&entry), Path: p.path, File: p.file, ISO: isIso, Seasons: len(p.seasons), At: p.first, Places: p.places})
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].At > items[j].At })
 	if len(items) > libraryLimit {
