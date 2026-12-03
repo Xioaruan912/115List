@@ -256,7 +256,13 @@ export function SeriesPanel({ path, items }: { path: string; items: Obj[] }) {
               )}
               {finder.enabled && missingEpisodes.length > 0 && (
                 <button className="btn h-10 bg-white/12 px-4 text-white backdrop-blur-md hover:bg-white/20" title={`缺：${missingEpisodes.map(e => `第 ${e.episode} 集`).join("、")}`}
-                  onClick={() => openFinder(base.title, parent(path), basename(path))}>
+                  onClick={() => openFinder(
+                    missingEpisodes.length === 1 && data.season > 0
+                      ? `${base.title} S${String(data.season).padStart(2, "0")}E${String(missingEpisodes[0].episode).padStart(2, "0")}`
+                      : base.title,
+                    parent(path),
+                    basename(path),
+                  )}>
                   <MagnetIcon size={15} />找缺的 {missingEpisodes.length} 集
                 </button>
               )}
@@ -307,9 +313,16 @@ export function SeriesPanel({ path, items }: { path: string; items: Obj[] }) {
           <Strip className="-mx-5 mt-6 flex snap-x gap-3 overflow-x-auto px-5 pb-1 [scrollbar-width:none] sm:-mx-8 sm:px-8">
             {data.episodes.map(e => {
               const seen = e.file ? watched(progressKey(share, join(path, e.file))) : 0;
+              const canFindEp = !e.file && aired(e.air) && finder.enabled && !share && data.season > 0;
+              const epTag = `S${String(data.season).padStart(2, "0")}E${String(e.episode).padStart(2, "0")}`;
               return (
-                <button key={e.episode} disabled={!e.file} onClick={() => play(e)} title={e.file ?? "这一集不在文件夹里"}
-                  className={`group/ep w-[min(70vw,248px)] shrink-0 snap-start text-left ${e.file ? "" : "opacity-40"}`}>
+                <button key={e.episode} disabled={!e.file && !canFindEp}
+                  onClick={() => {
+                    if (e.file) play(e);
+                    else if (canFindEp) openFinder(`${base.title} ${epTag}`, parent(path), basename(path));
+                  }}
+                  title={e.file ?? (canFindEp ? `点此搜索第 ${e.episode} 集资源 (${epTag})` : "这一集不在文件夹里")}
+                  className={`group/ep w-[min(70vw,248px)] shrink-0 snap-start text-left ${e.file ? "" : "opacity-55 enabled:hover:opacity-90"}`}>
                   <div className="relative aspect-video overflow-hidden rounded-[10px] bg-white/10">
                     {e.still
                       ? <img src={e.still} alt="" draggable={false} loading="lazy" className="size-full object-cover transition-transform duration-500 ease-[var(--ease-expo)] group-enabled/ep:group-hover/ep:scale-105" />
@@ -331,7 +344,7 @@ export function SeriesPanel({ path, items }: { path: string; items: Obj[] }) {
                     {seen > 0 && seen < 1 && (
                       <span className="absolute inset-x-0 bottom-0 h-1 bg-black/45"><span className="block h-full origin-left bg-accent" style={{ transform: `scaleX(${seen})` }} /></span>
                     )}
-                    {!e.file && <span className="absolute bottom-1.5 left-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10.5px]">{aired(e.air) ? "未下载" : e.air ? `${e.air} 播出` : "还没播出"}</span>}
+                    {!e.file && <span className="absolute bottom-1.5 left-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10.5px]">{aired(e.air) ? (canFindEp ? "未下载 · 找本集" : "未下载") : e.air ? `${e.air} 播出` : "还没播出"}</span>}
                   </div>
                   <p className="mt-2 truncate text-[13px] font-medium"><span className="text-white/55 tabular">{e.episode}. </span>{e.name || `第 ${e.episode} 集`}</p>
                   <p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-white/55">{e.overview || [e.air, clock(e.runtime)].filter(Boolean).join(" · ")}</p>

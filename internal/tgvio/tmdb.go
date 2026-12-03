@@ -168,14 +168,32 @@ func CleanName(name string) (query string, year int, tmdbID int, imdbID string) 
 			}
 		}
 	}
-	// Episode files ("01", "E05") and bare numbers name nothing.
+	// Episode files ("01", "E05"), bare numbers, and single-ASCII-char corrupt names ("S", "S********") name nothing.
 	if !hasLetter(cut) {
 		cut = ""
 		if len(numeric) >= 3 && strings.Trim(numeric, "0123456789 ") == "" {
 			cut = numeric
 		}
 	}
+	if cut != "" && tmdbID == 0 && imdbID == "" && isSingleASCIIChar(cut) {
+		cut = ""
+	}
 	return cut, year, tmdbID, imdbID
+}
+
+func isSingleASCIIChar(s string) bool {
+	alnum := 0
+	var only rune
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			alnum++
+			only = r
+			if alnum > 1 {
+				return false
+			}
+		}
+	}
+	return alnum == 1 && only < 128
 }
 
 func hasLetter(s string) bool {
@@ -326,6 +344,11 @@ func Posters(dataDir string) *TMDB {
 				if entry.None && !entry.Manual && (entry.Dir == "" || Skip(entry.Name) || hasExtrasOrInternalDir(entry.Dir)) {
 					delete(t.entries, key)
 					pruned = true
+				} else if !entry.None && !entry.Manual && entry.ID > 0 {
+					if q, _, tid, iid := CleanName(entry.Name); q == "" && tid == 0 && iid == "" && !collection.MatchString(entry.Name) {
+						delete(t.entries, key)
+						pruned = true
+					}
 				}
 			}
 			if pruned {

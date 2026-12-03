@@ -1,4 +1,4 @@
-import { ArrowLeftIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, MagnetIcon, MagnifyingGlassIcon, ShuffleIcon, StackIcon, StarIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowUpRightIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, MagnetIcon, MagnifyingGlassIcon, ShuffleIcon, StackIcon, StarIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
 import { lazy, memo, Suspense, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -6,7 +6,7 @@ import { useLocation } from "wouter";
 import { adult, isAdultPath } from "../api/adult";
 import * as fs from "../api/fs";
 import { categoryCounts, categoryOf, library, libraryNews, posterSrc, type Category, type LibraryItem, type NewsItem } from "../api/posters";
-import { libraryDuplicates, watchlist, type LibraryDupCopy, type LibraryDupGroup, type MisplacedItem, type WatchlistItem } from "../api/watchlist";
+import { libraryDuplicates, relocateLibraryItem, watchlist, type LibraryDupCopy, type LibraryDupGroup, type MisplacedItem, type MissingEpisodeGap, type WatchlistItem } from "../api/watchlist";
 import { CategoryFilter } from "../components/CategoryFilter";
 import { ErrorState } from "../components/ErrorState";
 import { Mark } from "../components/Mark";
@@ -421,11 +421,13 @@ function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
   );
 }
 
-/** 洗版 / 重复与错放体检弹窗: lists duplicate copies and misplaced items inside mismatched year folders. */
-function LibraryDuplicatesSheet({ open, groups, misplaced, loading, onClose, onOpenDir, onDeleted }: {
+/** 片库体检弹窗: lists missing-episode gaps, misplaced items (with 1-click relocate), and duplicate versions. */
+function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, canFind, loading, onClose, onOpenDir, onDeleted }: {
   open: boolean;
   groups: LibraryDupGroup[];
   misplaced: MisplacedItem[];
+  missingGaps: MissingEpisodeGap[];
+  canFind: boolean;
   loading: boolean;
   onClose: () => void;
   onOpenDir: (dir: string) => void;
@@ -433,6 +435,7 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, loading, onClose, onO
 }) {
   const [confirmPath, setConfirmPath] = useState("");
   const [busyPath, setBusyPath] = useState("");
+  const [movingPath, setMovingPath] = useState("");
 
   const removeCopy = async (copy: LibraryDupCopy): Promise<void> => {
     setBusyPath(copy.path);
@@ -448,50 +451,118 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, loading, onClose, onO
     }
   };
 
+  const relocate = async (m: MisplacedItem): Promise<void> => {
+    setMovingPath(m.path);
+    try {
+      const res = await relocateLibraryItem({ path: m.path, title: m.title, year: m.year });
+      toast.success("已一键归位", res.target);
+      onDeleted();
+    } catch (e) {
+      toast.error("归位失败", e);
+    } finally {
+      setMovingPath("");
+    }
+  };
+
   return (
-    <Sheet open={open} onClose={onClose} width={680} title="片库体检：重复与错放">
+    <Sheet open={open} onClose={onClose} width={700} title="片库体检：重复、错放与缺集">
       <p className="text-[12.5px] leading-relaxed text-muted">
-        从本地 TMDB 海报索引比对（零 115 请求），找出套错片名目录的「串门影片」以及同片多版本。删除仅安全移入 115 回收站。
+        从本地 TMDB 海报与名称索引比对（零 115 请求），排查剧集缺集、串门错放以及同片多版本。删除仅安全移入 115 回收站。
       </p>
       {loading && (
         <div className="mt-4 space-y-2">
           {[0, 1, 2].map(i => <div key={i} className="skeleton h-20 rounded-[12px]" />)}
         </div>
       )}
-      {!loading && groups.length === 0 && misplaced.length === 0 && (
+      {!loading && groups.length === 0 && misplaced.length === 0 && missingGaps.length === 0 && (
         <div className="py-12 text-center">
           <CheckCircleIcon size={34} weight="fill" className="mx-auto text-accent-text" />
           <p className="mt-2.5 text-[14px] font-medium">片库结构整洁</p>
-          <p className="mt-1 text-[12.5px] text-muted">未发现串门错放或重复入库的影片。</p>
+          <p className="mt-1 text-[12.5px] text-muted">未发现缺集、串门错放或重复入库的影片。</p>
         </div>
       )}
-      {!loading && (misplaced.length > 0 || groups.length > 0) && (
+      {!loading && (missingGaps.length > 0 || misplaced.length > 0 || groups.length > 0) && (
         <div className="mt-4 max-h-[62dvh] space-y-4 overflow-y-auto pr-0.5">
+          {missingGaps.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
+                <WarningCircleIcon size={15} weight="fill" className="text-accent-text" />
+                <span>剧集缺集巡检 ({missingGaps.length})</span>
+              </div>
+              {missingGaps.map(g => {
+                const epList = g.missing.map(n => `E${String(n).padStart(2, "0")}`).join("、");
+                const query = g.missing.length === 1
+                  ? `${g.title} S${String(g.season).padStart(2, "0")}E${String(g.missing[0]).padStart(2, "0")}`
+                  : `${g.title} 第${cnNumeral(g.season)}季`;
+                return (
+                  <div key={`${g.dir}:${g.season}`} className="flex flex-col gap-2.5 rounded-[14px] bg-surface p-3 hairline sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <div className="relative aspect-[2/3] w-9 shrink-0 overflow-hidden rounded-[7px] bg-[var(--hover)]">
+                        {g.poster
+                          ? <img src={posterSrc(g.poster, "w185")} alt="" className="size-full object-cover" />
+                          : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={14} /></span>}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[13.5px] font-medium">{g.title} · 第 {g.season} 季</p>
+                        <p className="mt-0.5 text-[12px] text-muted tabular">
+                          已有 {g.have}/{g.max_ep} 集 · <span className="font-medium text-accent-text">缺 {epList}</span>
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button type="button" className="btn btn-ghost h-8 px-2.5 text-[12px]"
+                        onClick={() => { onClose(); onOpenDir(g.dir); }}>
+                        <FolderOpenIcon size={14} />打开
+                      </button>
+                      {canFind && (
+                        <button type="button" className="btn btn-line h-8 px-2.5 text-[12px] text-accent-text"
+                          onClick={() => {
+                            onClose();
+                            useUi.getState().openDialog({ kind: "resources", query, base: parent(g.dir), folder: basename(g.dir) });
+                          }}>
+                          <MagnetIcon size={14} />搜缺集
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
           {misplaced.length > 0 && (
             <div className="space-y-2">
               <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
                 <WarningCircleIcon size={15} weight="fill" className="text-accent-text" />
                 <span>疑似串门错放 ({misplaced.length})</span>
               </div>
-              {misplaced.map(m => (
-                <div key={m.path} className="flex flex-col gap-2 rounded-[14px] bg-surface p-3 hairline sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13.5px] font-medium">
-                      「{m.title}{m.year ? ` (${m.year})` : ""}」套在「{m.parent_title}{m.parent_year ? ` (${m.parent_year})` : ""}」内
-                    </p>
-                    <p className="mt-0.5 truncate font-mono text-[11.5px] text-muted" title={m.path}>{m.path}</p>
+              {misplaced.map(m => {
+                const moving = movingPath === m.path;
+                return (
+                  <div key={m.path} className="flex flex-col gap-2 rounded-[14px] bg-surface p-3 hairline sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13.5px] font-medium">
+                        「{m.title}{m.year ? ` (${m.year})` : ""}」套在「{m.parent_title}{m.parent_year ? ` (${m.parent_year})` : ""}」内
+                      </p>
+                      <p className="mt-0.5 truncate font-mono text-[11.5px] text-muted" title={m.path}>{m.path}</p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5 self-start sm:self-center">
+                      <button type="button" className="btn btn-ghost h-8 px-2.5 text-[12px]"
+                        onClick={() => { onClose(); onOpenDir(m.dir); }}>
+                        <FolderOpenIcon size={14} />打开
+                      </button>
+                      <button type="button" disabled={moving} className="btn btn-line h-8 px-2.5 text-[12px] text-accent-text"
+                        onClick={() => void relocate(m)}>
+                        <ArrowUpRightIcon size={14} />{moving ? "归位中…" : "一键归位"}
+                      </button>
+                    </div>
                   </div>
-                  <button type="button" className="btn btn-line h-8 shrink-0 self-start px-2.5 text-[12px] sm:self-center"
-                    onClick={() => { onClose(); onOpenDir(m.dir); }}>
-                    <FolderOpenIcon size={14} />打开移出
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
           {groups.length > 0 && (
             <div className="space-y-3">
-              {misplaced.length > 0 && (
+              {(misplaced.length > 0 || missingGaps.length > 0) && (
                 <p className="text-[12.5px] font-semibold text-ink">多版本重复 ({groups.length} 组)</p>
               )}
               {groups.map(group => (
@@ -572,7 +643,8 @@ export default function Library() {
   const [dupOpen, setDupOpen] = useState(false);
   const dupGroups = dupQuery.data?.groups ?? [];
   const dupMisplaced = dupQuery.data?.misplaced ?? [];
-  const auditCount = dupGroups.length + dupMisplaced.length;
+  const dupMissing = dupQuery.data?.missing_episodes ?? [];
+  const auditCount = dupGroups.length + dupMisplaced.length + dupMissing.length;
   const saved = useMemo(savedView, []);
   const [search, setSearch] = useState(saved.search ?? "");
   // Not in the library: look it up on the resource sites, from the folder downloads go to.
@@ -781,6 +853,8 @@ export default function Library() {
         open={dupOpen}
         groups={dupGroups}
         misplaced={dupMisplaced}
+        missingGaps={dupMissing}
+        canFind={resourceRoot.enabled}
         loading={dupQuery.isPending}
         onClose={() => setDupOpen(false)}
         onOpenDir={dir => navigate(encodePath(dir))}

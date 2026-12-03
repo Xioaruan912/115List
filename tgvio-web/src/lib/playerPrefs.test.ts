@@ -5,16 +5,20 @@ import {
   loadFit,
   loadPreferredExternal,
   loadSkipIntro,
+  loadSkipOutro,
   loadSound,
   loadSpeed,
+  loadSubDelay,
   loadSubStyle,
   mapRotatedDelta,
   nearestPreviewFrame,
   saveFit,
   savePreferredExternal,
   saveSkipIntro,
+  saveSkipOutro,
   saveSound,
   saveSpeed,
+  saveSubDelay,
   saveSubStyle,
   sortExternalPlayers,
   swipeSeekSeconds,
@@ -84,5 +88,23 @@ describe("playerPrefs", () => {
     expect(swipeSeekSeconds(-110, 0, false, 60)).toBe(-10);
     expect(mapRotatedDelta(30, 50, false)).toEqual({ x: 30, y: 50 });
     expect(mapRotatedDelta(30, 50, true)).toEqual({ x: 50, y: -30 });
+  });
+
+  it("persists per-folder skip outro and subtitle delay within safe ranges", () => {
+    expect(loadSkipOutro("/tv/show")).toBe(0);
+    expect(saveSkipOutro("/tv/show", 120)).toBe(120);
+    expect(saveSkipOutro("/tv/other", 999)).toBe(300);
+    expect(loadSkipOutro("/tv/show")).toBe(120);
+    expect(loadSkipOutro("/tv/other")).toBe(300);
+    expect(saveSkipOutro("/tv/show", 0)).toBe(0);
+    expect(loadSkipOutro("/tv/show")).toBe(0);
+
+    expect(loadSubDelay("/tv/show")).toBe(0);
+    expect(saveSubDelay("/tv/show", 1.26)).toBe(1.3);
+    expect(loadSubDelay("/tv/show")).toBe(1.3);
+    expect(saveSubDelay("/tv/show", -99)).toBe(-30);
+    expect(loadSubDelay("/tv/show")).toBe(-30);
+    expect(saveSubDelay("/tv/show", 0)).toBe(0);
+    expect(loadSubDelay("/tv/show")).toBe(0);
   });
 });

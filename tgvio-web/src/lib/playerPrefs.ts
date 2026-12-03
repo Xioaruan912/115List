@@ -9,6 +9,8 @@ export const QUALITY_KEY = "tgvio-web:quality";
 export const SPEED_KEY = "tgvio-web:speed";
 export const FIT_KEY = "tgvio-web:fit";
 export const SKIP_INTRO_KEY = "tgvio-web:skip-intro";
+export const SKIP_OUTRO_KEY = "tgvio-web:skip-outro";
+export const SUB_DELAY_KEY = "tgvio-web:sub-delay";
 export const SUB_STYLE_KEY = "tgvio-web:sub-style";
 export const EXT_PLAYER_KEY = "tgvio-web:ext-player";
 
@@ -89,6 +91,48 @@ export function saveSkipIntro(folderKey: string, secs: number): number {
     map[folderKey] = clamped;
     const entries = Object.entries(map).slice(-120);
     localStorage.setItem(SKIP_INTRO_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch { /* ignore */ }
+  return clamped;
+}
+
+export function loadSkipOutro(folderKey: string, fallback = 0): number {
+  try {
+    const map = JSON.parse(localStorage.getItem(SKIP_OUTRO_KEY) ?? "{}") as Record<string, number>;
+    const v = Number(map?.[folderKey]);
+    if (Number.isFinite(v) && v >= 0 && v <= 300) return Math.round(v);
+  } catch { /* ignore */ }
+  return fallback;
+}
+
+export function saveSkipOutro(folderKey: string, secs: number): number {
+  const clamped = Math.min(300, Math.max(0, Math.round(secs)));
+  try {
+    const map = JSON.parse(localStorage.getItem(SKIP_OUTRO_KEY) ?? "{}") as Record<string, number>;
+    if (clamped === 0) delete map[folderKey];
+    else map[folderKey] = clamped;
+    const entries = Object.entries(map).slice(-120);
+    localStorage.setItem(SKIP_OUTRO_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch { /* ignore */ }
+  return clamped;
+}
+
+export function loadSubDelay(folderKey: string): number {
+  try {
+    const map = JSON.parse(localStorage.getItem(SUB_DELAY_KEY) ?? "{}") as Record<string, number>;
+    const v = Number(map?.[folderKey]);
+    if (Number.isFinite(v) && v >= -30 && v <= 30) return Math.round(v * 10) / 10;
+  } catch { /* ignore */ }
+  return 0;
+}
+
+export function saveSubDelay(folderKey: string, delay: number): number {
+  const clamped = Math.round(Math.min(30, Math.max(-30, delay)) * 10) / 10;
+  try {
+    const map = JSON.parse(localStorage.getItem(SUB_DELAY_KEY) ?? "{}") as Record<string, number>;
+    if (clamped === 0) delete map[folderKey];
+    else map[folderKey] = clamped;
+    const entries = Object.entries(map).slice(-120);
+    localStorage.setItem(SUB_DELAY_KEY, JSON.stringify(Object.fromEntries(entries)));
   } catch { /* ignore */ }
   return clamped;
 }

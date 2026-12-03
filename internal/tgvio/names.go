@@ -190,6 +190,15 @@ func (n *NameIndex) Prune(drop func(dir string) bool) int {
 	return removed
 }
 
+// Walk invokes fn on every recorded directory and its cached entries under read lock.
+func (n *NameIndex) Walk(fn func(dir string, entries []NameEntry)) {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	for dir, d := range n.dirs {
+		fn(dir, d.Entries)
+	}
+}
+
 func (n *NameIndex) dropTreeLocked(dir string) {
 	if d := n.dirs[dir]; d != nil {
 		n.total -= len(d.Entries)

@@ -48,6 +48,7 @@ export interface MisplacedItem {
   path: string;
   dir: string;
   name: string;
+  file?: boolean;
   title: string;
   year?: number;
   kind: "movie" | "tv";
@@ -56,5 +57,18 @@ export interface MisplacedItem {
   parent_year?: number;
 }
 
+export interface MissingEpisodeGap {
+  dir: string;
+  title: string;
+  season: number;
+  have: number;
+  max_ep: number;
+  missing: number[];
+  poster?: string;
+}
+
 export const libraryDuplicates = () =>
-  get<{ groups: LibraryDupGroup[]; misplaced?: MisplacedItem[] }>("/tgvio/library/duplicates");
+  get<{ groups: LibraryDupGroup[]; misplaced?: MisplacedItem[]; missing_episodes?: MissingEpisodeGap[] }>("/tgvio/library/duplicates");
+
+export const relocateLibraryItem = (body: { path: string; title?: string; year?: number }) =>
+  post<{ target: string }>("/tgvio/library/relocate", body);

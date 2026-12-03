@@ -1,5 +1,5 @@
 import {
-  ArrowClockwiseIcon, BookmarkSimpleIcon, CaretLeftIcon, CheckIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, FlipHorizontalIcon, FrameCornersIcon, LockOpenIcon, LockSimpleIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, RepeatIcon, ScreencastIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
+  ArrowClockwiseIcon, BookmarkSimpleIcon, CameraIcon, CaretLeftIcon, CheckIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, FlipHorizontalIcon, FrameCornersIcon, LockOpenIcon, LockSimpleIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, RepeatIcon, ScreencastIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
@@ -14,7 +14,7 @@ import { apiBase } from "../lib/config";
 import { absolute } from "../lib/links";
 import { spring } from "../lib/motion";
 import {
-  LONG_SPEEDS, QUALITY_KEY, loadFit, loadSkipIntro, loadSound, loadSpeed, loadSubStyle, nearestPreviewFrame, saveFit, saveSkipIntro, saveSound, saveSpeed, saveSubStyle, swipeSeekSeconds, type PreviewFrame, type SubtitleStyle, type VideoFit,
+  LONG_SPEEDS, QUALITY_KEY, loadFit, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubDelay, loadSubStyle, nearestPreviewFrame, saveFit, saveSkipIntro, saveSkipOutro, saveSound, saveSpeed, saveSubDelay, saveSubStyle, swipeSeekSeconds, type PreviewFrame, type SubtitleStyle, type VideoFit,
 } from "../lib/playerPrefs";
 import { formatClock, resumeAt, saveProgress } from "../lib/progress";
 import { decodeSubtitle, setSubtitlesOff, subtitlesOff, takePreferred, type SubtitleTrack } from "../lib/subtitles";
@@ -317,7 +317,8 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     const savedSub = takePreferred(trackNames.split("\n"));
     if (savedSub) { setLocalSub(null); setTrackName(savedSub); }
   }, [trackNames]);
-  const [subDelay, setSubDelay] = useState(0);
+  const folderKey = path.slice(0, Math.max(1, path.lastIndexOf("/")));
+  const [subDelay, setSubDelay] = useState(() => loadSubDelay(folderKey));
   const [subMenu, setSubMenu] = useState(false);
   const [loopRange, setLoopRange] = useState<{ a: number | null; b: number | null }>({ a: null, b: null });
   const updateSubStyle = (next: SubtitleStyle): void => {
@@ -362,13 +363,30 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   useEffect(() => { onLockedChange?.(locked); }, [locked, onLockedChange]);
   useEffect(() => () => { clearTimeout(lockHintTimer.current); onLockedChange?.(false); }, [onLockedChange]);
 
-  const folderKey = path.slice(0, Math.max(1, path.lastIndexOf("/")));
   const [introSecs, setIntroSecs] = useState<number>(() => loadSkipIntro(folderKey, 90));
   const [introSkipped, setIntroSkipped] = useState(false);
-  const updateIntroSecs = (next: number): void => {
-    const savedVal = saveSkipIntro(folderKey, next);
+  const [outroSecs, setOutroSecs] = useState<number>(() => loadSkipOutro(folderKey, 0));
+  const outroTriggeredRef = useRef(false);
+  const [audioTracks, setAudioTracks] = useState<Array<{ index: number; label: string; active: boolean; kind: "hls" | "native" }>>([]);
+
+  useEffect(() => {
+    setIntroSecs(loadSkipIntro(folderKey, 90));
+    setOutroSecs(loadSkipOutro(folderKey, 0));
+    setSubDelay(loadSubDelay(folderKey));
+    outroTriggeredRef.current = false;
+    setAudioTracks([]);
+  }, [folderKey, path]);
+
+  const updateIntroSecs = (nextVal: number): void => {
+    const savedVal = saveSkipIntro(folderKey, nextVal);
     setIntroSecs(savedVal);
     setNotice(`片头跳过已设为 ${savedVal} 秒`);
+  };
+  const updateOutroSecs = (nextVal: number): void => {
+    const savedVal = saveSkipOutro(folderKey, nextVal);
+    setOutroSecs(savedVal);
+    outroTriggeredRef.current = false;
+    setNotice(savedVal > 0 ? `将在剩余 ${savedVal} 秒时自动切到下一集` : "已关闭自动跳过片尾");
   };
   const skipIntroNow = (): void => {
     const v = video();
@@ -419,7 +437,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   const [element, setElement] = useState<HTMLVideoElement | null>(null);
   useMediaSession(element, meta ?? { title: path.split("/").pop() ?? "", artwork: thumb }, playing, next ? playNext : undefined);
   const cast = useCast(element);
-  const hlsRef = useRef<{ destroy: () => void } | null>(null);
+  const hlsRef = useRef<{ destroy: () => void; audioTrack?: number; audioTracks?: Array<{ id?: number; name?: string; lang?: string }> } | null>(null);
 
   // Ask which cloud versions exist before loading anything: a 4K original would
   // otherwise start downloading only to be thrown away.
@@ -512,6 +530,19 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         }
         const hls = new Hls({ maxBufferLength: 45, backBufferLength: 30, fragLoadingMaxRetry: 4, manifestLoadingMaxRetry: 3 });
         hlsRef.current = hls;
+        const syncHlsAudio = () => {
+          const list = hls.audioTracks ?? [];
+          if (list.length <= 1) { setAudioTracks([]); return; }
+          setAudioTracks(list.map((tr, i) => ({
+            index: i,
+            label: tr.name || tr.lang?.toUpperCase() || `音轨 ${i + 1}`,
+            active: i === hls.audioTrack,
+            kind: "hls" as const,
+          })));
+        };
+        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, syncHlsAudio);
+        hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, syncHlsAudio);
+        hls.on(Hls.Events.MANIFEST_PARSED, syncHlsAudio);
         let netRetries = 0;
         let mediaRetries = 0;
         hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -549,7 +580,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
 
   useEffect(() => () => {
     const v = video();
-    if (v && v.currentTime > 0) saveProgress(path, v.currentTime, v.duration);
+    if (v && v.currentTime > 0) persistProgressRef.current(v.currentTime, v.duration);
   }, [path]);
 
   useEffect(() => {
@@ -669,6 +700,52 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     }
     saveProgress(path, pos, dur);
   }, [adultVideo, path]);
+  const persistProgressRef = useRef(persistProgress);
+  persistProgressRef.current = persistProgress;
+
+  const switchAudioTrack = useCallback((index: number) => {
+    const picked = audioTracks.find(t => t.index === index);
+    if (!picked) return;
+    if (picked.kind === "hls" && hlsRef.current) {
+      hlsRef.current.audioTrack = index;
+      setAudioTracks(prev => prev.map(t => ({ ...t, active: t.index === index })));
+      setNotice(`音轨已切至：${picked.label}`);
+      return;
+    }
+    const v = ref.current as (HTMLVideoElement & { audioTracks?: { length: number; [k: number]: { enabled: boolean } } }) | null;
+    if (v?.audioTracks && v.audioTracks.length > index) {
+      for (let i = 0; i < v.audioTracks.length; i++) v.audioTracks[i].enabled = i === index;
+      setAudioTracks(prev => prev.map(t => ({ ...t, active: t.index === index })));
+      setNotice(`音轨已切至：${picked.label}`);
+    }
+  }, [audioTracks]);
+
+  const captureScreenshot = useCallback(() => {
+    const v = ref.current;
+    if (!v || !v.videoWidth || !v.videoHeight) { setNotice("画面尚未加载完成"); return; }
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = v.videoWidth;
+      canvas.height = v.videoHeight;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) { setNotice("当前浏览器不支持画布截图"); return; }
+      if (mirrored) {
+        ctx.translate(canvas.width, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL("image/png");
+      const rawName = (meta?.title || path.split("/").pop() || "screenshot").replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]+/g, "_");
+      const stamp = formatClock(v.currentTime).replace(/:/g, "-");
+      const a = document.createElement("a");
+      a.href = dataUrl;
+      a.download = `${rawName}-${stamp}.png`;
+      a.click();
+      setNotice(`已保存截图 ${formatClock(v.currentTime)}`);
+    } catch {
+      setNotice("当前视频源受跨域限制，切换转码或同源播放后可截图");
+    }
+  }, [meta?.title, mirrored, path]);
 
   const addAdultBookmark = useCallback(async () => {
     const v = ref.current;
@@ -692,8 +769,8 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     }
   }, [adultVideo, path]);
 
-  const latest = useRef({ playNext, tracks, speed, locked, adultVideo, addAdultBookmark, toggleFit, applySpeed });
-  latest.current = { playNext, tracks, speed, locked, adultVideo, addAdultBookmark, toggleFit, applySpeed };
+  const latest = useRef({ playNext, tracks, speed, locked, adultVideo, addAdultBookmark, toggleFit, applySpeed, captureScreenshot });
+  latest.current = { playNext, tracks, speed, locked, adultVideo, addAdultBookmark, toggleFit, applySpeed, captureScreenshot };
 
   useEffect(() => {
     if (!carryFullscreen) return;
@@ -741,6 +818,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         setTime(target);
         setNotice(`已跳转至 ${pct}%（${formatClock(target)}）`);
       } else if (key === "n" && event.shiftKey) { handled(); latest.current.playNext(); }
+      else if (key === "s" && !event.shiftKey) { handled(); latest.current.captureScreenshot(); }
       else if (key === "c" && latest.current.tracks.length) {
         handled();
         setTrackName(name => { const on = name ? null : latest.current.tracks[0].name; setSubtitlesOff(!on); return on; });
@@ -887,10 +965,25 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         className={`absolute inset-0 size-full transition-transform duration-200 ${fitMode === "cover" ? "object-cover" : "object-contain"}`}
         style={mirrored ? { transform: "scaleX(-1)" } : undefined}
         onLoadedMetadata={event => {
-          const v = event.currentTarget;
+          const v = event.currentTarget as HTMLVideoElement & {
+            audioTracks?: { length: number; [k: number]: { enabled: boolean; label?: string; language?: string } };
+          };
           v.playbackRate = speed;
           setDuration(v.duration || 0);
           if (v.videoWidth) { onAspect?.(v.videoWidth / v.videoHeight); setSize(`${v.videoWidth}×${v.videoHeight}`); }
+          if (!hlsRef.current && v.audioTracks && v.audioTracks.length > 1) {
+            const list: Array<{ index: number; label: string; active: boolean; kind: "hls" | "native" }> = [];
+            for (let i = 0; i < v.audioTracks.length; i++) {
+              const tr = v.audioTracks[i];
+              list.push({
+                index: i,
+                label: tr.label || tr.language?.toUpperCase() || `音轨 ${i + 1}`,
+                active: !!tr.enabled,
+                kind: "native",
+              });
+            }
+            setAudioTracks(list);
+          }
           if (pendingSeek.current) { v.currentTime = pendingSeek.current.time; pendingSeek.current = null; }
           else {
             const jumpTo = consumeSeekTarget(path);
@@ -928,6 +1021,21 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
           }
           setTime(v.currentTime);
           progressAt.current = performance.now();
+          if (
+            outroSecs > 0
+            && next
+            && sleepMode !== "episode"
+            && !outroTriggeredRef.current
+            && v.duration > outroSecs + 60
+            && v.currentTime > 30
+            && v.duration - v.currentTime <= outroSecs
+          ) {
+            outroTriggeredRef.current = true;
+            persistProgress(v.duration, v.duration);
+            setNotice("跳过片尾 · 即将播放下一集");
+            playNext();
+            return;
+          }
           if (Math.abs(v.currentTime - saved.current) < 4) return;
           saved.current = v.currentTime;
           persistProgress(v.currentTime, v.duration);
@@ -1344,7 +1452,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
               delay={subDelay} style={subStyle} mobileSheet={!cssLandscape && isMobile} open={subMenu}
               onOpen={open => { if (open) closeAllMenus(); setSubMenu(open); }}
               onPick={picked => { setLocalSub(null); setTrackName(picked?.name ?? null); setSubtitlesOff(!picked); setSubMenu(false); }}
-              onDelay={value => setSubDelay(Math.round(value * 10) / 10)}
+              onDelay={value => setSubDelay(saveSubDelay(folderKey, value))}
               onStyle={updateSubStyle}
               onPickLocal={onPickLocalSub}
               onSaveLocal={onUploadSubtitle ? () => void onSaveLocalSub() : undefined}
@@ -1360,8 +1468,13 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
               </IconButton>
             )}
             {/* Compact playback tools popover (desktop/landscape) or bottom sheet (narrow portrait phone) */}
+            <span className="max-sm:hidden">
+              <IconButton label="画面截图 (S)" onClick={captureScreenshot}>
+                <CameraIcon size={18} />
+              </IconButton>
+            </span>
             <div className="relative">
-              <IconButton label="画面与播放选项" active={toolsMenu || fitMode === "cover" || mirrored || sleepMode !== "off" || loopRange.a !== null}
+              <IconButton label="画面与播放选项" active={toolsMenu || fitMode === "cover" || mirrored || sleepMode !== "off" || loopRange.a !== null || outroSecs > 0 || audioTracks.some((t, i) => i > 0 && t.active)}
                 onClick={() => { const nextOpen = !toolsMenu; closeAllMenus(); setToolsMenu(nextOpen); }}>
                 <SlidersHorizontalIcon size={18} />
               </IconButton>
@@ -1387,6 +1500,26 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
                         {mirrored ? "已开启" : "关闭"}
                       </button>
                     </div>
+                    <div className="mt-1 flex items-center justify-between gap-2 px-1 py-1.5">
+                      <span className="inline-flex items-center gap-1.5 text-white/75"><CameraIcon size={15} />画面截图</span>
+                      <button type="button" onClick={() => { captureScreenshot(); setToolsMenu(false); }}
+                        className="rounded-full bg-white/10 px-3 py-1 text-[12px] text-white/85 transition-colors hover:bg-white/18">
+                        保存当前帧
+                      </button>
+                    </div>
+                    {audioTracks.length > 1 && (
+                      <div className="mt-2 border-t border-white/10 pt-2.5">
+                        <p className="mb-1.5 flex items-center gap-1.5 px-1 text-[12px] text-white/60"><SpeakerHighIcon size={13} />音轨切换</p>
+                        <div className="flex flex-wrap gap-1.5">
+                          {audioTracks.map(tr => (
+                            <button key={tr.index} type="button" onClick={() => switchAudioTrack(tr.index)}
+                              className={`rounded-[9px] px-2.5 py-1 text-[11.5px] transition-colors ${tr.active ? "bg-accent text-accent-ink font-medium" : "bg-white/8 text-white/80 hover:bg-white/15"}`}>
+                              {tr.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                     {duration > 10 && (
                       <div className="mt-1 flex items-center justify-between gap-2 px-1 py-1.5">
                         <span className="inline-flex items-center gap-1.5 text-white/75">
@@ -1451,6 +1584,28 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
                             <button type="button" onClick={() => updateIntroSecs(Math.round(time))} className="flex-1 rounded-[9px] bg-accent/20 py-1.5 text-[12px] text-accent hover:bg-accent/30">设为当前</button>
                           )}
                         </div>
+                        {next && (
+                          <div className="mt-2.5 border-t border-white/10 pt-2.5">
+                            <div className="flex items-center justify-between px-1">
+                              <span className="text-[12px] text-white/60">自动跳过片尾</span>
+                              <span className="font-mono text-[12px] text-accent tabular">{outroSecs > 0 ? `剩余 ${outroSecs}s` : "关闭"}</span>
+                            </div>
+                            <div className="mt-1.5 grid grid-cols-5 gap-1">
+                              {[0, 30, 60, 90, 120].map(sec => (
+                                <button key={sec} type="button" onClick={() => updateOutroSecs(sec)}
+                                  className={`rounded-[9px] py-1 text-center text-[11.5px] transition-colors ${outroSecs === sec ? "bg-accent text-accent-ink font-medium" : "bg-white/8 text-white/80 hover:bg-white/15"}`}>
+                                  {sec === 0 ? "关" : `${sec}s`}
+                                </button>
+                              ))}
+                            </div>
+                            {duration - time >= 15 && duration - time <= 240 && (
+                              <button type="button" onClick={() => updateOutroSecs(Math.round(duration - time))}
+                                className="mt-1.5 w-full rounded-[9px] bg-accent/20 py-1 text-[11.5px] text-accent hover:bg-accent/30">
+                                设为当前剩余（{Math.round(duration - time)}s）
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     )}
                   </>

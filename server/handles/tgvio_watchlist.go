@@ -1,6 +1,7 @@
 package handles
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,9 +17,11 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
+	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
+	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
@@ -384,12 +387,46 @@ type MisplacedItem struct {
 	Path        string `json:"path"`
 	Dir         string `json:"dir"`
 	Name        string `json:"name"`
+	File        bool   `json:"file,omitempty"`
 	Title       string `json:"title"`
 	Year        int    `json:"year,omitempty"`
 	Kind        string `json:"kind"`
 	ParentPath  string `json:"parent_path"`
 	ParentTitle string `json:"parent_title"`
 	ParentYear  int    `json:"parent_year,omitempty"`
+}
+
+// MissingEpisodeGap describes missing episode numbers within an indexed TV season folder.
+type MissingEpisodeGap struct {
+	Dir     string `json:"dir"`
+	Title   string `json:"title"`
+	Season  int    `json:"season"`
+	Have    int    `json:"have"`
+	MaxEp   int    `json:"max_ep"`
+	Missing []int  `json:"missing"`
+	Poster  string `json:"poster,omitempty"`
+}
+
+var seasonZeroDirRe = regexp.MustCompile(`(?i)^(?:season\s*0+|s0+|第\s*[0零]\s*季)$`)
+
+func isSameTitleVariant(a, b tgvio.Poster, ancPath string) bool {
+	if a.Year > 0 && a.Year == b.Year {
+		stem := strings.TrimSuffix(a.Name, stdpath.Ext(a.Name))
+		if strings.EqualFold(stem, stdpath.Base(ancPath)) {
+			return true
+		}
+		at, bt := tgvio.Fold(a.Title), tgvio.Fold(b.Title)
+		if at != "" && at == bt {
+			return true
+		}
+		if b.Original != "" && at == tgvio.Fold(b.Original) {
+			return true
+		}
+		if a.Original != "" && tgvio.Fold(a.Original) == bt {
+			return true
+		}
+	}
+	return false
 }
 
 // TgvioLibraryDuplicates: GET /api/tgvio/library/duplicates — finds multiple copies
@@ -476,20 +513,53 @@ func TgvioLibraryDuplicates(c *gin.Context) {
 		groups = []LibraryDupGroup{}
 	}
 
+	sort.Slice(allVisible, func(i, j int) bool {
+		if len(allVisible[i].real) != len(allVisible[j].real) {
+			return len(allVisible[i].real) < len(allVisible[j].real)
+		}
+		return allVisible[i].real < allVisible[j].real
+	})
+
 	var misplaced []MisplacedItem
+	seenMisReal := map[string]bool{}
 	seenMis := map[string]bool{}
 	for _, item := range allVisible {
 		anc := item.entry.Dir
+		skipNested := false
+		for probe := item.entry.Dir; probe != "" && probe != "/" && posters().InLibrary(probe); probe = stdpath.Dir(probe) {
+			if seenMisReal[probe] {
+				skipNested = true
+				break
+			}
+			if next := stdpath.Dir(probe); next == probe {
+				break
+			}
+		}
+		if skipNested {
+			continue
+		}
 		for anc != "" && anc != "/" && posters().InLibrary(anc) {
 			if ancEntry, ok := foldersByReal[anc]; ok && ancEntry.ID > 0 && hasExplicitYearSuffix(anc) {
 				ancKey := ancEntry.Kind + "/" + strconv.Itoa(ancEntry.ID)
 				if ancKey != item.key && !seenMis[item.shown] {
+					if isSameTitleVariant(item.entry, ancEntry, anc) {
+						break
+					}
+					if ancEntry.Kind == "tv" {
+						ancFold := tgvio.Fold(ancEntry.Title)
+						itemFold := tgvio.Fold(item.entry.Title)
+						if ancFold != "" && strings.HasPrefix(itemFold, ancFold) {
+							break
+						}
+					}
 					if ancShown, okAnc := user.ShowPath(anc); okAnc {
+						seenMisReal[item.real] = true
 						seenMis[item.shown] = true
 						misplaced = append(misplaced, MisplacedItem{
 							Path:        item.shown,
 							Dir:         item.dir,
 							Name:        item.entry.Name,
+							File:        tgvio.IsVideo(item.entry.Name),
 							Title:       item.entry.Title,
 							Year:        item.entry.Year,
 							Kind:        item.entry.Kind,
@@ -517,5 +587,202 @@ func TgvioLibraryDuplicates(c *gin.Context) {
 	if misplaced == nil {
 		misplaced = []MisplacedItem{}
 	}
-	common.SuccessResp(c, gin.H{"groups": groups, "misplaced": misplaced})
+
+	var missingGaps []MissingEpisodeGap
+	names().Walk(func(dir string, entries []tgvio.NameEntry) {
+		if !posters().InLibrary(dir) || isPrivateOrLockedRealPath(dir) || !mayOpen(dir) || extrasPath(dir) {
+			return
+		}
+		if seasonZeroDirRe.MatchString(stdpath.Base(dir)) {
+			return
+		}
+		tvPoster, hasDirPoster := foldersByReal[dir]
+		if !hasDirPoster {
+			tvPoster = foldersByReal[stdpath.Dir(dir)]
+		}
+		dirSeason := tgvio.SeasonOf(stdpath.Base(dir))
+		bySeason := map[int]map[int]bool{}
+		for _, e := range entries {
+			if e.Dir || !tgvio.IsVideo(e.Name) {
+				continue
+			}
+			s, ep := tgvio.ParseEpisode(e.Name)
+			if ep <= 0 || ep > 200 {
+				continue
+			}
+			if s == 0 {
+				s = dirSeason
+			}
+			if s == 0 && tvPoster.Kind == "tv" {
+				s = 1
+			}
+			if s <= 0 {
+				continue
+			}
+			if bySeason[s] == nil {
+				bySeason[s] = map[int]bool{}
+			}
+			bySeason[s][ep] = true
+		}
+		if len(bySeason) == 0 {
+			return
+		}
+		shownDir, okShown := user.ShowPath(dir)
+		if !okShown {
+			return
+		}
+		seriesTitle := strings.TrimSpace(strings.SplitN(tvPoster.Title, " 第", 2)[0])
+		if seriesTitle == "" {
+			seriesTitle = stdpath.Base(dir)
+		}
+		for season, epSet := range bySeason {
+			if len(epSet) < 3 {
+				continue
+			}
+			maxEp := 0
+			for ep := range epSet {
+				if ep > maxEp {
+					maxEp = ep
+				}
+			}
+			var miss []int
+			for ep := 1; ep <= maxEp; ep++ {
+				if !epSet[ep] {
+					miss = append(miss, ep)
+				}
+			}
+			if len(miss) == 0 || len(miss) > 12 {
+				continue
+			}
+			missingGaps = append(missingGaps, MissingEpisodeGap{
+				Dir:     shownDir,
+				Title:   seriesTitle,
+				Season:  season,
+				Have:    len(epSet),
+				MaxEp:   maxEp,
+				Missing: miss,
+				Poster:  posterURL("w185", tvPoster.Poster),
+			})
+		}
+	})
+	sort.Slice(missingGaps, func(i, j int) bool {
+		if missingGaps[i].Title != missingGaps[j].Title {
+			return missingGaps[i].Title < missingGaps[j].Title
+		}
+		if missingGaps[i].Season != missingGaps[j].Season {
+			return missingGaps[i].Season < missingGaps[j].Season
+		}
+		return missingGaps[i].Dir < missingGaps[j].Dir
+	})
+	if missingGaps == nil {
+		missingGaps = []MissingEpisodeGap{}
+	}
+
+	common.SuccessResp(c, gin.H{"groups": groups, "misplaced": misplaced, "missing_episodes": missingGaps})
+}
+
+type relocateReq struct {
+	Path  string `json:"path"`
+	Title string `json:"title"`
+	Year  int    `json:"year"`
+}
+
+// TgvioLibraryRelocate: POST /api/tgvio/library/relocate moves a misplaced film/series
+// subfolder out to the library root, or wraps a loose misplaced video file in "Title (Year)/".
+func TgvioLibraryRelocate(c *gin.Context) {
+	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	if !user.CanMove() {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return
+	}
+	var req relocateReq
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Path) == "" {
+		common.ErrorStrResp(c, "path is required", 400)
+		return
+	}
+	reqPath, err := user.JoinPath(req.Path)
+	if err != nil || reqPath == "/" || isPrivateOrLockedRealPath(reqPath) || !posters().InLibrary(reqPath) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return
+	}
+	libRoot := ""
+	for _, root := range posters().Config().Paths {
+		clean := stdpath.Clean(root)
+		if utils.IsSubPath(clean, reqPath) && reqPath != clean && len(clean) > len(libRoot) {
+			libRoot = clean
+		}
+	}
+	if libRoot == "" || stdpath.Dir(reqPath) == libRoot {
+		common.ErrorStrResp(c, "already at library root", 400)
+		return
+	}
+	srcParent := stdpath.Dir(reqPath)
+	for _, checkDir := range []string{srcParent, libRoot} {
+		meta, merr := op.GetNearestMeta(checkDir)
+		if merr != nil && !errors.Is(errors.Cause(merr), errs.MetaNotFound) {
+			common.ErrorResp(c, merr, 500, true)
+			return
+		}
+		if !webCanAccess(user, meta, checkDir, "") || !common.CanWrite(user, meta, checkDir) {
+			common.ErrorResp(c, errs.PermissionDenied, 403)
+			return
+		}
+	}
+
+	ctx := context.WithoutCancel(c.Request.Context())
+	obj, err := fs.Get(ctx, reqPath, &fs.GetArgs{NoLog: true})
+	if err != nil {
+		common.ErrorResp(c, err, 404)
+		return
+	}
+	var targetReal string
+	if obj.IsDir() {
+		dst := stdpath.Join(libRoot, obj.GetName())
+		if exists, _ := fs.Get(ctx, dst, &fs.GetArgs{NoLog: true}); exists != nil {
+			common.ErrorStrResp(c, "目标目录已存在同名文件夹："+obj.GetName(), 409)
+			return
+		}
+		if err := moveRetrying(ctx, reqPath, libRoot); err != nil {
+			common.ErrorResp(c, err, 500)
+			return
+		}
+		posters().Moved(srcParent, libRoot, obj.GetName())
+		posters().RenamedDir(reqPath, dst)
+		targetReal = dst
+	} else {
+		box := tgvio.SafeName(strings.TrimSpace(req.Title))
+		if box == "" {
+			box = tgvio.SafeName(strings.TrimSuffix(obj.GetName(), stdpath.Ext(obj.GetName())))
+		}
+		if box == "" {
+			common.ErrorStrResp(c, "cannot determine target folder name", 400)
+			return
+		}
+		if req.Year > 0 && !strings.Contains(box, strconv.Itoa(req.Year)) {
+			box = fmt.Sprintf("%s (%d)", box, req.Year)
+		}
+		dstDir := stdpath.Join(libRoot, box)
+		if existing, _ := fs.Get(ctx, dstDir, &fs.GetArgs{NoLog: true}); existing == nil {
+			if err := fs.MakeDir(ctx, dstDir); err != nil {
+				common.ErrorResp(c, err, 500)
+				return
+			}
+		} else if !existing.IsDir() {
+			common.ErrorStrResp(c, "目标路径存在同名文件："+box, 409)
+			return
+		}
+		if clash, _ := fs.Get(ctx, stdpath.Join(dstDir, obj.GetName()), &fs.GetArgs{NoLog: true}); clash != nil {
+			common.ErrorStrResp(c, "目标文件夹内已存在同名文件："+obj.GetName(), 409)
+			return
+		}
+		if err := moveRetrying(ctx, reqPath, dstDir); err != nil {
+			common.ErrorResp(c, err, 500)
+			return
+		}
+		posters().Moved(srcParent, dstDir, obj.GetName())
+		posters().NameFolderAs(libRoot, box, obj.GetName())
+		targetReal = dstDir
+	}
+	shownTarget, _ := user.ShowPath(targetReal)
+	common.SuccessResp(c, gin.H{"target": shownTarget})
 }

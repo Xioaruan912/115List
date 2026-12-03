@@ -146,6 +146,7 @@ func Init(e *gin.Engine) {
 	auth.GET("/tgvio/library", middlewares.AuthNotGuest, handles.TgvioLibrary)
 	auth.GET("/tgvio/library/scope", handles.TgvioLibraryScope)
 	auth.GET("/tgvio/library/duplicates", middlewares.AuthNotGuest, handles.TgvioLibraryDuplicates)
+	auth.POST("/tgvio/library/relocate", middlewares.AuthNotGuest, handles.TgvioLibraryRelocate)
 	auth.GET("/tgvio/watchlist", middlewares.AuthNotGuest, handles.TgvioWatchlistGet)
 	auth.POST("/tgvio/watchlist", middlewares.AuthNotGuest, handles.TgvioWatchlistMutate)
 	auth.GET("/tgvio/search", middlewares.AuthNotGuest, handles.TgvioSearch)

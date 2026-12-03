@@ -23,6 +23,8 @@ func TestCleanName(t *testing.T) {
 		{"蜘蛛侠系列 (三部曲)", "蜘蛛侠", 0, 0, ""},
 		{"Running Man (2010)", "Running Man", 2010, 0, ""},
 		{"The.Last.of.Us.S02.2160p.WEB-DL", "The Last of Us", 0, 0, ""},
+		{"S********", "", 0, 0, ""},
+		{"春", "春", 0, 0, ""},
 	}
 	for _, c := range cases {
 		query, year, tmdb, imdb := CleanName(c.in)
