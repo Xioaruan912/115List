@@ -3,6 +3,7 @@ package tgvio
 import (
 	"encoding/json"
 	"os"
+	stdpath "path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -152,6 +153,23 @@ func (s *ShortsStore) Config() ShortsConfig {
 	cp := s.cfg
 	cp.Paths = append([]string(nil), s.cfg.Paths...)
 	return cp
+}
+
+// Covers reports whether realPath sits inside any configured private shorts directory.
+func (s *ShortsStore) Covers(realPath string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.cfg.Paths) == 0 {
+		return false
+	}
+	clean := stdpath.Clean(realPath)
+	for _, root := range s.cfg.Paths {
+		r := stdpath.Clean(root)
+		if r != "/" && r != "." && (clean == r || strings.HasPrefix(clean, r+"/")) {
+			return true
+		}
+	}
+	return false
 }
 
 // SaveConfig persists the shorts roots.

@@ -1,20 +1,26 @@
-import { ArrowLeftIcon, ArrowUUpLeftIcon, CheckIcon, FilmSlateIcon, FolderOpenIcon, MagnetIcon, MagnifyingGlassIcon, ShuffleIcon, StackIcon, StarIcon, XIcon } from "@phosphor-icons/react";
-import { useQuery } from "@tanstack/react-query";
+import { ArrowLeftIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CheckCircleIcon, CheckIcon, FilmSlateIcon, FolderOpenIcon, MagnetIcon, MagnifyingGlassIcon, ShuffleIcon, StackIcon, StarIcon, TrashIcon, XIcon } from "@phosphor-icons/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
 import { lazy, memo, Suspense, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation } from "wouter";
+import { adult, isAdultPath } from "../api/adult";
+import * as fs from "../api/fs";
 import { categoryCounts, categoryOf, library, libraryNews, posterSrc, type Category, type LibraryItem, type NewsItem } from "../api/posters";
+import { libraryDuplicates, watchlist, type LibraryDupCopy, type LibraryDupGroup, type WatchlistItem } from "../api/watchlist";
 import { CategoryFilter } from "../components/CategoryFilter";
 import { ErrorState } from "../components/ErrorState";
 import { Mark } from "../components/Mark";
 import { Dialogs } from "../components/Dialogs";
 import { cnNumeral, Strip } from "../components/SeriesPanel";
+import { Sheet } from "../components/Sheet";
 import { useLibraryScope } from "../hooks/useLibraryScope";
 import { useResourceRoot } from "../hooks/useResourceRoot";
+import { useStealthTrigger } from "../hooks/useStealthTrigger";
+import { formatBytes } from "../lib/format";
 import { spring } from "../lib/motion";
 import { basename, encodePath, parent } from "../lib/path";
 import { clearProgress, formatClock, recentProgress, subscribeProgress, watched } from "../lib/progress";
-import { useToasts } from "../stores/toast";
+import { toast, useToasts } from "../stores/toast";
 import { usePrefs } from "../stores/prefs";
 import { useSession } from "../stores/session";
 import { useUi } from "../stores/ui";
@@ -229,9 +235,10 @@ const EPISODE = /S(\d{1,2})\s*E(\d{1,4})/i;
  * 继续观看 across every folder: the videos started and not finished (on any
  * device, the progress is synced), each under its film's or series' art.
  */
-function ContinueRow({ items, onPlay }: { items: LibraryItem[]; onPlay: (path: string) => void }) {
+function ContinueRow({ items, scopePaths, onPlay }: { items: LibraryItem[]; scopePaths: string[]; onPlay: (path: string) => void }) {
   useProgressTick();
-  const rows = recentProgress(16).map(({ path, progress }) => {
+  const rows = recentProgress(24).flatMap(({ path, progress }) => {
+    if (isAdultPath(path)) return [];
     // The film itself, or the series whose folder holds the episode.
     let owner: LibraryItem | undefined;
     let depth = -1;
@@ -240,9 +247,11 @@ function ContinueRow({ items, onPlay }: { items: LibraryItem[]; onPlay: (path: s
         if ((place === path || path.startsWith(place + "/")) && place.length > depth) { owner = item; depth = place.length; }
       }
     }
+    const inScope = scopePaths.length > 0 && scopePaths.some(r => path === r || path.startsWith(r === "/" ? "/" : r + "/"));
+    if (!owner && !inScope) return [];
     const match = EPISODE.exec(basename(path));
-    return { path, progress, owner, episode: match ? `S${match[1].padStart(2, "0")}E${match[2].padStart(2, "0")}` : "" };
-  });
+    return [{ path, progress, owner, episode: match ? `S${match[1].padStart(2, "0")}E${match[2].padStart(2, "0")}` : "" }];
+  }).slice(0, 16);
   if (!rows.length) return null;
   const clear = (paths: string[], title: string): void => {
     const undo = clearProgress(paths);
@@ -322,11 +331,212 @@ function RecentRow({ items, onOpen }: { items: LibraryItem[]; onOpen: (item: Lib
   );
 }
 
+/** 想看清单: cross-device watchlist; items already in the library show an owned badge. */
+function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
+  const client = useQueryClient();
+  const resourceRoot = useResourceRoot();
+  const query = useQuery({ queryKey: ["watchlist"], queryFn: watchlist.list, staleTime: 60_000, retry: false });
+  const items: WatchlistItem[] = query.data?.items ?? [];
+  if (!items.length) return null;
+  const ownedCount = items.filter(i => i.in_library).length;
+
+  const removeOne = async (item: WatchlistItem): Promise<void> => {
+    try {
+      const res = await watchlist.remove(item.key);
+      client.setQueryData(["watchlist"], res);
+      toast.info("已移出想看清单", item.title);
+    } catch (e) { toast.error("操作失败", e); }
+  };
+  const clearOwned = async (): Promise<void> => {
+    try {
+      const res = await watchlist.clearOwned();
+      client.setQueryData(["watchlist"], res);
+      toast.success(`已清理 ${ownedCount} 部已入库影片`);
+    } catch (e) { toast.error("操作失败", e); }
+  };
+
+  return (
+    <section className="mt-8">
+      <div className="mb-3 flex items-center justify-between gap-2 px-2 sm:px-0">
+        <div className="flex items-baseline gap-2">
+          <h2 className="inline-flex items-center gap-1.5 text-[17px] font-semibold tracking-tight">
+            <BookmarkSimpleIcon size={17} weight="fill" className="text-accent-text" />想看清单
+          </h2>
+          <span className="text-[12px] text-faint tabular">{items.length} 部</span>
+        </div>
+        {ownedCount > 0 && (
+          <button type="button" className="rounded-lg px-2.5 py-1 text-[12.5px] text-accent-text hover:bg-[var(--hover)]" onClick={() => void clearOwned()}>
+            清理已入库 ({ownedCount})
+          </button>
+        )}
+      </div>
+      <Strip className="-mx-3 flex snap-x scroll-px-3 gap-3 overflow-x-auto px-3 pb-2 [scrollbar-width:none] sm:-mx-8 sm:scroll-px-8 sm:px-8">
+        {items.map((item, index) => (
+          <motion.div key={item.key}
+            className="group/wl relative flex w-[min(82vw,310px)] shrink-0 snap-start gap-3 rounded-[14px] bg-surface p-2.5 hairline"
+            initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.soft, delay: Math.min(index, 8) * 0.03 }}>
+            <div className="relative aspect-[2/3] w-[62px] shrink-0 overflow-hidden rounded-[9px] bg-[var(--hover)]">
+              {item.poster
+                ? <img src={posterSrc(item.poster, "w185")} alt="" loading="lazy" className="thumb size-full object-cover" />
+                : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={20} /></span>}
+              {item.in_library && (
+                <span className="absolute inset-x-1 bottom-1 rounded bg-accent px-1 py-px text-center text-[10px] font-semibold text-accent-ink">已入库</span>
+              )}
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col">
+              <p className="truncate pr-6 text-[13.5px] font-medium">{item.title}</p>
+              <p className="mt-0.5 flex items-center gap-1.5 text-[12px] text-muted tabular">
+                {item.year ? <span>{item.year}</span> : null}
+                <span>{item.kind === "tv" ? "剧集" : "电影"}</span>
+                {item.rating ? <span className="inline-flex items-center gap-0.5"><StarIcon size={10} weight="fill" className="text-accent-text" />{item.rating.toFixed(1)}</span> : null}
+              </p>
+              <div className="mt-auto flex items-center gap-1.5 pt-2">
+                {item.in_library && item.library_path ? (
+                  <button type="button" className="btn btn-line h-8 px-2.5 text-[12px] text-accent-text" onClick={() => onOpenDir(item.library_path!)}>
+                    <CheckCircleIcon size={14} weight="fill" />打开片库
+                  </button>
+                ) : resourceRoot.enabled ? (
+                  <button type="button" className="btn btn-line h-8 px-2.5 text-[12px]" onClick={() => useUi.getState().openDialog({
+                    kind: "resources",
+                    query: item.title,
+                    base: resourceRoot.folder,
+                  })}>
+                    <MagnetIcon size={14} />找资源
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <button type="button" aria-label={`移出想看 ${item.title}`} title="移出想看" onClick={() => void removeOne(item)}
+              className="absolute right-1.5 top-1.5 grid size-7 place-items-center rounded-full text-faint transition-colors hover:bg-[var(--hover)] hover:text-ink">
+              <XIcon size={13} />
+            </button>
+          </motion.div>
+        ))}
+      </Strip>
+    </section>
+  );
+}
+
+/** 洗版 / 重复体检弹窗: lists movies or TV seasons with >=2 separate copies so users can reclaim 115 space. */
+function LibraryDuplicatesSheet({ open, groups, loading, onClose, onOpenDir, onDeleted }: {
+  open: boolean;
+  groups: LibraryDupGroup[];
+  loading: boolean;
+  onClose: () => void;
+  onOpenDir: (dir: string) => void;
+  onDeleted: () => void;
+}) {
+  const [confirmPath, setConfirmPath] = useState("");
+  const [busyPath, setBusyPath] = useState("");
+
+  const removeCopy = async (copy: LibraryDupCopy): Promise<void> => {
+    setBusyPath(copy.path);
+    try {
+      await fs.remove(copy.dir, [copy.name]);
+      toast.success("已移入 115 回收站", copy.name);
+      setConfirmPath("");
+      onDeleted();
+    } catch (e) {
+      toast.error("删除失败", e);
+    } finally {
+      setBusyPath("");
+    }
+  };
+
+  return (
+    <Sheet open={open} onClose={onClose} width={680} title="影视库洗版与重复体检">
+      <p className="text-[12.5px] leading-relaxed text-muted">
+        直接从本地 TMDB 海报索引比对（不消耗 115 列表配额），找出同一部电影或同一季剧集的多份拷贝。删除会安全移入 115 回收站。
+      </p>
+      {loading && (
+        <div className="mt-4 space-y-2">
+          {[0, 1, 2].map(i => <div key={i} className="skeleton h-20 rounded-[12px]" />)}
+        </div>
+      )}
+      {!loading && groups.length === 0 && (
+        <div className="py-12 text-center">
+          <CheckCircleIcon size={34} weight="fill" className="mx-auto text-accent-text" />
+          <p className="mt-2.5 text-[14px] font-medium">没有发现重复影片</p>
+          <p className="mt-1 text-[12.5px] text-muted">每部已识别的电影和分季目前都是唯一版本。</p>
+        </div>
+      )}
+      {!loading && groups.length > 0 && (
+        <div className="mt-4 max-h-[60dvh] space-y-3 overflow-y-auto pr-0.5">
+          {groups.map(group => (
+            <div key={group.key} className="rounded-[14px] bg-surface p-3 hairline">
+              <div className="flex items-center gap-3">
+                <div className="relative aspect-[2/3] w-10 shrink-0 overflow-hidden rounded-[8px] bg-[var(--hover)]">
+                  {group.poster
+                    ? <img src={posterSrc(group.poster, "w185")} alt="" className="size-full object-cover" />
+                    : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={16} /></span>}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[14px] font-semibold">
+                    {group.title}{group.season ? ` 第 ${group.season} 季` : ""}
+                  </p>
+                  <p className="text-[12px] text-muted tabular">
+                    {group.year ? `${group.year} · ` : ""}{group.copies.length} 份版本
+                  </p>
+                </div>
+              </div>
+              <ul className="mt-2.5 divide-y divide-line rounded-[10px] bg-[var(--hover)]/45">
+                {group.copies.map(copy => {
+                  const asking = confirmPath === copy.path;
+                  const busy = busyPath === copy.path;
+                  return (
+                    <li key={copy.path} className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
+                      <div className="min-w-0 flex-1">
+                        <p className="break-all text-[13px] font-medium leading-snug sm:truncate" title={copy.path}>{copy.name}</p>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted">
+                          <span className="max-w-full truncate text-faint sm:max-w-[260px]" title={copy.dir}>{copy.dir}</span>
+                          {copy.size ? <span className="font-mono tabular text-ink">{formatBytes(copy.size)}</span> : null}
+                          {copy.tags?.map(tag => (
+                            <span key={tag} className={`rounded-[5px] px-1.5 py-px text-[10.5px] ${tag === "4K" || tag === "杜比视界" || tag === "中字" ? "bg-accent-soft text-accent-text font-medium" : "hairline text-muted"}`}>
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center justify-end gap-1.5 sm:justify-start">
+                        <button type="button" className="btn btn-ghost h-8 px-2 text-[12px]" onClick={() => { onClose(); onOpenDir(copy.file ? copy.dir : copy.path); }}>
+                          <FolderOpenIcon size={14} />打开
+                        </button>
+                        {asking ? (
+                          <>
+                            <button type="button" disabled={busy} className="btn btn-danger h-8 px-2.5 text-[12px]" onClick={() => void removeCopy(copy)}>
+                              {busy ? "删除中…" : "确认移入回收站"}
+                            </button>
+                            <button type="button" className="btn btn-ghost h-8 px-2 text-[12px]" onClick={() => setConfirmPath("")}>取消</button>
+                          </>
+                        ) : (
+                          <button type="button" className="btn btn-ghost h-8 px-2 text-[12px] text-danger" onClick={() => setConfirmPath(copy.path)}>
+                            <TrashIcon size={14} />删除
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+    </Sheet>
+  );
+}
+
 export default function Library() {
   const [, navigate] = useLocation();
+  const client = useQueryClient();
   const blur = usePrefs(state => state.blur);
   const title = useSession(state => state.settings.site_title) || "OpenList";
   const query = useQuery({ queryKey: ["library"], queryFn: library, staleTime: 60_000 });
+  const dupQuery = useQuery({ queryKey: ["library-duplicates"], queryFn: libraryDuplicates, staleTime: 120_000, retry: false });
+  const adultStatus = useQuery({ queryKey: ["adult-status"], queryFn: adult.status, staleTime: 5 * 60_000, retry: false });
+  const libStealth = useStealthTrigger(!!adultStatus.data?.enabled, () => navigate("/@space"), { allowTriple: true });
+  const [dupOpen, setDupOpen] = useState(false);
+  const dupGroups = dupQuery.data?.groups ?? [];
   const saved = useMemo(savedView, []);
   const [search, setSearch] = useState(saved.search ?? "");
   // Not in the library: look it up on the resource sites, from the folder downloads go to.
@@ -405,14 +615,26 @@ export default function Library() {
       <header className="sticky top-0 z-20 pt-[env(safe-area-inset-top)]">
         <div className="absolute inset-0 -bottom-6 bg-gradient-to-b from-bg via-bg/85 to-transparent" />
         <div className="relative mx-auto flex h-[60px] max-w-[1400px] items-center gap-2 px-3 sm:gap-3 sm:px-8">
-          <button className="shrink-0 transition-transform hover:rotate-[-8deg] active:scale-90 max-sm:hidden" aria-label={title} onClick={() => navigate("/")}>
+          <button className="shrink-0 select-none transition-transform hover:rotate-[-8deg] active:scale-90 max-sm:hidden"
+            {...libStealth.pointerProps}
+            aria-label={title}
+            onClick={() => libStealth.handleClick(() => navigate("/"))}>
             <Mark className="size-8 text-[16px]" />
           </button>
           {/* Out of the library, back to the files: plain words, the way 管理 does it. */}
           <button className="btn btn-ghost h-9 shrink-0 px-2.5 text-[13.5px] max-sm:px-2" aria-label="返回文件" onClick={() => navigate("/")}>
             <ArrowUUpLeftIcon size={17} /><span className="max-sm:hidden">返回文件</span>
           </button>
-          <span className="flex-1" />
+          <span className="hidden flex-1 sm:block" />
+          <button type="button" className="icon-btn relative shrink-0" title={dupGroups.length ? `洗版与重复体检（${dupGroups.length} 组重复）` : "洗版与重复体检"} aria-label="洗版与重复体检"
+            onClick={() => setDupOpen(true)}>
+            <BroomIcon size={17} />
+            {dupGroups.length > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-accent px-1 font-mono text-[10px] font-semibold text-accent-ink tabular">
+                {dupGroups.length > 9 ? "9+" : dupGroups.length}
+              </span>
+            )}
+          </button>
           <button type="button" className="icon-btn shrink-0" title="随便看一部" aria-label="随便看一部"
             disabled={!items.length}
             onClick={() => {
@@ -424,12 +646,12 @@ export default function Library() {
             <ShuffleIcon size={17} />
           </button>
           {resourceRoot.enabled && (
-            <button type="button" className="btn btn-primary h-9 shrink-0 px-3 text-[12.5px]"
+            <button type="button" className="btn btn-primary h-9 shrink-0 px-2.5 text-[12.5px] sm:px-3"
               onClick={() => useUi.getState().openDialog({ kind: "resources", base: resourceRoot.folder })}>
               <MagnetIcon size={14} /><span className="max-sm:hidden">找资源</span>
             </button>
           )}
-          <label className="flex h-9 w-full max-w-72 items-center gap-2 rounded-[11px] bg-surface px-3 text-muted hairline focus-within:text-ink">
+          <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-[11px] bg-surface px-2.5 text-muted hairline focus-within:text-ink sm:w-72 sm:flex-none sm:px-3">
             <MagnifyingGlassIcon size={16} className="shrink-0" />
             <input value={search} onChange={event => setSearch(event.target.value)} placeholder="搜片名、原名" aria-label="搜索片库"
               className="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink outline-none placeholder:text-faint" />
@@ -439,7 +661,11 @@ export default function Library() {
       </header>
 
       <main className="mx-auto w-full max-w-[1400px] px-3 pb-24 pt-6 sm:px-8 sm:pt-10" data-poster-blur={query.data?.blur ? "" : undefined}>
-        <h1 className="px-2 text-[clamp(30px,5.4vw,56px)] font-semibold leading-[1.06] tracking-[-0.04em] sm:px-0">片库</h1>
+        <h1
+          {...libStealth.pointerProps}
+          onClick={() => libStealth.handleClick()}
+          className="inline-block select-none px-2 text-[clamp(30px,5.4vw,56px)] font-semibold leading-[1.06] tracking-[-0.04em] sm:px-0"
+        >片库</h1>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-2 sm:px-0">
           <p className="text-[13px] text-muted tabular">
             {query.data ? (deferred || chosen !== "all" ? `${items.length} / ${all.length} 部` : `${all.length} 部`) : " "}
@@ -465,7 +691,9 @@ export default function Library() {
 
         {query.data && !deferred && !shelfDir && <NewsRow onOpen={dir => navigate(encodePath(dir))} />}
 
-        {query.data && !deferred && !shelfDir && <ContinueRow items={all} onPlay={path => {
+        {query.data && !deferred && !shelfDir && <WatchlistRow onOpenDir={dir => navigate(encodePath(dir))} />}
+
+        {query.data && !deferred && !shelfDir && <ContinueRow items={all} scopePaths={scope.paths} onPlay={path => {
           useUi.getState().openViewer(parent(path), basename(path), null);
         }} />}
 
@@ -513,6 +741,17 @@ export default function Library() {
         )}
         {items.length > 600 && <p className="mt-8 text-center text-[12.5px] text-muted">只显示前 600 部，用搜索或分类缩小范围</p>}
       </main>
+      <LibraryDuplicatesSheet
+        open={dupOpen}
+        groups={dupGroups}
+        loading={dupQuery.isPending}
+        onClose={() => setDupOpen(false)}
+        onOpenDir={dir => navigate(encodePath(dir))}
+        onDeleted={() => {
+          void client.invalidateQueries({ queryKey: ["library"] });
+          void client.invalidateQueries({ queryKey: ["library-duplicates"] });
+        }}
+      />
       {/* The library is its own page: without this, 找资源 opened a dialog nothing showed. */}
       <Dialogs />
       {viewerWanted && <Suspense fallback={null}><Viewer /></Suspense>}

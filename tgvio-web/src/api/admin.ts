@@ -64,10 +64,34 @@ export const tasks = {
   retryFailed: (type: TaskType) => post<null>(`/task/${type}/retry_failed`),
 };
 
+export interface CacheBucketInfo {
+  id: string;
+  label: string;
+  files: number;
+  bytes: number;
+  rebuildable: boolean;
+}
+
+export interface CacheStatus {
+  total_bytes: number;
+  total_files: number;
+  buckets: CacheBucketInfo[];
+  disk?: { total_bytes: number; used_bytes: number; free_bytes: number };
+  policy: {
+    max_cache_mb: number;
+    last_prune_at?: number;
+    last_pruned_bytes?: number;
+    last_pruned_files?: number;
+  };
+}
+
 export const tgvio = {
   stats: () => get<TgvioStats>("/tgvio/stats"),
   recycle: (offset: number, limit: number) => get<{ items: RecycleItem[] | null; page_bytes: number; has_more: boolean }>("/admin/tgvio/recycle", { offset, limit }),
   /** Admins type folder passwords too, in the web UI only (WebDAV keeps its bypass). */
   folderLock: (enabled?: boolean) => enabled === undefined ? get<{ enabled: boolean }>("/admin/tgvio/folder_lock") : post<{ enabled: boolean }>("/admin/tgvio/folder_lock", { enabled }),
   clean: (ids: string[], password = "") => post<unknown>("/admin/tgvio/recycle/clean", { ids, password }),
+  cacheStatus: () => get<CacheStatus>("/admin/tgvio/cache"),
+  cachePrune: (req: { mode: "orphans" | "lru" | "bucket" | "policy"; bucket?: string; max_cache_mb?: number }) =>
+    post<{ result: { removed_files: number; freed_bytes: number }; status: CacheStatus }>("/admin/tgvio/cache/prune", req),
 };

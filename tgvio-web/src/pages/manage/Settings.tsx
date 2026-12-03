@@ -14,7 +14,7 @@ import { SessionSettings } from "../../components/Devices";
 const POSTERS = 100;
 const ADULT = 102;
 const LOGIN = 101;
-const GROUPS: [number, string][] = [[1, "站点"], [2, "样式"], [3, "预览"], [4, "全局"], [POSTERS, "影视库"], [ADULT, "私密片库"], [LOGIN, "登录"], [11, "流量"], [6, "索引"], [5, "离线下载"], [7, "单点登录"], [8, "LDAP"], [9, "S3"], [10, "FTP"]];
+const GROUPS: [number, string][] = [[1, "站点"], [2, "样式"], [3, "预览"], [4, "全局"], [POSTERS, "影视库"], [ADULT, "扩展库"], [LOGIN, "登录"], [11, "流量"], [6, "索引"], [5, "离线下载"], [7, "单点登录"], [8, "LDAP"], [9, "S3"], [10, "FTP"]];
 
 const PosterSettings = lazy(() => import("./PosterSettings"));
 const AdultSettings = lazy(() => import("./AdultSettings"));

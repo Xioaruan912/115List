@@ -1,5 +1,5 @@
 import {
-  ArrowLeftIcon, ArrowsClockwiseIcon, BellIcon, CardsIcon, ClockCounterClockwiseIcon, CloudArrowDownIcon, DotsThreeIcon, FilmSlateIcon, LockKeyIcon, LockSimpleIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, RectangleIcon, ShuffleIcon, SparkleIcon, SquareHalfIcon, SquaresFourIcon, StarIcon, UserIcon, UsersIcon, XIcon,
+  ArrowLeftIcon, ArrowsClockwiseIcon, BellIcon, CardsIcon, ClockCounterClockwiseIcon, CloudArrowDownIcon, DotsThreeIcon, FilmSlateIcon, KeyIcon, LockSimpleIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, RectangleIcon, ShuffleIcon, SparkleIcon, SquareHalfIcon, SquaresFourIcon, StarIcon, UserIcon, UsersIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
@@ -17,6 +17,7 @@ import { formatBytes } from "../lib/format";
 import { spring } from "../lib/motion";
 import { join } from "../lib/path";
 import { formatClock } from "../lib/progress";
+import { useSession } from "../stores/session";
 import { toast } from "../stores/toast";
 import { useUi } from "../stores/ui";
 
@@ -72,7 +73,7 @@ function VaultGate({ onUnlocked }: { onUnlocked: () => void }) {
       setPwd("");
       onUnlocked();
     } catch {
-      setErr("私密密码不对，请重试");
+      setErr("口令不正确，请重试");
     } finally {
       setBusy(false);
     }
@@ -85,20 +86,20 @@ function VaultGate({ onUnlocked }: { onUnlocked: () => void }) {
         initial={{ opacity: 0, y: 18, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={spring.soft}>
         <div className="flex items-center justify-between">
           <span className="grid size-11 place-items-center rounded-[12px] bg-accent-soft text-accent-text">
-            <LockKeyIcon size={22} weight="fill" />
+            <KeyIcon size={22} weight="fill" />
           </span>
           <button type="button" className="btn btn-ghost h-9 px-2.5 text-[13px]" onClick={() => navigate("/")}>
             <ArrowLeftIcon size={15} />返回文件
           </button>
         </div>
-        <h1 className="mt-4 text-[19px] font-semibold tracking-[-0.02em]">私密片库已上锁</h1>
-        <p className="mt-1 text-[13px] leading-relaxed text-muted">输入独立访问密码以解锁。未解锁前不会加载任何封面或列表信息。</p>
+        <h1 className="mt-4 text-[19px] font-semibold tracking-[-0.02em]">输入访问口令</h1>
+        <p className="mt-1 text-[13px] leading-relaxed text-muted">验证口令后继续</p>
         <form className="mt-5 space-y-3" onSubmit={e => void submit(e)}>
-          <input type="password" className="field h-11 text-[15px]" placeholder="输入独立访问密码"
-            value={pwd} onChange={e => { setPwd(e.target.value); setErr(""); }} autoFocus aria-label="私密片库访问密码" />
+          <input type="password" className="field h-11 text-[15px]" placeholder="访问口令"
+            value={pwd} onChange={e => { setPwd(e.target.value); setErr(""); }} autoFocus aria-label="访问口令" />
           {err && <p className="text-[12.5px] text-danger">{err}</p>}
           <button type="submit" className="btn btn-primary h-11 w-full text-[14px]" disabled={!pwd.trim() || busy}>
-            {busy ? "验证中…" : "解锁进入"}
+            {busy ? "验证中…" : "继续"}
           </button>
         </form>
       </motion.div>
@@ -229,7 +230,8 @@ export default function AdultLibrary() {
     }
   };
 
-  useEffect(() => { document.title = "私密片库"; }, []);
+  const siteTitle = useSession(s => s.settings.site_title) || "OpenList";
+  useEffect(() => { document.title = siteTitle; }, [siteTitle]);
 
   const paths = libQuery.data?.paths ?? statusQuery.data?.paths ?? [];
   useEffect(() => {
@@ -352,7 +354,7 @@ export default function AdultLibrary() {
     await adult.lock();
     void client.invalidateQueries({ queryKey: ["adult-status"] });
     void client.removeQueries({ queryKey: ["adult-library"] });
-    toast.info("私密片库已上锁");
+    toast.info("已锁定");
   };
 
   if (statusQuery.isPending) {
@@ -364,8 +366,8 @@ export default function AdultLibrary() {
       <div className="grid min-h-dvh place-items-center px-4">
         <div className="max-w-[380px] text-center">
           <span className="mx-auto grid size-12 place-items-center rounded-[14px] bg-surface text-faint hairline"><LockSimpleIcon size={22} /></span>
-          <h1 className="mt-4 text-[18px] font-semibold">私密片库未启用</h1>
-          <p className="mt-1.5 text-[13.5px] leading-relaxed text-muted">请前往「管理 › 设置 › 私密片库」开启并配置独立私密目录。</p>
+          <h1 className="mt-4 text-[18px] font-semibold">扩展空间未启用</h1>
+          <p className="mt-1.5 text-[13.5px] leading-relaxed text-muted">请前往「管理 › 设置 › 扩展库」开启并配置目录。</p>
           <div className="mt-5 flex justify-center gap-2">
             <button className="btn btn-line" onClick={() => navigate("/")}>返回文件</button>
             <button className="btn btn-primary" onClick={() => navigate("/@manage/settings")}>前往设置</button>
@@ -423,9 +425,13 @@ export default function AdultLibrary() {
               <button className="icon-btn max-sm:hidden" onClick={() => setOrganizeOpen(true)} title="整理（扁平化 / 归档 / 去重 / 命名）" aria-label="整理片库">
                 <SparkleIcon size={16} />
               </button>
-              <button className="icon-btn relative max-sm:hidden" onClick={() => setFollowsOpen(true)} title="演员订阅追新" aria-label="演员订阅追新">
+              <button className="icon-btn relative max-sm:hidden" onClick={() => setFollowsOpen(true)} title={unseenFollowReleases.length > 0 ? `演员订阅追新（${unseenFollowReleases.length} 部未入库新作）` : "演员订阅追新"} aria-label="演员订阅追新">
                 <BellIcon size={16} />
-                {unseenFollowReleases.length > 0 && <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-accent" />}
+                {unseenFollowReleases.length > 0 && (
+                  <span className="absolute -right-0.5 -top-0.5 grid min-w-[16px] h-4 place-items-center rounded-full bg-accent px-1 font-mono text-[10px] font-semibold text-accent-ink tabular">
+                    {unseenFollowReleases.length > 9 ? "9+" : unseenFollowReleases.length}
+                  </span>
+                )}
               </button>
               <button className="icon-btn max-sm:hidden" onClick={() => void triggerScan()} disabled={scanning} title="扫描新片" aria-label="扫描新片">
                 <ArrowsClockwiseIcon size={16} className={scanning ? "animate-spin" : ""} />

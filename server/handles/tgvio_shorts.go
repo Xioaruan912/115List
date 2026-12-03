@@ -1152,13 +1152,22 @@ var shortsAutoWarmOnce sync.Once
 
 // StartShortsAutoWarm kicks off the unattended background autopilot:
 //   - 15s after boot: gently pre-warms any uncached short-video covers
-//   - every 2 hours: runs incremental short-video scan (auto-warms new covers)
-//     and scans private long-video paths so new offline downloads auto-scrape & rename.
+//   - every 2 hours: runs incremental short-video scan (auto-warms new covers),
+//     scans private long-video paths so new offline downloads auto-scrape & rename,
+//     and gently checks followed private actors (internally throttled to once per 6 hours).
 func StartShortsAutoWarm() {
 	shortsAutoWarmOnce.Do(func() {
 		go func() {
 			time.Sleep(15 * time.Second)
 			startShortsThumbWarm()
+
+			// Gentle boot-time check for followed actors (only queries actors not checked in 6h).
+			time.Sleep(45 * time.Second)
+			if cfg := adultStore().Config(); cfg.Enabled && len(adultStore().ListFollows()) > 0 {
+				fctx, fcancel := context.WithTimeout(context.Background(), 45*time.Second)
+				adultStore().CheckFollows(fctx, false)
+				fcancel()
+			}
 
 			ticker := time.NewTicker(2 * time.Hour)
 			defer ticker.Stop()
@@ -1173,6 +1182,12 @@ func StartShortsAutoWarm() {
 					scanAdultPaths(ctx, pathsCopy)
 					cancel()
 				}
+				if cfg.Enabled && len(adultStore().ListFollows()) > 0 {
+					fctx, fcancel := context.WithTimeout(context.Background(), 45*time.Second)
+					adultStore().CheckFollows(fctx, false)
+					fcancel()
+				}
+				autoPruneLocalCacheIfNeeded()
 			}
 		}()
 	})

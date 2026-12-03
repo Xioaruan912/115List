@@ -554,6 +554,7 @@ type discoverPool struct {
 	tvBuckets      [][]*Poster
 	varietyBuckets [][]*Poster
 	at             time.Time
+	lastExpandAt   time.Time
 }
 
 var (
@@ -562,13 +563,14 @@ var (
 )
 
 // sampleDiverseBuckets picks up to n distinct posters by shuffling bucket order
-// and items within each bucket, round-robining across genres while excluding
-// items already in the user's library.
-func sampleDiverseBuckets(buckets [][]*Poster, owned map[int]bool, n int) []*Poster {
+// and items within each bucket, round-robining across genres while strictly
+// excluding items already in the user's library (`owned`) and preferring items
+// not in `exclude` (previously shown to the user). Returns the picked items and
+// how many of them were strictly unseen (not in `exclude`).
+func sampleDiverseBuckets(buckets [][]*Poster, owned, exclude map[int]bool, n int) ([]*Poster, int) {
 	if len(buckets) == 0 || n <= 0 {
-		return nil
+		return nil, 0
 	}
-	// Shuffle bucket order and shuffle copies of each bucket.
 	bOrder := rand.Perm(len(buckets))
 	shuffled := make([][]*Poster, 0, len(buckets))
 	for _, bi := range bOrder {
@@ -583,37 +585,80 @@ func sampleDiverseBuckets(buckets [][]*Poster, owned map[int]bool, n int) []*Pos
 	}
 	out := make([]*Poster, 0, n)
 	seen := map[int]bool{}
-	cursors := make([]int, len(shuffled))
-	for len(out) < n {
-		progressed := false
-		for i, bucket := range shuffled {
-			for cursors[i] < len(bucket) {
-				p := bucket[cursors[i]]
-				cursors[i]++
-				if p == nil || p.ID <= 0 || seen[p.ID] || owned[p.ID] {
-					continue
+
+	runPass := func(skipExcluded bool) {
+		cursors := make([]int, len(shuffled))
+		for len(out) < n {
+			progressed := false
+			for i, bucket := range shuffled {
+				for cursors[i] < len(bucket) {
+					p := bucket[cursors[i]]
+					cursors[i]++
+					if p == nil || p.ID <= 0 || seen[p.ID] || owned[p.ID] {
+						continue
+					}
+					if skipExcluded && exclude[p.ID] {
+						continue
+					}
+					seen[p.ID] = true
+					out = append(out, p)
+					progressed = true
+					break
 				}
-				seen[p.ID] = true
-				out = append(out, p)
-				progressed = true
-				break
+				if len(out) >= n {
+					break
+				}
 			}
-			if len(out) >= n {
+			if !progressed {
 				break
 			}
 		}
-		if !progressed {
+	}
+
+	// Pass 1: strictly unseen items.
+	runPass(true)
+	freshCount := len(out)
+	// Pass 2: top up from previously-seen pool items only if unseen candidates ran out.
+	if len(out) < n && len(exclude) > 0 {
+		runPass(false)
+	}
+	return out, freshCount
+}
+
+func mergeBucketUnique(existing, added []*Poster, limit int) []*Poster {
+	seen := make(map[int]bool, len(existing)+len(added))
+	out := make([]*Poster, 0, len(existing)+len(added))
+	// Put freshly fetched items first so newer random pages surface immediately.
+	for _, p := range added {
+		if p == nil || p.ID <= 0 || seen[p.ID] {
+			continue
+		}
+		seen[p.ID] = true
+		out = append(out, p)
+	}
+	for _, p := range existing {
+		if p == nil || p.ID <= 0 || seen[p.ID] {
+			continue
+		}
+		seen[p.ID] = true
+		out = append(out, p)
+		if limit > 0 && len(out) >= limit {
 			break
 		}
 	}
 	return out
 }
 
-// Discover returns a fresh, high-rated, multi-genre sample of movies, TV shows,
-// and variety shows on every call. The underlying candidate pool (~120 films,
-// ~40 shows, ~20 variety) is cached in memory for 6 hours so every open or
-// "换一批" is instant and different while respecting TMDB's rate limit.
+// Discover returns a fresh, multi-genre sample of movies, TV shows, and variety shows.
 func (t *TMDB) Discover(ctx context.Context) (DiscoverShelf, error) {
+	return t.DiscoverWithExclude(ctx, nil, nil, false)
+}
+
+// DiscoverWithExclude returns a diverse batch of movies, TV shows, and variety shows,
+// strictly avoiding library items and previously shown IDs. When the cached pool
+// runs low on unseen candidates (or forceRefresh is requested past a short cooldown),
+// new random TMDB pages are fetched and merged into the pool automatically.
+func (t *TMDB) DiscoverWithExclude(ctx context.Context, excludeMovies, excludeTV map[int]bool, forceRefresh bool) (DiscoverShelf, error) {
 	if !t.Enabled() {
 		return DiscoverShelf{}, errors.New("TMDB is not configured")
 	}
@@ -630,10 +675,25 @@ func (t *TMDB) Discover(ctx context.Context) (DiscoverShelf, error) {
 
 	discoverMu.Lock()
 	pool := discoverCache
-	fresh := time.Since(pool.at) < 6*time.Hour && (len(pool.movieBuckets) > 0 || len(pool.tvBuckets) > 0)
+	poolValid := time.Since(pool.at) < 6*time.Hour && (len(pool.movieBuckets) > 0 || len(pool.tvBuckets) > 0)
+	canExpand := time.Since(pool.lastExpandAt) >= 8*time.Second
 	discoverMu.Unlock()
 
-	if !fresh {
+	needFetch := !poolValid
+	if poolValid && canExpand {
+		if forceRefresh {
+			needFetch = true
+		} else {
+			_, fm := sampleDiverseBuckets(pool.movieBuckets, ownedMovies, excludeMovies, 12)
+			_, ft := sampleDiverseBuckets(pool.tvBuckets, ownedTV, excludeTV, 12)
+			_, fv := sampleDiverseBuckets(pool.varietyBuckets, ownedTV, excludeTV, 12)
+			if fm < 12 || ft < 10 || fv < 8 {
+				needFetch = true
+			}
+		}
+	}
+
+	if needFetch {
 		fetch := func(endpoint, kind string, params url.Values) []*Poster {
 			var r searchResult
 			if err := t.get(ctx, endpoint, params, &r); err != nil {
@@ -656,78 +716,114 @@ func (t *TMDB) Discover(ctx context.Context) (DiscoverShelf, error) {
 			return out
 		}
 
-		// 6 distinct high-rated movie buckets across genres + top_rated classics.
+		// 8 diverse movie buckets mixing trending, popular, modern high-rated genres, and deep top-rated pages.
 		movieSpecs := []struct {
 			ep     string
 			params url.Values
 		}{
-			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"878|9648|53"}, "vote_average.gte": {"7.5"}, "vote_count.gte": {"1200"}, "sort_by": {"vote_average.desc"}, "page": {strconv.Itoa(1 + rand.IntN(3))}}},
-			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"18|80"}, "vote_average.gte": {"7.8"}, "vote_count.gte": {"1500"}, "sort_by": {"vote_average.desc"}, "page": {strconv.Itoa(1 + rand.IntN(3))}}},
-			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"16|14|12"}, "vote_average.gte": {"7.6"}, "vote_count.gte": {"1000"}, "sort_by": {"vote_average.desc"}, "page": {strconv.Itoa(1 + rand.IntN(3))}}},
-			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"35|10749"}, "vote_average.gte": {"7.5"}, "vote_count.gte": {"1000"}, "sort_by": {"vote_average.desc"}, "page": {strconv.Itoa(1 + rand.IntN(3))}}},
-			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"28|10752"}, "vote_average.gte": {"7.4"}, "vote_count.gte": {"1200"}, "sort_by": {"vote_average.desc"}, "page": {strconv.Itoa(1 + rand.IntN(3))}}},
-			{"movie/top_rated", url.Values{"page": {strconv.Itoa(1 + rand.IntN(5))}}},
+			{"trending/movie/week", url.Values{"page": {strconv.Itoa(1 + rand.IntN(3))}}},
+			{"movie/popular", url.Values{"page": {strconv.Itoa(1 + rand.IntN(8))}}},
+			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"878|9648|53"}, "primary_release_date.gte": {"2000-01-01"}, "vote_average.gte": {"7.2"}, "vote_count.gte": {"600"}, "sort_by": {"popularity.desc"}, "page": {strconv.Itoa(1 + rand.IntN(8))}}},
+			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"18|80"}, "primary_release_date.gte": {"1995-01-01"}, "vote_average.gte": {"7.4"}, "vote_count.gte": {"700"}, "sort_by": {"popularity.desc"}, "page": {strconv.Itoa(1 + rand.IntN(8))}}},
+			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"16|14|12"}, "primary_release_date.gte": {"1995-01-01"}, "vote_average.gte": {"7.3"}, "vote_count.gte": {"500"}, "sort_by": {"popularity.desc"}, "page": {strconv.Itoa(1 + rand.IntN(8))}}},
+			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"35|10749"}, "primary_release_date.gte": {"2000-01-01"}, "vote_average.gte": {"7.1"}, "vote_count.gte": {"450"}, "sort_by": {"popularity.desc"}, "page": {strconv.Itoa(1 + rand.IntN(8))}}},
+			{"discover/movie", url.Values{"include_adult": {"false"}, "with_genres": {"28|10752"}, "primary_release_date.gte": {"2000-01-01"}, "vote_average.gte": {"7.1"}, "vote_count.gte": {"600"}, "sort_by": {"popularity.desc"}, "page": {strconv.Itoa(1 + rand.IntN(8))}}},
+			{"movie/top_rated", url.Values{"page": {strconv.Itoa(2 + rand.IntN(12))}}},
 		}
 		tvSpecs := []struct {
 			ep     string
 			params url.Values
 		}{
-			{"discover/tv", url.Values{"include_adult": {"false"}, "with_genres": {"18|9648|10765|80"}, "vote_average.gte": {"7.9"}, "vote_count.gte": {"300"}, "sort_by": {"vote_average.desc"}, "page": {strconv.Itoa(1 + rand.IntN(3))}}},
-			{"tv/top_rated", url.Values{"page": {strconv.Itoa(1 + rand.IntN(4))}}},
+			{"trending/tv/week", url.Values{"page": {strconv.Itoa(1 + rand.IntN(3))}}},
+			{"discover/tv", url.Values{"include_adult": {"false"}, "with_genres": {"18|9648|10765|80"}, "vote_average.gte": {"7.5"}, "vote_count.gte": {"150"}, "sort_by": {"popularity.desc"}, "page": {strconv.Itoa(1 + rand.IntN(8))}}},
+			{"discover/tv", url.Values{"include_adult": {"false"}, "with_genres": {"16"}, "vote_average.gte": {"7.6"}, "vote_count.gte": {"150"}, "sort_by": {"popularity.desc"}, "page": {strconv.Itoa(1 + rand.IntN(6))}}},
+			{"tv/top_rated", url.Values{"page": {strconv.Itoa(1 + rand.IntN(10))}}},
+		}
+		varietySpecs := []struct {
+			ep     string
+			params url.Values
+		}{
+			{"discover/tv", url.Values{"include_adult": {"false"}, "with_genres": {"10764|10767"}, "sort_by": {"popularity.desc"}, "page": {strconv.Itoa(1 + rand.IntN(5))}}},
+			{"discover/tv", url.Values{"include_adult": {"false"}, "with_genres": {"10764|10767"}, "with_original_language": {"zh|ko|ja"}, "sort_by": {"popularity.desc"}, "page": {strconv.Itoa(1 + rand.IntN(5))}}},
+			{"discover/tv", url.Values{"include_adult": {"false"}, "with_genres": {"10764|10767"}, "vote_average.gte": {"6.8"}, "vote_count.gte": {"15"}, "sort_by": {"vote_count.desc"}, "page": {strconv.Itoa(1 + rand.IntN(4))}}},
 		}
 
-		next := discoverPool{
-			movieBuckets:   make([][]*Poster, len(movieSpecs)),
-			tvBuckets:      make([][]*Poster, len(tvSpecs)),
-			varietyBuckets: make([][]*Poster, 1),
-			at:             time.Now(),
-		}
+		fetchedMovies := make([][]*Poster, len(movieSpecs))
+		fetchedTV := make([][]*Poster, len(tvSpecs))
+		fetchedVariety := make([][]*Poster, len(varietySpecs))
+
 		var wg sync.WaitGroup
 		for i, sp := range movieSpecs {
 			wg.Add(1)
 			go func(idx int, ep string, prm url.Values) {
 				defer wg.Done()
-				next.movieBuckets[idx] = fetch(ep, "movie", prm)
+				fetchedMovies[idx] = fetch(ep, "movie", prm)
 			}(i, sp.ep, sp.params)
 		}
 		for i, sp := range tvSpecs {
 			wg.Add(1)
 			go func(idx int, ep string, prm url.Values) {
 				defer wg.Done()
-				next.tvBuckets[idx] = fetch(ep, "tv", prm)
+				fetchedTV[idx] = fetch(ep, "tv", prm)
 			}(i, sp.ep, sp.params)
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			next.varietyBuckets[0] = fetch("discover/tv", "tv", url.Values{
-				"include_adult": {"false"},
-				"with_genres":   {"10764|10767"},
-				"sort_by":       {"popularity.desc"},
-				"page":          {strconv.Itoa(1 + rand.IntN(2))},
-			})
-		}()
+		for i, sp := range varietySpecs {
+			wg.Add(1)
+			go func(idx int, ep string, prm url.Values) {
+				defer wg.Done()
+				fetchedVariety[idx] = fetch(ep, "tv", prm)
+			}(i, sp.ep, sp.params)
+		}
 		wg.Wait()
 
 		hasAny := false
-		for _, b := range next.movieBuckets {
+		for _, b := range fetchedMovies {
 			if len(b) > 0 {
 				hasAny = true
 				break
 			}
 		}
 		if hasAny {
+			now := time.Now()
 			discoverMu.Lock()
-			discoverCache = next
+			if !poolValid || len(discoverCache.movieBuckets) != len(movieSpecs) {
+				discoverCache = discoverPool{
+					movieBuckets:   fetchedMovies,
+					tvBuckets:      fetchedTV,
+					varietyBuckets: fetchedVariety,
+					at:             now,
+					lastExpandAt:   now,
+				}
+			} else {
+				for i := range fetchedMovies {
+					discoverCache.movieBuckets[i] = mergeBucketUnique(discoverCache.movieBuckets[i], fetchedMovies[i], 80)
+				}
+				for i := range fetchedTV {
+					if i < len(discoverCache.tvBuckets) {
+						discoverCache.tvBuckets[i] = mergeBucketUnique(discoverCache.tvBuckets[i], fetchedTV[i], 80)
+					}
+				}
+				if len(discoverCache.varietyBuckets) != len(varietySpecs) {
+					discoverCache.varietyBuckets = fetchedVariety
+				} else {
+					for i := range fetchedVariety {
+						discoverCache.varietyBuckets[i] = mergeBucketUnique(discoverCache.varietyBuckets[i], fetchedVariety[i], 60)
+					}
+				}
+				discoverCache.lastExpandAt = now
+			}
+			pool = discoverCache
 			discoverMu.Unlock()
-			pool = next
 		}
 	}
 
+	movies, _ := sampleDiverseBuckets(pool.movieBuckets, ownedMovies, excludeMovies, 12)
+	tv, _ := sampleDiverseBuckets(pool.tvBuckets, ownedTV, excludeTV, 12)
+	variety, _ := sampleDiverseBuckets(pool.varietyBuckets, ownedTV, excludeTV, 12)
 	return DiscoverShelf{
-		Movies:  sampleDiverseBuckets(pool.movieBuckets, ownedMovies, 12),
-		TV:      sampleDiverseBuckets(pool.tvBuckets, ownedTV, 12),
-		Variety: sampleDiverseBuckets(pool.varietyBuckets, ownedTV, 12),
+		Movies:  movies,
+		TV:      tv,
+		Variety: variety,
 	}, nil
 }
 

@@ -1,5 +1,5 @@
 import {
-  ArrowSquareOutIcon, CaretLeftIcon, DotsThreeIcon, CaretRightIcon, DownloadSimpleIcon, InfoIcon, LinkIcon, MagnifyingGlassMinusIcon,
+  ArrowSquareOutIcon, CaretDownIcon, CaretLeftIcon, DotsThreeIcon, CaretRightIcon, DownloadSimpleIcon, InfoIcon, LinkIcon, MagnifyingGlassMinusIcon,
   MagnifyingGlassPlusIcon, MonitorPlayIcon, MusicNoteIcon, RowsIcon, ShareNetworkIcon, TrashIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
@@ -16,8 +16,9 @@ import { downloadUrl, absolute, proxyUrl } from "../lib/links";
 import { spring } from "../lib/motion";
 import { extname, join } from "../lib/path";
 import { can, Perm } from "../lib/perm";
+import { loadPreferredExternal, savePreferredExternal, sortExternalPlayers } from "../lib/playerPrefs";
 import { sortObjs } from "../lib/sort";
-import { subtitlesFor } from "../lib/subtitles";
+import { preferSubtitle, subtitlesFor } from "../lib/subtitles";
 import { onlineSubtitles } from "../api/subtitles";
 import type { Obj } from "../lib/types";
 import { useAudio } from "../stores/audio";
@@ -264,7 +265,9 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
   }, [videoName, files, dir]);
   // Online subtitles: when 射手网 is set up and the folder takes new files.
   const online = useQuery({ queryKey: ["subtitles-online"], queryFn: onlineSubtitles.status, staleTime: 10 * 60_000, enabled: kind === "video", retry: false });
-  const canSearchSubtitles = !!online.data?.enabled && can(me, Perm.Write, list.data?.write);
+  const canWriteFolder = can(me, Perm.Write, list.data?.write);
+  const canSearchSubtitles = !!online.data?.enabled && canWriteFolder;
+  const [preferredExt, setPreferredExt] = useState(loadPreferredExternal);
   const nextVideo = useMemo(() => {
     if (!videoName) return undefined;
     const videos = sortObjs(files.filter(item => kindOf(item) === "video"), "name", false);
@@ -562,6 +565,12 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
               onLockedChange={setPlayerLocked}
               onToggleChrome={() => bumpChrome(!chrome)}
               onSearchSubtitles={canSearchSubtitles ? () => openDialog({ kind: "subtitle-search", path }) : undefined}
+              onUploadSubtitle={canWriteFolder ? async (filename, content) => {
+                const res = await onlineSubtitles.upload(path, passwordFor(dir), filename, content);
+                preferSubtitle(res.name);
+                void list.refetch();
+                return res.name;
+              } : undefined}
               meta={{ title: obj.name.replace(/\.[^.]+$/, ""), artist: dir.split("/").pop() || undefined, artwork: obj.thumb || undefined }}
               next={nextVideo ? { title: nextVideo.name.replace(/\.[^.]+$/, ""), thumb: nextVideo.thumb, play: () => { resetZoom(); setDirection(1); setCurrent(files.indexOf(nextVideo)); } } : undefined} fallback={fallback} thumb={obj.thumb} chrome={chrome} onAspect={setAspect} cloud={cloudCapable ? () => cloudVideo(path, passwordFor(dir)) : undefined} onDownload={() => actions.download(dir, obj)} onCopy={() => void actions.copyLinks(dir, [obj])} />}
             {kind === "audio" && <AudioView dir={dir} obj={obj} src={src} onMinimize={() => closeViewer()} />}
@@ -603,13 +612,38 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
             <RowsIcon size={18} />
           </button>
         )}
-        {kind === "video" && (
-          <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover}`}
-            aria-label="外部播放器打开" title="外部播放器打开（Infuse / SenPlayer / VidHub / IINA）"
-            onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setExtMenu({ open: true, x: r.right, y: r.bottom + 6 }); }}>
-            <MonitorPlayIcon size={18} />
-          </button>
-        )}
+        {kind === "video" && (() => {
+          const sortedPlayers = sortExternalPlayers(externalPlayers(absolute(src)), preferredExt);
+          const primary = preferredExt ? sortedPlayers.find(p => p.label === preferredExt) : undefined;
+          return (
+            <div className="flex shrink-0 items-center">
+              {primary && (
+                <a
+                  href={primary.href}
+                  onClick={() => { savePreferredExternal(primary.label); setPreferredExt(primary.label); }}
+                  title={`直接用 ${primary.label} 打开`}
+                  className={`hidden h-8 items-center gap-1.5 rounded-l-full pl-3 pr-2 text-[12px] font-medium transition-colors sm:inline-flex ${tone.chip} ${tone.hover}`}
+                >
+                  <MonitorPlayIcon size={15} className="text-accent" />
+                  <span>{primary.label}</span>
+                </a>
+              )}
+              <button
+                className={`grid place-items-center transition-colors ${primary ? `size-9 rounded-full sm:h-8 sm:w-7 sm:rounded-l-none sm:rounded-r-full ${tone.chip} ${tone.hover}` : `size-9 rounded-full touch:size-10 ${tone.hover}`}`}
+                aria-label="外部播放器打开"
+                title={primary ? `切换外部播放器（常用：${primary.label}）` : "外部播放器打开（Infuse / SenPlayer / VidHub / IINA）"}
+                onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setExtMenu({ open: true, x: r.right, y: r.bottom + 6 }); }}
+              >
+                {primary ? (
+                  <>
+                    <MonitorPlayIcon size={18} className="sm:hidden" />
+                    <CaretDownIcon size={13} className="max-sm:hidden" />
+                  </>
+                ) : <MonitorPlayIcon size={18} />}
+              </button>
+            </div>
+          );
+        })()}
         {kind === "image" && !mobile && !comicMode && (
           <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover}`} aria-label={zoomed ? "缩小" : "放大"}
             onClick={() => { if (zoomed) resetZoom(); else { animate(zoom, 2, spring.snappy); setZoomed(true); } }}>
@@ -647,10 +681,14 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
 
       <Menu open={extMenu.open} x={extMenu.x} y={extMenu.y} onClose={() => setExtMenu(s => ({ ...s, open: false }))} entries={[
         { heading: "用本地播放器打开" },
-        ...externalPlayers(absolute(src)).map(p => ({
-          label: p.label,
+        ...sortExternalPlayers(externalPlayers(absolute(src)), preferredExt).map(p => ({
+          label: p.label === preferredExt ? `${p.label}（常用）` : p.label,
           icon: <MonitorPlayIcon size={15} />,
-          run: () => { window.location.href = p.href; },
+          run: () => {
+            savePreferredExternal(p.label);
+            setPreferredExt(p.label);
+            window.location.href = p.href;
+          },
         })),
         "divider" as const,
         { label: "复制直链地址", icon: <LinkIcon size={15} />, run: () => void actions.copyLinks(dir, [obj]) },

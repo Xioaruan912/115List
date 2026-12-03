@@ -1,21 +1,23 @@
 import {
-  ArrowClockwiseIcon, BookmarkSimpleIcon, CaretLeftIcon, CheckIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, FlipHorizontalIcon, FrameCornersIcon, LockOpenIcon, LockSimpleIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, ScreencastIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
+  ArrowClockwiseIcon, BookmarkSimpleIcon, CaretLeftIcon, CheckIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, FlipHorizontalIcon, FrameCornersIcon, LockOpenIcon, LockSimpleIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, RepeatIcon, ScreencastIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { adult, consumeSeekTarget, isAdultPath, type AdultBookmark } from "../api/adult";
+import { adult, adultImageSrc, consumeSeekTarget, isAdultPath, type AdultBookmark } from "../api/adult";
 import type { CloudQuality, CloudVideo } from "../api/fs";
+import { hasExplicitPassword } from "../hooks/useDir";
 import { useIsMobile } from "../hooks/useMedia";
 import { useCast, useMediaSession, type SessionMeta } from "../hooks/useMediaSession";
+import { useWakeLock } from "../hooks/useWakeLock";
 import { apiBase } from "../lib/config";
 import { absolute } from "../lib/links";
 import { spring } from "../lib/motion";
 import {
-  LONG_SPEEDS, QUALITY_KEY, loadFit, loadSkipIntro, loadSound, loadSpeed, saveFit, saveSkipIntro, saveSound, saveSpeed, swipeSeekSeconds, type VideoFit,
+  LONG_SPEEDS, QUALITY_KEY, loadFit, loadSkipIntro, loadSound, loadSpeed, loadSubStyle, nearestPreviewFrame, saveFit, saveSkipIntro, saveSound, saveSpeed, saveSubStyle, swipeSeekSeconds, type PreviewFrame, type SubtitleStyle, type VideoFit,
 } from "../lib/playerPrefs";
 import { formatClock, resumeAt, saveProgress } from "../lib/progress";
-import { setSubtitlesOff, subtitlesOff, takePreferred, type SubtitleTrack } from "../lib/subtitles";
+import { decodeSubtitle, setSubtitlesOff, subtitlesOff, takePreferred, type SubtitleTrack } from "../lib/subtitles";
 import { useUi } from "../stores/ui";
 import { NextUp, type NextEpisode } from "./NextUp";
 import { SubtitleLayer, SubtitleMenu } from "./Subtitles";
@@ -99,12 +101,14 @@ function Flash({ flash }: { flash: { id: number; kind: "play" | "pause" } | null
   );
 }
 
-function Scrubber({ video, time, duration, buffered, bookmarks, rotated = false, onSeek, onScrub, onPreview }: {
+function Scrubber({ video, time, duration, buffered, bookmarks, previewFrames = [], loopRange, rotated = false, onSeek, onScrub, onPreview }: {
   video: HTMLVideoElement | null;
   time: number;
   duration: number;
   buffered: [number, number][];
   bookmarks: AdultBookmark[];
+  previewFrames?: PreviewFrame[];
+  loopRange?: { a: number | null; b: number | null };
   rotated?: boolean;
   onSeek: (time: number) => void;
   onScrub: (active: boolean) => void;
@@ -122,6 +126,10 @@ function Scrubber({ video, time, duration, buffered, bookmarks, rotated = false,
   };
   const shown = drag ?? (duration ? time / duration : 0);
   const tip = drag ?? hover;
+  const hoverTarget = tip !== null && duration > 0 ? tip * duration : 0;
+  const hoverFrame = tip !== null && drag === null && duration > 0 ? nearestPreviewFrame(previewFrames, hoverTarget) : null;
+  const loopStart = loopRange?.a !== null && loopRange?.a !== undefined && duration > 0 ? Math.min(100, Math.max(0, (loopRange.a / duration) * 100)) : null;
+  const loopEnd = loopRange?.b !== null && loopRange?.b !== undefined && duration > 0 ? Math.min(100, Math.max(0, (loopRange.b / duration) * 100)) : null;
   return (
     <div
       ref={track}
@@ -160,7 +168,17 @@ function Scrubber({ video, time, duration, buffered, bookmarks, rotated = false,
         ))}
         {!duration && video && <span className="scrub-wait absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/45 to-transparent" />}
         <span className="absolute inset-y-0 left-0 origin-left bg-accent" style={{ width: "100%", transform: `scaleX(${shown})` }} />
+        {loopStart !== null && loopEnd !== null && loopEnd > loopStart && (
+          <span className="absolute inset-y-0 bg-white/75" style={{ left: `${loopStart}%`, width: `${loopEnd - loopStart}%` }} />
+        )}
       </div>
+      {/* A-B loop ticks */}
+      {loopStart !== null && (
+        <span className="pointer-events-none absolute top-1/2 z-[1] h-3 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow" style={{ left: `${loopStart}%` }} />
+      )}
+      {loopEnd !== null && (
+        <span className="pointer-events-none absolute top-1/2 z-[1] h-3 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow" style={{ left: `${loopEnd}%` }} />
+      )}
       {/* Saved bookmark ticks */}
       {duration > 0 && bookmarks.map(bm => {
         const left = Math.min(100, Math.max(0, (bm.at / duration) * 100));
@@ -183,10 +201,24 @@ function Scrubber({ video, time, duration, buffered, bookmarks, rotated = false,
       )}
       <AnimatePresence>
         {tip !== null && drag === null && duration > 0 && (
-          <motion.span className="pointer-events-none absolute bottom-7 -translate-x-1/2 rounded-md bg-black/75 px-2 py-1 font-mono text-[11.5px] text-white backdrop-blur-md tabular"
-            style={{ left: `${Math.min(95, Math.max(5, tip * 100))}%` }} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}>
-            {formatClock(tip * duration)}
-          </motion.span>
+          hoverFrame ? (
+            <motion.div
+              className="pointer-events-none absolute bottom-7 -translate-x-1/2 overflow-hidden rounded-[10px] bg-black/85 p-1 text-center backdrop-blur-xl"
+              style={{
+                left: `${Math.min(86, Math.max(14, tip * 100))}%`,
+                boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.16), 0 12px 28px -8px rgb(0 0 0 / 0.7)",
+              }}
+              initial={{ opacity: 0, y: 6, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}
+            >
+              <img src={hoverFrame.url} alt="" className="h-[88px] w-[148px] rounded-[7px] object-cover" />
+              <span className="mt-1 block font-mono text-[11px] font-medium text-white tabular">{formatClock(hoverTarget)}</span>
+            </motion.div>
+          ) : (
+            <motion.span className="pointer-events-none absolute bottom-7 -translate-x-1/2 rounded-md bg-black/75 px-2 py-1 font-mono text-[11.5px] text-white backdrop-blur-md tabular"
+              style={{ left: `${Math.min(95, Math.max(5, tip * 100))}%` }} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}>
+              {formatClock(hoverTarget)}
+            </motion.span>
+          )
         )}
       </AnimatePresence>
     </div>
@@ -196,7 +228,7 @@ function Scrubber({ video, time, duration, buffered, bookmarks, rotated = false,
 // Moving on to the next episode replaces the player; a fullscreen one asks the next to go fullscreen too.
 let carryFullscreen = false;
 
-export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitles, next, onSearchSubtitles, meta, onAspect, onDownload, onCopy, onLandscapeChange, onLockedChange, onToggleChrome }: {
+export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitles, next, onSearchSubtitles, onUploadSubtitle, meta, onAspect, onDownload, onCopy, onLandscapeChange, onLockedChange, onToggleChrome }: {
   path: string;
   onLandscapeChange?: (on: boolean) => void;
   onLockedChange?: (locked: boolean) => void;
@@ -209,6 +241,8 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   next?: NextEpisode;
   /** Open the online subtitle search for this video. */
   onSearchSubtitles?: () => void;
+  /** Upload a locally picked subtitle beside the video on 115; absent on read-only folders. */
+  onUploadSubtitle?: (filename: string, content: string) => Promise<string>;
   /** Asks for the drive's own transcodes (115); absent for other storages. */
   cloud?: () => Promise<CloudVideo>;
   src: string;
@@ -273,15 +307,49 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   const pendingSeek = useRef<{ time: number } | null>(null);
   const tracks = subtitles?.tracks ?? [];
   const [trackName, setTrackName] = useState<string | null>(() => (subtitlesOff() ? null : tracks[0]?.name ?? null));
-  const track = tracks.find(item => item.name === trackName) ?? null;
+  const [localSub, setLocalSub] = useState<{ track: SubtitleTrack; content: string } | null>(null);
+  const [savingLocalSub, setSavingLocalSub] = useState(false);
+  const [subStyle, setSubStyle] = useState<SubtitleStyle>(loadSubStyle);
+  const track = localSub?.track ?? tracks.find(item => item.name === trackName) ?? null;
   // A subtitle saved from the online search shows as soon as the folder lists it.
   const trackNames = tracks.map(item => item.name).join("\n");
   useEffect(() => {
     const savedSub = takePreferred(trackNames.split("\n"));
-    if (savedSub) setTrackName(savedSub);
+    if (savedSub) { setLocalSub(null); setTrackName(savedSub); }
   }, [trackNames]);
   const [subDelay, setSubDelay] = useState(0);
   const [subMenu, setSubMenu] = useState(false);
+  const [loopRange, setLoopRange] = useState<{ a: number | null; b: number | null }>({ a: null, b: null });
+  const updateSubStyle = (next: SubtitleStyle): void => {
+    setSubStyle(next);
+    saveSubStyle(next);
+  };
+  const onPickLocalSub = (file: File): void => {
+    if (file.size > 4 * 1024 * 1024) { setNotice("字幕文件不能超过 4 MB"); return; }
+    void file.arrayBuffer().then(buf => {
+      const content = decodeSubtitle(buf);
+      const low = file.name.toLowerCase();
+      const format: SubtitleTrack["format"] = low.endsWith(".ass") || low.endsWith(".ssa") ? "ass" : low.endsWith(".vtt") ? "vtt" : "srt";
+      setLocalSub({ track: { name: file.name, label: file.name, format, rank: 0 }, content });
+      setSubtitlesOff(false);
+      setNotice(`已加载本地字幕：${file.name}`);
+    }).catch(() => setNotice("读取本地字幕失败"));
+  };
+  const onSaveLocalSub = async (): Promise<void> => {
+    if (!localSub || !onUploadSubtitle || savingLocalSub) return;
+    setSavingLocalSub(true);
+    try {
+      const savedName = await onUploadSubtitle(localSub.track.name, localSub.content);
+      setLocalSub(null);
+      setTrackName(savedName);
+      setNotice(`已保存到网盘：${savedName}`);
+    } catch {
+      setNotice("保存字幕到网盘失败");
+    } finally {
+      setSavingLocalSub(false);
+    }
+  };
+  useWakeLock(playing);
   const [ended, setEnded] = useState(false);
   const [locked, setLocked] = useState(false);
   const [lockHint, setLockHint] = useState(false);
@@ -566,15 +634,16 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
 
   const pip = typeof document !== "undefined" && document.pictureInPictureEnabled;
 
-  const adultVideo = isAdultPath(path);
+  const adultVideo = isAdultPath(path) || !!cloudInfo?.private || hasExplicitPassword(folderKey);
   const [hold2x, setHold2x] = useState(false);
   const holdRef = useRef<{ timer: number; active: boolean; prevSpeed: number }>({ timer: 0, active: false, prevSpeed: 1 });
   const [bookmarks, setBookmarks] = useState<AdultBookmark[]>([]);
+  const [previewFrames, setPreviewFrames] = useState<PreviewFrame[]>([]);
   const adultBookmarksRef = useRef<AdultBookmark[] | null>(null);
 
-  // Load saved adult bookmarks so they render as clickable markers on the scrubber.
+  // Load saved adult bookmarks & cached storyboard preview frames for the scrubber.
   useEffect(() => {
-    if (!adultVideo) { setBookmarks([]); adultBookmarksRef.current = null; return; }
+    if (!adultVideo) { setBookmarks([]); setPreviewFrames([]); adultBookmarksRef.current = null; return; }
     let alive = true;
     adult.library().then(lib => {
       if (!alive) return;
@@ -583,6 +652,12 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
       const list = match?.bookmarks ?? [];
       adultBookmarksRef.current = list;
       setBookmarks(list);
+      if (match?.key) {
+        void adult.storyboard(match.key).then(sb => {
+          if (!alive || !sb.ready || !sb.frames?.length) return;
+          setPreviewFrames(sb.frames.map(f => ({ at: f.at, url: adultImageSrc(f.url) })));
+        }).catch(() => undefined);
+      }
     }).catch(() => undefined);
     return () => { alive = false; };
   }, [adultVideo, path]);
@@ -846,6 +921,11 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         }}
         onTimeUpdate={event => {
           const v = event.currentTarget;
+          if (loopRange.a !== null && loopRange.b !== null && loopRange.b > loopRange.a + 0.5 && v.currentTime >= loopRange.b) {
+            v.currentTime = loopRange.a;
+            setTime(loopRange.a);
+            return;
+          }
           setTime(v.currentTime);
           progressAt.current = performance.now();
           if (Math.abs(v.currentTime - saved.current) < 4) return;
@@ -872,9 +952,11 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         }}
       />
 
-      {track && subtitles && phase === "ready" && (
-        <SubtitleLayer key={track.name} video={ref.current} track={track} url={subtitles.urlOf(track.name)} delay={subDelay} lifted={visible}
-          onFailed={() => { setNotice(`字幕「${track.label}」读不出来`); setTrackName(null); }} />
+      {track && (localSub || subtitles) && phase === "ready" && (
+        <SubtitleLayer key={localSub ? `local:${localSub.track.name}` : track.name} video={ref.current} track={track}
+          url={localSub ? "" : subtitles!.urlOf(track.name)} localContent={localSub?.content}
+          delay={subDelay} lifted={visible} style={subStyle}
+          onFailed={() => { setNotice(`字幕「${track.label}」读不出来`); setLocalSub(null); setTrackName(null); }} />
       )}
 
       {/* Poster and loading: the thumbnail, blurred, until the first frame. */}
@@ -899,28 +981,34 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         onDoubleClick={event => { if (!taps.current.touch && !locked) { event.preventDefault(); toggle(); toggleFullscreen(); } }}
       />
 
-      {/* Centered swipe-to-seek / scrubber-drag HUD */}
+      {/* Centered swipe-to-seek / scrubber-drag HUD (with storyboard frame preview when cached) */}
       <AnimatePresence>
-        {activePreview && duration > 0 && (
-          <motion.div key="seek-hud"
-            initial={{ opacity: 0, scale: 0.92, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.94 }}
-            transition={{ duration: 0.14 }}
-            className="pointer-events-none absolute left-1/2 top-1/2 z-[5] w-48 -translate-x-1/2 -translate-y-1/2 rounded-[14px] bg-black/75 px-4 py-3 text-center text-white backdrop-blur-xl"
-            style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.14)" }}>
-            <div className="font-mono text-[16px] font-semibold tabular">
-              {formatClock(activePreview.target)}
-              <span className="text-[12px] font-normal text-white/50"> / {formatClock(duration)}</span>
-            </div>
-            {activePreview.delta !== null && (
-              <p className="mt-0.5 font-mono text-[12px] font-medium text-accent tabular">
-                {activePreview.delta >= 0 ? `+${activePreview.delta}s` : `${activePreview.delta}s`}
-              </p>
-            )}
-            <div className="mt-2 h-[3px] w-full overflow-hidden rounded-full bg-white/20">
-              <div className="h-full origin-left bg-accent" style={{ transform: `scaleX(${Math.min(1, Math.max(0, activePreview.target / duration))})` }} />
-            </div>
-          </motion.div>
-        )}
+        {activePreview && duration > 0 && (() => {
+          const frame = nearestPreviewFrame(previewFrames, activePreview.target);
+          return (
+            <motion.div key="seek-hud"
+              initial={{ opacity: 0, scale: 0.92, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.94 }}
+              transition={{ duration: 0.14 }}
+              className={`pointer-events-none absolute left-1/2 top-1/2 z-[5] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[14px] bg-black/78 text-center text-white backdrop-blur-xl ${frame ? "w-52 p-2" : "w-48 px-4 py-3"}`}
+              style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.14)" }}>
+              {frame && (
+                <img src={frame.url} alt="" className="mb-2 aspect-[16/10] w-full rounded-[9px] object-cover" />
+              )}
+              <div className="font-mono text-[16px] font-semibold tabular">
+                {formatClock(activePreview.target)}
+                <span className="text-[12px] font-normal text-white/50"> / {formatClock(duration)}</span>
+              </div>
+              {activePreview.delta !== null && (
+                <p className="mt-0.5 font-mono text-[12px] font-medium text-accent tabular">
+                  {activePreview.delta >= 0 ? `+${activePreview.delta}s` : `${activePreview.delta}s`}
+                </p>
+              )}
+              <div className="mt-2 h-[3px] w-full overflow-hidden rounded-full bg-white/20">
+                <div className="h-full origin-left bg-accent" style={{ transform: `scaleX(${Math.min(1, Math.max(0, activePreview.target / duration))})` }} />
+              </div>
+            </motion.div>
+          );
+        })()}
       </AnimatePresence>
 
       <AnimatePresence>
@@ -1109,7 +1197,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
           transition={spring.snappy}
           style={{ pointerEvents: visible ? "auto" : "none" }}
         >
-          <Scrubber video={ref.current} time={time} duration={duration} buffered={buffered} bookmarks={bookmarks} rotated={cssLandscape} onScrub={setScrubbing}
+          <Scrubber video={ref.current} time={time} duration={duration} buffered={buffered} bookmarks={bookmarks} previewFrames={previewFrames} loopRange={loopRange} rotated={cssLandscape} onScrub={setScrubbing}
             onPreview={setScrubPreview}
             onSeek={value => { const v = video(); if (v) v.currentTime = value; setTime(value); }} />
           <div className="mt-0.5 flex items-center gap-0.5 text-white">
@@ -1252,10 +1340,14 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
                 );
               })()}
             </div>
-            <SubtitleMenu tracks={tracks} current={track} delay={subDelay} open={subMenu}
+            <SubtitleMenu tracks={tracks} current={track} localName={localSub?.track.name} savingLocal={savingLocalSub}
+              delay={subDelay} style={subStyle} mobileSheet={!cssLandscape && isMobile} open={subMenu}
               onOpen={open => { if (open) closeAllMenus(); setSubMenu(open); }}
-              onPick={picked => { setTrackName(picked?.name ?? null); setSubtitlesOff(!picked); setSubMenu(false); }}
+              onPick={picked => { setLocalSub(null); setTrackName(picked?.name ?? null); setSubtitlesOff(!picked); setSubMenu(false); }}
               onDelay={value => setSubDelay(Math.round(value * 10) / 10)}
+              onStyle={updateSubStyle}
+              onPickLocal={onPickLocalSub}
+              onSaveLocal={onUploadSubtitle ? () => void onSaveLocalSub() : undefined}
               onSearch={onSearchSubtitles ? () => {
                 setSubMenu(false);
                 video()?.pause();
@@ -1269,7 +1361,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
             )}
             {/* Compact playback tools popover (desktop/landscape) or bottom sheet (narrow portrait phone) */}
             <div className="relative">
-              <IconButton label="画面与播放选项" active={toolsMenu || fitMode === "cover" || mirrored || sleepMode !== "off"}
+              <IconButton label="画面与播放选项" active={toolsMenu || fitMode === "cover" || mirrored || sleepMode !== "off" || loopRange.a !== null}
                 onClick={() => { const nextOpen = !toolsMenu; closeAllMenus(); setToolsMenu(nextOpen); }}>
                 <SlidersHorizontalIcon size={18} />
               </IconButton>
@@ -1295,6 +1387,40 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
                         {mirrored ? "已开启" : "关闭"}
                       </button>
                     </div>
+                    {duration > 10 && (
+                      <div className="mt-1 flex items-center justify-between gap-2 px-1 py-1.5">
+                        <span className="inline-flex items-center gap-1.5 text-white/75">
+                          <RepeatIcon size={15} />A-B 循环
+                          {loopRange.a !== null && (
+                            <span className="font-mono text-[11px] text-accent tabular">
+                              {formatClock(loopRange.a)}–{loopRange.b !== null ? formatClock(loopRange.b) : "?"}
+                            </span>
+                          )}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          {loopRange.a === null ? (
+                            <button type="button" onClick={() => { setLoopRange({ a: Math.floor(time), b: null }); setNotice(`已设起点 A：${formatClock(time)}`); }}
+                              className="rounded-full bg-white/10 px-2.5 py-1 text-[11.5px] text-white/85 hover:bg-white/18">设 A 点</button>
+                          ) : loopRange.b === null ? (
+                            <>
+                              <button type="button" onClick={() => {
+                                const b = Math.floor(time);
+                                if (b <= loopRange.a! + 1) { setNotice("B 点需要晚于 A 点"); return; }
+                                setLoopRange({ a: loopRange.a, b });
+                                const v = video();
+                                if (v) v.currentTime = loopRange.a!;
+                                setNotice(`A-B 循环已开启：${formatClock(loopRange.a!)} 至 ${formatClock(b)}`);
+                              }} className="rounded-full bg-accent px-2.5 py-1 text-[11.5px] font-medium text-accent-ink">设 B 点</button>
+                              <button type="button" onClick={() => setLoopRange({ a: null, b: null })}
+                                className="rounded-full bg-white/10 px-2 py-1 text-[11.5px] text-white/70 hover:text-white">取消</button>
+                            </>
+                          ) : (
+                            <button type="button" onClick={() => { setLoopRange({ a: null, b: null }); setNotice("已关闭 A-B 循环"); }}
+                              className="rounded-full bg-accent/20 px-2.5 py-1 text-[11.5px] text-accent hover:bg-accent/30">清除</button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                     <div className="mt-2 border-t border-white/10 pt-2.5">
                       <p className="mb-2 flex items-center gap-1.5 px-1 text-[12px] text-white/60"><MoonIcon size={13} />定时停止</p>
                       <div className="grid grid-cols-5 gap-1.5">

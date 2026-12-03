@@ -32,7 +32,7 @@ type AdultConfig struct {
 	Paths           []string `json:"paths"`
 	PasswordHash    string   `json:"password_hash,omitempty"`
 	PasswordEnabled *bool    `json:"password_enabled,omitempty"`
-	HideNav         bool     `json:"hide_nav,omitempty"`
+	HideNav         *bool    `json:"hide_nav,omitempty"`
 	Blur            *bool    `json:"blur,omitempty"`
 	Aspect          string   `json:"aspect,omitempty"` // "landscape" | "portrait"
 	AutoScrape      *bool    `json:"auto_scrape,omitempty"`
@@ -48,6 +48,13 @@ func (c AdultConfig) PasswordActive() bool {
 	}
 	if c.PasswordEnabled != nil {
 		return *c.PasswordEnabled
+	}
+	return true
+}
+
+func (c AdultConfig) HideNavEnabled() bool {
+	if c.HideNav != nil {
+		return *c.HideNav
 	}
 	return true
 }
@@ -490,6 +497,24 @@ func (s *AdultStore) Covers(realPath string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.cfg.Enabled || len(s.cfg.Paths) == 0 {
+		return false
+	}
+	clean := stdpath.Clean(realPath)
+	for _, root := range s.cfg.Paths {
+		r := stdpath.Clean(root)
+		if r == "/" || clean == r || strings.HasPrefix(clean, r+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// CoversConfigured reports whether realPath sits inside any configured private
+// path even if the vault toggle is currently off, preventing progress leaks.
+func (s *AdultStore) CoversConfigured(realPath string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.cfg.Paths) == 0 {
 		return false
 	}
 	clean := stdpath.Clean(realPath)

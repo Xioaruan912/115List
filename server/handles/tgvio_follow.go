@@ -8,17 +8,20 @@ import (
 	stdpath "path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	_115 "github.com/OpenListTeam/OpenList/v4/drivers/115"
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/offline_download/tool"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/OpenListTeam/tache"
@@ -26,20 +29,28 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
-// TGVIO: 追番 — a followed season is checked against the resource site, and an
-// episode the library does not have yet is downloaded by itself. The download
-// lands in the folder 找资源 uses; the organizer files it into the season.
+// TGVIO: 追番 — a followed season is checked against the built-in multi-source
+// engine (115 PanSou instant transfer preferred, Mikan/DMHY/Knaben/Nyaa/BitSearch
+// magnet offline fallback; legacy site readers still supported), and any missing
+// episode is saved into the season folder and auto-organized.
+
+const followSiteMulti = "multi"
 
 type followEntry struct {
-	Path      string           `json:"path"` // the season's folder (real)
-	TMDb      int              `json:"tmdb"`
-	Title     string           `json:"title"`
-	Season    int              `json:"season"`
-	Site      string           `json:"site"`
-	SeedTitle string           `json:"seed_title"`
-	Query     string           `json:"query"`
-	At        int64            `json:"at"`
-	Requested map[string]int64 `json:"requested,omitempty"` // release -> first asked (unix)
+	Path        string           `json:"path"` // the season's folder (real)
+	TMDb        int              `json:"tmdb"`
+	Title       string           `json:"title"`
+	Original    string           `json:"original,omitempty"`
+	Season      int              `json:"season"`
+	Site        string           `json:"site"` // "multi" or legacy reader site id
+	SeedTitle   string           `json:"seed_title,omitempty"`
+	Query       string           `json:"query"`
+	Filter      string           `json:"filter,omitempty"` // optional space/comma keywords required in release title
+	At          int64            `json:"at"`
+	LastChecked int64            `json:"last_checked,omitempty"`
+	LastAdded   []string         `json:"last_added,omitempty"`
+	LastError   string           `json:"last_error,omitempty"`
+	Requested   map[string]int64 `json:"requested,omitempty"` // release/ep key -> first asked (unix)
 }
 
 type followStore struct {
@@ -128,10 +139,59 @@ func TgvioFollowAdd(c *gin.Context) {
 	s.mu.Lock()
 	if i := s.find(real); i >= 0 {
 		entry.Requested = s.items[i].Requested
+		entry.Filter = s.items[i].Filter
+		entry.LastChecked = s.items[i].LastChecked
+		entry.LastAdded = s.items[i].LastAdded
 		s.items[i] = entry
 	} else {
 		s.items = append(s.items, entry)
 	}
+	s.saveLocked()
+	s.mu.Unlock()
+	if shown, ok := user.ShowPath(real); ok {
+		entry.Path = shown
+	}
+	entry.Requested = nil
+	common.SuccessResp(c, gin.H{"item": entry})
+}
+
+type followUpdateReq struct {
+	Path   string  `json:"path"`
+	Query  *string `json:"query"`
+	Filter *string `json:"filter"`
+}
+
+// TgvioFollowUpdate: POST /api/tgvio/follow/update {path, query?, filter?}
+func TgvioFollowUpdate(c *gin.Context) {
+	var req followUpdateReq
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Path) == "" {
+		common.ErrorStrResp(c, "path is required", 400)
+		return
+	}
+	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	real, err := user.JoinPath(req.Path)
+	if err != nil {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return
+	}
+	s := follows()
+	s.mu.Lock()
+	i := s.find(real)
+	if i < 0 {
+		s.mu.Unlock()
+		common.ErrorStrResp(c, "not following this season", 404)
+		return
+	}
+	if req.Query != nil {
+		q := strings.TrimSpace(*req.Query)
+		if q != "" {
+			s.items[i].Query = q
+		}
+	}
+	if req.Filter != nil {
+		s.items[i].Filter = strings.TrimSpace(*req.Filter)
+	}
+	entry := s.items[i]
 	s.saveLocked()
 	s.mu.Unlock()
 	if shown, ok := user.ShowPath(real); ok {
@@ -174,7 +234,21 @@ func TgvioFollowCheck(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"parts": parts})
 }
 
-// followFor: the series a folder belongs to, and its title on the resource site.
+func hasDirectSearchEngine(cfg tgvio.ResourceConfig) bool {
+	if cfg.PanSouEnabled() || cfg.BTEnabled() {
+		return true
+	}
+	for _, s := range cfg.Sites {
+		if s.Enabled && s.Reader == "torznab" {
+			return true
+		}
+	}
+	return false
+}
+
+// followFor: resolves a season folder to a follow entry. Prefers the built-in
+// multi-source direct-search engine (PanSou 115 + BT + Torznab), falling back
+// to legacy HTML site readers only when direct search is disabled.
 func followFor(ctx context.Context, dir string) (followEntry, error) {
 	parent, base := stdpath.Dir(dir), stdpath.Base(dir)
 	found, _ := posters().Lookup(parent, []string{base})
@@ -190,19 +264,35 @@ func followFor(ctx context.Context, dir string) (followEntry, error) {
 	if err != nil || details == nil || details.None {
 		return followEntry{}, fmt.Errorf("读不到这个剧的资料")
 	}
+	cfg := resourceSites().Config()
+	if !cfg.Enabled {
+		return followEntry{}, fmt.Errorf("请先在设置中启用「找资源」")
+	}
+	query := strings.TrimSpace(yearSuffix.ReplaceAllString(base, ""))
+	if query == "" {
+		query = details.Title
+	}
+	if hasDirectSearchEngine(cfg) {
+		return followEntry{
+			Path:     dir,
+			TMDb:     p.ID,
+			Title:    details.Title,
+			Original: strings.TrimSpace(details.Original),
+			Season:   season,
+			Site:     followSiteMulti,
+			Query:    query,
+			At:       time.Now().Unix(),
+		}, nil
+	}
 	site := ""
-	for _, s := range resourceSites().Config().Sites {
-		if s.Enabled && s.Reader != "" {
+	for _, s := range cfg.Sites {
+		if s.Enabled && s.Reader != "" && s.Reader != "torznab" {
 			site = s.ID
 			break
 		}
 	}
 	if site == "" {
-		return followEntry{}, fmt.Errorf("没有可用的资源站")
-	}
-	query := strings.TrimSpace(yearSuffix.ReplaceAllString(base, ""))
-	if query == "" {
-		query = details.Title
+		return followEntry{}, fmt.Errorf("没有可用的资源搜索引擎，请在设置中开启内置盘搜或 BT 直搜")
 	}
 	reader, err := resourceSites().ReaderFor(site)
 	if err != nil {
@@ -216,7 +306,7 @@ func followFor(ctx context.Context, dir string) (followEntry, error) {
 	if best == nil {
 		return followEntry{}, fmt.Errorf("资源站上没有找到「%s」", query)
 	}
-	return followEntry{Path: dir, TMDb: p.ID, Title: details.Title, Season: season,
+	return followEntry{Path: dir, TMDb: p.ID, Title: details.Title, Original: strings.TrimSpace(details.Original), Season: season,
 		Site: site, SeedTitle: best.ID, Query: query, At: time.Now().Unix()}, nil
 }
 
@@ -262,9 +352,224 @@ func normalizeNames(s string) string {
 }
 
 var episodeInName = regexp.MustCompile(`(?i)S(\d{1,2})E(\d{1,4})`)
+var followFilterSep = regexp.MustCompile(`[\s,，、;；]+`)
 
-// checkFollows: for every followed season, the site's releases the library
-// does not have yet go into the download folder.
+// followFilterMatches returns true if title contains every keyword specified in filter.
+func followFilterMatches(title, filter string) bool {
+	f := strings.TrimSpace(filter)
+	if f == "" {
+		return true
+	}
+	low := strings.ToLower(title)
+	for _, tok := range followFilterSep.Split(f, -1) {
+		tok = strings.ToLower(strings.TrimSpace(tok))
+		if tok == "" {
+			continue
+		}
+		if !strings.Contains(low, tok) {
+			return false
+		}
+	}
+	return true
+}
+
+func scoreFollowHit(hit tgvio.ResourceHit) int {
+	score := 0
+	if hit.Kind == "115" {
+		score += 400
+	}
+	low := strings.ToLower(hit.Title)
+	if strings.Contains(low, "中字") || strings.Contains(low, "简") || strings.Contains(low, "繁") || strings.Contains(low, "chs") || strings.Contains(low, "cht") || strings.Contains(low, "中英") {
+		score += 60
+	}
+	if strings.Contains(low, "2160p") || strings.Contains(low, "4k") {
+		score += 35
+	} else if strings.Contains(low, "1080p") {
+		score += 30
+	} else if strings.Contains(low, "720p") {
+		score += 15
+	}
+	if hit.Seeders > 0 {
+		s := hit.Seeders
+		if s > 50 {
+			s = 50
+		}
+		score += s
+	}
+	return score
+}
+
+type followEpPick struct {
+	Season  int
+	Episode int
+	Best115 *tgvio.ResourceHit
+	BestMag *tgvio.ResourceHit
+}
+
+func episodeFromTitle(title string, wantSeason int, counts map[int]int) (int, int) {
+	season, ep := tgvio.ParseEpisode(title)
+	if ep == 0 {
+		return 0, 0
+	}
+	season, ep = placeInSeason(counts, season, ep)
+	if season == 0 && wantSeason > 0 {
+		explicit := tgvio.SeasonOf(title)
+		if explicit == 0 || explicit == wantSeason {
+			season = wantSeason
+		}
+	}
+	return season, ep
+}
+
+// pickFollowCandidates groups direct-search hits by missing episode and selects
+// the highest-scoring 115 instant share (preferred) plus best magnet fallback.
+func pickFollowCandidates(hits []tgvio.ResourceHit, wantSeason int, counts map[int]int, have map[[2]int]bool, requested map[string]int64, filter string, now int64, force bool) []followEpPick {
+	type bucket struct {
+		season  int
+		ep      int
+		best115 *tgvio.ResourceHit
+		s115    int
+		bestMag *tgvio.ResourceHit
+		sMag    int
+	}
+	byEp := map[[2]int]*bucket{}
+	for i := range hits {
+		h := hits[i]
+		if h.URL == "" || !followFilterMatches(h.Title, filter) {
+			continue
+		}
+		season, ep := episodeFromTitle(h.Title, wantSeason, counts)
+		if ep == 0 {
+			continue
+		}
+		if wantSeason > 0 && season != wantSeason {
+			continue
+		}
+		key := [2]int{season, ep}
+		if have[key] {
+			continue
+		}
+		epReqKey := fmt.Sprintf("S%02dE%02d", season, ep)
+		if !force {
+			if at, ok := requested[epReqKey]; ok && now-at < 3*24*3600 {
+				continue
+			}
+			if at, ok := requested[h.ID]; ok && now-at < 3*24*3600 {
+				continue
+			}
+		}
+		b := byEp[key]
+		if b == nil {
+			b = &bucket{season: season, ep: ep}
+			byEp[key] = b
+		}
+		sc := scoreFollowHit(h)
+		cp := h
+		if h.Kind == "115" {
+			if b.best115 == nil || sc > b.s115 {
+				b.best115 = &cp
+				b.s115 = sc
+			}
+		} else if h.Kind == "magnet" {
+			if b.bestMag == nil || sc > b.sMag {
+				b.bestMag = &cp
+				b.sMag = sc
+			}
+		}
+	}
+	out := make([]followEpPick, 0, len(byEp))
+	for _, b := range byEp {
+		if b.best115 != nil || b.bestMag != nil {
+			out = append(out, followEpPick{Season: b.season, Episode: b.ep, Best115: b.best115, BestMag: b.bestMag})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Season != out[j].Season {
+			return out[i].Season < out[j].Season
+		}
+		return out[i].Episode < out[j].Episode
+	})
+	return out
+}
+
+// receiveFollow115 tries to save a single episode from a verified 115 share link
+// straight into the season directory. Returns false if no matching video file is found.
+func receiveFollow115(ctx context.Context, seasonDir, link string, wantSeason, wantEp int, counts map[int]int) bool {
+	code, pass, ok := parseShareLink(link)
+	if !ok {
+		return false
+	}
+	storage, actual, err := op.GetStorageAndActualPath(seasonDir)
+	if err != nil {
+		return false
+	}
+	pan, ok := storage.(*_115.Pan115)
+	if !ok {
+		return false
+	}
+	snap, err := pan.ShareSnap(ctx, code, pass, "")
+	if err != nil || len(snap.Items) == 0 {
+		return false
+	}
+	var matchedIDs []string
+	var videoIDs []string
+	for _, item := range snap.Items {
+		if item.IsDir || !tgvio.IsVideo(item.Name) {
+			continue
+		}
+		videoIDs = append(videoIDs, item.ID)
+		s, e := episodeFromTitle(item.Name, wantSeason, counts)
+		if e == wantEp && (wantSeason == 0 || s == wantSeason) {
+			matchedIDs = append(matchedIDs, item.ID)
+		}
+	}
+	ids := matchedIDs
+	// Single-video share whose share title already matched the episode.
+	if len(ids) == 0 && len(videoIDs) == 1 && len(snap.Items) <= 3 {
+		ids = videoIDs
+	}
+	if len(ids) == 0 {
+		return false
+	}
+	if _, _, err := receiveShare(ctx, pan, actual, seasonDir, code, pass, ids, snap); err != nil {
+		log.Warnf("tgvio follow 115 save S%02dE%02d: %v", wantSeason, wantEp, err)
+		return false
+	}
+	_ = organizeStore().Mark(seasonDir, true)
+	KickAutoOrganize()
+	return true
+}
+
+func scanExistingEpisodes(ctx context.Context, dir string, wantSeason int, counts map[int]int) map[[2]int]bool {
+	have := map[[2]int]bool{}
+	objs, err := fs.List(ctx, dir, &fs.ListArgs{Refresh: true})
+	if err != nil {
+		return have
+	}
+	for _, o := range objs {
+		if o.IsDir() {
+			continue
+		}
+		name := o.GetName()
+		if !tgvio.IsVideo(name) {
+			continue
+		}
+		if m := episodeInName.FindStringSubmatch(name); m != nil {
+			season, _ := strconv.Atoi(m[1])
+			ep, _ := strconv.Atoi(m[2])
+			have[[2]int{season, ep}] = true
+			continue
+		}
+		if s, ep := episodeFromTitle(name, wantSeason, counts); ep > 0 {
+			have[[2]int{s, ep}] = true
+		}
+	}
+	return have
+}
+
+// checkFollows: for every followed season, checks the built-in multi-source engine
+// (or legacy site reader) and saves missing episodes (115 instant transfer preferred,
+// magnet offline download fallback).
 func checkFollows(ctx context.Context, force bool) ([]string, error) {
 	cfg := resourceSites().Config()
 	if !cfg.Enabled {
@@ -280,42 +585,127 @@ func checkFollows(ctx context.Context, force bool) ([]string, error) {
 	}
 	parts := []string{}
 	now := time.Now().Unix()
+	directAvail := hasDirectSearchEngine(cfg)
+
 	for i := range items {
 		it := &items[i]
+		it.LastChecked = now
+		it.LastError = ""
+		addedThisSeason := []string{}
+		counts := seasonCounts(ctx, it.TMDb)
+		have := scanExistingEpisodes(ctx, it.Path, it.Season, counts)
+
+		useMulti := it.Site == followSiteMulti || it.Site == "" || it.SeedTitle == ""
+		if !useMulti {
+			if _, err := resourceSites().ReaderFor(it.Site); err != nil && directAvail {
+				useMulti = true
+			}
+		}
+
+		if useMulti {
+			if !directAvail {
+				it.LastError = "未启用内置多源搜索引擎"
+				continue
+			}
+			q := strings.TrimSpace(it.Query)
+			if q == "" {
+				q = it.Title
+			}
+			alt := strings.TrimSpace(it.Original)
+			if alt == "" && it.TMDb > 0 {
+				if d, err := posters().Details(ctx, "tv", it.TMDb); err == nil && d != nil {
+					alt = strings.TrimSpace(d.Original)
+					it.Original = alt
+				}
+			}
+			sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			res, err := resourceSites().SearchWithAlt(sctx, q, alt)
+			cancel()
+			if err != nil {
+				it.LastError = err.Error()
+				log.Warnf("tgvio follow multi %s: %v", it.Title, err)
+				continue
+			}
+			picks := pickFollowCandidates(res.Items, it.Season, counts, have, it.Requested, it.Filter, now, force)
+			for _, pick := range picks {
+				epTag := fmt.Sprintf("S%02dE%02d", pick.Season, pick.Episode)
+				saved := false
+				if pick.Best115 != nil {
+					if receiveFollow115(ctx, it.Path, pick.Best115.URL, pick.Season, pick.Episode, counts) {
+						saved = true
+						if it.Requested == nil {
+							it.Requested = map[string]int64{}
+						}
+						it.Requested[epTag] = now
+						it.Requested[pick.Best115.ID] = now
+						label := fmt.Sprintf("%s %s（115秒存）", it.Title, epTag)
+						parts = append(parts, label)
+						addedThisSeason = append(addedThisSeason, epTag)
+						log.Infof("tgvio follow 115: %s -> %s (%s)", it.Title, epTag, pick.Best115.Title)
+					}
+				}
+				if !saved && pick.BestMag != nil {
+					dst := cfg.Folder
+					if dst == "" {
+						dst = it.Path
+					}
+					t, err := tool.AddURL(ctx, &tool.AddURLArgs{URL: pick.BestMag.URL, DstDirPath: dst, Tool: "115 Cloud"})
+					if err != nil {
+						log.Warnf("tgvio follow magnet %s %s: %v", it.Title, epTag, err)
+						continue
+					}
+					go waitAndWrap(ctx, t, dst, it.Path, pick.BestMag.Title)
+					if it.Requested == nil {
+						it.Requested = map[string]int64{}
+					}
+					it.Requested[epTag] = now
+					it.Requested[pick.BestMag.ID] = now
+					label := fmt.Sprintf("%s %s（离线）", it.Title, epTag)
+					parts = append(parts, label)
+					addedThisSeason = append(addedThisSeason, epTag)
+					log.Infof("tgvio follow magnet: %s -> %s (%s)", it.Title, epTag, pick.BestMag.Title)
+				}
+				if len(parts) >= 8 {
+					break
+				}
+			}
+			if len(addedThisSeason) > 0 {
+				it.LastAdded = addedThisSeason
+			}
+			continue
+		}
+
+		// Legacy HTML site reader path (backward compatible).
 		reader, err := resourceSites().ReaderFor(it.Site)
 		if err != nil {
+			it.LastError = err.Error()
 			continue
 		}
 		seeds, err := reader.Seeds(ctx, it.SeedTitle)
 		if err != nil {
+			it.LastError = err.Error()
 			log.Warnf("tgvio follow %s: %v", it.Title, err)
 			continue
 		}
-		have := map[[2]int]bool{}
-		objs, err := fs.List(ctx, it.Path, &fs.ListArgs{Refresh: true})
-		if err == nil {
-			for _, o := range objs {
-				if m := episodeInName.FindStringSubmatch(o.GetName()); m != nil {
-					season, _ := strconv.Atoi(m[1])
-					ep, _ := strconv.Atoi(m[2])
-					have[[2]int{season, ep}] = true
-				}
-			}
-		}
-		counts := seasonCounts(ctx, it.TMDb)
 		for _, seed := range seeds {
-			season, ep := tgvio.ParseEpisode(seed.Title)
+			if !followFilterMatches(seed.Title, it.Filter) {
+				continue
+			}
+			season, ep := episodeFromTitle(seed.Title, it.Season, counts)
 			if ep == 0 {
 				continue
 			}
-			season, ep = placeInSeason(counts, season, ep)
 			if it.Season > 0 && season != it.Season {
 				continue
 			}
 			if have[[2]int{season, ep}] {
 				continue
 			}
+			epTag := fmt.Sprintf("S%02dE%02d", season, ep)
 			if at, ok := it.Requested[seed.ID]; ok && now-at < 3*24*3600 && !force {
+				continue
+			}
+			if at, ok := it.Requested[epTag]; ok && now-at < 3*24*3600 && !force {
 				continue
 			}
 			magnet, err := reader.Magnet(ctx, seed.ID)
@@ -332,17 +722,32 @@ func checkFollows(ctx context.Context, force bool) ([]string, error) {
 				it.Requested = map[string]int64{}
 			}
 			it.Requested[seed.ID] = now
-			parts = append(parts, fmt.Sprintf("%s S%02dE%02d", it.Title, season, ep))
-			log.Infof("tgvio follow: %s -> S%02dE%02d (%s)", it.Title, season, ep, seed.Title)
+			it.Requested[epTag] = now
+			parts = append(parts, fmt.Sprintf("%s %s", it.Title, epTag))
+			addedThisSeason = append(addedThisSeason, epTag)
+			log.Infof("tgvio follow: %s -> %s (%s)", it.Title, epTag, seed.Title)
 			if len(parts) >= 8 {
 				break
 			}
 		}
+		if len(addedThisSeason) > 0 {
+			it.LastAdded = addedThisSeason
+		}
 	}
 	s.mu.Lock()
 	for i := range items {
-		if j := s.find(items[i].Path); j >= 0 && items[i].Requested != nil {
-			s.items[j].Requested = items[i].Requested
+		if j := s.find(items[i].Path); j >= 0 {
+			if items[i].Requested != nil {
+				s.items[j].Requested = items[i].Requested
+			}
+			if items[i].Original != "" {
+				s.items[j].Original = items[i].Original
+			}
+			s.items[j].LastChecked = items[i].LastChecked
+			s.items[j].LastError = items[i].LastError
+			if len(items[i].LastAdded) > 0 {
+				s.items[j].LastAdded = items[i].LastAdded
+			}
 		}
 	}
 	s.saveLocked()

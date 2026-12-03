@@ -1,10 +1,11 @@
-import { ArrowUUpLeftIcon, FilmReelIcon, FilmSlateIcon, CaretRightIcon, GearIcon, ListBulletsIcon, LockKeyIcon, MagnifyingGlassIcon, MoonIcon, PushPinIcon, ShareNetworkIcon, SignOutIcon, SquaresFourIcon, SunIcon, UserIcon, HouseIcon, DesktopIcon, SparkleIcon } from "@phosphor-icons/react";
+import { ArrowUUpLeftIcon, FilmReelIcon, FilmSlateIcon, CaretRightIcon, GearIcon, ListBulletsIcon, MagnifyingGlassIcon, MoonIcon, PushPinIcon, ShareNetworkIcon, SignOutIcon, SquaresFourIcon, StackIcon, SunIcon, UserIcon, HouseIcon, DesktopIcon, SparkleIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { useState, type DragEvent } from "react";
 import { useLocation } from "wouter";
 import { adult } from "../api/adult";
 import { useIsMobile } from "../hooks/useMedia";
+import { useStealthTrigger } from "../hooks/useStealthTrigger";
 import * as actions from "../lib/actions";
 import { spring } from "../lib/motion";
 import { encodePath, parent, segments } from "../lib/path";
@@ -182,6 +183,8 @@ export function TopBar({ path }: { path: string }) {
     staleTime: 5 * 60_000,
     retry: false,
   });
+  const markTrigger = useStealthTrigger(!!adultStatus.data?.enabled, () => navigate("/@space"), { allowTriple: true });
+  const cinemaHold = useStealthTrigger(!!adultStatus.data?.enabled, () => navigate("/@space"));
   return (
     <header className="pointer-events-none fixed inset-x-0 top-0 z-20 pt-[env(safe-area-inset-top)]">
       <div className="absolute inset-0 -bottom-6 bg-gradient-to-b from-bg via-bg/85 to-transparent" />
@@ -193,8 +196,11 @@ export function TopBar({ path }: { path: string }) {
               <ArrowUUpLeftIcon size={18} />
             </motion.button>
           ) : (
-            <motion.button key="mark" onClick={() => navigate("/")} aria-label={title}
-              className="shrink-0 transition-transform hover:rotate-[-8deg] active:scale-90"
+            <motion.button key="mark"
+              {...markTrigger.pointerProps}
+              onClick={() => markTrigger.handleClick(() => navigate("/"))}
+              aria-label={title}
+              className="shrink-0 select-none transition-transform hover:rotate-[-8deg] active:scale-90"
               initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.6 }} transition={spring.pop}>
               <Mark className="size-8 text-[16px]" />
             </motion.button>
@@ -224,13 +230,16 @@ export function TopBar({ path }: { path: string }) {
         )}
         {palette && <span className="h-9 touch:h-11 sm:w-44 lg:w-60" />}
         {library.enabled && (
-          <motion.button className="icon-btn" aria-label="片库" title="片库" onClick={() => navigate("/@library")} whileTap={{ scale: 0.9 }}>
+          <motion.button className="icon-btn select-none" aria-label="片库" title="片库"
+            {...cinemaHold.pointerProps}
+            onClick={() => cinemaHold.handleClick(() => navigate("/@library"))}
+            whileTap={{ scale: 0.9 }}>
             <FilmReelIcon size={18} />
           </motion.button>
         )}
         {adultStatus.data?.enabled && !adultStatus.data?.hide_nav && (
-          <motion.button className="icon-btn" aria-label="私密片库" title="私密片库" onClick={() => navigate("/@private")} whileTap={{ scale: 0.9 }}>
-            <LockKeyIcon size={18} />
+          <motion.button className="icon-btn" aria-label="扩展空间" title="扩展空间" onClick={() => navigate("/@space")} whileTap={{ scale: 0.9 }}>
+            <StackIcon size={18} />
           </motion.button>
         )}
         <div className="hidden sm:block"><ViewToggle path={path} /></div>

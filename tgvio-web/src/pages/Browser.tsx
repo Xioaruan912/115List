@@ -8,7 +8,8 @@ import { Palette } from "../components/Palette";
 import { Stage } from "../components/Stage";
 import { TopBar } from "../components/TopBar";
 import { Transfers } from "../components/Transfers";
-import { useDir } from "../hooks/useDir";
+import { isAdultPath } from "../api/adult";
+import { hasExplicitPassword, useDir } from "../hooks/useDir";
 import { encodePath, parent } from "../lib/path";
 import { can, isGuest, Perm } from "../lib/perm";
 import { useToasts } from "../stores/toast";
@@ -104,7 +105,7 @@ export function Browser({ path }: { path: string }) {
   useEffect(() => {
     const title = useSession.getState().settings.site_title || "OpenList";
     document.title = path === "/" ? title : `${path.split("/").pop()} - ${title}`;
-    usePins.getState().visit(path);
+    if (!isAdultPath(path) && !hasExplicitPassword(path)) usePins.getState().visit(path);
   }, [path]);
 
   return (

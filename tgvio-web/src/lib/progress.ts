@@ -1,3 +1,4 @@
+import { isAdultPath, setAdultPathHashes } from "../api/adult";
 import { apiUrl, authHeaders, get, post } from "./api";
 
 /**
@@ -55,6 +56,7 @@ export function resumeAt(path: string): number {
 
 export function saveProgress(path: string, time: number, duration: number): void {
   if (!Number.isFinite(duration) || duration < 60) return;
+  if (isAdultPath(path)) return;
   const done = duration - time < 25;
   const entry: Progress = done
     ? { time: Math.round(duration), duration: Math.round(duration), at: Date.now(), done: true }
@@ -138,18 +140,36 @@ function queue(path: string, entry: Progress): void {
   timer = window.setTimeout(() => void flush(), 5000);
 }
 
-/** Server entries newer than ours replace ours. */
-function adopt(items: Store | null | undefined): void {
-  if (!items) return;
+/** Server entries newer than ours replace ours, while scrubbing private/locked paths. */
+function adopt(items: Store | null | undefined, excludeHashes?: string[]): void {
+  if (Array.isArray(excludeHashes) && excludeHashes.length > 0) {
+    setAdultPathHashes(excludeHashes);
+  }
   let next: Store | null = null;
-  for (const [path, entry] of Object.entries(items)) {
-    const mine = store[path];
-    if (mine && mine.at >= entry.at) continue;
-    next ??= { ...store };
-    next[path] = entry;
+  // Purge any private/locked keys from both local cache and pending queue.
+  for (const key of Object.keys(pending)) {
+    if (!key.startsWith("share:") && isAdultPath(key)) delete pending[key];
+  }
+  for (const key of Object.keys(store)) {
+    if (!key.startsWith("share:") && isAdultPath(key)) {
+      next ??= { ...store };
+      delete next[key];
+    }
+  }
+  if (items) {
+    for (const [path, entry] of Object.entries(items)) {
+      if (!path.startsWith("share:") && isAdultPath(path)) continue;
+      const base = next ?? store;
+      const mine = base[path];
+      if (mine && mine.at >= entry.at) continue;
+      next ??= { ...store };
+      next[path] = entry;
+    }
   }
   if (next) commit(next);
 }
+
+interface ProgressReply { items: Store; exclude_hashes?: string[] }
 
 async function flush(): Promise<void> {
   clearTimeout(timer);
@@ -158,8 +178,8 @@ async function flush(): Promise<void> {
   const generation = accountGeneration;
   pending = {};
   try {
-    const reply = await post<{ items: Store }>("/tgvio/progress", { items });
-    if (generation === accountGeneration) adopt(reply.items);
+    const reply = await post<ProgressReply>("/tgvio/progress", { items });
+    if (generation === accountGeneration) adopt(reply.items, reply.exclude_hashes);
   } catch {
     if (generation === accountGeneration) pending = { ...items, ...pending }; // offline: try again with the next change
   }
@@ -182,8 +202,8 @@ async function pull(): Promise<void> {
   if (!syncing) return;
   const generation = accountGeneration;
   try {
-    const reply = await get<{ items: Store }>("/tgvio/progress");
-    if (generation === accountGeneration) adopt(reply.items);
+    const reply = await get<ProgressReply>("/tgvio/progress");
+    if (generation === accountGeneration) adopt(reply.items, reply.exclude_hashes);
   } catch { /* offline: local copy stands */ }
 }
 

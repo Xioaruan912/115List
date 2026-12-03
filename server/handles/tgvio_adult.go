@@ -182,7 +182,9 @@ func TgvioAdultStatus(c *gin.Context) {
 	user, _ := c.Request.Context().Value(conf.UserKey).(*model.User)
 	unlocked := false
 	shownPaths := []string{}
+	pathHashes := []string{}
 	if user != nil {
+		pathHashes = privateShownHashesForUser(user)
 		unlocked = adultStore().IsUnlocked(int64(user.ID), adultTokenFrom(c))
 		if unlocked {
 			for _, p := range cfg.Paths {
@@ -194,12 +196,13 @@ func TgvioAdultStatus(c *gin.Context) {
 	}
 	common.SuccessResp(c, gin.H{
 		"enabled":      cfg.Enabled,
-		"hide_nav":     cfg.HideNav,
+		"hide_nav":     cfg.HideNavEnabled(),
 		"has_password": cfg.PasswordActive(),
 		"unlocked":     unlocked,
 		"blur":         cfg.BlurEnabled(),
 		"aspect":       cfg.EffectiveAspect(),
 		"paths":        shownPaths,
+		"path_hashes":  pathHashes,
 	})
 }
 
@@ -1006,7 +1009,8 @@ func TgvioAdultAdmin(c *gin.Context) {
 			cfg.Paths = req.Paths
 		}
 		if req.HideNav != nil {
-			cfg.HideNav = *req.HideNav
+			v := *req.HideNav
+			cfg.HideNav = &v
 		}
 		if req.Blur != nil {
 			cfg.Blur = req.Blur
@@ -1066,7 +1070,7 @@ func TgvioAdultAdmin(c *gin.Context) {
 			"has_password":     cfg.PasswordActive(),
 			"password_enabled": cfg.PasswordActive(),
 			"password_set":     cfg.PasswordHash != "",
-			"hide_nav":         cfg.HideNav,
+			"hide_nav":         cfg.HideNavEnabled(),
 			"blur":             cfg.BlurEnabled(),
 			"aspect":           cfg.EffectiveAspect(),
 			"auto_scrape":      cfg.AutoScrapeEnabled(),

@@ -1,12 +1,13 @@
 import {
   ArrowRightIcon, ClockCounterClockwiseIcon, CloudArrowDownIcon, FilmReelIcon, FolderIcon, LinkIcon, DesktopIcon, EyeIcon, EyeSlashIcon, FolderPlusIcon, GaugeIcon, GearIcon, HardDrivesIcon,
-  ListBulletsIcon, ListChecksIcon, LockKeyIcon, MagnifyingGlassIcon, MoonIcon, PushPinIcon, SignOutIcon, SquaresFourIcon, SunIcon, UploadSimpleIcon, UsersIcon,
+  ListBulletsIcon, ListChecksIcon, MagnifyingGlassIcon, MoonIcon, PushPinIcon, SignOutIcon, SquaresFourIcon, SunIcon, UploadSimpleIcon, UsersIcon,
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
+import { isAdultPath } from "../api/adult";
 import { search, siteSearch } from "../api/fs";
 import { library as fetchLibrary, posterSrc } from "../api/posters";
 import { passwordFor, useDir } from "../hooks/useDir";
@@ -159,10 +160,11 @@ function PaletteBody({ path }: { path: string }) {
         });
       }
     }
-    // Pinned & Recent folders
+    // Pinned & Recent folders (never surface private or locked directories)
+    const visiblePins = pinned.filter(p => !isAdultPath(p));
     const matchedPins = q
-      ? pinned.filter(p => score(p, q) >= 0)
-      : pinned;
+      ? visiblePins.filter(p => score(p, q) >= 0)
+      : visiblePins;
     for (const p of matchedPins) {
       out.push({
         id: `pin:${p}`,
@@ -174,7 +176,7 @@ function PaletteBody({ path }: { path: string }) {
       });
     }
     const recentFiltered = recent
-      .filter(p => p !== path && !pinned.includes(p) && (!q || score(p, q) >= 0))
+      .filter(p => p !== path && !visiblePins.includes(p) && !isAdultPath(p) && (!q || score(p, q) >= 0))
       .slice(0, q ? 4 : 5);
     for (const p of recentFiltered) {
       out.push({
@@ -233,7 +235,6 @@ function PaletteBody({ path }: { path: string }) {
         run: () => { usePins.getState().togglePin(path); close(); },
       }] : []),
       { id: "go-library", label: "打开影视片库", icon: <FilmReelIcon size={16} />, run: () => { close(); navigate("/@library"); } },
-      { id: "go-private", label: "打开私密片库", icon: <LockKeyIcon size={16} />, run: () => { close(); navigate("/@private"); } },
       { id: "go-root", label: "返回网盘根目录", icon: <FolderIcon size={16} />, run: () => { close(); navigate("/"); } },
       { id: "view", label: view === "grid" ? "切换到列表视图" : "切换到网格视图", icon: view === "grid" ? <ListBulletsIcon size={16} /> : <SquaresFourIcon size={16} />, run: () => { usePrefs.getState().setView(view === "grid" ? "list" : "grid"); close(); } },
       { id: "blur", label: blur ? "显示封面" : "模糊封面", icon: blur ? <EyeIcon size={16} /> : <EyeSlashIcon size={16} />, run: () => { usePrefs.getState().setBlur(!blur); close(); } },
@@ -250,7 +251,9 @@ function PaletteBody({ path }: { path: string }) {
       { id: "logout", label: "退出登录", icon: <SignOutIcon size={16} />, run: () => { close(); void useSession.getState().signOut(); } },
     ];
     const matched = q ? commands.map(command => ({ command, s: score(command.label, q) })).filter(hit => hit.s >= 0).sort((a, b) => b.s - a.s).map(hit => hit.command) : commands;
-    if (q.startsWith("/") && !q.includes(" ")) {
+    if (q === "//" || q === "@space" || q === "/@space" || q === "/@private") {
+      out.unshift({ id: "go-space", section: "跳转", label: "打开扩展空间", icon: <FolderIcon size={16} />, run: () => { close(); navigate("/@space"); } });
+    } else if (q.startsWith("/") && !q.includes(" ")) {
       out.unshift({ id: "goto", section: "跳转", label: `打开 ${q}`, icon: <ArrowRightIcon size={16} />, run: () => { close(); navigate(encodePath(q)); } });
     }
     out.push(...matched.map(command => ({ ...command, section: "命令" })));
@@ -258,6 +261,13 @@ function PaletteBody({ path }: { path: string }) {
   }, [query, list.data, remote.data, site.data, cinemaLib.data, pinned, recent, me, path, view, blur, navigate]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { setActive(0); }, [query]);
+  useEffect(() => {
+    const onEsc = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") { event.preventDefault(); setPalette(false); }
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, [setPalette]);
   useEffect(() => {
     listRef.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
   }, [active]);

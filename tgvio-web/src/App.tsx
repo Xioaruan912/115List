@@ -58,7 +58,9 @@ function Routes() {
   }
   if (status !== "ready") return <Redirect to={`/@login?redirect=${encodeURIComponent(location)}`} replace />;
   if (location === "/@library" || location.startsWith("/@library?")) return <Suspense fallback={<Splash />}><Library /></Suspense>;
-  if (location === "/@private" || location.startsWith("/@private?")) return <Suspense fallback={<Splash />}><AdultLibrary /></Suspense>;
+  if (location === "/@space" || location.startsWith("/@space?") || location === "/@private" || location.startsWith("/@private?")) {
+    return <Suspense fallback={<Splash />}><AdultLibrary /></Suspense>;
+  }
   if (location.startsWith("/@manage")) {
     if (!isAdmin(me)) return <Redirect to="/" replace />;
     return <Suspense fallback={<Splash />}><Manage /></Suspense>;

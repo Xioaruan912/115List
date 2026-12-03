@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 import { adultImageSrc } from "../api/adult";
 import type { CloudQuality } from "../api/fs";
 import { prettyShortTag, shorts, sortShortTags, type ShortItem, type ShortsPlayResp } from "../api/shorts";
+import { useWakeLock } from "../hooks/useWakeLock";
 import { apiBase } from "../lib/config";
 import { formatBytes } from "../lib/format";
 import { spring } from "../lib/motion";
@@ -84,6 +85,7 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
   const [playInfo, setPlayInfo] = useState<ShortsPlayResp | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [notice, setNotice] = useState("");
+  useWakeLock(playing);
 
   const { w: vw, h: vh } = useWindowSize();
   const dragX = useMotionValue(0);

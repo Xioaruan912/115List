@@ -132,6 +132,7 @@ func TgvioVideo(c *gin.Context) {
 		common.ErrorResp(c, err, code)
 		return
 	}
+	priv := req.Share == "" && isPrivateOrLockedRealPath(real)
 	storage, actual, err := op.GetStorageAndActualPath(real)
 	if err != nil {
 		common.ErrorResp(c, err, 404)
@@ -139,7 +140,7 @@ func TgvioVideo(c *gin.Context) {
 	}
 	cloud, ok := storage.(tgvio.CloudVideo)
 	if !ok {
-		common.SuccessResp(c, gin.H{"qualities": []tgvio.CloudQuality{}})
+		common.SuccessResp(c, gin.H{"qualities": []tgvio.CloudQuality{}, "private": priv})
 		return
 	}
 	obj, err := op.Get(c.Request.Context(), storage, actual)
@@ -153,14 +154,14 @@ func TgvioVideo(c *gin.Context) {
 		if err != nil {
 			reason = err.Error()
 		}
-		common.SuccessResp(c, gin.H{"qualities": []tgvio.CloudQuality{}, "reason": reason})
+		common.SuccessResp(c, gin.H{"qualities": []tgvio.CloudQuality{}, "reason": reason, "private": priv})
 		return
 	}
 	ticket := issueTicket(real)
 	videoTickets.Lock()
 	videoTickets.m[ticket].storage, videoTickets.m[ticket].obj = storage, obj
 	videoTickets.Unlock()
-	common.SuccessResp(c, gin.H{"qualities": qualities, "ticket": ticket})
+	common.SuccessResp(c, gin.H{"qualities": qualities, "ticket": ticket, "private": priv})
 }
 
 // mediaPlaylist is the drive's playlist with every segment pointing back here

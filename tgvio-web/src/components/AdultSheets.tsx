@@ -630,6 +630,7 @@ export function AdultFollowsSheet({ onClose, onSearchCode }: {
           <BellIcon size={15} />{busy ? "检查中…" : "立即检查新作"}
         </button>
       ) : undefined}>
+      <p className="mb-3 text-[12px] text-muted">服务端后台每 6 小时自动巡检关注演员新作，有未入库新片会在顶部铃铛与「追更上新」自动提醒。</p>
       <form className="flex gap-2" onSubmit={e => { e.preventDefault(); if (draft.trim() && !busy) void act(draft.trim(), "add"); }}>
         <input className="field h-10 text-[14px]" value={draft} onChange={e => setDraft(e.target.value)}
           placeholder="输入中文或日文演员名（如 八掛うみ、河北彩花）…" />

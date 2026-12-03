@@ -77,7 +77,7 @@ export function decompress(srcDir: string, dstDir: string, names: string[], opti
 export interface CloudQuality { id: string; name: string; width: number; height: number; bandwidth: number }
 
 /** The drive's transcodes of a video, and a ticket for /tgvio/hls. Empty when there are none. */
-export interface CloudVideo { qualities: CloudQuality[]; ticket?: string; reason?: string }
+export interface CloudVideo { qualities: CloudQuality[]; ticket?: string; reason?: string; private?: boolean }
 
 export function cloudVideo(path: string, password: string): Promise<CloudVideo> {
   return post<CloudVideo>("/tgvio/video", { path, password });

@@ -740,6 +740,9 @@ func TgvioOrganizeRecent(c *gin.Context) {
 	autoMu.Unlock()
 	out := []autoNote{}
 	for _, n := range notes {
+		if isPrivateOrLockedRealPath(n.Path) {
+			continue
+		}
 		if shown, ok := user.ShowPath(n.Path); ok {
 			n.Path = shown
 			out = append(out, n)
@@ -748,6 +751,9 @@ func TgvioOrganizeRecent(c *gin.Context) {
 	autoMu.Lock()
 	active := make([]gin.H, 0, len(autoActive))
 	for dir, state := range autoActive {
+		if isPrivateOrLockedRealPath(dir) {
+			continue
+		}
 		if shown, ok := user.ShowPath(dir); ok {
 			active = append(active, gin.H{"path": shown, "state": state})
 		}
@@ -755,6 +761,9 @@ func TgvioOrganizeRecent(c *gin.Context) {
 	autoMu.Unlock()
 	removed := []gin.H{}
 	for _, f := range recentSwept(50) {
+		if isPrivateOrLockedRealPath(f.Path) {
+			continue
+		}
 		if shown, ok := user.ShowPath(f.Path); ok {
 			removed = append(removed, gin.H{"path": shown, "size": f.Size, "at": f.At})
 		}

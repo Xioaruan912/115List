@@ -1,7 +1,7 @@
 import {
   ArrowSquareOutIcon, ArrowsClockwiseIcon, BookmarkSimpleIcon, CaretDownIcon, CaretLeftIcon, CaretRightIcon, CheckCircleIcon, CheckIcon, ClipboardTextIcon, CloudArrowDownIcon, DownloadSimpleIcon, FileIcon, FolderOpenIcon, FolderSimpleIcon, LightningIcon, MagnetIcon, MagnifyingGlassIcon,
 } from "@phosphor-icons/react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import * as fs from "../api/fs";
@@ -9,6 +9,7 @@ import { organize } from "../api/organize";
 import { posters, type Poster } from "../api/posters";
 import { resources, searchURL, type ResourceHit, type ResourceSite } from "../api/resources";
 import { share115, type ShareItem } from "../api/share115";
+import { watchlist } from "../api/watchlist";
 import { useLibraryScope } from "../hooks/useLibraryScope";
 import { rawMessage } from "../lib/errors";
 import { formatBytes } from "../lib/format";
@@ -74,6 +75,43 @@ function enrichHit(hit: ResourceHit): RankedHit {
 type Filter = "all" | "115" | "subs" | "magnet";
 type SortMode = "best" | "4k" | "pack" | "small";
 type DiscoverTab = "movies" | "tv" | "variety";
+
+const DISCOVER_SEEN_KEY = "tgvio-web:discover-seen-v1";
+
+function loadDiscoverSeen(): { movies: number[]; tv: number[] } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DISCOVER_SEEN_KEY) ?? "{}") as { movies?: unknown; tv?: unknown };
+    const clean = (arr: unknown): number[] =>
+      Array.isArray(arr) ? arr.filter((v): v is number => typeof v === "number" && v > 0).slice(-160) : [];
+    return { movies: clean(raw.movies), tv: clean(raw.tv) };
+  } catch {
+    return { movies: [], tv: [] };
+  }
+}
+
+function recordDiscoverSeen(movies: Poster[], tv: Poster[]): void {
+  try {
+    const prev = loadDiscoverSeen();
+    const merge = (oldIds: number[], nextItems: Poster[], cap = 160): number[] => {
+      const seen = new Set(oldIds);
+      const out = [...oldIds];
+      for (const item of nextItems) {
+        if (item.id > 0 && !seen.has(item.id)) {
+          seen.add(item.id);
+          out.push(item.id);
+        }
+      }
+      // If user has browsed through a huge number of titles, keep the newest tail
+      // so older items can eventually rotate back in instead of starving.
+      return out.length > cap ? out.slice(-Math.floor(cap * 0.75)) : out;
+    };
+    const next = {
+      movies: merge(prev.movies, movies),
+      tv: merge(prev.tv, tv),
+    };
+    localStorage.setItem(DISCOVER_SEEN_KEY, JSON.stringify(next));
+  } catch { /* ignore */ }
+}
 
 function Bookmarklet({ folder }: { folder: string }) {
   const ref = useRef<HTMLAnchorElement>(null);
@@ -160,8 +198,33 @@ function groupOf(items: Magnet[], fallback = PASTED): Group {
 export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBase, folder: fixedFolder, onClose }: {
   initialQuery?: string; initialItems?: Magnet[]; base?: string; folder?: string; onClose: () => void;
 }) {
+  const client = useQueryClient();
   const library = useLibraryScope();
   const sites = useQuery({ queryKey: ["resources"], queryFn: resources.list, staleTime: 5 * 60_000 });
+  const watchlistQuery = useQuery({ queryKey: ["watchlist"], queryFn: watchlist.list, staleTime: 60_000, retry: false });
+  const savedKeys = useMemo(() => new Set((watchlistQuery.data?.items ?? []).map(i => i.key)), [watchlistQuery.data]);
+  const toggleWatchlist = async (item: Poster): Promise<void> => {
+    const key = `${item.kind}:${item.id}`;
+    const has = savedKeys.has(key);
+    try {
+      const res = has
+        ? await watchlist.remove(key)
+        : await watchlist.add({
+            kind: item.kind,
+            id: item.id,
+            title: item.title,
+            original: item.original,
+            year: item.year,
+            poster: item.poster,
+            rating: item.rating,
+            cat: item.cat,
+          });
+      client.setQueryData(["watchlist"], res);
+      toast.success(has ? "已移出想看" : "已加入想看清单", item.title);
+    } catch (e) {
+      toast.error("操作失败", e);
+    }
+  };
   const [query, setQuery] = useState(initialQuery);
   const [searched, setSearched] = useState(initialQuery.trim());
   useEffect(() => { if (!query.trim()) setSearched(""); }, [query]);
@@ -176,14 +239,27 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     retry: false,
   });
 
-  // Empty-state discovery shelf: fresh high-rated multi-genre sample on every open.
+  // Empty-state discovery shelf: fresh multi-genre sample on every open and "换一批",
+  // persisting shown TMDB IDs in localStorage so consecutive batches never repeat.
+  const [discoverBatch, setDiscoverBatch] = useState(0);
   const discoverQuery = useQuery({
-    queryKey: ["resource-discover"],
-    queryFn: resources.discover,
+    queryKey: ["resource-discover", discoverBatch],
+    queryFn: async () => {
+      const seen = loadDiscoverSeen();
+      const res = await resources.discover({
+        excludeMovies: seen.movies,
+        excludeTV: seen.tv,
+        refresh: discoverBatch > 0,
+      });
+      if (res.enabled) {
+        recordDiscoverSeen(res.movies ?? [], [...(res.tv ?? []), ...(res.variety ?? [])]);
+      }
+      return res;
+    },
     enabled: !searched && directEnabled,
-    staleTime: 0,
+    staleTime: Infinity,
     gcTime: 0,
-    refetchOnMount: "always",
+    placeholderData: prev => prev,
     retry: false,
   });
   const [discoverTab, setDiscoverTab] = useState<DiscoverTab>("movies");
@@ -551,12 +627,25 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
               {searched && !searchQuery.isPending && !searchQuery.isError && (tmdbQuery.data || searchQuery.data?.alt_query || inLibrary.length > 0) && (
                 <div className="mt-2 space-y-1.5">
                   {(tmdbQuery.data || searchQuery.data?.alt_query) && (
-                    <p className="text-[12px] text-faint">
-                      {tmdbQuery.data ? `已匹配 TMDB「${tmdbQuery.data.title}」` : ""}
-                      {searchQuery.data?.alt_query && searchQuery.data.alt_query.toLowerCase() !== searched.toLowerCase()
-                        ? `${tmdbQuery.data ? " · " : ""}已联动「${searchQuery.data.alt_query}」`
-                        : ""}
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-faint">
+                      <p>
+                        {tmdbQuery.data ? `已匹配 TMDB「${tmdbQuery.data.title}」` : ""}
+                        {searchQuery.data?.alt_query && searchQuery.data.alt_query.toLowerCase() !== searched.toLowerCase()
+                          ? `${tmdbQuery.data ? " · " : ""}已联动「${searchQuery.data.alt_query}」`
+                          : ""}
+                      </p>
+                      {tmdbQuery.data && inLibrary.length === 0 && (() => {
+                        const t = tmdbQuery.data;
+                        const active = savedKeys.has(`${t.kind}:${t.id}`);
+                        return (
+                          <button type="button" onClick={() => void toggleWatchlist(t)}
+                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] transition-colors ${active ? "bg-accent-soft font-medium text-accent-text" : "text-muted hairline hover:text-ink"}`}>
+                            <BookmarkSimpleIcon size={12} weight={active ? "fill" : "regular"} />
+                            {active ? "已在想看" : "加入想看"}
+                          </button>
+                        );
+                      })()}
+                    </div>
                   )}
                   {inLibrary.length > 0 && (
                     <div className="flex items-start gap-2 rounded-[10px] bg-accent-soft px-3 py-2 text-[12.5px] text-ink">
@@ -634,9 +723,9 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <span className="text-[12.5px] font-medium text-muted">片荒发现</span>
-                        <button type="button" onClick={() => void discoverQuery.refetch()} disabled={discoverQuery.isFetching}
+                        <button type="button" onClick={() => setDiscoverBatch(b => b + 1)} disabled={discoverQuery.isFetching}
                           className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] text-faint transition-colors hover:text-ink disabled:opacity-50"
-                          title="换一批高分推荐">
+                          title="换一批推荐">
                           <ArrowsClockwiseIcon size={12} className={discoverQuery.isFetching ? "animate-spin" : ""} />换一批
                         </button>
                       </div>
@@ -654,25 +743,34 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                       </div>
                     </div>
                     <div className="mt-2.5 flex gap-2.5 overflow-x-auto pb-1.5">
-                      {discoverItems.map(item => (
-                        <button key={`${item.kind}-${item.id}`} type="button"
-                          onClick={() => submitSearch(item.title)}
-                          className="group w-[92px] shrink-0 text-left sm:w-[104px]">
-                          <div className="relative aspect-[2/3] overflow-hidden rounded-[10px] bg-surface hairline">
-                            {item.poster && (
-                              <img src={item.poster} alt={item.title} loading="lazy"
-                                className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.04]" />
-                            )}
-                            {item.rating ? (
-                              <span className="absolute right-1.5 top-1.5 rounded-[6px] bg-black/70 px-1.5 py-px text-[10.5px] font-medium text-white tabular">
-                                {item.rating.toFixed(1)}
-                              </span>
-                            ) : null}
+                      {discoverItems.map(item => {
+                        const saved = savedKeys.has(`${item.kind}:${item.id}`);
+                        return (
+                          <div key={`${item.kind}-${item.id}`} className="group relative w-[92px] shrink-0 text-left sm:w-[104px]">
+                            <button type="button" onClick={() => submitSearch(item.title)} className="block w-full text-left">
+                              <div className="relative aspect-[2/3] overflow-hidden rounded-[10px] bg-surface hairline">
+                                {item.poster && (
+                                  <img src={item.poster} alt={item.title} loading="lazy"
+                                    className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.04]" />
+                                )}
+                                {item.rating ? (
+                                  <span className="absolute right-1.5 top-1.5 rounded-[6px] bg-black/70 px-1.5 py-px text-[10.5px] font-medium text-white tabular">
+                                    {item.rating.toFixed(1)}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <p className="mt-1.5 line-clamp-1 text-[12px] font-medium text-ink group-hover:text-accent-text">{item.title}</p>
+                              {item.year ? <p className="text-[11px] text-faint tabular">{item.year}</p> : null}
+                            </button>
+                            <button type="button" onClick={e => { e.stopPropagation(); void toggleWatchlist(item); }}
+                              aria-label={saved ? `移出想看 ${item.title}` : `加入想看 ${item.title}`}
+                              title={saved ? "已在想看清单（点击移出）" : "加入想看清单"}
+                              className={`absolute left-1.5 top-1.5 grid size-6 place-items-center rounded-full backdrop-blur-md transition-all ${saved ? "bg-accent text-accent-ink opacity-100" : "bg-black/60 text-white opacity-0 hover:bg-black/80 group-hover:opacity-100 [@media(hover:none)]:opacity-100"}`}>
+                              <BookmarkSimpleIcon size={12} weight={saved ? "fill" : "regular"} />
+                            </button>
                           </div>
-                          <p className="mt-1.5 line-clamp-1 text-[12px] font-medium text-ink group-hover:text-accent-text">{item.title}</p>
-                          {item.year ? <p className="text-[11px] text-faint tabular">{item.year}</p> : null}
-                        </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
                 ) : (

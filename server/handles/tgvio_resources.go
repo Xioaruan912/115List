@@ -96,16 +96,38 @@ func TgvioResourceSearch(c *gin.Context) {
 	common.SuccessResp(c, res)
 }
 
-// TgvioResourceDiscover: GET /api/tgvio/resources/discover — trending movies, TV shows,
-// and variety shows from TMDB for the empty-state discovery shelf in ResourceFinder.
+func parseIDSet(raw string) map[int]bool {
+	out := map[int]bool{}
+	if strings.TrimSpace(raw) == "" {
+		return out
+	}
+	for i, part := range strings.Split(raw, ",") {
+		if i >= 400 {
+			break
+		}
+		if id, err := strconv.Atoi(strings.TrimSpace(part)); err == nil && id > 0 {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+// TgvioResourceDiscover: GET /api/tgvio/resources/discover?exclude_movies=...&exclude_tv=...&refresh=1
+// Returns a fresh diverse batch of movies, TV shows, and variety shows from TMDB,
+// excluding library titles and previously displayed IDs.
 func TgvioResourceDiscover(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	if !posters().Enabled() {
 		common.SuccessResp(c, gin.H{"enabled": false, "movies": []*posterOut{}, "tv": []*posterOut{}, "variety": []*posterOut{}})
 		return
 	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 6*time.Second)
+	exMovies := parseIDSet(c.Query("exclude_movies"))
+	exTV := parseIDSet(c.Query("exclude_tv"))
+	refresh := c.Query("refresh") == "1" || c.Query("refresh") == "true"
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
 	defer cancel()
-	shelf, err := posters().Discover(ctx)
+	shelf, err := posters().DiscoverWithExclude(ctx, exMovies, exTV, refresh)
 	if err != nil {
 		common.SuccessResp(c, gin.H{"enabled": false, "movies": []*posterOut{}, "tv": []*posterOut{}, "variety": []*posterOut{}})
 		return

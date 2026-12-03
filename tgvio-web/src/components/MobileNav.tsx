@@ -1,9 +1,10 @@
-import { FilmReelIcon, FolderIcon, LockKeyIcon, MagnetIcon } from "@phosphor-icons/react";
+import { FilmReelIcon, FolderIcon, MagnetIcon, StackIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
 import { adult } from "../api/adult";
 import { useLibraryScope } from "../hooks/useLibraryScope";
 import { useResourceRoot } from "../hooks/useResourceRoot";
+import { useStealthTrigger } from "../hooks/useStealthTrigger";
 import { isGuest } from "../lib/perm";
 import { useSession } from "../stores/session";
 import { useUi } from "../stores/ui";
@@ -30,6 +31,7 @@ export function MobileNav() {
     staleTime: 5 * 60_000,
     retry: false,
   });
+  const cinemaHold = useStealthTrigger(!!adultStatus.data?.enabled, () => navigate("/@space"));
 
   // Hide on login, public share, manage pages, or when an overlay/selection dock is active
   if (
@@ -39,6 +41,10 @@ export function MobileNav() {
     location.startsWith("/@login") ||
     location.startsWith("/@s/") ||
     location.startsWith("/@manage") ||
+    location === "/@space" ||
+    location.startsWith("/@space?") ||
+    location === "/@private" ||
+    location.startsWith("/@private?") ||
     viewerOpen ||
     paletteOpen ||
     dialogOpen ||
@@ -49,8 +55,8 @@ export function MobileNav() {
 
   const isFiles = !location.startsWith("/@");
   const isLibrary = location === "/@library" || location.startsWith("/@library?");
-  const isPrivate = location === "/@private" || location.startsWith("/@private?");
-  const showPrivate = !!(adultStatus.data?.enabled && !adultStatus.data?.hide_nav);
+  const isSpace = location === "/@space" || location.startsWith("/@space?") || location === "/@private" || location.startsWith("/@private?");
+  const showExplicit = !!(adultStatus.data?.enabled && !adultStatus.data?.hide_nav);
 
   return (
     <nav
@@ -64,8 +70,10 @@ export function MobileNav() {
         <span>文件</span>
       </button>
       {library.enabled && (
-        <button type="button" onClick={() => navigate("/@library")}
-          className={`flex flex-1 flex-col items-center justify-center gap-0.5 rounded-[12px] py-1.5 text-[10.5px] transition-colors ${isLibrary ? "text-accent-text font-medium" : "text-muted"}`}>
+        <button type="button"
+          {...cinemaHold.pointerProps}
+          onClick={() => cinemaHold.handleClick(() => navigate("/@library"))}
+          className={`flex flex-1 select-none flex-col items-center justify-center gap-0.5 rounded-[12px] py-1.5 text-[10.5px] transition-colors ${isLibrary ? "text-accent-text font-medium" : "text-muted"}`}>
           <FilmReelIcon size={19} weight={isLibrary ? "fill" : "regular"} />
           <span>影院</span>
         </button>
@@ -78,11 +86,11 @@ export function MobileNav() {
           <span>找资源</span>
         </button>
       )}
-      {showPrivate && (
-        <button type="button" onClick={() => navigate("/@private")}
-          className={`flex flex-1 flex-col items-center justify-center gap-0.5 rounded-[12px] py-1.5 text-[10.5px] transition-colors ${isPrivate ? "text-accent-text font-medium" : "text-muted"}`}>
-          <LockKeyIcon size={19} weight={isPrivate ? "fill" : "regular"} />
-          <span>私密</span>
+      {showExplicit && (
+        <button type="button" onClick={() => navigate("/@space")}
+          className={`flex flex-1 flex-col items-center justify-center gap-0.5 rounded-[12px] py-1.5 text-[10.5px] transition-colors ${isSpace ? "text-accent-text font-medium" : "text-muted"}`}>
+          <StackIcon size={19} weight={isSpace ? "fill" : "regular"} />
+          <span>扩展</span>
         </button>
       )}
     </nav>

@@ -195,4 +195,32 @@ describe("account-owned progress", () => {
     expect(progress.recentProgress()).toEqual([]);
     expect(api.post.mock.calls).toEqual([]);
   });
+
+  it("matches UTF-8 FNV-1a hashes and scrubs leaked private paths on pull", async () => {
+    const { isAdultPath, pathHash64 } = await import("../api/adult");
+    expect(pathHash64("/115/Yello")).toBe("84254c15253c8adb");
+    expect(pathHash64("/115/Yello/长视频")).toBe("e1f57fce42b1c6a2");
+
+    localStorage.setItem("tgvio-web:progress", JSON.stringify({
+      "/115/Yello/长视频/secret.mp4": privateEntry,
+      "/115/影视库/Dune.mkv": privateEntry,
+    }));
+    localStorage.setItem("tgvio-web:progress-owner", "A");
+    vi.resetModules();
+    progress = await import("./progress");
+    progress.syncProgress(null);
+    api.get.mockResolvedValueOnce({
+      items: { "/115/影视库/Dune.mkv": privateEntry },
+      exclude_hashes: ["e1f57fce42b1c6a2"],
+    });
+    await signIn();
+
+    expect(progress.getProgress("/115/Yello/长视频/secret.mp4")).toBeUndefined();
+    expect(progress.getProgress("/115/影视库/Dune.mkv")).toEqual(privateEntry);
+    expect(isAdultPath("/115/Yello/长视频/anything.mp4")).toBe(true);
+    expect(JSON.parse(localStorage.getItem("tgvio-web:progress") ?? "{}")).not.toHaveProperty("/115/Yello/长视频/secret.mp4");
+
+    progress.saveProgress("/115/Yello/长视频/another.mp4", 200, 3600);
+    expect(progress.getProgress("/115/Yello/长视频/another.mp4")).toBeUndefined();
+  });
 });

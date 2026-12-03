@@ -59,6 +59,10 @@ func TgvioSearch(c *gin.Context) {
 		if ok, seen := allowed[dir]; seen {
 			return ok
 		}
+		if isPrivateOrLockedRealPath(dir) {
+			allowed[dir] = false
+			return false
+		}
 		ok := false
 		if _, inside := user.ShowPath(dir); inside {
 			meta, err := op.GetNearestMeta(dir)
@@ -95,7 +99,7 @@ func TgvioSearch(c *gin.Context) {
 	}
 	for _, hit := range names().Search(q, limit, mayOpen) {
 		real := stdpath.Join(hit.Parent, hit.Name)
-		if seen[real] || len(out) >= limit {
+		if isPrivateOrLockedRealPath(real) || seen[real] || len(out) >= limit {
 			continue
 		}
 		seen[real] = true

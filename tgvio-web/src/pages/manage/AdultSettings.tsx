@@ -104,9 +104,9 @@ export default function AdultSettings() {
           <LockKeyIcon size={20} weight="fill" />
         </span>
         <div className="min-w-0 flex-1">
-          <h2 className="text-[16px] font-semibold">私密片库</h2>
+          <h2 className="text-[16px] font-semibold">扩展媒体库</h2>
           <p className="mt-0.5 max-w-[60ch] text-[12.5px] leading-relaxed text-muted">
-            与普通影视库完全隔离的独立私密空间：独立目录、自动番号刮削、独立密码锁与强制防窥模糊，不会出现在普通片库、全局搜索或外链分享中。
+            与普通影视库完全隔离的独立媒体空间：独立目录、自动番号刮削、访问口令与进度隔离，不会出现在普通片库、继续观看、全局搜索或外链分享中。
           </p>
         </div>
         <button type="button" role="switch" aria-checked={config.enabled} aria-label="启用私密片库" className="switch mt-1 shrink-0"
@@ -226,9 +226,9 @@ export default function AdultSettings() {
         </Row>
 
         {/* Stealth mode */}
-        <Row title="隐身入口模式" hint={<>隐藏顶部导航栏的私密片库图标，只能手动访问 <span className="font-mono">/@private</span> 进入。</>}>
+        <Row title="隐身入口模式" hint={<>默认开启：隐藏顶栏、手机底栏与搜索面板中的显式入口。日常可通过【长按「影院 / 片库」图标 0.5 秒】、【长按或连点 3 次「片库」标题 / 左上角图标】或在搜索框输入 <span className="font-mono">//</span> 回车直接进入（直达路径 <span className="font-mono">/@space</span>）。</>}>
           <button type="button" role="switch" aria-checked={config.hide_nav} aria-label="隐身入口模式" className="switch"
-            onClick={() => void save({ hide_nav: !config.hide_nav }, config.hide_nav ? "已显示顶栏入口" : "已隐藏顶栏入口")} />
+            onClick={() => void save({ hide_nav: !config.hide_nav }, config.hide_nav ? "已显示顶栏扩展入口" : "已启用无痕隐身入口")} />
         </Row>
 
         {/* Aspect ratio */}

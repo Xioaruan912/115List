@@ -1,6 +1,7 @@
 /**
  * Shared playback preferences across long-video (VideoPlayer) and short-video (ShortsFeed)
- * players: volume/mute, playback speed, video fill mode, and per-folder skip-intro duration.
+ * players: volume/mute, playback speed, video fill mode, per-folder skip-intro duration,
+ * subtitle styling, preferred external player, and preview-frame selection.
  */
 
 export const VOLUME_KEY = "tgvio-web:volume";
@@ -8,8 +9,20 @@ export const QUALITY_KEY = "tgvio-web:quality";
 export const SPEED_KEY = "tgvio-web:speed";
 export const FIT_KEY = "tgvio-web:fit";
 export const SKIP_INTRO_KEY = "tgvio-web:skip-intro";
+export const SUB_STYLE_KEY = "tgvio-web:sub-style";
+export const EXT_PLAYER_KEY = "tgvio-web:ext-player";
 
 export type VideoFit = "contain" | "cover";
+export type SubtitleSize = "sm" | "md" | "lg";
+export type SubtitleBottom = "low" | "mid" | "high";
+
+export interface SubtitleStyle {
+  size: SubtitleSize;
+  bottom: SubtitleBottom;
+  bg: boolean;
+}
+
+export const DEFAULT_SUB_STYLE: SubtitleStyle = { size: "md", bottom: "mid", bg: false };
 
 export const LONG_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
 export const SHORT_SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
@@ -78,6 +91,56 @@ export function saveSkipIntro(folderKey: string, secs: number): number {
     localStorage.setItem(SKIP_INTRO_KEY, JSON.stringify(Object.fromEntries(entries)));
   } catch { /* ignore */ }
   return clamped;
+}
+
+export function loadSubStyle(): SubtitleStyle {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SUB_STYLE_KEY) ?? "{}") as Partial<SubtitleStyle>;
+    const size: SubtitleSize = raw.size === "sm" || raw.size === "lg" ? raw.size : "md";
+    const bottom: SubtitleBottom = raw.bottom === "low" || raw.bottom === "high" ? raw.bottom : "mid";
+    return { size, bottom, bg: !!raw.bg };
+  } catch {
+    return { ...DEFAULT_SUB_STYLE };
+  }
+}
+
+export function saveSubStyle(style: SubtitleStyle): void {
+  try { localStorage.setItem(SUB_STYLE_KEY, JSON.stringify(style)); } catch { /* ignore */ }
+}
+
+export function loadPreferredExternal(): string {
+  try { return localStorage.getItem(EXT_PLAYER_KEY) ?? ""; } catch { return ""; }
+}
+
+export function savePreferredExternal(label: string): void {
+  try { localStorage.setItem(EXT_PLAYER_KEY, label); } catch { /* ignore */ }
+}
+
+export function sortExternalPlayers<T extends { label: string }>(list: T[], preferred: string): T[] {
+  if (!preferred) return list;
+  const idx = list.findIndex(p => p.label === preferred);
+  if (idx <= 0) return list;
+  return [list[idx], ...list.slice(0, idx), ...list.slice(idx + 1)];
+}
+
+export interface PreviewFrame {
+  at: number;
+  url: string;
+}
+
+/** Returns the cached preview frame whose timestamp is closest to targetSec. */
+export function nearestPreviewFrame(frames: PreviewFrame[], targetSec: number): PreviewFrame | null {
+  if (!frames.length || !Number.isFinite(targetSec)) return null;
+  let best = frames[0];
+  let bestDiff = Math.abs(best.at - targetSec);
+  for (let i = 1; i < frames.length; i++) {
+    const diff = Math.abs(frames[i].at - targetSec);
+    if (diff < bestDiff) {
+      best = frames[i];
+      bestDiff = diff;
+    }
+  }
+  return best;
 }
 
 /**

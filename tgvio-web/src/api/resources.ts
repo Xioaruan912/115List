@@ -50,7 +50,13 @@ export const resources = {
     builtin_bt?: boolean;
   }>("/tgvio/resources"),
   search: (q: string) => post<ResourceSearchResult>("/tgvio/resources/search", { q }),
-  discover: () => get<DiscoverShelf>("/tgvio/resources/discover"),
+  discover: (opts?: { excludeMovies?: number[]; excludeTV?: number[]; refresh?: boolean }) =>
+    get<DiscoverShelf>("/tgvio/resources/discover", {
+      exclude_movies: opts?.excludeMovies?.length ? opts.excludeMovies.slice(-180).join(",") : undefined,
+      exclude_tv: opts?.excludeTV?.length ? opts.excludeTV.slice(-180).join(",") : undefined,
+      refresh: opts?.refresh ? 1 : undefined,
+      _t: Date.now(),
+    }),
   titles: (site: string, q: string) => post<{ items: ResourceTitle[] }>("/tgvio/resources/titles", { site, q }),
   seeds: (site: string, id: string) => post<{ items: ResourceSeed[] }>("/tgvio/resources/seeds", { site, id }),
   magnets: (site: string, seeds: string[]) => post<{ items: { seed: string; url?: string; error?: string }[] }>("/tgvio/resources/magnets", { site, seeds }),

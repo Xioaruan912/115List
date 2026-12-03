@@ -2,10 +2,17 @@ package handles
 
 import (
 	"context"
+	"fmt"
+	"hash/fnv"
+	stdpath "path"
+	"sort"
+	"strings"
 
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
@@ -13,21 +20,110 @@ import (
 
 // TGVIO: watch progress kept per user on the server (internal/tgvio/progress.go),
 // so "继续观看" and the progress bars follow a person between devices.
+// Entries inside private long-video, shorts, or password-locked folders are
+// strictly filtered out and purged so they never appear in normal 影视库 or Trakt.
 
 func watching() *tgvio.WatchStore { return tgvio.Watching(flags.DataDir) }
 
-// TgvioProgress: GET /api/tgvio/progress returns the user's entries.
+func pathHash64(shownPath string) string {
+	clean := stdpath.Clean("/" + strings.TrimSpace(shownPath))
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(clean))
+	return fmt.Sprintf("%016x", h.Sum64())
+}
+
+// isPrivateOrLockedRealPath reports whether realPath resides in a configured
+// private long/short directory or inside a non-root password-locked folder.
+func isPrivateOrLockedRealPath(realPath string) bool {
+	clean := stdpath.Clean(realPath)
+	if clean == "/" || clean == "." {
+		return false
+	}
+	if adultStore().CoversConfigured(clean) || shortsStore().Covers(clean) {
+		return true
+	}
+	if db.GetDb() != nil {
+		if meta, err := op.GetNearestMeta(clean); err == nil && meta != nil && meta.Password != "" {
+			mp := stdpath.Clean(meta.Path)
+			if mp != "/" && mp != "." && (clean == mp || strings.HasPrefix(clean, mp+"/")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// privateShownHashesForUser returns deterministic FNV-1a 64-bit hashes of every
+// private/locked root folder as seen by user, leaking zero plaintext paths.
+func privateShownHashesForUser(user *model.User) []string {
+	if user == nil {
+		return []string{}
+	}
+	realRoots := make([]string, 0, 8)
+	realRoots = append(realRoots, adultStore().Config().Paths...)
+	realRoots = append(realRoots, shortsStore().Config().Paths...)
+	if db.GetDb() != nil {
+		if metas, err := db.GetAllMetas(); err == nil {
+			for _, m := range metas {
+				if m.Password != "" {
+					mp := stdpath.Clean(m.Path)
+					if mp != "/" && mp != "." {
+						realRoots = append(realRoots, mp)
+					}
+				}
+			}
+		}
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(realRoots))
+	for _, root := range realRoots {
+		shown, ok := user.ShowPath(root)
+		if !ok || shown == "" || shown == "/" {
+			continue
+		}
+		h := pathHash64(shown)
+		if !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func scrubUserProgress(user *model.User, items map[string]tgvio.WatchEntry) (clean map[string]tgvio.WatchEntry, purged []string) {
+	clean = make(map[string]tgvio.WatchEntry, len(items))
+	for shownPath, entry := range items {
+		real, err := user.JoinPath(shownPath)
+		if err != nil || isPrivateOrLockedRealPath(real) {
+			purged = append(purged, shownPath)
+			continue
+		}
+		clean[shownPath] = entry
+	}
+	if len(purged) > 0 {
+		watching().DeletePaths(user.ID, purged)
+	}
+	return clean, purged
+}
+
+// TgvioProgress: GET /api/tgvio/progress returns the user's non-private entries
+// plus hashed prefixes so clients can purge any cached private progress locally.
 func TgvioProgress(c *gin.Context) {
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
-	common.SuccessResp(c, gin.H{"items": watching().All(user.ID)})
+	clean, _ := scrubUserProgress(user, watching().All(user.ID))
+	common.SuccessResp(c, gin.H{
+		"items":          clean,
+		"exclude_hashes": privateShownHashesForUser(user),
+	})
 }
 
 type progressReq struct {
 	Items map[string]tgvio.WatchEntry `json:"items"`
 }
 
-// TgvioProgressMerge: POST /api/tgvio/progress {items} merges the client's
-// entries (newer wins) and returns the user's entries after the merge.
+// TgvioProgressMerge: POST /api/tgvio/progress {items} merges non-private entries
+// (newer wins), drops and purges private/locked paths, and returns clean entries.
 func TgvioProgressMerge(c *gin.Context) {
 	var req progressReq
 	if err := c.ShouldBindJSON(&req); err != nil || len(req.Items) > 500 {
@@ -35,10 +131,31 @@ func TgvioProgressMerge(c *gin.Context) {
 		return
 	}
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
-	items := watching().Merge(user.ID, req.Items)
-	if len(req.Items) > 0 {
-		// The player just told us where it is: the same play goes to Trakt.
-		go traktOnProgress(context.WithoutCancel(c.Request.Context()), req.Items)
+	publicReq := make(map[string]tgvio.WatchEntry, len(req.Items))
+	var purgeIncoming []string
+	for shownPath, entry := range req.Items {
+		real, err := user.JoinPath(shownPath)
+		if err != nil || isPrivateOrLockedRealPath(real) {
+			purgeIncoming = append(purgeIncoming, shownPath)
+			// Best-effort sync to isolated adult progress store if inside active adult root.
+			if err == nil && adultStore().Covers(real) && entry.Time > 0 && entry.Duration > 0 {
+				_, _ = adultStore().SetProgress(real, entry.Time, entry.Duration)
+			}
+			continue
+		}
+		publicReq[shownPath] = entry
 	}
-	common.SuccessResp(c, gin.H{"items": items})
+	if len(purgeIncoming) > 0 {
+		watching().DeletePaths(user.ID, purgeIncoming)
+	}
+	merged := watching().Merge(user.ID, publicReq)
+	cleanMerged, _ := scrubUserProgress(user, merged)
+	if len(publicReq) > 0 {
+		// Only non-private playback goes to Trakt.
+		go traktOnProgress(context.WithoutCancel(c.Request.Context()), publicReq)
+	}
+	common.SuccessResp(c, gin.H{
+		"items":          cleanMerged,
+		"exclude_hashes": privateShownHashesForUser(user),
+	})
 }

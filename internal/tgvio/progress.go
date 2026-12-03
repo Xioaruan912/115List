@@ -106,6 +106,30 @@ func (s *WatchStore) Merge(user uint, items map[string]WatchEntry) map[string]Wa
 	return out
 }
 
+// DeletePaths removes entries for the given shown paths (used to purge leaked
+// private or password-protected entries) and returns how many were deleted.
+func (s *WatchStore) DeletePaths(user uint, paths []string) int {
+	if len(paths) == 0 {
+		return 0
+	}
+	s.mu.Lock()
+	mine := s.users[user]
+	removed := 0
+	if mine != nil {
+		for _, p := range paths {
+			if _, ok := mine[p]; ok {
+				delete(mine, p)
+				removed++
+			}
+		}
+	}
+	s.mu.Unlock()
+	if removed > 0 {
+		s.save()
+	}
+	return removed
+}
+
 func (s *WatchStore) save() {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -144,9 +144,9 @@ func TestSampleDiverseBuckets(t *testing.T) {
 	b3 := []*Poster{{ID: 20, Title: "Anime-1"}, {ID: 21, Title: "Anime-2"}, {ID: 22, Title: "Anime-3"}}
 	owned := map[int]bool{2: true, 11: true}
 
-	got := sampleDiverseBuckets([][]*Poster{b1, b2, b3}, owned, 6)
-	if len(got) != 6 {
-		t.Fatalf("expected 6 items, got %d", len(got))
+	got, fresh := sampleDiverseBuckets([][]*Poster{b1, b2, b3}, owned, nil, 6)
+	if len(got) != 6 || fresh != 6 {
+		t.Fatalf("expected 6 fresh items, got %d (fresh=%d)", len(got), fresh)
 	}
 	seen := map[int]bool{}
 	bucketsHit := map[int]bool{}
@@ -162,5 +162,16 @@ func TestSampleDiverseBuckets(t *testing.T) {
 	}
 	if len(bucketsHit) != 3 {
 		t.Fatalf("expected all 3 genre buckets represented, got %v", bucketsHit)
+	}
+
+	// Second batch excluding everything seen in batch 1 should prioritize unseen items first.
+	got2, fresh2 := sampleDiverseBuckets([][]*Poster{b1, b2, b3}, owned, seen, 3)
+	if len(got2) != 3 || fresh2 < 1 {
+		t.Fatalf("expected 3 items with fresh unseen candidates, got len=%d fresh=%d", len(got2), fresh2)
+	}
+	for i := 0; i < fresh2; i++ {
+		if seen[got2[i].ID] {
+			t.Fatalf("fresh item %d should not repeat batch 1", got2[i].ID)
+		}
 	}
 }

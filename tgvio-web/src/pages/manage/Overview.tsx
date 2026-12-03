@@ -1,9 +1,9 @@
-import { ArrowClockwiseIcon, BroomIcon, CheckCircleIcon, CheckIcon, CloudArrowDownIcon, RecycleIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import { ArrowClockwiseIcon, BroomIcon, CheckCircleIcon, CheckIcon, CloudArrowDownIcon, HardDrivesIcon, RecycleIcon, TrashIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion, useAnimate } from "motion/react";
 import { useMemo, useState } from "react";
 import { useLocation } from "wouter";
-import { storages, tasks, tgvio } from "../../api/admin";
+import { storages, tasks, tgvio, type CacheStatus } from "../../api/admin";
 import { NumberRoll } from "../../components/NumberRoll";
 import { Sheet } from "../../components/Sheet";
 import { formatBytes, formatDate, formatDuration } from "../../lib/format";
@@ -156,6 +156,144 @@ function CleanSheet({ count, bytes, onClose, onClean }: { count: number; bytes: 
   );
 }
 
+const CACHE_CAPS: [number, string][] = [
+  [1024, "1 GB"],
+  [2048, "2 GB"],
+  [4096, "4 GB"],
+  [0, "不限"],
+];
+
+function LocalCacheCard() {
+  const client = useQueryClient();
+  const query = useQuery({ queryKey: ["tgvio-cache"], queryFn: tgvio.cacheStatus, staleTime: 60_000, retry: false });
+  const [busy, setBusy] = useState("");
+  const [confirmBucket, setConfirmBucket] = useState("");
+
+  if (query.isError) return null;
+  const data: CacheStatus | undefined = query.data;
+  const maxBytes = (data?.policy.max_cache_mb ?? 2048) * 1024 * 1024;
+  const overCap = !!data && maxBytes > 0 && data.total_bytes > maxBytes;
+  const disk = data?.disk;
+  const diskRatio = disk && disk.total_bytes > 0 ? Math.min(1, disk.used_bytes / disk.total_bytes) : 0;
+
+  const runPrune = async (mode: "orphans" | "lru" | "bucket" | "policy", opts?: { bucket?: string; max_cache_mb?: number }) => {
+    const key = opts?.bucket ? `bucket:${opts.bucket}` : mode;
+    setBusy(key);
+    try {
+      const res = await tgvio.cachePrune({ mode, ...opts });
+      client.setQueryData(["tgvio-cache"], res.status);
+      setConfirmBucket("");
+      if (mode === "policy") {
+        toast.success("缓存上限已更新", opts?.max_cache_mb ? `自动清理上限 ${opts.max_cache_mb / 1024} GB` : "已关闭自动上限");
+      } else if (res.result.removed_files > 0) {
+        toast.success(`已清理 ${res.result.removed_files} 个缓存文件`, `释放 ${formatBytes(res.result.freed_bytes)}`);
+      } else {
+        toast.info("本地缓存很干净", "没有需要清理的残留文件");
+      }
+    } catch (e) {
+      toast.error("缓存操作失败", e);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  return (
+    <section>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 className="flex items-center gap-2 text-[17px] font-semibold tracking-tight">
+            <HardDrivesIcon size={18} />VPS 本地缓存治理
+          </h3>
+          <p className="text-[12.5px] text-muted tabular">
+            {data
+              ? `缓存共 ${formatBytes(data.total_bytes)}（${data.total_files.toLocaleString()} 个文件）${disk ? ` · VPS 剩余 ${formatBytes(disk.free_bytes)} / ${formatBytes(disk.total_bytes)}` : ""}`
+              : "统计本地缓存目录中…"}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 rounded-full bg-surface p-0.5 text-[12px] hairline" role="group" aria-label="自动缓存上限">
+            <span className="px-2 text-[11.5px] text-faint">上限</span>
+            {CACHE_CAPS.map(([mb, label]) => (
+              <button key={mb} type="button" disabled={!!busy || !data}
+                onClick={() => void runPrune("policy", { max_cache_mb: mb })}
+                className={`rounded-full px-2.5 py-1 transition-colors ${(data?.policy.max_cache_mb ?? 2048) === mb ? "bg-accent text-accent-ink font-medium" : "text-muted hover:text-ink"}`}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <button type="button" className="btn btn-line h-9 px-3 text-[12.5px]" disabled={!!busy || !data}
+            onClick={() => void runPrune("orphans")}>
+            <BroomIcon size={15} />{busy === "orphans" ? "扫描清理中…" : "清理孤立缓存"}
+          </button>
+          {overCap && (
+            <button type="button" className="btn btn-primary h-9 px-3 text-[12.5px]" disabled={!!busy}
+              onClick={() => void runPrune("lru")}>
+              {busy === "lru" ? "精简中…" : "立即按上限精简"}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {disk && disk.total_bytes > 0 && (
+        <div className="mb-3 flex items-center gap-3 rounded-[12px] bg-surface px-3.5 py-2.5 hairline">
+          <span className="shrink-0 text-[12px] text-muted">宿主机磁盘</span>
+          <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--hover)]">
+            <div className={`h-full rounded-full transition-all ${diskRatio > 0.88 ? "bg-danger" : "bg-accent"}`} style={{ width: `${Math.round(diskRatio * 100)}%` }} />
+          </div>
+          <span className={`shrink-0 font-mono text-[12px] tabular ${diskRatio > 0.88 ? "text-danger font-medium" : "text-muted"}`}>
+            {Math.round(diskRatio * 100)}%
+          </span>
+        </div>
+      )}
+
+      {query.isPending && <div className="space-y-1.5">{[0, 1, 2].map(i => <div key={i} className="skeleton h-11 rounded-xl" />)}</div>}
+      {data && (
+        <ul className="divide-y divide-line overflow-hidden rounded-[var(--radius-tile)] bg-surface hairline">
+          {data.buckets.map(b => {
+            const asking = confirmBucket === b.id;
+            const working = busy === `bucket:${b.id}`;
+            return (
+              <li key={b.id} className="flex items-center gap-3 px-3.5 py-2.5">
+                <div className="min-w-0 flex-1">
+                  <p className="text-[13.5px] font-medium text-ink">{b.label}</p>
+                  <p className="text-[11.5px] text-faint tabular">
+                    {b.files.toLocaleString()} 个文件 · {b.rebuildable ? "可随时重建" : "仅清理孤立残留"}
+                  </p>
+                </div>
+                <span className="w-20 shrink-0 text-right font-mono text-[13px] font-medium text-ink tabular">{formatBytes(b.bytes)}</span>
+                <div className="flex shrink-0 items-center justify-end min-w-[68px]">
+                  {b.rebuildable && b.files > 0 ? (
+                    asking ? (
+                      <div className="flex items-center gap-1.5">
+                        <button type="button" disabled={working} className="btn btn-danger h-8 px-2.5 text-[12px]" onClick={() => void runPrune("bucket", { bucket: b.id })}>
+                          {working ? "清空中…" : "确认清空"}
+                        </button>
+                        <button type="button" className="btn btn-ghost h-8 px-2 text-[12px]" onClick={() => setConfirmBucket("")}>取消</button>
+                      </div>
+                    ) : (
+                      <button type="button" disabled={!!busy} className="btn btn-ghost h-8 px-2.5 text-[12px] text-muted hover:text-danger" onClick={() => setConfirmBucket(b.id)}>
+                        <TrashIcon size={14} />清空
+                      </button>
+                    )
+                  ) : (
+                    <span className="text-[11px] text-faint">受保护</span>
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {data?.policy.last_prune_at ? (
+        <p className="mt-2 text-[12px] text-faint tabular">
+          上次清理：{formatDate(data.policy.last_prune_at * 1000)}
+          {data.policy.last_pruned_files ? ` · 删除 ${data.policy.last_pruned_files} 项，释放 ${formatBytes(data.policy.last_pruned_bytes ?? 0)}` : " · 无残留文件"}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 export default function Overview() {
   const [, navigate] = useLocation();
   const stats = useQuery({ queryKey: ["tgvio-stats"], queryFn: tgvio.stats, refetchInterval: 15_000, retry: false });
@@ -177,6 +315,7 @@ export default function Overview() {
       <PageHeader title="概览" detail={stats.data ? `运行 ${formatDuration(stats.data.uptime_seconds)}` : " "}>
         <button className="btn btn-line" onClick={() => {
           void client.invalidateQueries({ queryKey: ["tgvio-stats"] });
+          void client.invalidateQueries({ queryKey: ["tgvio-cache"] });
           void client.invalidateQueries({ queryKey: ["storages"] });
           void client.invalidateQueries({ queryKey: ["overview-offline-undone"] });
           void client.invalidateQueries({ queryKey: ["overview-offline-done"] });
@@ -261,6 +400,8 @@ export default function Overview() {
           </div>
         </section>
       )}
+
+      <LocalCacheCard />
 
       <Recycle />
     </div>

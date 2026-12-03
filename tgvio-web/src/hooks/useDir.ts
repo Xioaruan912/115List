@@ -29,6 +29,14 @@ export function passwordFor(path: string): string {
   }
 }
 
+/** True when the user explicitly unlocked `path` or one of its non-root ancestors in this session. */
+export function hasExplicitPassword(path: string): boolean {
+  for (let probe = path; probe && probe !== "/"; probe = probe.slice(0, Math.max(0, probe.lastIndexOf("/"))) || "/") {
+    if (passwords[probe]) return true;
+  }
+  return false;
+}
+
 export function rememberPassword(path: string, password: string): void {
   passwords[path] = password;
   lastTyped = password;

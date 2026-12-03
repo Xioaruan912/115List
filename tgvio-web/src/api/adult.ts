@@ -4,21 +4,83 @@ import type { ResourceSearchResult } from "./resources";
 
 const ADULT_TOKEN_KEY = "tgvio_adult_token";
 const ADULT_PATHS_KEY = "tgvio_adult_paths";
+const ADULT_HASHES_KEY = "tgvio_adult_path_hashes";
 const SEEK_TARGET_KEY = "tgvio_seek_to";
+
+let adultHashesMem: Set<string> = (() => {
+  try {
+    const raw = sessionStorage.getItem(ADULT_HASHES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return new Set(parsed.filter((x): x is string => typeof x === "string"));
+    }
+  } catch { /* ignore */ }
+  return new Set<string>();
+})();
+
+const FNV_OFFSET = 0xcbf29ce484222325n;
+const FNV_PRIME = 0x100000001b3n;
+const FNV_MASK = 0xffffffffffffffffn;
+const utf8Encoder = new TextEncoder();
+
+function normalizeCleanPath(rawPath: string): string {
+  const collapsed = ("/" + rawPath.trim()).replace(/\/+/g, "/");
+  return collapsed.length > 1 ? collapsed.replace(/\/+$/, "") : collapsed;
+}
+
+/** Deterministic UTF-8 FNV-1a 64-bit hex hash matching server `pathHash64`. */
+export function pathHash64(rawPath: string): string {
+  const clean = normalizeCleanPath(rawPath);
+  const bytes = utf8Encoder.encode(clean);
+  let h = FNV_OFFSET;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= BigInt(bytes[i]);
+    h = (h * FNV_PRIME) & FNV_MASK;
+  }
+  return h.toString(16).padStart(16, "0");
+}
 
 export function setAdultPaths(paths: string[]): void {
   try { sessionStorage.setItem(ADULT_PATHS_KEY, JSON.stringify(paths)); } catch { /* ignore */ }
 }
 
+export function setAdultPathHashes(hashes: string[]): void {
+  const clean = hashes.filter(h => typeof h === "string" && h.length > 0);
+  adultHashesMem = new Set(clean);
+  try { sessionStorage.setItem(ADULT_HASHES_KEY, JSON.stringify(clean)); } catch { /* ignore */ }
+}
+
 export function isAdultPath(path: string): boolean {
+  const clean = normalizeCleanPath(path);
+  if (clean === "/") return false;
+  let hashes = adultHashesMem;
+  if (hashes.size === 0) {
+    try {
+      const rawHashes = sessionStorage.getItem(ADULT_HASHES_KEY);
+      if (rawHashes) {
+        const parsed = JSON.parse(rawHashes);
+        if (Array.isArray(parsed)) {
+          hashes = new Set(parsed.filter((x): x is string => typeof x === "string"));
+          adultHashesMem = hashes;
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  if (hashes.size > 0) {
+    const parts = clean.slice(1).split("/").filter(Boolean);
+    let prefix = "";
+    for (const seg of parts) {
+      prefix += "/" + seg;
+      if (hashes.has(pathHash64(prefix))) return true;
+    }
+  }
   try {
     const raw = sessionStorage.getItem(ADULT_PATHS_KEY);
     if (!raw) return false;
     const list = JSON.parse(raw) as string[];
-    const clean = path.replace(/\/+$/, "");
     return list.some(root => {
-      const r = root.replace(/\/+$/, "");
-      return r && (clean === r || clean.startsWith(r + "/"));
+      const r = normalizeCleanPath(root);
+      return r !== "/" && (clean === r || clean.startsWith(r + "/"));
     });
   } catch {
     return false;
@@ -88,6 +150,7 @@ export interface AdultStatus {
   blur: boolean;
   aspect: "landscape" | "portrait";
   paths: string[];
+  path_hashes?: string[];
 }
 
 export interface AdultBookmark {
@@ -222,7 +285,12 @@ export interface AdultDiscoverItem {
 }
 
 export const adult = {
-  status: () => get<AdultStatus>("/tgvio/adult/status", adultQuery()),
+  status: async () => {
+    const res = await get<AdultStatus>("/tgvio/adult/status", adultQuery());
+    if (Array.isArray(res.path_hashes)) setAdultPathHashes(res.path_hashes);
+    if (Array.isArray(res.paths) && res.paths.length > 0) setAdultPaths(res.paths);
+    return res;
+  },
   unlock: async (password: string): Promise<string> => {
     const res = await post<{ token: string }>("/tgvio/adult/unlock", { password });
     setAdultToken(res.token);

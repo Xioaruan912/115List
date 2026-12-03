@@ -134,6 +134,57 @@ func TgvioSubtitlesSave(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"name": name})
 }
 
+type subtitleUploadReq struct {
+	Path     string `json:"path"`
+	Password string `json:"password"`
+	Filename string `json:"filename"`
+	Content  string `json:"content"`
+}
+
+// TgvioSubtitlesUpload: POST /api/tgvio/subtitles/upload {path, password, filename, content}
+// saves a user-supplied local subtitle file beside the video without overwriting existing files.
+func TgvioSubtitlesUpload(c *gin.Context) {
+	var req subtitleUploadReq
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Filename) == "" || len(req.Content) == 0 {
+		common.ErrorStrResp(c, "filename and content are required", 400)
+		return
+	}
+	if len(req.Content) > 4*1024*1024 {
+		common.ErrorStrResp(c, "subtitle file too large (max 4MB)", 400)
+		return
+	}
+	ext := strings.ToLower(stdpath.Ext(strings.TrimSpace(req.Filename)))
+	switch ext {
+	case ".srt", ".vtt", ".ass", ".ssa", ".sub":
+	default:
+		common.ErrorStrResp(c, "unsupported subtitle format", 400)
+		return
+	}
+	sreq := subtitleReq{Path: req.Path, Password: req.Password}
+	reqPath, ok := subtitleVideo(c, &sreq, true)
+	if !ok {
+		return
+	}
+	ctx := c.Request.Context()
+	dir := stdpath.Dir(reqPath)
+	name := tgvio.SubtitleName(stdpath.Base(reqPath), req.Filename, "")
+	if obj, _ := fs.Get(ctx, stdpath.Join(dir, name), &fs.GetArgs{NoLog: true}); obj != nil {
+		e := stdpath.Ext(name)
+		name = strings.TrimSuffix(name, e) + ".local" + e
+	}
+	data := []byte(req.Content)
+	file := &stream.FileStream{
+		Obj:      &model.Object{Name: name, Size: int64(len(data)), Modified: time.Now()},
+		Reader:   bytes.NewReader(data),
+		Mimetype: "text/plain; charset=utf-8",
+	}
+	if err := fs.PutDirectly(ctx, dir, file); err != nil {
+		common.ErrorResp(c, err, 500)
+		return
+	}
+	common.SuccessResp(c, gin.H{"name": name})
+}
+
 type subtitleAdminReq struct {
 	Token *string `json:"token"`
 }
