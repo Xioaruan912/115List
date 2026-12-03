@@ -20,3 +20,22 @@ func TestParseShareLink(t *testing.T) {
 		t.Error("baidu link accepted")
 	}
 }
+
+func TestNormalizeOfflineHashes(t *testing.T) {
+	if got := normalizeOfflineHashes(nil); got != nil {
+		t.Fatalf("expected nil for empty slice, got %v", got)
+	}
+	if got := normalizeOfflineHashes([]string{"", "   "}); got != nil {
+		t.Fatalf("expected nil for blank items, got %v", got)
+	}
+	got := normalizeOfflineHashes([]string{" ABCD1234 ", "abcd1234", "ef56"})
+	if len(got) != 2 {
+		t.Fatalf("expected 2 deduplicated hashes, got %d (%v)", len(got), got)
+	}
+	if _, ok := got["abcd1234"]; !ok {
+		t.Errorf("missing normalized lowercase abcd1234 in %v", got)
+	}
+	if _, ok := got["ef56"]; !ok {
+		t.Errorf("missing normalized ef56 in %v", got)
+	}
+}

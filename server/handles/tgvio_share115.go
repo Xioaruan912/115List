@@ -304,5 +304,5 @@ func Tgvio115ShareSave(c *gin.Context) {
 		return
 	}
 	noteShareLanded(ctx, reqPath, landed, made)
-	common.SuccessResp(c, gin.H{"saved": len(req.IDs)})
+	common.SuccessResp(c, gin.H{"saved": len(req.IDs), "names": landed, "made": made})
 }

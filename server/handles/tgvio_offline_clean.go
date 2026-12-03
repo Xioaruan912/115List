@@ -1,6 +1,7 @@
 package handles
 
 import (
+	"strings"
 	"time"
 
 	_115 "github.com/OpenListTeam/OpenList/v4/drivers/115"
@@ -19,12 +20,33 @@ type offlineCleanReq struct {
 	// All also removes records 115 still has queued or running; by default only
 	// finished and failed ones go.
 	All bool `json:"all"`
+	// Hashes, when non-empty, removes only the matching info_hash tasks
+	// (including queued or running ones) for deterministic per-job Undo.
+	Hashes []string `json:"hashes"`
 }
 
-// TgvioOfflineClean: POST /api/admin/tgvio/offline/clean {all}
+func normalizeOfflineHashes(raw []string) map[string]struct{} {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(raw))
+	for _, h := range raw {
+		norm := strings.ToLower(strings.TrimSpace(h))
+		if norm != "" {
+			out[norm] = struct{}{}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// TgvioOfflineClean: POST /api/admin/tgvio/offline/clean {all, hashes}
 func TgvioOfflineClean(c *gin.Context) {
 	var req offlineCleanReq
 	_ = c.ShouldBindJSON(&req)
+	targetSet := normalizeOfflineHashes(req.Hashes)
 	ctx := c.Request.Context()
 	removed, kept, failed, drives := 0, 0, 0, 0
 	var lastKept []string
@@ -47,6 +69,13 @@ func TgvioOfflineClean(c *gin.Context) {
 			keptNow := 0
 			for _, task := range tasks {
 				if task.InfoHash == "" {
+					continue
+				}
+				if len(targetSet) > 0 {
+					if _, matched := targetSet[strings.ToLower(strings.TrimSpace(task.InfoHash))]; !matched {
+						continue
+					}
+					hashes = append(hashes, task.InfoHash)
 					continue
 				}
 				if !req.All && !task.IsDone() && !task.IsFailed() {

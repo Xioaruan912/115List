@@ -170,3 +170,7 @@ bash tgvio/build.sh
 ### 2026-12-02 · 修复 115 分享访问码强转小写导致含大写字母提取码报错（`4100008`）
 
 - **根因与修复**：实测确认 115 `webapi/share/snap` 的 `receive_code` 严格区分大小写；移除 [tgvio_share115.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_share115.go) `parseShareLink` 对访问码的 `strings.ToLower` 强转，补充 `115an.com` 域名识别与 `shareSnapWithCaseFallback`（先按原始大小写请求，遇 `4100008` 再自动尝试全小写/全大写，且 `save` 同步复用命中的大小写），并更新 [tgvio_share115_test.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_share115_test.go) 回归测试。
+
+### 2026-12-03 · 115 分享转存精确落盘名单返回与按 info_hash 精确取消离线任务
+
+- **精准撤回支持**：[tgvio_share115.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_share115.go) `Tgvio115ShareSave` 返回新增 `"names": landed` 与 `"made": made`；[tgvio_offline_clean.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_offline_clean.go) `TgvioOfflineClean` 新增可选 `hashes` 列表支持按标准化 `info_hash` 精确删除对应 115 离线任务（含排队/下载中），并补齐 `TestNormalizeOfflineHashes` 单测。
