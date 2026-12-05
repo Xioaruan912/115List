@@ -226,7 +226,7 @@ export default function AdultSettings() {
         </Row>
 
         {/* Stealth mode */}
-        <Row title="隐身入口模式" hint={<>默认开启：隐藏顶栏、手机底栏与搜索面板中的显式入口。日常可通过【长按「影院 / 片库」图标 0.5 秒】、【长按或连点 3 次「片库」标题 / 左上角图标】或在搜索框输入 <span className="font-mono">//</span> 回车直接进入（直达路径 <span className="font-mono">/@space</span>）。</>}>
+        <Row title="隐身入口模式" hint={<>默认开启：隐藏顶栏、手机底栏与搜索面板中的显式入口。日常可通过【长按「影院 / 片库」图标 5 秒】、【长按 5 秒或连点 3 次「片库」标题 / 左上角图标】或在搜索框输入 <span className="font-mono">//</span> 回车直接进入（直达路径 <span className="font-mono">/@space</span>）。</>}>
           <button type="button" role="switch" aria-checked={config.hide_nav} aria-label="隐身入口模式" className="switch"
             onClick={() => void save({ hide_nav: !config.hide_nav }, config.hide_nav ? "已显示顶栏扩展入口" : "已启用无痕隐身入口")} />
         </Row>

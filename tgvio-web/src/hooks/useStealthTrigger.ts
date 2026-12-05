@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, type MouseEvent, type PointerEvent } from "react";
 
+export const DEFAULT_STEALTH_HOLD_MS = 5000;
+
 /**
  * Quiet long-press / optional triple-tap gesture hook for stealth navigation:
- * - Holding for `holdMs` (default 520ms) suppresses the trailing `onClick` and fires `onTrigger`.
- * - Fast taps (< 520ms) pass cleanly through `handleClick(normalClick)`.
+ * - Holding for `holdMs` (default 5000ms / 5s) suppresses the trailing `onClick` and fires `onTrigger`.
+ * - Fast taps (< 5000ms) pass cleanly through `handleClick(normalClick)`.
  */
 export function useStealthTrigger(
   enabled: boolean,
   onTrigger: () => void,
   options: { allowTriple?: boolean; holdMs?: number } = {},
 ) {
-  const { allowTriple = false, holdMs = 520 } = options;
+  const { allowTriple = false, holdMs = DEFAULT_STEALTH_HOLD_MS } = options;
   const timerRef = useRef(0);
   const startRef = useRef<{ x: number; y: number } | null>(null);
   const consumedRef = useRef(false);
@@ -43,7 +45,7 @@ export function useStealthTrigger(
   const onPointerMove = useCallback((event: PointerEvent) => {
     const start = startRef.current;
     if (!start) return;
-    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 12) {
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 18) {
       cancel();
     }
   }, [cancel]);
