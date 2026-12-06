@@ -122,8 +122,8 @@ export const shorts = {
     post<{ done: number; failed?: number; all_tags?: string[] }>("/tgvio/shorts/batch", { keys, action, tags }, shortsQuery()),
   warmThumbs: (stop = false) =>
     post<{ running: boolean; done: number; total: number }>("/tgvio/shorts/thumbs/warm", { stop }, shortsQuery()),
-  play: (key: string) =>
-    get<ShortsPlayResp>("/tgvio/shorts/play", { ...shortsQuery(), key }),
+  play: (key: string, q?: string) =>
+    get<ShortsPlayResp>("/tgvio/shorts/play", { ...shortsQuery(), key, ...(q ? { q } : {}) }),
 };
 
 export interface ShortsAdminResp {

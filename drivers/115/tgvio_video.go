@@ -280,10 +280,21 @@ func (d *Pan115) CloudPlaylist(ctx context.Context, file any, quality string) (*
 	return playlist, nil
 }
 
-var segmentClient = &http.Client{Timeout: 90 * time.Second}
+var segmentClient = &http.Client{
+	Timeout: 90 * time.Second,
+	Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 10 * time.Second,
+		ForceAttemptHTTP2:   true,
+		ReadBufferSize:      64 << 10,
+	},
+}
 
 // At most this many segment downloads at once for the whole process.
-var segmentSlots = make(chan struct{}, 6)
+var segmentSlots = make(chan struct{}, 12)
 
 // CloudSegmentGet fetches a segment with the User-Agent its playlist was fetched with.
 func (d *Pan115) CloudSegmentGet(ctx context.Context, address string, rangeHeader string) (*http.Response, error) {

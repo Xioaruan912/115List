@@ -79,8 +79,8 @@ export interface CloudQuality { id: string; name: string; width: number; height:
 /** The drive's transcodes of a video, and a ticket for /tgvio/hls. Empty when there are none. */
 export interface CloudVideo { qualities: CloudQuality[]; ticket?: string; reason?: string; private?: boolean }
 
-export function cloudVideo(path: string, password: string): Promise<CloudVideo> {
-  return post<CloudVideo>("/tgvio/video", { path, password });
+export function cloudVideo(path: string, password: string, prewarm?: boolean, quality?: string): Promise<CloudVideo> {
+  return post<CloudVideo>("/tgvio/video", { path, password, ...(prewarm ? { prewarm: true } : {}), ...(quality ? { quality } : {}) });
 }
 
 export function cloudVideoInShare(share: string, sharePwd: string, path: string): Promise<CloudVideo> {

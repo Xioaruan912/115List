@@ -16,7 +16,10 @@ import {
 import { useWakeLock } from "../hooks/useWakeLock";
 import { apiBase } from "../lib/config";
 import { formatBytes } from "../lib/format";
-import { spring } from "../lib/motion";
+import {
+  createOptimizedHls, getCachedHls, prefetchHlsSegments, preloadHlsModule, qualityShortSide, resolveCloudStream,
+} from "../lib/hlsPrewarm";
+import { computeReleaseVelocity, projectMomentum, rubberband, spring } from "../lib/motion";
 import {
   QUALITY_KEY, SHORT_SPEEDS, loadFit, loadShortsLoop, loadSound, loadSpeed, mapRotatedDelta,
   saveFit, saveShortsLoop, saveSound, saveSpeed, swipeSeekSeconds, type VideoFit,
@@ -100,9 +103,11 @@ export function ShortsFeed({
   const [fitMode, setFitMode] = useState<VideoFit>(() => loadFit("short"));
   const [{ volume, muted }, setSound] = useState(loadSound);
   const [qualityPref, setQualityPref] = useState(preferredQuality);
+  const [abrHeight, setAbrHeight] = useState(0);
   const [landscape, setLandscape] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [waiting, setWaiting] = useState(true);
+  const [showSpinner, setShowSpinner] = useState(false);
   const [hasFrame, setHasFrame] = useState(false);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [blocked, setBlocked] = useState(false);
@@ -141,6 +146,8 @@ export function ShortsFeed({
     axis: "v" | "h" | null;
     baseTime: number;
     edge: boolean;
+    startOffset: number;
+    samples: Array<{ pos: number; t: number }>;
   } | null>(null);
   const tapRef = useRef<{ at: number; timer: number }>({ at: 0, timer: 0 });
   const holdRef = useRef<{ timer: number; active: boolean }>({ timer: 0, active: false });
@@ -151,8 +158,21 @@ export function ShortsFeed({
   scrubValRef.current = scrubTime;
 
   useEffect(() => {
+    void preloadHlsModule();
+  }, []);
+
+  useEffect(() => {
     if (current?.key) onActiveKeyChange?.(current.key);
   }, [current?.key, onActiveKeyChange]);
+
+  useEffect(() => {
+    if (!waiting || failed || blocked) {
+      setShowSpinner(false);
+      return;
+    }
+    const t = window.setTimeout(() => setShowSpinner(true), 420);
+    return () => clearTimeout(t);
+  }, [waiting, failed, blocked]);
 
   useEffect(() => {
     if (!notice) return;
@@ -163,11 +183,11 @@ export function ShortsFeed({
   const getPlay = useCallback((key: string): Promise<ShortsPlayResp> => {
     let p = preloadCache.current.get(key);
     if (!p) {
-      p = shorts.play(key);
+      p = shorts.play(key, qualityPref);
       preloadCache.current.set(key, p);
     }
     return p;
-  }, []);
+  }, [qualityPref]);
 
   const go = useCallback((delta: number) => {
     setConfirmDel(false);
@@ -248,13 +268,14 @@ export function ShortsFeed({
   const chooseQuality = (pref: string): void => {
     const v = videoRef.current;
     if (v && v.currentTime > 0.5) pendingSeekRef.current = v.currentTime;
+    setAbrHeight(0);
     setQualityPref(pref);
     setSettingsDrawer(false);
     try { localStorage.setItem(QUALITY_KEY, pref); } catch { /* ignore */ }
-    setNotice(pref === "origin" ? "已切换：原画直连" : `已切换：${pref}`);
+    setNotice(pref === "origin" ? "已切换：原画直连" : !pref || pref === "auto" ? "已开启智能自适应清晰度" : `已切换：${pref}`);
   };
 
-  // Load current item's HLS ticket + bi-directionally prewarm neighbor tickets & thumbnails.
+  // Load current item's HLS ticket first so active clip never contends with neighbors.
   useEffect(() => {
     if (!current) return;
     let alive = true;
@@ -266,7 +287,9 @@ export function ShortsFeed({
     }
     setPlayInfo(null);
     setWaiting(true);
+    setShowSpinner(false);
     setHasFrame(false);
+    setAbrHeight(0);
     setNaturalSize({ w: 0, h: 0 });
     setFailed(false);
     setBlocked(false);
@@ -280,17 +303,53 @@ export function ShortsFeed({
       .then(info => { if (alive) setPlayInfo(info); })
       .catch(() => { if (alive) { setFailed(true); setWaiting(false); } });
 
-    for (const offset of [1, 2, -1]) {
-      const near = items[(index + offset + items.length) % items.length];
-      if (near && near.key !== current.key) {
-        void getPlay(near.key).catch(() => undefined);
-        if (near.thumb) { const img = new Image(); img.src = adultImageSrc(near.thumb); }
-      }
-    }
     return () => { alive = false; };
   }, [current?.key, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Attach HLS stream (with automatic network recovery & origin_url direct fallback).
+  // Priority-gated neighbor byte prewarm: runs only while current stream is healthy.
+  const streamHealthy = hasFrame && (!waiting || bufferedEnd - time >= 2.5);
+  useEffect(() => {
+    if (!current || !streamHealthy || items.length <= 1) return;
+    const ctrl = new AbortController();
+    const run = async () => {
+      const plan: Array<[number, number]> = [[1, 2], [2, 1], [-1, 1]];
+      for (const [offset, segs] of plan) {
+        if (ctrl.signal.aborted) return;
+        const near = items[(index + offset + items.length) % items.length];
+        if (!near || near.key === current.key) continue;
+        if (near.thumb) {
+          const img = new Image();
+          img.src = adultImageSrc(near.thumb);
+        }
+        try {
+          const info = await getPlay(near.key);
+          if (ctrl.signal.aborted) return;
+          await prefetchHlsSegments(info.ticket, info.qualities, qualityPref, segs, ctrl.signal);
+        } catch {
+          // Best-effort neighbor warm; never surface background errors.
+        }
+      }
+    };
+    void run();
+    return () => ctrl.abort();
+  }, [streamHealthy, current?.key, index, items, qualityPref, getPlay]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Mid-clip stall rescue: downgrade fixed high bitrate to ABR auto if buffering stalls.
+  useEffect(() => {
+    if (!hasFrame || !waiting || failed || blocked) return;
+    if (!qualityPref || qualityPref === "origin" || (playInfo?.qualities?.length ?? 0) <= 1) return;
+    const timer = window.setTimeout(() => {
+      const v = videoRef.current;
+      if (v && v.currentTime > 0.5) pendingSeekRef.current = v.currentTime;
+      setAbrHeight(0);
+      setQualityPref("");
+      try { localStorage.setItem(QUALITY_KEY, ""); } catch { /* ignore */ }
+      setNotice("缓存跟不上，已切至智能流畅模式");
+    }, 3800);
+    return () => clearTimeout(timer);
+  }, [hasFrame, waiting, failed, blocked, qualityPref, playInfo]);
+
+  // Attach HLS stream (with synchronous module attach, ABR master playlist, and origin fallback).
   useEffect(() => {
     const v = videoRef.current;
     if (!v || !playInfo) return;
@@ -323,8 +382,8 @@ export function ShortsFeed({
       return true;
     };
 
-    const q = qualityPref === "origin" ? null : pickQuality(playInfo.qualities, qualityPref);
-    if (!playInfo.ticket || !q) {
+    const stream = resolveCloudStream(playInfo.ticket, playInfo.qualities, qualityPref);
+    if (stream.mode === "none") {
       if (!startOrigin()) {
         setFailed(true);
         setWaiting(false);
@@ -333,24 +392,29 @@ export function ShortsFeed({
     }
 
     setUsingOrigin(false);
-    const playlist = `${apiBase}/tgvio/hls/${playInfo.ticket}/${encodeURIComponent(q.id)}/index.m3u8`;
+    const playlist = stream.playlistUrl;
     const native = v.canPlayType("application/vnd.apple.mpegurl") !== "" && /Apple/.test(navigator.vendor);
     if (native) {
       v.src = playlist;
       v.load();
       start();
     } else {
-      void import("hls.js").then(({ default: Hls }) => {
+      const attachHls = (Hls: typeof import("hls.js").default) => {
         if (cancelled) return;
         if (!Hls.isSupported()) {
           if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = playlist; v.load(); start(); }
           else if (!startOrigin("已切至原画直连")) { setFailed(true); setWaiting(false); }
           return;
         }
-        const hls = new Hls({ maxBufferLength: 30, backBufferLength: 15, fragLoadingMaxRetry: 3, manifestLoadingMaxRetry: 2 });
+        const hls = createOptimizedHls(Hls, "short");
         hlsRef.current = hls;
         let netRetries = 0;
         let mediaRetries = 0;
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
+          const lv = hls.levels?.[data.level];
+          const ss = lv ? (lv.width > 0 && lv.height > 0 ? Math.min(lv.width, lv.height) : lv.height) : 0;
+          if (ss > 0) setAbrHeight(ss);
+        });
         hls.on(Hls.Events.ERROR, (_e, data) => {
           if (!data.fatal) return;
           if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
@@ -368,9 +432,18 @@ export function ShortsFeed({
         hls.loadSource(playlist);
         hls.attachMedia(v);
         start();
-      }).catch(() => {
-        if (!startOrigin()) { setFailed(true); setWaiting(false); }
-      });
+      };
+
+      const syncHls = getCachedHls();
+      if (syncHls) {
+        attachHls(syncHls);
+      } else {
+        void preloadHlsModule()
+          .then(attachHls)
+          .catch(() => {
+            if (!startOrigin()) { setFailed(true); setWaiting(false); }
+          });
+      }
     }
     return () => {
       cancelled = true;
@@ -603,7 +676,12 @@ export function ShortsFeed({
   };
 
   const activeQuality = usingOrigin ? null : pickQuality(playInfo?.qualities, qualityPref);
-  const qualityLabel = usingOrigin ? "原画" : (activeQuality?.name ?? "");
+  const isAutoQuality = !usingOrigin && (!qualityPref || qualityPref === "auto") && ((playInfo?.qualities?.filter(q => qualityShortSide(q) <= 1080).length ?? 0) > 1);
+  const qualityLabel = usingOrigin
+    ? "原画"
+    : isAutoQuality
+      ? `自动${abrHeight ? ` · ${abrHeight}P` : ""}`
+      : (activeQuality?.name ?? "");
   const canSwitchQuality = !!playInfo && ((playInfo.qualities?.length ?? 0) > 1 || ((playInfo.qualities?.length ?? 0) >= 1 && !!playInfo.origin_url));
   const thumbUrl = current.thumb ? adultImageSrc(current.thumb) : "";
   const shownTime = scrubTime ?? time;
@@ -613,6 +691,7 @@ export function ShortsFeed({
   const isHorizontalClip = (naturalSize.w > naturalSize.h && naturalSize.h > 0)
     || ((current.width ?? 0) > (current.height ?? 0) && (current.height ?? 0) > 0);
   const scrubDelta = scrubTime !== null && scrubBaseTime !== null ? Math.round(scrubTime - scrubBaseTime) : null;
+  const isDesktop = vw >= 640;
 
   return createPortal(
     <div className="fixed inset-0 z-[75] select-none overflow-hidden bg-black text-white" role="dialog" aria-modal="true" aria-label="短视频刷片" onWheel={onFeedWheel}>
@@ -627,6 +706,7 @@ export function ShortsFeed({
           if (tagDrawer || batchDrawer || settingsDrawer || scrubTime !== null) return;
           const t = e.touches[0];
           if (!t) return;
+          dragY.stop();
           gestureRef.current = {
             x: t.clientX,
             y: t.clientY,
@@ -634,6 +714,8 @@ export function ShortsFeed({
             axis: null,
             baseTime: videoRef.current?.currentTime ?? 0,
             edge: t.clientX < 24 || t.clientX > vw - 24,
+            startOffset: dragY.get(),
+            samples: [{ pos: 0, t: performance.now() }],
           };
           startHold();
         }}
@@ -649,8 +731,12 @@ export function ShortsFeed({
               setScrubBaseTime(st.baseTime);
             }
           }
-          if (st.axis === "v" && items.length > 1) {
-            dragY.set(local.y * 0.88);
+          if (st.axis === "v") {
+            st.samples.push({ pos: local.y, t: performance.now() });
+            if (st.samples.length > 6) st.samples.shift();
+            const rawY = st.startOffset + local.y;
+            const stageH = landscape ? vw : vh;
+            dragY.set(items.length > 1 ? rawY : rubberband(rawY, stageH));
           } else if (st.axis === "h" && !st.edge && duration >= 8) {
             const deltaSec = swipeSeekSeconds(local.x, 0, false, duration);
             const target = Math.min(duration, Math.max(0, st.baseTime + deltaSec));
@@ -662,15 +748,14 @@ export function ShortsFeed({
           const st = gestureRef.current;
           gestureRef.current = null;
           if (!st || tagDrawer || batchDrawer || settingsDrawer) {
-            animate(dragY, 0, spring.snappy);
+            animate(dragY, 0, spring.fluid);
             return;
           }
           const t = e.changedTouches[0];
           if (!t) {
-            animate(dragY, 0, spring.snappy);
+            animate(dragY, 0, spring.fluid);
             return;
           }
-          const local = mapRotatedDelta(t.clientX - st.x, t.clientY - st.y, landscape);
           if (st.axis === "h") {
             const target = scrubValRef.current;
             if (target !== null && videoRef.current) {
@@ -683,30 +768,39 @@ export function ShortsFeed({
           }
           if (st.axis === "v" && items.length > 1) {
             const stageH = landscape ? vw : vh;
-            const vel = Math.abs(local.y) / Math.max(1, Date.now() - st.at);
-            const shouldSwitch = Math.abs(local.y) > 56 || (Math.abs(local.y) > 26 && vel > 0.42);
+            const curY = dragY.get();
+            const vel = computeReleaseVelocity(st.samples);
+            const projected = curY + projectMomentum(vel, 0.992);
+            const shouldSwitch = Math.abs(projected) > stageH * 0.22 || Math.abs(curY) > stageH * 0.18;
             if (shouldSwitch) {
-              const delta = local.y < 0 ? 1 : -1;
+              const delta = curY < 0 || projected < 0 ? 1 : -1;
               if (reducedMotion) {
                 go(delta);
                 dragY.set(0);
               } else {
-                void animate(dragY, local.y < 0 ? -stageH : stageH, { duration: 0.18, ease: [0.22, 1, 0.36, 1] }).then(() => {
+                void animate(dragY, delta > 0 ? -stageH : stageH, {
+                  type: "spring",
+                  bounce: 0,
+                  duration: 0.26,
+                  velocity: vel,
+                }).then(() => {
                   go(delta);
                   dragY.set(0);
                 });
               }
               return;
             }
+            animate(dragY, 0, { ...spring.fluid, velocity: vel });
+            return;
           }
-          animate(dragY, 0, spring.snappy);
+          animate(dragY, 0, spring.fluid);
         }}
         onTouchCancel={() => {
           endHold();
           gestureRef.current = null;
           setScrubTime(null);
           setScrubBaseTime(null);
-          animate(dragY, 0, spring.snappy);
+          animate(dragY, 0, spring.fluid);
         }}
       >
         <motion.div className="absolute inset-0" style={{ y: dragY }}>
@@ -991,8 +1085,8 @@ export function ShortsFeed({
           )}
         </AnimatePresence>
 
-        {/* Loading / Blocked / Failed overlays */}
-        {waiting && !failed && !blocked && (
+        {/* Loading (delayed 420ms grace window) / Blocked / Failed overlays */}
+        {showSpinner && !failed && !blocked && (
           <div className="pointer-events-none absolute inset-0 grid place-items-center">
             <span className="loader-bars" aria-hidden><i /><i /><i /><i /></span>
           </div>
@@ -1143,18 +1237,18 @@ export function ShortsFeed({
         <AnimatePresence>
           {settingsDrawer && (
             <motion.div
-              className="absolute inset-x-0 bottom-0 z-30 rounded-t-[22px] bg-[#141416]/95 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:bottom-5 sm:left-auto sm:right-5 sm:w-[360px] sm:rounded-[22px]"
+              className="absolute inset-x-0 bottom-0 z-30 rounded-t-[22px] bg-[#141416]/95 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:top-16 sm:bottom-auto sm:left-auto sm:right-5 sm:w-[360px] sm:origin-top-right sm:rounded-[22px]"
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)" }}
-              initial={{ y: "100%", opacity: 0.6 }}
-              animate={{ y: 0, opacity: 1 }}
-              exit={{ y: "100%", opacity: 0 }}
-              transition={spring.snappy}
+              initial={isDesktop ? { opacity: 0, scale: 0.95, y: -6 } : { y: "100%" }}
+              animate={isDesktop ? { opacity: 1, scale: 1, y: 0 } : { y: 0 }}
+              exit={isDesktop ? { opacity: 0, scale: 0.95, y: -6 } : { y: "100%" }}
+              transition={spring.fluid}
               onClick={e => e.stopPropagation()}
             >
               <div className="flex items-center justify-between">
                 <p className="text-[15px] font-semibold">播放设置</p>
                 <button type="button" onClick={() => setSettingsDrawer(false)} aria-label="关闭设置"
-                  className="grid size-8 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20">
+                  className="grid size-8 place-items-center rounded-full bg-white/10 text-white transition-transform duration-100 hover:bg-white/20 active:scale-95">
                   <XIcon size={16} />
                 </button>
               </div>
@@ -1168,7 +1262,7 @@ export function ShortsFeed({
                         key={sp}
                         type="button"
                         onClick={() => applySpeed(sp)}
-                        className={`h-9 rounded-full px-3.5 font-mono text-[13px] tabular transition-colors ${speed === sp ? "bg-accent font-semibold text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}
+                        className={`h-9 rounded-full px-3.5 font-mono text-[13px] tabular transition-transform duration-100 active:scale-95 ${speed === sp ? "bg-accent font-semibold text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}
                       >
                         {sp}×
                       </button>
@@ -1180,18 +1274,24 @@ export function ShortsFeed({
                   <div>
                     <p className="mb-2 text-[13px] text-white/65">视频清晰度{qualityLabel ? `（当前 ${qualityLabel}）` : ""}</p>
                     <div className="flex flex-wrap gap-1.5">
+                      {(playInfo.qualities?.filter(q => qualityShortSide(q) <= 1080).length ?? 0) > 1 && (
+                        <button type="button" onClick={() => chooseQuality("")}
+                          className={`inline-flex h-9 items-center gap-1 rounded-full px-3.5 text-[13px] transition-transform duration-100 active:scale-95 ${isAutoQuality ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
+                          {isAutoQuality && <CheckIcon size={13} weight="bold" />}自动
+                        </button>
+                      )}
                       {[...(playInfo.qualities ?? [])].sort((a, b) => b.height - a.height).map(q => {
-                        const act = !usingOrigin && activeQuality?.id === q.id;
+                        const act = !usingOrigin && !isAutoQuality && activeQuality?.id === q.id;
                         return (
                           <button key={q.id} type="button" onClick={() => chooseQuality(q.name)}
-                            className={`inline-flex h-9 items-center gap-1 rounded-full px-3.5 text-[13px] transition-colors ${act ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
+                            className={`inline-flex h-9 items-center gap-1 rounded-full px-3.5 text-[13px] transition-transform duration-100 active:scale-95 ${act ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
                             {act && <CheckIcon size={13} weight="bold" />}{q.name}
                           </button>
                         );
                       })}
                       {playInfo.origin_url && (
                         <button type="button" onClick={() => chooseQuality("origin")}
-                          className={`inline-flex h-9 items-center gap-1 rounded-full px-3.5 text-[13px] transition-colors ${usingOrigin ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
+                          className={`inline-flex h-9 items-center gap-1 rounded-full px-3.5 text-[13px] transition-transform duration-100 active:scale-95 ${usingOrigin ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
                           {usingOrigin && <CheckIcon size={13} weight="bold" />}原画
                         </button>
                       )}
@@ -1203,19 +1303,19 @@ export function ShortsFeed({
                   <p className="mb-2 text-[13px] text-white/65">画面与视图</p>
                   <div className="flex flex-wrap gap-2">
                     <button type="button" onClick={() => applyFit("contain")}
-                      className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] transition-colors ${fitMode === "contain" ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
+                      className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] transition-transform duration-100 active:scale-95 ${fitMode === "contain" ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
                       <FrameCornersIcon size={15} />完整适应
                     </button>
                     <button type="button" onClick={() => applyFit("cover")}
-                      className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] transition-colors ${fitMode === "cover" ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
+                      className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] transition-transform duration-100 active:scale-95 ${fitMode === "cover" ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
                       <FrameCornersIcon size={15} />铺满全屏
                     </button>
                     <button type="button" onClick={() => { setSettingsDrawer(false); setCleanMode(true); }}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/10 px-3.5 text-[13px] text-white hover:bg-white/18">
+                      className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/10 px-3.5 text-[13px] text-white transition-transform duration-100 hover:bg-white/18 active:scale-95">
                       <EyeSlashIcon size={15} />清屏模式
                     </button>
                     <button type="button" onClick={() => { setLandscape(l => !l); setSettingsDrawer(false); }}
-                      className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/10 px-3.5 text-[13px] text-white hover:bg-white/18 sm:hidden">
+                      className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/10 px-3.5 text-[13px] text-white transition-transform duration-100 hover:bg-white/18 active:scale-95 sm:hidden">
                       {landscape ? <CornersInIcon size={15} /> : <CornersOutIcon size={15} />}{landscape ? "退出横屏" : "横屏旋转"}
                     </button>
                   </div>
@@ -1225,7 +1325,7 @@ export function ShortsFeed({
                   <button
                     type="button"
                     onClick={() => void deleteCurrent()}
-                    className={`flex h-10 w-full items-center justify-center gap-2 rounded-[12px] text-[13.5px] font-medium transition-colors ${confirmDel ? "bg-danger text-white" : "bg-white/8 text-danger hover:bg-danger/15"}`}
+                    className={`flex h-10 w-full items-center justify-center gap-2 rounded-[12px] text-[13.5px] font-medium transition-colors active:scale-[0.98] ${confirmDel ? "bg-danger text-white" : "bg-white/8 text-danger hover:bg-danger/15"}`}
                   >
                     <TrashIcon size={16} />{confirmDel ? "确认永久删除此短视频" : "删除此短视频"}
                   </button>
@@ -1238,9 +1338,12 @@ export function ShortsFeed({
         {/* Quick Tag Drawer */}
         <AnimatePresence>
           {tagDrawer && (
-            <motion.div className="absolute inset-x-0 bottom-0 z-30 rounded-t-[22px] bg-[#141416]/95 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:bottom-5 sm:left-auto sm:right-5 sm:w-[380px] sm:rounded-[22px]"
+            <motion.div className="absolute inset-x-0 bottom-0 z-30 rounded-t-[22px] bg-[#141416]/95 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:bottom-6 sm:left-auto sm:right-20 sm:w-[380px] sm:origin-bottom-right sm:rounded-[22px]"
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)" }}
-              initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }} transition={spring.snappy}
+              initial={isDesktop ? { opacity: 0, scale: 0.95, y: 6 } : { y: "100%" }}
+              animate={isDesktop ? { opacity: 1, scale: 1, y: 0 } : { y: 0 }}
+              exit={isDesktop ? { opacity: 0, scale: 0.95, y: 6 } : { y: "100%" }}
+              transition={spring.fluid}
               onClick={e => e.stopPropagation()}>
               <div className="flex items-center justify-between">
                 <p className="text-[15px] font-semibold">给这条短视频打标签</p>
@@ -1277,9 +1380,12 @@ export function ShortsFeed({
         {/* Batch Collection Drawer */}
         <AnimatePresence>
           {batchDrawer && batchClips.length > 1 && (
-            <motion.div className="absolute inset-x-0 bottom-0 z-30 max-h-[58dvh] overflow-y-auto rounded-t-[22px] bg-[#141416]/95 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:bottom-5 sm:left-auto sm:right-5 sm:w-[460px] sm:rounded-[22px]"
+            <motion.div className="absolute inset-x-0 bottom-0 z-30 max-h-[58dvh] overflow-y-auto rounded-t-[22px] bg-[#141416]/95 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:bottom-6 sm:left-auto sm:right-20 sm:w-[460px] sm:origin-bottom-right sm:rounded-[22px]"
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)" }}
-              initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }} transition={spring.snappy}
+              initial={isDesktop ? { opacity: 0, scale: 0.95, y: 6 } : { y: "100%" }}
+              animate={isDesktop ? { opacity: 1, scale: 1, y: 0 } : { y: 0 }}
+              exit={isDesktop ? { opacity: 0, scale: 0.95, y: 6 } : { y: "100%" }}
+              transition={spring.fluid}
               onClick={e => e.stopPropagation()}>
               <div className="flex items-center justify-between">
                 <p className="text-[15px] font-semibold">同批次合集（共 {batchClips.length} 段）</p>

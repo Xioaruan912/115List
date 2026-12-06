@@ -11,6 +11,7 @@ import { useIsMobile } from "../hooks/useMedia";
 import { useCast, useMediaSession, type SessionMeta } from "../hooks/useMediaSession";
 import { useWakeLock } from "../hooks/useWakeLock";
 import { apiBase } from "../lib/config";
+import { createOptimizedHls, getCachedHls, preloadHlsModule, qualityShortSide } from "../lib/hlsPrewarm";
 import { absolute } from "../lib/links";
 import { spring } from "../lib/motion";
 import {
@@ -63,18 +64,22 @@ export function externalPlayers(url: string): { label: string; href: string }[] 
 
 type Phase = "loading" | "ready" | "blocked" | "failed";
 type SleepMode = "off" | "episode" | 15 | 30 | 60;
-type Source = { kind: "origin" } | { kind: "cloud"; quality: CloudQuality };
+type Source = { kind: "origin" } | { kind: "abr"; seed: CloudQuality } | { kind: "cloud"; quality: CloudQuality };
 
 /** The cloud version that plays everywhere without eating bandwidth: 1080P or the nearest below. */
 function bestCloud(qualities: CloudQuality[]): CloudQuality {
-  const sorted = [...qualities].sort((a, b) => b.height - a.height);
-  return sorted.find(q => q.height > 0 && q.height <= 1080) ?? sorted[sorted.length - 1];
+  const sorted = [...qualities].sort((a, b) => qualityShortSide(b) - qualityShortSide(a));
+  return sorted.find(q => qualityShortSide(q) > 0 && qualityShortSide(q) <= 1080) ?? sorted[sorted.length - 1];
 }
 
 function firstSource(info: CloudVideo | null): Source {
   let preferred = "";
   try { preferred = localStorage.getItem(QUALITY_KEY) ?? ""; } catch { /* ignore */ }
   if (!info || preferred === "origin") return { kind: "origin" };
+  if (!preferred || preferred === "auto") {
+    const abrCandidates = info.qualities.filter(q => qualityShortSide(q) <= 1080);
+    if (abrCandidates.length > 1) return { kind: "abr", seed: bestCloud(info.qualities) };
+  }
   return { kind: "cloud", quality: info.qualities.find(q => q.name === preferred) ?? bestCloud(info.qualities) };
 }
 
@@ -369,11 +374,20 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   const outroTriggeredRef = useRef(false);
   const [audioTracks, setAudioTracks] = useState<Array<{ index: number; label: string; active: boolean; kind: "hls" | "native" }>>([]);
 
+  const [abrHeight, setAbrHeight] = useState(0);
+  const nextPrewarmedRef = useRef(false);
+
+  useEffect(() => {
+    void preloadHlsModule();
+  }, []);
+
   useEffect(() => {
     setIntroSecs(loadSkipIntro(folderKey, 90));
     setOutroSecs(loadSkipOutro(folderKey, 0));
     setSubDelay(loadSubDelay(folderKey));
     outroTriggeredRef.current = false;
+    nextPrewarmedRef.current = false;
+    setAbrHeight(0);
     setAudioTracks([]);
   }, [folderKey, path]);
 
@@ -480,10 +494,16 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   const switchTo = useCallback((nextSource: Source, message = "") => {
     const v = video();
     pendingSeek.current = v && v.currentTime > 1 ? { time: v.currentTime } : null;
+    setAbrHeight(0);
     setPhase("loading"); setWaiting(true); setStuck(false); setQualityMenu(false);
     setSource(nextSource);
     if (message) setNotice(message);
-    try { localStorage.setItem(QUALITY_KEY, nextSource.kind === "origin" ? "origin" : nextSource.quality.name); } catch { /* ignore */ }
+    try {
+      localStorage.setItem(
+        QUALITY_KEY,
+        nextSource.kind === "origin" ? "origin" : nextSource.kind === "abr" ? "auto" : nextSource.quality.name,
+      );
+    } catch { /* ignore */ }
   }, []);
 
   // The original will not play: the cloud version is the way out, if there is one.
@@ -515,20 +535,22 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
       start();
       return () => { cancelled = true; };
     }
-    const playlist = `${apiBase}/tgvio/hls/${cloudInfo!.ticket}/${encodeURIComponent(source.quality.id)}/index.m3u8`;
+    const playlist = source.kind === "abr"
+      ? `${apiBase}/tgvio/hls/${cloudInfo!.ticket}/auto/index.m3u8`
+      : `${apiBase}/tgvio/hls/${cloudInfo!.ticket}/${encodeURIComponent(source.quality.id)}/index.m3u8`;
     const native = v.canPlayType("application/vnd.apple.mpegurl") !== "" && /Apple/.test(navigator.vendor);
     if (native) {
       v.src = playlist; // Safari and iPhone play HLS themselves
       v.load();
       start();
     } else {
-      void import("hls.js").then(({ default: Hls }) => {
+      const attachHls = (Hls: typeof import("hls.js").default) => {
         if (cancelled) return;
         if (!Hls.isSupported()) {
           if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = playlist; v.load(); start(); } else setPhase("failed");
           return;
         }
-        const hls = new Hls({ maxBufferLength: 45, backBufferLength: 30, fragLoadingMaxRetry: 4, manifestLoadingMaxRetry: 3 });
+        const hls = createOptimizedHls(Hls, "long");
         hlsRef.current = hls;
         const syncHlsAudio = () => {
           const list = hls.audioTracks ?? [];
@@ -543,6 +565,11 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, syncHlsAudio);
         hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, syncHlsAudio);
         hls.on(Hls.Events.MANIFEST_PARSED, syncHlsAudio);
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+          const lv = hls.levels?.[data.level];
+          const ss = lv ? (lv.width > 0 && lv.height > 0 ? Math.min(lv.width, lv.height) : lv.height) : 0;
+          if (ss > 0) setAbrHeight(ss);
+        });
         let netRetries = 0;
         let mediaRetries = 0;
         hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -561,10 +588,24 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         hls.loadSource(playlist);
         hls.attachMedia(v);
         start();
-      }).catch(() => setPhase("failed"));
+      };
+      const syncHls = getCachedHls();
+      if (syncHls) {
+        attachHls(syncHls);
+      } else {
+        void preloadHlsModule().then(attachHls).catch(() => setPhase("failed"));
+      }
     }
     return () => { cancelled = true; clearTimeout(retryTimer); };
   }, [source, url, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!next?.prewarm || nextPrewarmedRef.current || duration <= 60) return;
+    if (time / duration >= 0.85 || duration - time <= 90) {
+      nextPrewarmedRef.current = true;
+      next.prewarm();
+    }
+  }, [next, time, duration]);
 
   // Nothing arriving for a long while: offer the way out, without stopping the attempt.
   useEffect(() => {
@@ -1131,7 +1172,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
       <AnimatePresence>
         {phase !== "failed" && waiting && !stuck && phase !== "blocked" && !activePreview && (
           <motion.div key="wait" className="pointer-events-none absolute inset-0 grid place-items-center"
-            initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { delay: 0.25 } }} exit={{ opacity: 0 }}>
+            initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { delay: phase === "ready" ? 0.38 : 0.25 } }} exit={{ opacity: 0 }}>
             <div className="flex flex-col items-center gap-3 text-white">
               <span className="loader-bars" aria-hidden><i /><i /><i /><i /></span>
               <p className="text-[12.5px] text-white/60">{!source ? "正在准备播放" : time > 0 ? "缓冲中" : duration ? "正在缓冲" : "正在连接网盘"}</p>
@@ -1337,14 +1378,20 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
               <div className="relative">
                 <motion.button type="button" whileTap={{ scale: 0.9 }} onClick={() => { const nextOpen = !qualityMenu; closeAllMenus(); setQualityMenu(nextOpen); }} aria-label="清晰度"
                   className="flex h-9 items-center gap-1.5 rounded-full px-2.5 sm:touch:h-11 text-[12.5px] font-medium text-white transition-colors hover:bg-white/12">
-                  {source?.kind === "cloud" && <span className="size-1.5 rounded-full bg-accent" aria-hidden />}
-                  {source?.kind === "cloud" ? source.quality.name : "原画"}
+                  {source?.kind !== "origin" && <span className="size-1.5 rounded-full bg-accent" aria-hidden />}
+                  {source?.kind === "abr" ? `自动${abrHeight ? ` · ${abrHeight}P` : ""}` : source?.kind === "cloud" ? source.quality.name : "原画"}
                 </motion.button>
                 {(() => {
                   const mobileSheet = !cssLandscape && isMobile;
                   const body = (
                     <>
                       <p className="px-3 pb-1.5 pt-1 text-[11.5px] text-white/45">网盘云端转码</p>
+                      {cloudInfo.qualities.filter(q => qualityShortSide(q) <= 1080).length > 1 && (
+                        <button type="button" className={`flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13.5px] sm:py-1.5 sm:text-[13px] hover:bg-white/12 ${source?.kind === "abr" ? "text-accent font-medium" : "text-white"}`}
+                          onClick={() => { if (source?.kind !== "abr") switchTo({ kind: "abr", seed: bestCloud(cloudInfo.qualities) }); else setQualityMenu(false); }}>
+                          自动<span className="text-[11px] text-white/45">智能流畅</span>
+                        </button>
+                      )}
                       {[...cloudInfo.qualities].sort((a, b) => b.height - a.height).map(q => {
                         const activeQ = source?.kind === "cloud" && source.quality.id === q.id;
                         return (

@@ -5,16 +5,15 @@ import {
   TrashIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { motion } from "motion/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { adultImageSrc } from "../api/adult";
 import {
   formatShortTitle, prettyShortTag, shortOrientation, shorts, sortShortTags, type ShortItem, type ShortsListResp,
 } from "../api/shorts";
 import { apiBase } from "../lib/config";
 import { formatBytes } from "../lib/format";
-import { spring } from "../lib/motion";
-import { loadShortsCardAspect, saveShortsCardAspect, type ShortsCardAspect } from "../lib/playerPrefs";
+import { preloadHlsModule } from "../lib/hlsPrewarm";
+import { QUALITY_KEY, loadShortsCardAspect, saveShortsCardAspect, type ShortsCardAspect } from "../lib/playerPrefs";
 import { formatClock } from "../lib/progress";
 import { toast } from "../stores/toast";
 import { ErrorState } from "./ErrorState";
@@ -167,6 +166,21 @@ export function ShortsSection() {
 
   const sentinelRef = useRef<HTMLDivElement>(null);
   const lastActiveKeyRef = useRef("");
+  const warmedCardKeysRef = useRef<Set<string>>(new Set());
+  const hoverWarmTimerRef = useRef(0);
+
+  useEffect(() => {
+    void preloadHlsModule();
+  }, []);
+
+  const warmCard = useCallback((item?: ShortItem) => {
+    if (!item || warmedCardKeysRef.current.has(item.key)) return;
+    if (warmedCardKeysRef.current.size > 100) warmedCardKeysRef.current.clear();
+    warmedCardKeysRef.current.add(item.key);
+    let qPref = "";
+    try { qPref = localStorage.getItem(QUALITY_KEY) ?? ""; } catch { /* ignore */ }
+    void shorts.play(item.key, qPref).catch(() => undefined);
+  }, []);
 
   const listQuery = useQuery({
     queryKey: ["shorts-list"],
@@ -258,6 +272,13 @@ export function ShortsSection() {
     }
     return out;
   }, [filtered, groupByBatch]);
+
+  // Prewarm the lead card once the list settles so "顺序播" or card #1 starts instantly.
+  useEffect(() => {
+    if (displayCards.length === 0 || feedState) return;
+    const t = window.setTimeout(() => warmCard(displayCards[0]?.lead), 320);
+    return () => clearTimeout(t);
+  }, [displayCards, feedState, warmCard]);
 
   // Infinite scroll sentinel for 5,000+ clips
   useEffect(() => {
@@ -631,7 +652,7 @@ export function ShortsSection() {
       {displayCards.length > 0 && (
         <>
           <div className={`mt-5 grid ${effectiveAspect === "portrait" ? "grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6" : "grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5"}`}>
-            {displayCards.slice(0, visibleCount).map((card, idx) => {
+            {displayCards.slice(0, visibleCount).map(card => {
               const item = card.lead;
               const isCollapsedBatch = !!(card.batchItems && card.batchItems.length > 1);
               const thumb = item.thumb ? adultImageSrc(item.thumb) : "";
@@ -651,13 +672,24 @@ export function ShortsSection() {
               ].filter(Boolean);
 
               return (
-                <motion.div
+                <div
                   key={isCollapsedBatch ? `batch:${item.batch_id}` : item.key}
                   data-short-key={item.key}
                   role="button"
                   tabIndex={0}
-                  onMouseEnter={() => { if (!selectMode) setHoveredKey(item.key); }}
-                  onMouseLeave={() => { if (hoveredKey === item.key) setHoveredKey(""); }}
+                  onPointerEnter={e => {
+                    if (selectMode) return;
+                    if (e.pointerType === "mouse") {
+                      setHoveredKey(item.key);
+                      clearTimeout(hoverWarmTimerRef.current);
+                      hoverWarmTimerRef.current = window.setTimeout(() => warmCard(item), 160);
+                    }
+                  }}
+                  onPointerLeave={() => {
+                    clearTimeout(hoverWarmTimerRef.current);
+                    if (hoveredKey === item.key) setHoveredKey("");
+                  }}
+                  onTouchStart={() => { if (!selectMode) warmCard(item); }}
                   onClick={() => {
                     if (selectMode) {
                       toggleSelectKey(item.key);
@@ -676,12 +708,9 @@ export function ShortsSection() {
                     }
                   }}
                   className={`tile group/card cursor-pointer text-left ${isSelected || isHighlighted ? "rounded-[14px] ring-2 ring-accent" : ""}`}
-                  initial={{ opacity: 0, y: 12 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ ...spring.soft, delay: Math.min(idx, 16) * 0.012 }}
                 >
                   <div
-                    className={`relative overflow-hidden rounded-[14px] bg-surface transition-transform duration-300 group-hover/card:-translate-y-0.5 ${effectiveAspect === "portrait" ? "aspect-[3/4]" : "aspect-[16/10]"}`}
+                    className={`relative overflow-hidden rounded-[14px] bg-surface transition-transform duration-200 [@media(hover:hover)_and_(pointer:fine)]:group-hover/card:-translate-y-0.5 ${effectiveAspect === "portrait" ? "aspect-[3/4]" : "aspect-[16/10]"}`}
                     style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}
                   >
                     <ShortCardMedia
@@ -737,7 +766,7 @@ export function ShortsSection() {
                   <p className="mt-0.5 truncate text-[12.5px] text-muted tabular">
                     {metaParts.join(" · ") || "短视频"}
                   </p>
-                </motion.div>
+                </div>
               );
             })}
           </div>

@@ -1268,6 +1268,11 @@ func startShortsThumbWarm() (running bool, done, total int) {
 				}
 			}
 			if !alreadyCached {
+				for recentStreamActive(15 * time.Second) {
+					if !pace115(ctx, 2*time.Second) {
+						return
+					}
+				}
 				tctx, tc := context.WithTimeout(ctx, 20*time.Second)
 				_ = warmCaptureOneShort(tctx, it, dir)
 				tc()
@@ -1396,12 +1401,20 @@ func TgvioShortsPlay(c *gin.Context) {
 
 	var qualities []tgvio.CloudQuality
 	ticket := ""
+	preferredQ := strings.TrimSpace(c.Query("q"))
 	now := time.Now()
 	shortsPlayCache.Lock()
 	if cached, hit := shortsPlayCache.m[it.Key]; hit && now.Before(cached.expires) {
-		if _, valid := lookupTicket(cached.ticket); valid {
+		if tObj, valid := lookupTicket(cached.ticket); valid {
 			ticket = cached.ticket
 			qualities = cached.qualities
+			if cl, ok := tObj.storage.(tgvio.CloudVideo); ok && tObj.obj != nil {
+				go prewarmCloudVideo(it.Key, cl, tObj.obj, qualities, preferredQ, 2, func(d float64) {
+					if it.Duration <= 0 {
+						shortsStore().SetDuration(it.Key, d)
+					}
+				})
+			}
 		}
 	}
 	shortsPlayCache.Unlock()
@@ -1416,7 +1429,7 @@ func TgvioShortsPlay(c *gin.Context) {
 						qualities = qs
 						ticket = issueTicket(it.Key)
 						videoTickets.Lock()
-						videoTickets.m[ticket].storage, videoTickets.m[ticket].obj = storage, obj
+						videoTickets.m[ticket].storage, videoTickets.m[ticket].obj, videoTickets.m[ticket].qualities = storage, obj, qs
 						videoTickets.Unlock()
 
 						shortsPlayCache.Lock()
@@ -1434,26 +1447,11 @@ func TgvioShortsPlay(c *gin.Context) {
 						}
 						shortsPlayCache.Unlock()
 
-						// Background-warm the CloudPlaylist and backfill duration if missing.
-						pick := qs[0]
-						for _, q := range qs {
-							if q.Height > 0 && q.Height <= 1080 && (pick.Height == 0 || pick.Height > 1080 || q.Height > pick.Height) {
-								pick = q
+						go prewarmCloudVideo(it.Key, cloud, obj, qs, preferredQ, 2, func(d float64) {
+							if it.Duration <= 0 {
+								shortsStore().SetDuration(it.Key, d)
 							}
-						}
-						go func(itemKey string, duration float64, cl tgvio.CloudVideo, o model.Obj, qid string) {
-							bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
-							defer bgCancel()
-							if pl, err := cl.CloudPlaylist(bgCtx, o, qid); err == nil && len(pl.Segments) > 0 && duration <= 0 {
-								var totalDur float64
-								for _, seg := range pl.Segments {
-									totalDur += seg.Duration
-								}
-								if totalDur > 0 {
-									shortsStore().SetDuration(itemKey, totalDur)
-								}
-							}
-						}(it.Key, it.Duration, cloud, obj, pick.ID)
+						})
 					}
 				}
 			}
