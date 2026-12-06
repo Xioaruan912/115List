@@ -2,6 +2,7 @@ package handles
 
 import (
 	"context"
+	"fmt"
 	stdpath "path"
 	"regexp"
 	"sort"
@@ -49,8 +50,10 @@ func folderHoldsFilm(ctx context.Context, dir string) bool {
 
 // groupCollectionsIn finds the films at a library root that share a TMDB
 // collection, two or more, and (with apply) puts them into one folder named
-// for the series, as 整理 names a folder of films.
-func groupCollectionsIn(ctx context.Context, root string, apply bool) ([]collectionGroup, error) {
+// for the series, as 整理 names a folder of films. When allowMerge is false
+// (unattended background grouping), conflicting movie folders already inside
+// the target collection folder are skipped rather than merged automatically.
+func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool) ([]collectionGroup, error) {
 	if root == "/" || !posters().InLibrary(root) {
 		return nil, nil
 	}
@@ -118,9 +121,15 @@ func groupCollectionsIn(ctx context.Context, root string, apply bool) ([]collect
 		if targetExists {
 			filtered := members[:0]
 			for _, m := range members {
-				if m != g.Target {
-					filtered = append(filtered, m)
+				if m == g.Target {
+					continue
 				}
+				if !allowMerge {
+					if existing, _ := fs.Get(ctx, stdpath.Join(targetPath, m), &fs.GetArgs{NoLog: true}); existing != nil {
+						continue
+					}
+				}
+				filtered = append(filtered, m)
 			}
 			members = filtered
 			g.Members = members
@@ -157,7 +166,10 @@ func groupCollectionsIn(ctx context.Context, root string, apply bool) ([]collect
 			for _, m := range members {
 				srcMember := stdpath.Join(root, m)
 				dstMember := stdpath.Join(targetPath, m)
-				if existing, _ := fs.Get(ctx, dstMember, &fs.GetArgs{NoLog: true}); existing != nil && existing.IsDir() {
+				if existing, _ := fs.Get(ctx, dstMember, &fs.GetArgs{NoLog: true}); existing != nil {
+					if !allowMerge || !existing.IsDir() {
+						return fmt.Errorf("file [%s] exists", dstMember)
+					}
 					if err := mergeDirIntoExisting(ctx, srcMember, dstMember); err != nil {
 						return err
 					}
@@ -190,7 +202,7 @@ func TgvioCollectionsGroup(c *gin.Context) {
 	_ = c.ShouldBindJSON(&req)
 	groups := []collectionGroup{}
 	for _, root := range posters().Config().Paths {
-		found, err := groupCollectionsIn(c.Request.Context(), root, req.Apply)
+		found, err := groupCollectionsIn(c.Request.Context(), root, req.Apply, true)
 		if err != nil {
 			common.ErrorResp(c, err, 500)
 			return
@@ -324,7 +336,7 @@ func TgvioLibraryConsolidate(c *gin.Context) {
 		}
 
 		// 3. Loose collection movies at root -> existing or new collection folder
-		if groups, err := groupCollectionsIn(ctx, root, req.Apply); err == nil {
+		if groups, err := groupCollectionsIn(ctx, root, req.Apply, true); err == nil {
 			for _, g := range groups {
 				dstShown, _ := user.ShowPath(stdpath.Join(root, g.Target))
 				for _, m := range g.Members {
@@ -363,7 +375,7 @@ func autoGroupCollections(ctx context.Context) {
 		if root == "/" || !posters().InLibrary(root) {
 			continue
 		}
-		groups, err := groupCollectionsIn(ctx, root, true)
+		groups, err := groupCollectionsIn(ctx, root, true, false)
 		if err != nil {
 			log.Warnf("tgvio collections %s: %v", root, err)
 			continue

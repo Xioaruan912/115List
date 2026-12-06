@@ -32,6 +32,7 @@ type ShortItem struct {
 	Width      int      `json:"width,omitempty"`
 	Height     int      `json:"height,omitempty"`
 	Duration   float64  `json:"duration,omitempty"` // seconds
+	Sha1       string   `json:"sha1,omitempty"`
 	Sha256     string   `json:"sha256,omitempty"`
 	Starred    bool     `json:"starred,omitempty"`
 	Tags       []string `json:"tags,omitempty"`
@@ -273,6 +274,9 @@ func (s *ShortsStore) Upsert(it ShortItem) {
 		}
 		if it.Height == 0 {
 			it.Height = existing.Height
+		}
+		if it.Sha1 == "" {
+			it.Sha1 = existing.Sha1
 		}
 		if it.Sha256 == "" {
 			it.Sha256 = existing.Sha256
@@ -537,27 +541,83 @@ func (s *ShortsStore) Delete(key string) bool {
 	return true
 }
 
-// Duplicates groups short videos that share the same SHA-256 (or identical exact size >= 2MB).
+func validShortHex(raw string, width int) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) != width {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return "", false
+		}
+	}
+	return strings.ToLower(s), true
+}
+
+// Duplicates groups short videos that share a verified strong content hash (SHA-256 or SHA-1).
+// Items without a valid digest are never grouped by file size alone.
 func (s *ShortsStore) Duplicates() [][]ShortItem {
 	items := s.List()
-	byHash := map[string][]ShortItem{}
-	bySize := map[int64][]ShortItem{}
-	for _, it := range items {
-		if it.Sha256 != "" {
-			byHash[it.Sha256] = append(byHash[it.Sha256], it)
-		} else if it.Size >= 2<<20 {
-			bySize[it.Size] = append(bySize[it.Size], it)
+	if len(items) < 2 {
+		return nil
+	}
+	parent := make([]int, len(items))
+	for i := range parent {
+		parent[i] = i
+	}
+	var find func(int) int
+	find = func(x int) int {
+		for parent[x] != x {
+			parent[x] = parent[parent[x]]
+			x = parent[x]
 		}
+		return x
+	}
+	union := func(a, b int) {
+		ra, rb := find(a), find(b)
+		if ra != rb {
+			if ra < rb {
+				parent[rb] = ra
+			} else {
+				parent[ra] = rb
+			}
+		}
+	}
+
+	firstBySha256 := map[string]int{}
+	firstBySha1 := map[string]int{}
+	for i, it := range items {
+		if h256, ok := validShortHex(it.Sha256, 64); ok {
+			if prev, seen := firstBySha256[h256]; seen {
+				union(prev, i)
+			} else {
+				firstBySha256[h256] = i
+			}
+		}
+		if h1, ok := validShortHex(it.Sha1, 40); ok {
+			if prev, seen := firstBySha1[h1]; seen {
+				union(prev, i)
+			} else {
+				firstBySha1[h1] = i
+			}
+		}
+	}
+
+	grouped := map[int][]ShortItem{}
+	order := []int{}
+	for i, it := range items {
+		root := find(i)
+		if _, exists := grouped[root]; !exists {
+			order = append(order, root)
+		}
+		grouped[root] = append(grouped[root], it)
 	}
 	var groups [][]ShortItem
-	for _, g := range byHash {
-		if len(g) >= 2 {
-			groups = append(groups, g)
-		}
-	}
-	for _, g := range bySize {
-		if len(g) >= 2 {
-			groups = append(groups, g)
+	for _, root := range order {
+		if len(grouped[root]) >= 2 {
+			groups = append(groups, grouped[root])
 		}
 	}
 	sort.Slice(groups, func(i, j int) bool {

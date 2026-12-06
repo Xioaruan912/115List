@@ -291,6 +291,7 @@ func indexLooseShort(store *tgvio.ShortsStore, dir string, o model.Obj, dateHint
 		Date:    date,
 		Size:    o.GetSize(),
 		ModTime: o.ModTime().Unix(),
+		Sha1:    strings.ToLower(strings.TrimSpace(o.GetHash().GetHash(utils.SHA1))),
 		Starred: starred,
 		Tags:    tags,
 	})
@@ -435,6 +436,7 @@ func crawlShortsSubtree(ctx context.Context, store *tgvio.ShortsStore, dir, date
 				Width:      meta.width,
 				Height:     meta.height,
 				Duration:   meta.duration,
+				Sha1:       strings.ToLower(strings.TrimSpace(v.GetHash().GetHash(utils.SHA1))),
 				Sha256:     meta.sha256,
 				Starred:    starred,
 				Tags:       tags,
