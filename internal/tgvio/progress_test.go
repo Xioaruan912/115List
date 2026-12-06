@@ -27,4 +27,17 @@ func TestWatchMerge(t *testing.T) {
 	if len(s.All(1)) != 1 {
 		t.Fatalf("user 1 sees: %+v", s.All(1))
 	}
+
+	// Sub-profile progress stays completely isolated from the primary profile.
+	s.MergeForProfile(1, "kid-1", map[string]WatchEntry{"/kid.mkv": {Time: 40, Duration: 120, At: now}})
+	if len(s.All(1)) != 1 {
+		t.Fatalf("primary profile leaked sub-profile entry: %+v", s.All(1))
+	}
+	if len(s.AllForProfile(1, "kid-1")) != 1 {
+		t.Fatalf("kid profile missing entry: %+v", s.AllForProfile(1, "kid-1"))
+	}
+	s.ClearProfile(1, "kid-1")
+	if len(s.AllForProfile(1, "kid-1")) != 0 {
+		t.Fatalf("kid profile not cleared")
+	}
 }

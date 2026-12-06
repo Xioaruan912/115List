@@ -91,7 +91,7 @@ func privateShownHashesForUser(user *model.User) []string {
 	return out
 }
 
-func scrubUserProgress(user *model.User, items map[string]tgvio.WatchEntry) (clean map[string]tgvio.WatchEntry, purged []string) {
+func scrubUserProgress(user *model.User, profileID string, items map[string]tgvio.WatchEntry) (clean map[string]tgvio.WatchEntry, purged []string) {
 	clean = make(map[string]tgvio.WatchEntry, len(items))
 	for shownPath, entry := range items {
 		real, err := user.JoinPath(shownPath)
@@ -102,7 +102,7 @@ func scrubUserProgress(user *model.User, items map[string]tgvio.WatchEntry) (cle
 		clean[shownPath] = entry
 	}
 	if len(purged) > 0 {
-		watching().DeletePaths(user.ID, purged)
+		watching().DeletePathsForProfile(user.ID, profileID, purged)
 	}
 	return clean, purged
 }
@@ -111,10 +111,11 @@ func scrubUserProgress(user *model.User, items map[string]tgvio.WatchEntry) (cle
 // plus hashed prefixes so clients can purge any cached private progress locally.
 func TgvioProgress(c *gin.Context) {
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
-	clean, _ := scrubUserProgress(user, watching().All(user.ID))
+	profID := activeProfileID(c)
+	clean, _ := scrubUserProgress(user, profID, watching().AllForProfile(user.ID, profID))
 	common.SuccessResp(c, gin.H{
 		"items":          clean,
-		"exclude_hashes": privateShownHashesForUser(user),
+		"exclude_hashes": privateShownHashesForUser(realUserFrom(c)),
 	})
 }
 
@@ -131,14 +132,15 @@ func TgvioProgressMerge(c *gin.Context) {
 		return
 	}
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	profID := activeProfileID(c)
 	publicReq := make(map[string]tgvio.WatchEntry, len(req.Items))
 	var purgeIncoming []string
 	for shownPath, entry := range req.Items {
 		real, err := user.JoinPath(shownPath)
 		if err != nil || isPrivateOrLockedRealPath(real) {
 			purgeIncoming = append(purgeIncoming, shownPath)
-			// Best-effort sync to isolated adult progress store if inside active adult root.
-			if err == nil && adultStore().Covers(real) && entry.Time > 0 && entry.Duration > 0 {
+			// Best-effort sync to isolated adult progress store if inside active adult root (primary profile only).
+			if profID == "" && err == nil && adultStore().Covers(real) && entry.Time > 0 && entry.Duration > 0 {
 				_, _ = adultStore().SetProgress(real, entry.Time, entry.Duration)
 			}
 			continue
@@ -146,16 +148,16 @@ func TgvioProgressMerge(c *gin.Context) {
 		publicReq[shownPath] = entry
 	}
 	if len(purgeIncoming) > 0 {
-		watching().DeletePaths(user.ID, purgeIncoming)
+		watching().DeletePathsForProfile(user.ID, profID, purgeIncoming)
 	}
-	merged := watching().Merge(user.ID, publicReq)
-	cleanMerged, _ := scrubUserProgress(user, merged)
-	if len(publicReq) > 0 {
-		// Only non-private playback goes to Trakt.
+	merged := watching().MergeForProfile(user.ID, profID, publicReq)
+	cleanMerged, _ := scrubUserProgress(user, profID, merged)
+	if profID == "" && len(publicReq) > 0 {
+		// Only primary-profile non-private playback goes to Trakt.
 		go traktOnProgress(context.WithoutCancel(c.Request.Context()), publicReq)
 	}
 	common.SuccessResp(c, gin.H{
 		"items":          cleanMerged,
-		"exclude_hashes": privateShownHashesForUser(user),
+		"exclude_hashes": privateShownHashesForUser(realUserFrom(c)),
 	})
 }

@@ -44,9 +44,11 @@ type WatchlistItem struct {
 }
 
 type watchlistStore struct {
-	path  string
-	mu    sync.Mutex
-	users map[uint][]WatchlistItem
+	path     string
+	profPath string
+	mu       sync.Mutex
+	users    map[uint][]WatchlistItem
+	profiles map[uint]map[string][]WatchlistItem
 }
 
 var (
@@ -62,9 +64,18 @@ func watchlists() *watchlistStore {
 }
 
 func newWatchlistStore(path string) *watchlistStore {
-	s := &watchlistStore{path: path, users: map[uint][]WatchlistItem{}}
+	profPath := filepath.Join(filepath.Dir(path), "watchlist_profiles.json")
+	s := &watchlistStore{
+		path:     path,
+		profPath: profPath,
+		users:    map[uint][]WatchlistItem{},
+		profiles: map[uint]map[string][]WatchlistItem{},
+	}
 	if raw, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(raw, &s.users)
+	}
+	if raw, err := os.ReadFile(profPath); err == nil {
+		_ = json.Unmarshal(raw, &s.profiles)
 	}
 	return s
 }
@@ -77,18 +88,66 @@ func (s *watchlistStore) saveLocked() {
 			_ = os.Rename(tmp, s.path)
 		}
 	}
+	if s.profPath != "" && len(s.profiles) > 0 {
+		if raw, err := json.Marshal(s.profiles); err == nil {
+			tmp := s.profPath + ".tmp"
+			if os.WriteFile(tmp, raw, 0o600) == nil {
+				_ = os.Rename(tmp, s.profPath)
+			}
+		}
+	}
 }
 
 func (s *watchlistStore) list(uid uint) []WatchlistItem {
+	return s.listForProfile(uid, "")
+}
+
+func (s *watchlistStore) listForProfile(uid uint, profileID string) []WatchlistItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	src := s.users[uid]
+	var src []WatchlistItem
+	if profileID == "" {
+		src = s.users[uid]
+	} else if s.profiles[uid] != nil {
+		src = s.profiles[uid][profileID]
+	}
 	out := make([]WatchlistItem, len(src))
 	copy(out, src)
 	return out
 }
 
+func (s *watchlistStore) getBucketLocked(uid uint, profileID string) []WatchlistItem {
+	if profileID == "" {
+		return s.users[uid]
+	}
+	if s.profiles == nil {
+		s.profiles = map[uint]map[string][]WatchlistItem{}
+	}
+	if s.profiles[uid] == nil {
+		s.profiles[uid] = map[string][]WatchlistItem{}
+	}
+	return s.profiles[uid][profileID]
+}
+
+func (s *watchlistStore) setBucketLocked(uid uint, profileID string, list []WatchlistItem) {
+	if profileID == "" {
+		s.users[uid] = list
+		return
+	}
+	if s.profiles == nil {
+		s.profiles = map[uint]map[string][]WatchlistItem{}
+	}
+	if s.profiles[uid] == nil {
+		s.profiles[uid] = map[string][]WatchlistItem{}
+	}
+	s.profiles[uid][profileID] = list
+}
+
 func (s *watchlistStore) add(uid uint, item WatchlistItem) []WatchlistItem {
+	return s.addForProfile(uid, "", item)
+}
+
+func (s *watchlistStore) addForProfile(uid uint, profileID string, item WatchlistItem) []WatchlistItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if item.Key == "" {
@@ -97,7 +156,7 @@ func (s *watchlistStore) add(uid uint, item WatchlistItem) []WatchlistItem {
 	if item.AddedAt == 0 {
 		item.AddedAt = time.Now().Unix()
 	}
-	list := s.users[uid]
+	list := s.getBucketLocked(uid, profileID)
 	found := false
 	for i := range list {
 		if list[i].Key == item.Key {
@@ -113,7 +172,7 @@ func (s *watchlistStore) add(uid uint, item WatchlistItem) []WatchlistItem {
 			list = list[:300]
 		}
 	}
-	s.users[uid] = list
+	s.setBucketLocked(uid, profileID, list)
 	s.saveLocked()
 	out := make([]WatchlistItem, len(list))
 	copy(out, list)
@@ -121,16 +180,20 @@ func (s *watchlistStore) add(uid uint, item WatchlistItem) []WatchlistItem {
 }
 
 func (s *watchlistStore) remove(uid uint, key string) []WatchlistItem {
+	return s.removeForProfile(uid, "", key)
+}
+
+func (s *watchlistStore) removeForProfile(uid uint, profileID, key string) []WatchlistItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	list := s.users[uid]
+	list := s.getBucketLocked(uid, profileID)
 	next := make([]WatchlistItem, 0, len(list))
 	for _, it := range list {
 		if it.Key != key {
 			next = append(next, it)
 		}
 	}
-	s.users[uid] = next
+	s.setBucketLocked(uid, profileID, next)
 	s.saveLocked()
 	out := make([]WatchlistItem, len(next))
 	copy(out, next)
@@ -138,20 +201,38 @@ func (s *watchlistStore) remove(uid uint, key string) []WatchlistItem {
 }
 
 func (s *watchlistStore) removeKeys(uid uint, drop map[string]bool) []WatchlistItem {
+	return s.removeKeysForProfile(uid, "", drop)
+}
+
+func (s *watchlistStore) removeKeysForProfile(uid uint, profileID string, drop map[string]bool) []WatchlistItem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	list := s.users[uid]
+	list := s.getBucketLocked(uid, profileID)
 	next := make([]WatchlistItem, 0, len(list))
 	for _, it := range list {
 		if !drop[it.Key] {
 			next = append(next, it)
 		}
 	}
-	s.users[uid] = next
+	s.setBucketLocked(uid, profileID, next)
 	s.saveLocked()
 	out := make([]WatchlistItem, len(next))
 	copy(out, next)
 	return out
+}
+
+func (s *watchlistStore) clearProfile(uid uint, profileID string) {
+	if profileID == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.profiles != nil && s.profiles[uid] != nil {
+		if _, ok := s.profiles[uid][profileID]; ok {
+			delete(s.profiles[uid], profileID)
+			s.saveLocked()
+		}
+	}
 }
 
 // annotateWatchlist checks each saved item against the user's visible media library.
@@ -190,13 +271,15 @@ func annotateWatchlist(user *model.User, items []WatchlistItem) []WatchlistItem 
 // TgvioWatchlistGet: GET /api/tgvio/watchlist
 func TgvioWatchlistGet(c *gin.Context) {
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
-	items := annotateWatchlist(user, watchlists().list(user.ID))
+	profID := activeProfileID(c)
+	items := annotateWatchlist(user, watchlists().listForProfile(user.ID, profID))
 	common.SuccessResp(c, gin.H{"items": items})
 }
 
 // TgvioWatchlistMutate: POST /api/tgvio/watchlist {action: "add"|"remove"|"clear_owned", key?, item?}
 func TgvioWatchlistMutate(c *gin.Context) {
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	profID := activeProfileID(c)
 	var req struct {
 		Action string         `json:"action"`
 		Key    string         `json:"key"`
@@ -218,22 +301,22 @@ func TgvioWatchlistMutate(c *gin.Context) {
 			it.Kind = "movie"
 		}
 		it.Key = fmt.Sprintf("%s:%d", it.Kind, it.ID)
-		items = watchlists().add(user.ID, it)
+		items = watchlists().addForProfile(user.ID, profID, it)
 	case "remove":
 		if strings.TrimSpace(req.Key) == "" {
 			common.ErrorStrResp(c, "key is required", 400)
 			return
 		}
-		items = watchlists().remove(user.ID, strings.TrimSpace(req.Key))
+		items = watchlists().removeForProfile(user.ID, profID, strings.TrimSpace(req.Key))
 	case "clear_owned":
-		cur := annotateWatchlist(user, watchlists().list(user.ID))
+		cur := annotateWatchlist(user, watchlists().listForProfile(user.ID, profID))
 		drop := map[string]bool{}
 		for _, it := range cur {
 			if it.InLibrary {
 				drop[it.Key] = true
 			}
 		}
-		items = watchlists().removeKeys(user.ID, drop)
+		items = watchlists().removeKeysForProfile(user.ID, profID, drop)
 	default:
 		common.ErrorStrResp(c, "invalid action", 400)
 		return

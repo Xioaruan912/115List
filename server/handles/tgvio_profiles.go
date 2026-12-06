@@ -1,0 +1,387 @@
+package handles
+
+import (
+	"errors"
+	stdpath "path"
+	"strings"
+
+	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/errs"
+	"github.com/OpenListTeam/OpenList/v4/internal/fs"
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
+	"github.com/OpenListTeam/OpenList/v4/server/common"
+	"github.com/gin-gonic/gin"
+	pkgerr "github.com/pkg/errors"
+)
+
+func profilesStore() *tgvio.ProfileStore {
+	return tgvio.Profiles(flags.DataDir)
+}
+
+// realUserFrom returns the underlying signed-in account user (un-sandboxed).
+func realUserFrom(c *gin.Context) *model.User {
+	if v, ok := c.Request.Context().Value(conf.RealUserKey).(*model.User); ok && v != nil {
+		return v
+	}
+	if v, ok := c.Request.Context().Value(conf.UserKey).(*model.User); ok && v != nil {
+		return v
+	}
+	return nil
+}
+
+// activeProfileFrom returns the active sub-profile for the request, or nil for primary.
+func activeProfileFrom(c *gin.Context) *tgvio.Profile {
+	if v, ok := c.Request.Context().Value(conf.ProfileKey).(*tgvio.Profile); ok && v != nil {
+		return v
+	}
+	return nil
+}
+
+func activeProfileID(c *gin.Context) string {
+	if p := activeProfileFrom(c); p != nil {
+		return p.ID
+	}
+	return ""
+}
+
+func isSubProfileRequest(c *gin.Context) bool {
+	return activeProfileFrom(c) != nil
+}
+
+// isSubProfileBlockedRealPath returns true if realPath belongs to private adult/shorts
+// roots that sub-profiles must never see or open.
+func isSubProfileBlockedRealPath(realPath string) bool {
+	clean := stdpath.Clean(realPath)
+	if clean == "/" || clean == "." {
+		return false
+	}
+	return adultStore().CoversConfigured(clean) || shortsStore().Covers(clean)
+}
+
+type profileView struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Color       string   `json:"color"`
+	Icon        string   `json:"icon"`
+	Kids        bool     `json:"kids,omitempty"`
+	OnlyKidsCat bool     `json:"only_kids_cat,omitempty"`
+	CanWrite    bool     `json:"can_write,omitempty"`
+	Paths       []string `json:"paths,omitempty"`
+	HasPin      bool     `json:"has_pin,omitempty"`
+	CreatedAt   int64    `json:"created_at"`
+}
+
+func buildProfilesPayload(c *gin.Context, realUser *model.User) gin.H {
+	snap, ownerHasPin := profilesStore().Snapshot(realUser.ID)
+	ownerTok := strings.TrimSpace(c.GetHeader("X-Profile-Owner-Token"))
+	if ownerTok == "" && strings.TrimSpace(c.GetHeader("X-Profile-Id")) == "" {
+		ownerTok = strings.TrimSpace(c.GetHeader("X-Profile-Token"))
+	}
+	ownerUnlocked := !ownerHasPin || profilesStore().VerifyToken(realUser.ID, "", ownerTok)
+
+	views := make([]profileView, 0, len(snap.Items))
+	for _, it := range snap.Items {
+		shownPaths := make([]string, 0, len(it.Paths))
+		for _, rp := range it.Paths {
+			if shown, ok := realUser.ShowPath(rp); ok {
+				shownPaths = append(shownPaths, shown)
+			}
+		}
+		views = append(views, profileView{
+			ID:          it.ID,
+			Name:        it.Name,
+			Color:       it.Color,
+			Icon:        it.Icon,
+			Kids:        it.Kids,
+			OnlyKidsCat: it.OnlyKidsCat,
+			CanWrite:    it.CanWrite,
+			Paths:       shownPaths,
+			HasPin:      it.HasPin(),
+			CreatedAt:   it.CreatedAt,
+		})
+	}
+	ownerName := snap.OwnerName
+	if ownerName == "" {
+		ownerName = realUser.Username
+	}
+	ownerColor := snap.OwnerColor
+	if ownerColor == "" {
+		ownerColor = "lime"
+	}
+	return gin.H{
+		"owner_name":     ownerName,
+		"owner_color":    ownerColor,
+		"owner_has_pin":  ownerHasPin,
+		"owner_unlocked": ownerUnlocked,
+		"prompt_on_open": snap.PromptOnOpen,
+		"items":          views,
+	}
+}
+
+func requireOwnerAccess(c *gin.Context, realUser *model.User) bool {
+	if !profilesStore().OwnerHasPin(realUser.ID) {
+		return true
+	}
+	tok := strings.TrimSpace(c.GetHeader("X-Profile-Owner-Token"))
+	if tok == "" && strings.TrimSpace(c.GetHeader("X-Profile-Id")) == "" {
+		tok = strings.TrimSpace(c.GetHeader("X-Profile-Token"))
+	}
+	if !profilesStore().VerifyToken(realUser.ID, "", tok) {
+		common.ErrorStrResp(c, "需要主档案口令验证后才能修改观影档案", 423)
+		return false
+	}
+	return true
+}
+
+func respondProfileErr(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, tgvio.ErrInvalidPin):
+		common.ErrorStrResp(c, "档案口令必须为 4 位数字", 400)
+	case errors.Is(err, tgvio.ErrWrongPin):
+		common.ErrorStrResp(c, "档案口令不正确", 403)
+	case errors.Is(err, tgvio.ErrTooManyPinAttempts):
+		common.ErrorStrResp(c, "口令错误次数过多，请 1 分钟后再试", 429)
+	case errors.Is(err, tgvio.ErrProfileLimit):
+		common.ErrorStrResp(c, "最多支持创建 8 个成员档案", 400)
+	case errors.Is(err, tgvio.ErrInvalidProfileName):
+		common.ErrorStrResp(c, "请输入档案名称", 400)
+	case errors.Is(err, tgvio.ErrProfileNotFound):
+		common.ErrorStrResp(c, "观影档案不存在", 404)
+	default:
+		common.ErrorResp(c, err, 400)
+	}
+}
+
+// TgvioProfilesGet: GET /api/tgvio/profiles
+func TgvioProfilesGet(c *gin.Context) {
+	realUser := realUserFrom(c)
+	if realUser == nil || realUser.IsGuest() {
+		common.ErrorStrResp(c, "unauthorized", 401)
+		return
+	}
+	common.SuccessResp(c, buildProfilesPayload(c, realUser))
+}
+
+// TgvioProfilesUnlock: POST /api/tgvio/profiles/unlock {profile_id, pin}
+func TgvioProfilesUnlock(c *gin.Context) {
+	realUser := realUserFrom(c)
+	if realUser == nil || realUser.IsGuest() {
+		common.ErrorStrResp(c, "unauthorized", 401)
+		return
+	}
+	var req struct {
+		ProfileID string `json:"profile_id"`
+		Pin       string `json:"pin"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	tok, err := profilesStore().UnlockWithPin(realUser.ID, strings.TrimSpace(req.ProfileID), req.Pin)
+	if err != nil {
+		respondProfileErr(c, err)
+		return
+	}
+	common.SuccessResp(c, gin.H{"token": tok})
+}
+
+// TgvioProfilesOwner: POST /api/tgvio/profiles/owner
+func TgvioProfilesOwner(c *gin.Context) {
+	realUser := realUserFrom(c)
+	if realUser == nil || realUser.IsGuest() {
+		common.ErrorStrResp(c, "unauthorized", 401)
+		return
+	}
+	if !requireOwnerAccess(c, realUser) {
+		return
+	}
+	var req struct {
+		OwnerName    string `json:"owner_name"`
+		OwnerColor   string `json:"owner_color"`
+		PromptOnOpen bool   `json:"prompt_on_open"`
+		NewPin       string `json:"new_pin"`
+		ClearPin     bool   `json:"clear_pin"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	tok, err := profilesStore().UpdateOwner(realUser.ID, tgvio.OwnerPatch{
+		OwnerName:    req.OwnerName,
+		OwnerColor:   req.OwnerColor,
+		PromptOnOpen: req.PromptOnOpen,
+		NewPin:       req.NewPin,
+		ClearPin:     req.ClearPin,
+	})
+	if err != nil {
+		respondProfileErr(c, err)
+		return
+	}
+	payload := buildProfilesPayload(c, realUser)
+	if tok != "" {
+		payload["owner_token"] = tok
+		payload["owner_unlocked"] = true
+	}
+	common.SuccessResp(c, payload)
+}
+
+// TgvioProfilesSave: POST /api/tgvio/profiles/save
+func TgvioProfilesSave(c *gin.Context) {
+	realUser := realUserFrom(c)
+	if realUser == nil || realUser.IsGuest() {
+		common.ErrorStrResp(c, "unauthorized", 401)
+		return
+	}
+	if !requireOwnerAccess(c, realUser) {
+		return
+	}
+	var req struct {
+		ID          string   `json:"id"`
+		Name        string   `json:"name"`
+		Color       string   `json:"color"`
+		Icon        string   `json:"icon"`
+		Kids        bool     `json:"kids"`
+		OnlyKidsCat bool     `json:"only_kids_cat"`
+		CanWrite    bool     `json:"can_write"`
+		Paths       []string `json:"paths"`
+		NewPin      string   `json:"new_pin"`
+		ClearPin    bool     `json:"clear_pin"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	realPaths := make([]string, 0, len(req.Paths))
+	for _, p := range req.Paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		rp, err := realUser.JoinPath(p)
+		if err != nil {
+			common.ErrorStrResp(c, "所选目录不在当前账号权限范围内", 400)
+			return
+		}
+		if isPrivateOrLockedRealPath(rp) || isSubProfileBlockedRealPath(rp) {
+			common.ErrorStrResp(c, "私密或加密保护目录不能分配给成员档案", 400)
+			return
+		}
+		realPaths = append(realPaths, rp)
+	}
+	if len(realPaths) > 1 {
+		if err := model.ValidateBasePath(strings.Join(realPaths, "\n")); err != nil {
+			common.ErrorStrResp(c, err.Error(), 400)
+			return
+		}
+	}
+	saved, err := profilesStore().Save(realUser.ID, tgvio.ProfileInput{
+		ID:          strings.TrimSpace(req.ID),
+		Name:        req.Name,
+		Color:       req.Color,
+		Icon:        req.Icon,
+		Kids:        req.Kids,
+		OnlyKidsCat: req.OnlyKidsCat,
+		CanWrite:    req.CanWrite,
+		Paths:       realPaths,
+		NewPin:      req.NewPin,
+		ClearPin:    req.ClearPin,
+	})
+	if err != nil {
+		respondProfileErr(c, err)
+		return
+	}
+	payload := buildProfilesPayload(c, realUser)
+	payload["saved_id"] = saved.ID
+	common.SuccessResp(c, payload)
+}
+
+// TgvioProfilesDelete: POST /api/tgvio/profiles/delete {id}
+func TgvioProfilesDelete(c *gin.Context) {
+	realUser := realUserFrom(c)
+	if realUser == nil || realUser.IsGuest() {
+		common.ErrorStrResp(c, "unauthorized", 401)
+		return
+	}
+	if !requireOwnerAccess(c, realUser) {
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.ID) == "" {
+		common.ErrorStrResp(c, "id is required", 400)
+		return
+	}
+	id := strings.TrimSpace(req.ID)
+	if err := profilesStore().Delete(realUser.ID, id); err != nil {
+		respondProfileErr(c, err)
+		return
+	}
+	watching().ClearProfile(realUser.ID, id)
+	watchlists().clearProfile(realUser.ID, id)
+	common.SuccessResp(c, buildProfilesPayload(c, realUser))
+}
+
+// TgvioProfilesDirs: POST /api/tgvio/profiles/dirs {path}
+// Lists folders visible to the real owner account (filtering out private roots)
+// for assigning sub-profile folder scopes.
+func TgvioProfilesDirs(c *gin.Context) {
+	realUser := realUserFrom(c)
+	if realUser == nil || realUser.IsGuest() {
+		common.ErrorStrResp(c, "unauthorized", 401)
+		return
+	}
+	if !requireOwnerAccess(c, realUser) {
+		return
+	}
+	var req DirReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	if virtualRoot(realUser, req.Path) {
+		out := []DirResp{}
+		for _, root := range rootObjs(realUser) {
+			out = append(out, DirResp{Name: root.Name, Modified: root.Modified})
+		}
+		common.SuccessResp(c, out)
+		return
+	}
+	reqPath, err := realUser.JoinPath(req.Path)
+	if err != nil {
+		common.ErrorResp(c, err, 403)
+		return
+	}
+	meta, err := op.GetNearestMeta(reqPath)
+	if err != nil && !pkgerr.Is(pkgerr.Cause(err), errs.MetaNotFound) {
+		common.ErrorResp(c, err, 500, true)
+		return
+	}
+	if !webCanAccess(realUser, meta, reqPath, req.Password) {
+		common.ErrorStrResp(c, "password is incorrect or you have no permission", 403)
+		return
+	}
+	objs, err := fs.List(c.Request.Context(), reqPath, &fs.ListArgs{})
+	if err != nil {
+		common.ErrorResp(c, err, 500)
+		return
+	}
+	var dirs []DirResp
+	for _, obj := range objs {
+		if !obj.IsDir() {
+			continue
+		}
+		childReal := stdpath.Join(reqPath, obj.GetName())
+		if isPrivateOrLockedRealPath(childReal) || isSubProfileBlockedRealPath(childReal) {
+			continue
+		}
+		dirs = append(dirs, DirResp{
+			Name:     obj.GetName(),
+			Modified: obj.ModTime(),
+		})
+	}
+	common.SuccessResp(c, dirs)
+}

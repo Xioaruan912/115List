@@ -89,6 +89,11 @@ func FsList(c *gin.Context, req *ListReq, user *model.User) {
 		common.ErrorResp(c, err, 403)
 		return
 	}
+	subProf := isSubProfileRequest(c)
+	if subProf && isSubProfileBlockedRealPath(reqPath) {
+		common.ErrorStrResp(c, "password is incorrect or you have no permission", 403)
+		return
+	}
 	meta, err := op.GetNearestMeta(reqPath)
 	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
 		common.ErrorResp(c, err, 500, true)
@@ -118,8 +123,18 @@ func FsList(c *gin.Context, req *ListReq, user *model.User) {
 		common.ErrorResp(c, err, 500)
 		return
 	}
-	if !user.IsGuest() {
+	if !user.IsGuest() && !subProf {
 		observeAdultObjects(reqPath, objs)
+	}
+	if subProf {
+		filtered := make([]model.Obj, 0, len(objs))
+		for _, obj := range objs {
+			if isSubProfileBlockedRealPath(stdpath.Join(reqPath, obj.GetName())) {
+				continue
+			}
+			filtered = append(filtered, obj)
+		}
+		objs = filtered
 	}
 	sweepLibraryJunk(reqPath, objs) // TGVIO: a library folder's ads go in the background
 	total, objs := pagination(objs, &req.PageReq)
@@ -171,6 +186,11 @@ func FsDirs(c *gin.Context) {
 		}
 		reqPath = tmp
 	}
+	subProfDir := isSubProfileRequest(c)
+	if subProfDir && isSubProfileBlockedRealPath(reqPath) {
+		common.ErrorStrResp(c, "password is incorrect or you have no permission", 403)
+		return
+	}
 	meta, err := op.GetNearestMeta(reqPath)
 	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
 		common.ErrorResp(c, err, 500, true)
@@ -185,6 +205,16 @@ func FsDirs(c *gin.Context) {
 	if err != nil {
 		common.ErrorResp(c, err, 500)
 		return
+	}
+	if subProfDir {
+		filtered := make([]model.Obj, 0, len(objs))
+		for _, obj := range objs {
+			if isSubProfileBlockedRealPath(stdpath.Join(reqPath, obj.GetName())) {
+				continue
+			}
+			filtered = append(filtered, obj)
+		}
+		objs = filtered
 	}
 	dirs := filterDirs(objs)
 	common.SuccessResp(c, dirs)
@@ -312,6 +342,10 @@ func FsGet(c *gin.Context, req *FsGetReq, user *model.User) {
 	reqPath, err := user.JoinPath(req.Path)
 	if err != nil {
 		common.ErrorResp(c, err, 403)
+		return
+	}
+	if isSubProfileRequest(c) && isSubProfileBlockedRealPath(reqPath) {
+		common.ErrorStrResp(c, "password is incorrect or you have no permission", 403)
 		return
 	}
 	meta, err := op.GetNearestMeta(reqPath)

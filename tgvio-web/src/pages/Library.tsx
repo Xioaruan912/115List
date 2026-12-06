@@ -23,8 +23,10 @@ import { basename, encodePath, parent } from "../lib/path";
 import { clearProgress, formatClock, recentProgress, subscribeProgress, watched } from "../lib/progress";
 import { toast, useToasts } from "../stores/toast";
 import { usePrefs } from "../stores/prefs";
+import { activeProfileOf, useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
 import { useUi } from "../stores/ui";
+import { ProfileChip } from "../components/Profiles";
 
 /**
  * 片库: every film and series TMDB recognised, from all folders at once, read
@@ -681,11 +683,15 @@ export default function Library() {
   const blur = usePrefs(state => state.blur);
   const title = useSession(state => state.settings.site_title) || "OpenList";
   const query = useQuery({ queryKey: ["library"], queryFn: library, staleTime: 60_000 });
-  const dupQuery = useQuery({ queryKey: ["library-duplicates"], queryFn: libraryDuplicates, staleTime: 120_000, retry: false });
+  const activeProfileId = useProfiles(state => state.activeId);
+  const profileItems = useProfiles(state => state.items);
+  const activeProf = activeProfileOf({ activeId: activeProfileId, items: profileItems });
+  const isKids = !!activeProf?.kids;
+  const dupQuery = useQuery({ queryKey: ["library-duplicates"], queryFn: libraryDuplicates, enabled: !isKids, staleTime: 120_000, retry: false });
   const [dupOpen, setDupOpen] = useState(false);
-  const consolidateQuery = useQuery({ queryKey: ["library-consolidate"], queryFn: () => consolidateLibrary(false), enabled: dupOpen, staleTime: 30_000, retry: false });
-  const adultStatus = useQuery({ queryKey: ["adult-status"], queryFn: adult.status, staleTime: 5 * 60_000, retry: false });
-  const libStealth = useStealthTrigger(!!adultStatus.data?.enabled, () => navigate("/@space"), { allowTriple: true });
+  const consolidateQuery = useQuery({ queryKey: ["library-consolidate"], queryFn: () => consolidateLibrary(false), enabled: dupOpen && !isKids, staleTime: 30_000, retry: false });
+  const adultStatus = useQuery({ queryKey: ["adult-status"], queryFn: adult.status, enabled: !activeProfileId, staleTime: 5 * 60_000, retry: false });
+  const libStealth = useStealthTrigger(!activeProfileId && !!adultStatus.data?.enabled, () => navigate("/@space"), { allowTriple: true });
   const [cinemaTarget, setCinemaTarget] = useState<CinemaTarget | null>(null);
   const dupGroups = dupQuery.data?.groups ?? [];
   const dupMisplaced = dupQuery.data?.misplaced ?? [];
@@ -832,15 +838,17 @@ export default function Library() {
             <ArrowUUpLeftIcon size={17} /><span className="max-sm:hidden">返回文件</span>
           </button>
           <span className="hidden flex-1 sm:block" />
-          <button type="button" className="icon-btn relative shrink-0" title={auditCount ? `片库体检（${auditCount} 项待处理）` : "片库体检"} aria-label="片库体检"
-            onClick={() => setDupOpen(true)}>
-            <BroomIcon size={17} />
-            {auditCount > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-accent px-1 font-mono text-[10px] font-semibold text-accent-ink tabular">
-                {auditCount > 9 ? "9+" : auditCount}
-              </span>
-            )}
-          </button>
+          {!isKids && (
+            <button type="button" className="icon-btn relative shrink-0" title={auditCount ? `片库体检（${auditCount} 项待处理）` : "片库体检"} aria-label="片库体检"
+              onClick={() => setDupOpen(true)}>
+              <BroomIcon size={17} />
+              {auditCount > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-accent px-1 font-mono text-[10px] font-semibold text-accent-ink tabular">
+                  {auditCount > 9 ? "9+" : auditCount}
+                </span>
+              )}
+            </button>
+          )}
           <button type="button" className="icon-btn shrink-0" title="随便看一部" aria-label="随便看一部"
             disabled={!items.length}
             onClick={() => {
@@ -851,7 +859,7 @@ export default function Library() {
             }}>
             <ShuffleIcon size={17} />
           </button>
-          {resourceRoot.enabled && (
+          {!isKids && resourceRoot.enabled && (
             <button type="button" className="btn btn-primary h-9 shrink-0 px-2.5 text-[12.5px] sm:px-3"
               onClick={() => useUi.getState().openDialog({ kind: "resources", base: resourceRoot.folder })}>
               <MagnetIcon size={14} /><span className="max-sm:hidden">找资源</span>
@@ -863,6 +871,7 @@ export default function Library() {
               className="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink outline-none placeholder:text-faint" />
             {search && <button aria-label="清空" onClick={() => setSearch("")} className="text-faint hover:text-ink"><XIcon size={14} /></button>}
           </label>
+          <ProfileChip />
         </div>
       </header>
 

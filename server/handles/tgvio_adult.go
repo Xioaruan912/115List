@@ -42,6 +42,10 @@ func adultTokenFrom(c *gin.Context) string {
 }
 
 func requireAdultUnlocked(c *gin.Context) (*model.User, bool) {
+	if isSubProfileRequest(c) {
+		common.ErrorStrResp(c, "adult library is disabled", 404)
+		return nil, false
+	}
 	user, ok := c.Request.Context().Value(conf.UserKey).(*model.User)
 	if !ok || user == nil {
 		common.ErrorStrResp(c, "unauthorized", 401)
@@ -61,6 +65,10 @@ func requireAdultUnlocked(c *gin.Context) (*model.User, bool) {
 // requireAdultImageUnlocked authenticates <img> requests via either Authorization header
 // or ?tk=<session_token> query parameter, enforcing non-guest login + adult vault unlock.
 func requireAdultImageUnlocked(c *gin.Context) (*model.User, bool) {
+	if isSubProfileRequest(c) {
+		c.Status(http.StatusNotFound)
+		return nil, false
+	}
 	if user, ok := c.Request.Context().Value(conf.UserKey).(*model.User); ok && user != nil && !user.IsGuest() {
 		return requireAdultUnlocked(c)
 	}
@@ -179,6 +187,19 @@ func toAdultView(user *model.User, it tgvio.AdultItem) *adultItemView {
 // TgvioAdultStatus: GET /api/tgvio/adult/status — safe status check (exposes no titles or covers when locked).
 func TgvioAdultStatus(c *gin.Context) {
 	cfg := adultStore().Config()
+	if isSubProfileRequest(c) {
+		common.SuccessResp(c, gin.H{
+			"enabled":      false,
+			"hide_nav":     true,
+			"has_password": false,
+			"unlocked":     false,
+			"blur":         cfg.BlurEnabled(),
+			"aspect":       cfg.EffectiveAspect(),
+			"paths":        []string{},
+			"path_hashes":  privateShownHashesForUser(realUserFrom(c)),
+		})
+		return
+	}
 	user, _ := c.Request.Context().Value(conf.UserKey).(*model.User)
 	unlocked := false
 	shownPaths := []string{}
@@ -208,6 +229,10 @@ func TgvioAdultStatus(c *gin.Context) {
 
 // TgvioAdultUnlock: POST /api/tgvio/adult/unlock {password}
 func TgvioAdultUnlock(c *gin.Context) {
+	if isSubProfileRequest(c) {
+		common.ErrorStrResp(c, "adult library is disabled", 404)
+		return
+	}
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
 	var req struct {
 		Password string `json:"password"`

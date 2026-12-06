@@ -17,6 +17,7 @@ import { basename, encodePath, join, parent } from "../lib/path";
 import { can, isAdmin, isGuest, Perm } from "../lib/perm";
 import { usePins } from "../stores/pins";
 import { usePrefs } from "../stores/prefs";
+import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
 import { useUi } from "../stores/ui";
 import { useUploads } from "../stores/uploads";
@@ -234,6 +235,8 @@ function PaletteBody({ path }: { path: string }) {
         icon: <PushPinIcon size={16} weight={pinned.includes(path) ? "fill" : "regular"} />,
         run: () => { usePins.getState().togglePin(path); close(); },
       }] : []),
+      { id: "switch-profile", label: "切换观影档案", icon: <UsersIcon size={16} />, run: () => { close(); useProfiles.getState().openSwitcher(); } },
+      { id: "manage-profile", label: "管理观影档案", icon: <GearIcon size={16} />, run: () => { close(); useProfiles.getState().openManager(); } },
       { id: "go-library", label: "打开影视片库", icon: <FilmReelIcon size={16} />, run: () => { close(); navigate("/@library"); } },
       { id: "go-root", label: "返回网盘根目录", icon: <FolderIcon size={16} />, run: () => { close(); navigate("/"); } },
       { id: "view", label: view === "grid" ? "切换到列表视图" : "切换到网格视图", icon: view === "grid" ? <ListBulletsIcon size={16} /> : <SquaresFourIcon size={16} />, run: () => { usePrefs.getState().setView(view === "grid" ? "list" : "grid"); close(); } },
@@ -251,7 +254,7 @@ function PaletteBody({ path }: { path: string }) {
       { id: "logout", label: "退出登录", icon: <SignOutIcon size={16} />, run: () => { close(); void useSession.getState().signOut(); } },
     ];
     const matched = q ? commands.map(command => ({ command, s: score(command.label, q) })).filter(hit => hit.s >= 0).sort((a, b) => b.s - a.s).map(hit => hit.command) : commands;
-    if (q === "//" || q === "@space" || q === "/@space" || q === "/@private") {
+    if (!useProfiles.getState().activeId && (q === "//" || q === "@space" || q === "/@space" || q === "/@private")) {
       out.unshift({ id: "go-space", section: "跳转", label: "打开扩展空间", icon: <FolderIcon size={16} />, run: () => { close(); navigate("/@space"); } });
     } else if (q.startsWith("/") && !q.includes(" ")) {
       out.unshift({ id: "goto", section: "跳转", label: `打开 ${q}`, icon: <ArrowRightIcon size={16} />, run: () => { close(); navigate(encodePath(q)); } });

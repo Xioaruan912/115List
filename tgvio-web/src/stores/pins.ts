@@ -3,6 +3,12 @@ import { create } from "zustand";
 const PINS_KEY = "tgvio-web:pinned-dirs";
 const RECENT_KEY = "tgvio-web:recent-dirs";
 
+let activeProfileScope = "";
+
+function scopedKey(base: string, scope = activeProfileScope): string {
+  return scope ? `${base}:${scope}` : base;
+}
+
 function readList(key: string): string[] {
   try {
     const arr = JSON.parse(localStorage.getItem(key) ?? "[]");
@@ -24,20 +30,30 @@ interface PinsState {
 }
 
 export const usePins = create<PinsState>(set => ({
-  pinned: readList(PINS_KEY),
-  recent: readList(RECENT_KEY),
+  pinned: readList(scopedKey(PINS_KEY)),
+  recent: readList(scopedKey(RECENT_KEY)),
   togglePin: path => set(state => {
     if (!path || path === "/") return state;
     const exists = state.pinned.includes(path);
     const next = exists ? state.pinned.filter(p => p !== path) : [path, ...state.pinned].slice(0, 12);
-    writeList(PINS_KEY, next);
+    writeList(scopedKey(PINS_KEY), next);
     return { pinned: next };
   }),
   visit: path => set(state => {
     if (!path || path === "/" || path.startsWith("/@")) return state;
     if (state.recent[0] === path) return state;
     const next = [path, ...state.recent.filter(p => p !== path)].slice(0, 10);
-    writeList(RECENT_KEY, next);
+    writeList(scopedKey(RECENT_KEY), next);
     return { recent: next };
   }),
 }));
+
+export function scopePins(profileId: string): void {
+  const nextScope = profileId.trim();
+  if (nextScope === activeProfileScope) return;
+  activeProfileScope = nextScope;
+  usePins.setState({
+    pinned: readList(scopedKey(PINS_KEY, nextScope)),
+    recent: readList(scopedKey(RECENT_KEY, nextScope)),
+  });
+}

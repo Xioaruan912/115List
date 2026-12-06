@@ -14,11 +14,13 @@ import { can, isAdmin, isGuest, Perm } from "../lib/perm";
 import { resolvedTheme, usePrefs, type Theme } from "../stores/prefs";
 import { usePins } from "../stores/pins";
 import { useSession } from "../stores/session";
+import { useProfiles } from "../stores/profiles";
 import { toast } from "../stores/toast";
 import { useUi } from "../stores/ui";
 import { Mark } from "./Mark";
 import { useLibraryScope } from "../hooks/useLibraryScope";
 import { Menu } from "./Menu";
+import { ProfileChip } from "./Profiles";
 import { switchTheme } from "./theme";
 import { MOTION_LABEL, useLite } from "../lib/lite";
 
@@ -145,6 +147,10 @@ function Account({ path }: { path: string }) {
         onClose={() => setMenu(null)}
         entries={[
           { heading: guest ? "访客" : me.username },
+          ...(!guest ? [
+            { label: "切换观影档案", icon: <UserIcon size={15} />, run: () => useProfiles.getState().openSwitcher() },
+            { label: "管理观影档案", icon: <GearIcon size={15} />, run: () => useProfiles.getState().openManager() },
+          ] : []),
           ...(isAdmin(me) ? [{ label: "管理", icon: <GearIcon size={15} />, run: () => navigate("/@manage") }] : []),
           ...(!guest ? [{ label: "账户资料", icon: <UserIcon size={15} />, run: () => useUi.getState().openDialog({ kind: "account" }) }] : []),
           ...(can(me, Perm.Share) ? [{ label: "我的分享", icon: <ShareNetworkIcon size={15} />, run: () => useUi.getState().openDialog({ kind: "shares" }) }] : []),
@@ -172,6 +178,7 @@ export function TopBar({ path }: { path: string }) {
   const palette = useUi(state => state.palette);
   const title = useSession(state => state.settings.site_title) || "OpenList";
   const me = useSession(state => state.me);
+  const activeProfileId = useProfiles(state => state.activeId);
   const library = useLibraryScope();
   const pinned = usePins(state => state.pinned);
   const togglePin = usePins(state => state.togglePin);
@@ -179,12 +186,13 @@ export function TopBar({ path }: { path: string }) {
   const adultStatus = useQuery({
     queryKey: ["adult-status"],
     queryFn: adult.status,
-    enabled: !!me && !isGuest(me),
+    enabled: !!me && !isGuest(me) && !activeProfileId,
     staleTime: 5 * 60_000,
     retry: false,
   });
-  const markTrigger = useStealthTrigger(!!adultStatus.data?.enabled, () => navigate("/@space"), { allowTriple: true });
-  const cinemaHold = useStealthTrigger(!!adultStatus.data?.enabled, () => navigate("/@space"));
+  const stealthEnabled = !activeProfileId && !!adultStatus.data?.enabled;
+  const markTrigger = useStealthTrigger(stealthEnabled, () => navigate("/@space"), { allowTriple: true });
+  const cinemaHold = useStealthTrigger(stealthEnabled, () => navigate("/@space"));
   return (
     <header className="pointer-events-none fixed inset-x-0 top-0 z-20 pt-[env(safe-area-inset-top)]">
       <div className="absolute inset-0 -bottom-6 bg-gradient-to-b from-bg via-bg/85 to-transparent" />
@@ -237,13 +245,14 @@ export function TopBar({ path }: { path: string }) {
             <FilmReelIcon size={18} />
           </motion.button>
         )}
-        {adultStatus.data?.enabled && !adultStatus.data?.hide_nav && (
+        {!activeProfileId && adultStatus.data?.enabled && !adultStatus.data?.hide_nav && (
           <motion.button className="icon-btn" aria-label="扩展空间" title="扩展空间" onClick={() => navigate("/@space")} whileTap={{ scale: 0.9 }}>
             <StackIcon size={18} />
           </motion.button>
         )}
         <div className="hidden sm:block"><ViewToggle path={path} /></div>
         <div className="max-sm:hidden"><ThemeButton /></div>
+        <ProfileChip />
         <Account path={path} />
       </div>
     </header>

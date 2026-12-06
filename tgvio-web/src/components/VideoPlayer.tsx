@@ -449,7 +449,9 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     next.play();
   };
   const [element, setElement] = useState<HTMLVideoElement | null>(null);
-  useMediaSession(element, meta ?? { title: path.split("/").pop() ?? "", artwork: thumb }, playing, next ? playNext : undefined);
+  const sensitiveMedia = isAdultPath(path) || hasExplicitPassword(path);
+  const sessionMeta = sensitiveMedia ? { title: "视频播放" } : (meta ?? { title: path.split("/").pop() ?? "", artwork: thumb });
+  useMediaSession(element, sessionMeta, playing, next ? playNext : undefined);
   const cast = useCast(element);
   const hlsRef = useRef<{ destroy: () => void; audioTrack?: number; audioTracks?: Array<{ id?: number; name?: string; lang?: string }> } | null>(null);
 

@@ -10,6 +10,7 @@ import { spring } from "../../lib/motion";
 import { hasBit, PERM_LABELS } from "../../lib/perm";
 import { Role, type User } from "../../lib/types";
 import { toast } from "../../stores/toast";
+import { useProfiles } from "../../stores/profiles";
 import { PageHeader } from "./Form";
 import { ErrorState } from "../../components/ErrorState";
 
@@ -136,6 +137,15 @@ export default function Users() {
       <PageHeader title="用户" detail={query.data ? `${list.length} 个账户` : " "}>
         <button className="btn btn-primary" onClick={() => setEditing("new")}><PlusIcon size={16} weight="bold" />新建</button>
       </PageHeader>
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-tile)] bg-surface px-4 py-3.5 hairline">
+        <div className="min-w-0">
+          <p className="text-[14px] font-medium">家庭多观影档案</p>
+          <p className="mt-0.5 text-[13px] text-muted">同一网盘账号下可为伴侣、父母或孩子建立独立档案，各自隔离观看进度、想看片单与儿童可见目录。</p>
+        </div>
+        <button type="button" className="btn btn-line h-10 shrink-0 px-3.5 text-[13.5px]" onClick={() => useProfiles.getState().openManager()}>
+          管理观影档案
+        </button>
+      </div>
       {query.isPending && <div className="space-y-2">{[0, 1, 2].map(i => <div key={i} className="skeleton h-16 rounded-[var(--radius-tile)]" />)}</div>}
       {query.isError && <ErrorState error={query.error} onRetry={() => query.refetch()} />}
       <ul className="grid gap-2 sm:grid-cols-2">

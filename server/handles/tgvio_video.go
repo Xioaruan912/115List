@@ -118,6 +118,9 @@ func resolveVideoPath(c *gin.Context, req *tgvioVideoReq) (string, int, error) {
 	if err != nil {
 		return "", 403, err
 	}
+	if isSubProfileRequest(c) && isSubProfileBlockedRealPath(real) {
+		return "", 403, errors.New("password is incorrect or you have no permission")
+	}
 	meta, err := op.GetNearestMeta(real)
 	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
 		return "", 500, err

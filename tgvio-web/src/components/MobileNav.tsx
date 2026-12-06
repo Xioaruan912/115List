@@ -6,6 +6,7 @@ import { useLibraryScope } from "../hooks/useLibraryScope";
 import { useResourceRoot } from "../hooks/useResourceRoot";
 import { useStealthTrigger } from "../hooks/useStealthTrigger";
 import { isGuest } from "../lib/perm";
+import { activeProfileOf, useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
 import { useUi } from "../stores/ui";
 
@@ -23,15 +24,18 @@ export function MobileNav() {
   const selectionCount = useUi(s => s.selected.size);
   const library = useLibraryScope();
   const resourceRoot = useResourceRoot();
+  const activeProfileId = useProfiles(s => s.activeId);
+  const profileItems = useProfiles(s => s.items);
+  const isKids = !!activeProfileOf({ activeId: activeProfileId, items: profileItems })?.kids;
 
   const adultStatus = useQuery({
     queryKey: ["adult-status"],
     queryFn: adult.status,
-    enabled: status === "ready" && !!me && !isGuest(me),
+    enabled: status === "ready" && !!me && !isGuest(me) && !activeProfileId,
     staleTime: 5 * 60_000,
     retry: false,
   });
-  const cinemaHold = useStealthTrigger(!!adultStatus.data?.enabled, () => navigate("/@space"));
+  const cinemaHold = useStealthTrigger(!activeProfileId && !!adultStatus.data?.enabled, () => navigate("/@space"));
 
   // Hide on login, public share, manage pages, or when an overlay/selection dock is active
   if (
@@ -56,7 +60,7 @@ export function MobileNav() {
   const isFiles = !location.startsWith("/@");
   const isLibrary = location === "/@library" || location.startsWith("/@library?");
   const isSpace = location === "/@space" || location.startsWith("/@space?") || location === "/@private" || location.startsWith("/@private?");
-  const showExplicit = !!(adultStatus.data?.enabled && !adultStatus.data?.hide_nav);
+  const showExplicit = !activeProfileId && !!(adultStatus.data?.enabled && !adultStatus.data?.hide_nav);
 
   return (
     <nav
@@ -78,7 +82,7 @@ export function MobileNav() {
           <span>影院</span>
         </button>
       )}
-      {resourceRoot.enabled && (
+      {!isKids && resourceRoot.enabled && (
         <button type="button"
           onClick={() => useUi.getState().openDialog({ kind: "resources", base: resourceRoot.folder })}
           className="flex flex-1 flex-col items-center justify-center gap-0.5 rounded-[12px] py-1.5 text-[10.5px] text-muted transition-colors active:text-accent-text">

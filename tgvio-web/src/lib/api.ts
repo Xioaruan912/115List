@@ -11,9 +11,27 @@ export class ApiError extends Error {
 }
 
 let unauthorized: () => void = () => undefined;
+let profileLocked: () => void = () => undefined;
+let profileHeaders: { id: string; token: string; ownerToken: string } = { id: "", token: "", ownerToken: "" };
 
 export function onUnauthorized(handler: () => void): void {
   unauthorized = handler;
+}
+
+export function onProfileLocked(handler: () => void): void {
+  profileLocked = handler;
+}
+
+export function setProfileHeaders(next: { id?: string; token?: string; ownerToken?: string }): void {
+  profileHeaders = {
+    id: next.id ?? "",
+    token: next.token ?? "",
+    ownerToken: next.ownerToken ?? "",
+  };
+}
+
+export function getProfileHeaders(): { id: string; token: string; ownerToken: string } {
+  return { ...profileHeaders };
 }
 
 export function getToken(): string {
@@ -29,7 +47,12 @@ export function setToken(token: string): void {
 
 export function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const token = getToken();
-  return token ? { Authorization: token, ...extra } : extra;
+  const headers: Record<string, string> = { "X-Profile-Client": "1" };
+  if (token) headers.Authorization = token;
+  if (profileHeaders.id) headers["X-Profile-Id"] = profileHeaders.id;
+  if (profileHeaders.token) headers["X-Profile-Token"] = profileHeaders.token;
+  if (profileHeaders.ownerToken) headers["X-Profile-Owner-Token"] = profileHeaders.ownerToken;
+  return { ...headers, ...extra };
 }
 
 type Query = Record<string, string | number | boolean | undefined>;
@@ -53,6 +76,10 @@ async function parse<T>(response: Response, requestToken: string): Promise<T> {
   if (body.code === 401) {
     if (getToken() === requestToken) unauthorized();
     throw new ApiError(401, body.message || "请重新登录");
+  }
+  if (body.code === 423) {
+    profileLocked();
+    throw new ApiError(423, body.message || "需要验证观影档案口令");
   }
   if (body.code !== 200) throw new ApiError(body.code, body.message || `请求失败 (${body.code})`);
   return body.data;

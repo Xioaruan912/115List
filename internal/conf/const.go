@@ -200,4 +200,6 @@ const (
 	SharingIDKey
 	SkipHookKey
 	DirectUploadContentTypeKey
+	RealUserKey
+	ProfileKey
 )

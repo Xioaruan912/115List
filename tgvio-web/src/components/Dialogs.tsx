@@ -87,11 +87,17 @@ function DeleteDialog({ dir, names, onClose }: { dir: string; names: string[]; o
   );
 }
 
-export function FolderPicker({ start, value, onChange }: { start: string; value: string; onChange: (path: string) => void }) {
+export function FolderPicker({ start, value, onChange, fetcher, cacheKey = "dirs" }: {
+  start: string;
+  value: string;
+  onChange: (path: string) => void;
+  fetcher?: (path: string) => Promise<{ name: string; modified: string }[]>;
+  cacheKey?: string;
+}) {
   const client = useQueryClient();
   const dirs = useQuery({
-    queryKey: ["dirs", value],
-    queryFn: () => fs.dirs(value, passwordFor(value)),
+    queryKey: [cacheKey, value],
+    queryFn: () => (fetcher ? fetcher(value) : fs.dirs(value, passwordFor(value))),
     staleTime: 20_000,
     retry: (count, error) => !needsPassword(error) && !(error instanceof ApiError && error.code < 500) && count < 1,
   });

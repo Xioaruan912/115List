@@ -17,20 +17,25 @@ export interface Progress { time: number; duration: number; at: number; done?: b
 
 type Store = Record<string, Progress>;
 
-function load(): Store {
-  try { return JSON.parse(localStorage.getItem(KEY) ?? "{}") as Store; } catch { return {}; }
+function storageKeyFor(account: string | null): string {
+  if (!account || !account.includes("@")) return KEY;
+  return `${KEY}:${account}`;
+}
+
+function load(account: string | null = null): Store {
+  try { return JSON.parse(localStorage.getItem(storageKeyFor(account)) ?? "{}") as Store; } catch { return {}; }
 }
 
 let store = load();
 const listeners = new Set<() => void>();
 
-function commit(next: Store): void {
+function commit(next: Store, account: string | null = activeAccount): void {
   const keys = Object.keys(next);
   if (keys.length > LIMIT) {
     for (const key of keys.sort((a, b) => next[a].at - next[b].at).slice(0, keys.length - LIMIT)) delete next[key];
   }
   store = next;
-  try { localStorage.setItem(KEY, JSON.stringify(store)); } catch { /* quota: progress is a nicety */ }
+  try { localStorage.setItem(storageKeyFor(account), JSON.stringify(store)); } catch { /* quota: progress is a nicety */ }
   for (const listener of listeners) listener();
 }
 
@@ -214,20 +219,31 @@ let wired = false;
  * browser that switches accounts drops the previous one's local copy; the first
  * sync sends up what this browser recorded before syncing existed.
  */
+export async function flushProgress(): Promise<void> {
+  await flush();
+}
+
 export function syncProgress(account: string | null): void {
   if (account !== activeAccount) {
     accountGeneration++;
     clearTimeout(timer);
     pending = {};
-    if (activeAccount || hasSynced) commit({});
+    if (account && account.includes("@")) {
+      commit(load(account), account);
+    } else if (activeAccount || hasSynced) {
+      commit({}, account);
+    }
     activeAccount = account;
   }
   syncing = !!account;
   if (!account) return;
   let owner = "";
-  try { owner = localStorage.getItem(OWNER_KEY) ?? ""; localStorage.setItem(OWNER_KEY, account); } catch { /* ignore */ }
-  if (owner && owner !== account) commit({});
-  else if (!owner && !hasSynced) Object.assign(pending, store);
+  const isSub = account.includes("@");
+  if (!isSub) {
+    try { owner = localStorage.getItem(OWNER_KEY) ?? ""; localStorage.setItem(OWNER_KEY, account); } catch { /* ignore */ }
+    if (owner && owner !== account) commit({}, account);
+    else if (!owner && !hasSynced) Object.assign(pending, store);
+  }
   hasSynced = true;
   const generation = accountGeneration;
   void flush().then(() => { if (generation === accountGeneration) return pull(); });

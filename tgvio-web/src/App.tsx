@@ -6,16 +6,17 @@ import { applyTheme } from "./components/theme";
 import { MiniAudioPlayer } from "./components/MiniAudioPlayer";
 import { MobileNav } from "./components/MobileNav";
 import { NetworkBanner } from "./components/NetworkBanner";
+import { ProfileModals } from "./components/Profiles";
 import { Toaster } from "./components/Toaster";
 import * as actions from "./lib/actions";
 import { basePath } from "./lib/config";
 import { decodePath } from "./lib/path";
-import { syncProgress } from "./lib/progress";
 import { isAdmin, isGuest } from "./lib/perm";
 import { queryClient } from "./lib/query";
 import { Browser } from "./pages/Browser";
 import { Login } from "./pages/Login";
 import { usePrefs } from "./stores/prefs";
+import { activeProfileOf, useProfiles } from "./stores/profiles";
 import { useSession } from "./stores/session";
 import { onUploadFinished, useUploads } from "./stores/uploads";
 import { measureDevice, useLite } from "./lib/lite";
@@ -48,6 +49,10 @@ function Routes() {
   const [location] = useLocation();
   const status = useSession(state => state.status);
   const me = useSession(state => state.me);
+  const activeId = useProfiles(state => state.activeId);
+  const profilesLoaded = useProfiles(state => state.loaded);
+  const items = useProfiles(state => state.items);
+  const activeProf = activeProfileOf({ activeId, items });
   const pathname = decodePath(location);
 
   // Shares are public: whoever has the link sees them, signed in or not.
@@ -59,10 +64,13 @@ function Routes() {
   if (status !== "ready") return <Redirect to={`/@login?redirect=${encodeURIComponent(location)}`} replace />;
   if (location === "/@library" || location.startsWith("/@library?")) return <Suspense fallback={<Splash />}><Library /></Suspense>;
   if (location === "/@space" || location.startsWith("/@space?") || location === "/@private" || location.startsWith("/@private?")) {
+    if (activeId && !profilesLoaded) return <Splash />;
+    if (activeId) return <Redirect to={activeProf?.kids ? "/@library" : "/"} replace />;
     return <Suspense fallback={<Splash />}><AdultLibrary /></Suspense>;
   }
   if (location.startsWith("/@manage")) {
-    if (!isAdmin(me)) return <Redirect to="/" replace />;
+    if (activeId && !profilesLoaded) return <Splash />;
+    if (activeId || !isAdmin(me)) return <Redirect to={activeProf?.kids ? "/@library" : "/"} replace />;
     return <Suspense fallback={<Splash />}><Manage /></Suspense>;
   }
   return <Browser path={pathname} />;
@@ -71,12 +79,9 @@ function Routes() {
 export function App() {
   const boot = useSession(state => state.boot);
   const settings = useSession(state => state.settings);
-  const me = useSession(state => state.me);
   const theme = usePrefs(state => state.theme);
-  const account = me && !isGuest(me) ? `${me.id}:${me.username}` : null;
 
   useEffect(() => { void boot(); }, [boot]);
-  useEffect(() => { syncProgress(account); }, [account]);
   useEffect(() => { useUploads.setState({ multipart: settings.multipart_enabled !== "false" }); }, [settings.multipart_enabled]);
   useEffect(() => {
     // A share brings its own palette (light by default), and sets it itself.
@@ -100,6 +105,7 @@ export function App() {
         <Router base={basePath}>
           <Routes />
           <MobileNav />
+          <ProfileModals />
         </Router>
         <NetworkBanner />
         <MiniAudioPlayer />

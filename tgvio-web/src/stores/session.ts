@@ -6,8 +6,10 @@ import { queryClient } from "../lib/query";
 import type { Me, Settings } from "../lib/types";
 import { reason } from "../lib/errors";
 import { forgetPasswords } from "../hooks/useDir";
+import { setProfileHeaders } from "../lib/api";
 import { syncProgress } from "../lib/progress";
 import { isGuest } from "../lib/perm";
+import { useProfiles } from "./profiles";
 
 type Status = "loading" | "ready" | "login" | "error";
 
@@ -40,8 +42,22 @@ export const useSession = create<SessionState>((set, getState) => ({
       void applyTouchIcon(settings);
       const me = await auth.me();
       if (generation !== sessionGeneration) return;
-      syncProgress(isGuest(me) ? null : `${me.id}:${me.username}`);
-      set({ me, status: "ready", error: "" });
+      if (!isGuest(me)) {
+        const savedProf = useProfiles.getState().prepare(me.id);
+        syncProgress(savedProf ? `${me.id}:${me.username}@${savedProf}` : `${me.id}:${me.username}`);
+        void useProfiles.getState().boot(me.id, me.username).then(async () => {
+          if (generation !== sessionGeneration) return;
+          if (useProfiles.getState().activeId) {
+            const refreshed = await auth.me().catch(() => null);
+            if (refreshed && generation === sessionGeneration) set({ me: refreshed });
+          }
+        });
+        set({ me, status: "ready", error: "" });
+      } else {
+        useProfiles.getState().reset();
+        syncProgress(null);
+        set({ me, status: "ready", error: "" });
+      }
     } catch (error) {
       if (generation !== sessionGeneration) return;
       const message = error instanceof Error ? error.message : String(error);
@@ -59,11 +75,26 @@ export const useSession = create<SessionState>((set, getState) => ({
     queryClient.clear();
     const me = await auth.me();
     if (generation !== sessionGeneration) return;
-    syncProgress(isGuest(me) ? null : `${me.id}:${me.username}`);
-    set({ me, status: "ready", error: "" });
+    if (!isGuest(me)) {
+      const savedProf = useProfiles.getState().prepare(me.id);
+      syncProgress(savedProf ? `${me.id}:${me.username}@${savedProf}` : `${me.id}:${me.username}`);
+      void useProfiles.getState().boot(me.id, me.username).then(async () => {
+        if (generation !== sessionGeneration) return;
+        if (useProfiles.getState().activeId) {
+          const refreshed = await auth.me().catch(() => null);
+          if (refreshed && generation === sessionGeneration) set({ me: refreshed });
+        }
+      });
+      set({ me, status: "ready", error: "" });
+    } else {
+      useProfiles.getState().reset();
+      syncProgress(null);
+      set({ me, status: "ready", error: "" });
+    }
   },
   async browseAsGuest() {
     const generation = ++sessionGeneration;
+    useProfiles.getState().reset();
     syncProgress(null);
     setToken("");
     queryClient.clear();
@@ -73,10 +104,12 @@ export const useSession = create<SessionState>((set, getState) => ({
   },
   async signOut() {
     const generation = ++sessionGeneration;
+    useProfiles.getState().reset();
     syncProgress(null);
     await auth.logout();
     if (generation !== sessionGeneration) return;
     setToken("");
+    setProfileHeaders({ id: "", token: "", ownerToken: "" });
     forgetPasswords();
     queryClient.clear();
     set({ me: null, status: "login" });
@@ -85,6 +118,7 @@ export const useSession = create<SessionState>((set, getState) => ({
 
 onUnauthorized(() => {
   sessionGeneration++;
+  useProfiles.getState().reset();
   syncProgress(null);
   setToken("");
   useSession.setState({ status: "login", me: null });

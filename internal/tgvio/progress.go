@@ -26,10 +26,12 @@ type WatchEntry struct {
 const watchPerUser = 2000
 
 type WatchStore struct {
-	path   string
-	mu     sync.Mutex
-	users  map[uint]map[string]WatchEntry
-	saveAt *time.Timer
+	path     string
+	profPath string
+	mu       sync.Mutex
+	users    map[uint]map[string]WatchEntry
+	profiles map[uint]map[string]map[string]WatchEntry // user -> profileID -> path -> entry
+	saveAt   *time.Timer
 }
 
 var (
@@ -40,37 +42,81 @@ var (
 // Watching returns the process-wide progress store rooted in the data directory.
 func Watching(dataDir string) *WatchStore {
 	watchOnce.Do(func() {
-		s := &WatchStore{path: filepath.Join(dataDir, "tgvio", "progress.json"), users: map[uint]map[string]WatchEntry{}}
+		s := &WatchStore{
+			path:     filepath.Join(dataDir, "tgvio", "progress.json"),
+			profPath: filepath.Join(dataDir, "tgvio", "progress_profiles.json"),
+			users:    map[uint]map[string]WatchEntry{},
+			profiles: map[uint]map[string]map[string]WatchEntry{},
+		}
 		if raw, err := os.ReadFile(s.path); err == nil {
 			_ = json.Unmarshal(raw, &s.users)
+		}
+		if raw, err := os.ReadFile(s.profPath); err == nil {
+			_ = json.Unmarshal(raw, &s.profiles)
 		}
 		watchInstance = s
 	})
 	return watchInstance
 }
 
-// All returns a copy of a user's entries.
+func (s *WatchStore) bucketLocked(user uint, profileID string, create bool) map[string]WatchEntry {
+	if profileID == "" {
+		m := s.users[user]
+		if m == nil && create {
+			m = map[string]WatchEntry{}
+			s.users[user] = m
+		}
+		return m
+	}
+	if s.profiles == nil {
+		if !create {
+			return nil
+		}
+		s.profiles = map[uint]map[string]map[string]WatchEntry{}
+	}
+	byProf := s.profiles[user]
+	if byProf == nil {
+		if !create {
+			return nil
+		}
+		byProf = map[string]map[string]WatchEntry{}
+		s.profiles[user] = byProf
+	}
+	m := byProf[profileID]
+	if m == nil && create {
+		m = map[string]WatchEntry{}
+		byProf[profileID] = m
+	}
+	return m
+}
+
+// All returns a copy of a user's primary-profile entries.
 func (s *WatchStore) All(user uint) map[string]WatchEntry {
+	return s.AllForProfile(user, "")
+}
+
+// AllForProfile returns a copy of a profile's entries (profileID "" means primary).
+func (s *WatchStore) AllForProfile(user uint, profileID string) map[string]WatchEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make(map[string]WatchEntry, len(s.users[user]))
-	for path, entry := range s.users[user] {
+	src := s.bucketLocked(user, profileID, false)
+	out := make(map[string]WatchEntry, len(src))
+	for path, entry := range src {
 		out[path] = entry
 	}
 	return out
 }
 
-// Merge takes a client's entries, keeping the newer of each pair, and returns
-// the user's entries after the merge. Times from the future (a device whose
-// clock runs ahead) count as now.
+// Merge takes a client's entries for the primary profile.
 func (s *WatchStore) Merge(user uint, items map[string]WatchEntry) map[string]WatchEntry {
+	return s.MergeForProfile(user, "", items)
+}
+
+// MergeForProfile merges entries for a specific profile (newer wins).
+func (s *WatchStore) MergeForProfile(user uint, profileID string, items map[string]WatchEntry) map[string]WatchEntry {
 	now := time.Now().UnixMilli()
 	s.mu.Lock()
-	mine := s.users[user]
-	if mine == nil {
-		mine = map[string]WatchEntry{}
-		s.users[user] = mine
-	}
+	mine := s.bucketLocked(user, profileID, true)
 	changed := false
 	for path, entry := range items {
 		if path == "" || len(path) > 2048 || entry.Duration <= 0 || entry.Time < 0 {
@@ -106,14 +152,18 @@ func (s *WatchStore) Merge(user uint, items map[string]WatchEntry) map[string]Wa
 	return out
 }
 
-// DeletePaths removes entries for the given shown paths (used to purge leaked
-// private or password-protected entries) and returns how many were deleted.
+// DeletePaths removes entries for the given shown paths from the primary profile.
 func (s *WatchStore) DeletePaths(user uint, paths []string) int {
+	return s.DeletePathsForProfile(user, "", paths)
+}
+
+// DeletePathsForProfile removes entries for the given shown paths from a profile.
+func (s *WatchStore) DeletePathsForProfile(user uint, profileID string, paths []string) int {
 	if len(paths) == 0 {
 		return 0
 	}
 	s.mu.Lock()
-	mine := s.users[user]
+	mine := s.bucketLocked(user, profileID, false)
 	removed := 0
 	if mine != nil {
 		for _, p := range paths {
@@ -130,6 +180,25 @@ func (s *WatchStore) DeletePaths(user uint, paths []string) int {
 	return removed
 }
 
+// ClearProfile deletes all stored progress entries for a sub-profile.
+func (s *WatchStore) ClearProfile(user uint, profileID string) {
+	if profileID == "" {
+		return
+	}
+	s.mu.Lock()
+	changed := false
+	if s.profiles != nil && s.profiles[user] != nil {
+		if _, ok := s.profiles[user][profileID]; ok {
+			delete(s.profiles[user], profileID)
+			changed = true
+		}
+	}
+	s.mu.Unlock()
+	if changed {
+		s.save()
+	}
+}
+
 func (s *WatchStore) save() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -139,14 +208,25 @@ func (s *WatchStore) save() {
 	s.saveAt = time.AfterFunc(2*time.Second, func() {
 		s.mu.Lock()
 		raw, err := json.Marshal(s.users)
-		s.mu.Unlock()
-		if err != nil {
-			return
+		var profRaw []byte
+		var profErr error
+		if s.profPath != "" && len(s.profiles) > 0 {
+			profRaw, profErr = json.Marshal(s.profiles)
 		}
-		_ = os.MkdirAll(filepath.Dir(s.path), 0o700)
-		tmp := s.path + ".tmp"
-		if os.WriteFile(tmp, raw, 0o600) == nil {
-			_ = os.Rename(tmp, s.path)
+		s.mu.Unlock()
+		if err == nil {
+			_ = os.MkdirAll(filepath.Dir(s.path), 0o700)
+			tmp := s.path + ".tmp"
+			if os.WriteFile(tmp, raw, 0o600) == nil {
+				_ = os.Rename(tmp, s.path)
+			}
+		}
+		if s.profPath != "" && profErr == nil && profRaw != nil {
+			_ = os.MkdirAll(filepath.Dir(s.profPath), 0o700)
+			tmp := s.profPath + ".tmp"
+			if os.WriteFile(tmp, profRaw, 0o600) == nil {
+				_ = os.Rename(tmp, s.profPath)
+			}
 		}
 	})
 }

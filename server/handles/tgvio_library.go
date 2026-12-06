@@ -232,9 +232,14 @@ func TgvioLibrary(c *gin.Context) {
 		}
 		return strings.Count(path, "/") < strings.Count(cur.path, "/")
 	}
+	prof := activeProfileFrom(c)
+	onlyKidsCat := prof != nil && prof.OnlyKidsCat
 	for _, entry := range posters().Library() {
 		if adultStore().Covers(entry.Dir) {
 			continue // strictly isolated from normal 影视库
+		}
+		if onlyKidsCat && entry.Cat != "anime" && entry.Cat != "documentary" {
+			continue
 		}
 		real := stdpath.Join(entry.Dir, entry.Name)
 		var shown string
@@ -405,8 +410,14 @@ func TgvioLibraryScope(c *gin.Context) {
 		} else {
 			for _, lib := range p.Config().Paths {
 				for _, root := range user.Roots() {
-					if shown, ok := user.ShowPath(lib); ok && (utils.IsSubPath(root, lib) || utils.IsSubPath(lib, root)) {
-						add(shown)
+					if utils.IsSubPath(root, lib) {
+						if shown, ok := user.ShowPath(lib); ok {
+							add(shown)
+						}
+					} else if utils.IsSubPath(lib, root) {
+						if shown, ok := user.ShowPath(root); ok {
+							add(shown)
+						}
 					}
 				}
 			}

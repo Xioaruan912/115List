@@ -19,6 +19,12 @@ type Rule = [RegExp, string, string, boolean];
 
 // First match wins: the specific before the general.
 const RULES: Rule[] = [
+  [/档案口令必须为 4 位数字/, "口令需要 4 位数字", "请输入 4 位数字口令，例如 2580。", false],
+  [/档案口令不正确/, "档案口令不对", "请重新输入 4 位数字口令。", true],
+  [/口令错误次数过多/, "口令尝试次数过多", "请等待 1 分钟后再试。", true],
+  [/需要主档案口令验证/, "需要主档案口令", "请先输入主档案口令解锁后再管理档案。", true],
+  [/私密或加密保护目录不能分配给成员档案/, "该目录受隐私保护", "私密或加密目录不能分配给家庭成员档案。", false],
+  [/根目录名称重复/, "目录末尾名称重复", "同一档案不能同时包含末尾文件夹名称相同的目录，请换一个或选上级目录。", false],
   [/密钥错误|security key/, "115 安全密钥不对", "清空回收站需要 115 的 6 位安全密钥。", false],
   [/simplehttp tool does not support/, "SimpleHttp 下不了磁力链接", "工具换成网盘自带的离线下载（比如 115 Cloud），或者 aria2 / qBittorrent。", false],
   [/ed2k protocol is not supported/, "这个工具下不了 ed2k 链接", "换成 115 或迅雷的离线下载。", false],
@@ -74,6 +80,7 @@ export function explain(error: unknown): Explained {
     if (error.code === 401) return { title: "登录已过期", hint: "重新登录一下就好。", retry: false, raw };
     if (error.code === 403) return { title: "没有权限", hint: "这个操作需要管理员给你开通权限。", retry: false, raw };
     if (error.code === 404) return { title: "找不到这个文件", hint: "它可能被移动、改名或删除了。", retry: true, raw };
+    if (error.code === 423) return { title: "需要验证档案口令", hint: "请选择观影档案或输入 4 位数字口令。", retry: true, raw };
     if (error.code === 429) return { title: "操作太频繁", hint: "歇一会儿再试。", retry: true, raw };
   }
   return { title: "这次没有成功", hint: "可能是网盘一时没有响应，稍后再试一次。", retry: true, raw };

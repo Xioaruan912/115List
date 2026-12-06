@@ -44,6 +44,14 @@ export function setAdultPaths(paths: string[]): void {
   try { sessionStorage.setItem(ADULT_PATHS_KEY, JSON.stringify(paths)); } catch { /* ignore */ }
 }
 
+export function clearAdultSession(): void {
+  try {
+    sessionStorage.removeItem(ADULT_TOKEN_KEY);
+    sessionStorage.removeItem(ADULT_PATHS_KEY);
+    localStorage.removeItem(ADULT_TOKEN_KEY);
+  } catch { /* ignore */ }
+}
+
 export function setAdultPathHashes(hashes: string[]): void {
   const clean = hashes.filter(h => typeof h === "string" && h.length > 0);
   adultHashesMem = new Set(clean);
