@@ -31,10 +31,11 @@ type ResourceHit struct {
 	Seeders    int      `json:"seeders,omitempty"`
 	Source     string   `json:"source"`
 	Date       string   `json:"date,omitempty"`
-	Tags       []string `json:"tags,omitempty"`
-	Cover      string   `json:"cover,omitempty"`
-	Owned      string   `json:"owned,omitempty"`
-	shareTitle string   // internal: verified title from 115 share snap
+	Tags         []string `json:"tags,omitempty"`
+	Cover        string   `json:"cover,omitempty"`
+	Owned        string   `json:"owned,omitempty"`
+	QualityScore int      `json:"quality_score,omitempty"`
+	shareTitle   string   // internal: verified title from 115 share snap
 }
 
 // SourceStatus reports how each direct-search source answered a query.

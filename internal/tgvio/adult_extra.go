@@ -221,139 +221,7 @@ func (sb *AdultStoryboards) make(ctx context.Context, job sbJob) error {
 	return os.WriteFile(filepath.Join(outDir, "meta.json"), raw, 0o600)
 }
 
-// --- 2. External Chinese Subtitle Search & Download (SubtitleCat) ---
-
-type AdultSubtitleHit struct {
-	Title     string `json:"title"`
-	Lang      string `json:"lang"`
-	URL       string `json:"url"`
-	Downloads string `json:"downloads,omitempty"`
-}
-
-func (s *AdultStore) SearchAdultSubtitles(ctx context.Context, code string) ([]AdultSubtitleHit, error) {
-	code = strings.ToUpper(strings.TrimSpace(code))
-	if code == "" {
-		return []AdultSubtitleHit{}, nil
-	}
-	searchURL := "https://subtitlecat.com/index.php?search=" + url.QueryEscape(code)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, searchURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-	resp, err := s.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("subtitlecat HTTP %d", resp.StatusCode)
-	}
-	doc, err := goquery.NewDocumentFromReader(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return nil, err
-	}
-	var pages []struct {
-		title string
-		href  string
-		dl    string
-	}
-	doc.Find("table.sub-table tbody tr").Each(func(_ int, tr *goquery.Selection) {
-		a := tr.Find("td a").First()
-		href, ok := a.Attr("href")
-		title := strings.TrimSpace(a.Text())
-		if !ok || title == "" {
-			return
-		}
-		if !strings.Contains(strings.ToUpper(title), code) && !strings.Contains(strings.ToUpper(href), strings.ReplaceAll(code, "-", "")) {
-			return
-		}
-		dl := strings.TrimSpace(tr.Find("td").Eq(2).Text())
-		pages = append(pages, struct {
-			title string
-			href  string
-			dl    string
-		}{title: title, href: href, dl: dl})
-	})
-	if len(pages) > 5 {
-		pages = pages[:5]
-	}
-
-	hits := make([]AdultSubtitleHit, 0, len(pages)*2)
-	seen := map[string]bool{}
-	for _, p := range pages {
-		detailURL := p.href
-		if !strings.HasPrefix(detailURL, "http") {
-			detailURL = "https://subtitlecat.com/" + strings.TrimPrefix(detailURL, "/")
-		}
-		dreq, err := http.NewRequestWithContext(ctx, http.MethodGet, detailURL, nil)
-		if err != nil {
-			continue
-		}
-		dreq.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-		dresp, err := s.httpClient().Do(dreq)
-		if err != nil {
-			continue
-		}
-		ddoc, derr := goquery.NewDocumentFromReader(io.LimitReader(dresp.Body, 1<<20))
-		dresp.Body.Close()
-		if derr != nil {
-			continue
-		}
-		ddoc.Find("a.green-link").Each(func(_ int, a *goquery.Selection) {
-			href, ok := a.Attr("href")
-			if !ok || !strings.HasSuffix(strings.ToLower(href), ".srt") {
-				return
-			}
-			lowerHref := strings.ToLower(href)
-			lang := ""
-			switch {
-			case strings.Contains(lowerHref, "-zh-cn.") || strings.Contains(lowerHref, "-zh."):
-				lang = "简体中文"
-			case strings.Contains(lowerHref, "-zh-tw."):
-				lang = "繁体中文"
-			default:
-				return
-			}
-			absURL := href
-			if !strings.HasPrefix(absURL, "http") {
-				absURL = "https://subtitlecat.com/" + strings.TrimPrefix(absURL, "/")
-			}
-			if seen[absURL] {
-				return
-			}
-			seen[absURL] = true
-			hits = append(hits, AdultSubtitleHit{
-				Title:     p.title,
-				Lang:      lang,
-				URL:       absURL,
-				Downloads: p.dl,
-			})
-		})
-	}
-	return hits, nil
-}
-
-func (s *AdultStore) DownloadAdultSubtitle(ctx context.Context, rawURL string) ([]byte, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || !strings.HasSuffix(strings.ToLower(u.Hostname()), "subtitlecat.com") {
-		return nil, fmt.Errorf("unsupported subtitle url")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-	resp, err := s.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("subtitle download HTTP %d", resp.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-}
+// --- 2. External Chinese Subtitle Search & Download (moved to adult_subtitles.go) ---
 
 // --- 3. Actress Follow / New Release Tracker ---
 
@@ -646,11 +514,13 @@ type AdultDiscoverItem struct {
 	Title       string   `json:"title"`
 	Date        string   `json:"date,omitempty"`
 	Runtime     int      `json:"runtime,omitempty"`
+	Rating      float64  `json:"rating,omitempty"`
 	Studio      string   `json:"studio,omitempty"`
 	Actors      []string `json:"actors,omitempty"`
 	CoverURL    string   `json:"cover_url"`
 	Samples     []string `json:"samples,omitempty"`
 	SampleVideo string   `json:"sample_video,omitempty"`
+	JavdbID     string   `json:"javdb_id,omitempty"`
 	InLibrary   bool     `json:"in_library,omitempty"`
 }
 
@@ -872,6 +742,54 @@ func (s *AdultStore) DiscoverAdult(ctx context.Context, excludeCodes []string, c
 	category = strings.ToLower(strings.TrimSpace(category))
 	if category == "fc2" {
 		return s.discoverFC2Adult(ctx, excludeCodes, 6)
+	}
+	if category == "hot" || category == "cnsub" || category == "top" || category == "new" {
+		filterBy := ":t:::::"
+		sortBy := "hit"
+		switch category {
+		case "cnsub":
+			filterBy = ":t:c::::"
+			sortBy = "hit"
+		case "top":
+			filterBy = ":t:::::"
+			sortBy = "score"
+		case "new":
+			filterBy = ":t:::::"
+			sortBy = "release"
+		}
+		owned := map[string]bool{}
+		for _, it := range s.Library() {
+			if it.Code != "" {
+				owned[strings.ToUpper(it.Code)] = true
+			}
+		}
+		excluded := map[string]bool{}
+		for _, c := range excludeCodes {
+			if cc := strings.ToUpper(strings.TrimSpace(c)); cc != "" {
+				excluded[cc] = true
+			}
+		}
+		var out []AdultDiscoverItem
+		for page := 1; page <= 2 && len(out) < 8; page++ {
+			list, err := s.javdbBrowse(ctx, filterBy, sortBy, page, 24)
+			if err != nil {
+				break
+			}
+			for _, it := range list {
+				uc := strings.ToUpper(it.Code)
+				if excluded[uc] {
+					continue
+				}
+				it.InLibrary = owned[uc]
+				out = append(out, it)
+				if len(out) >= 8 {
+					break
+				}
+			}
+		}
+		if len(out) > 0 {
+			return out, nil
+		}
 	}
 	owned := map[string]bool{}
 	for _, it := range s.Library() {
@@ -1257,6 +1175,20 @@ func (s *AdultStore) ActorWorks(ctx context.Context, actor string, page int) ([]
 		return out, hit.hasMore, nil
 	}
 	actorWorksMu.Unlock()
+
+	if jdbItems, jdbMore, jdbErr := s.javdbActorWorks(ctx, actor, page); jdbErr == nil && len(jdbItems) > 0 {
+		for i := range jdbItems {
+			jdbItems[i].InLibrary = owned[strings.ToUpper(jdbItems[i].Code)]
+		}
+		actorWorksMu.Lock()
+		actorWorksCache[cacheKey] = struct {
+			at      time.Time
+			items   []AdultDiscoverItem
+			hasMore bool
+		}{at: time.Now(), items: jdbItems, hasMore: jdbMore}
+		actorWorksMu.Unlock()
+		return jdbItems, jdbMore, nil
+	}
 
 	u := "https://sukebei.nyaa.si/?page=rss&c=2_2&q=" + url.QueryEscape(actor)
 	fctx, fc := context.WithTimeout(ctx, 7*time.Second)

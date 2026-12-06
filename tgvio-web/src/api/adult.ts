@@ -150,6 +150,17 @@ export function adultImageSrc(path?: string): string {
   return `${base}${base.includes("?") ? "&" : "?"}${qs}`;
 }
 
+export function adultProxyImageSrc(url?: string): string {
+  if (!url) return "";
+  if (url.startsWith("data:") || url.startsWith("/api/")) return adultImageSrc(url);
+  return adultImageSrc(`/api/tgvio/adult/proxy-image?u=${encodeURIComponent(url)}`);
+}
+
+export function adultActorAvatarSrc(name?: string): string {
+  if (!name) return "";
+  return adultImageSrc(`/api/tgvio/adult/actor-avatar?name=${encodeURIComponent(name)}`);
+}
+
 export interface AdultStatus {
   enabled: boolean;
   hide_nav: boolean;
@@ -178,6 +189,7 @@ export interface AdultItem {
   date?: string;
   year?: number;
   runtime?: number;
+  rating?: number;
   studio?: string;
   series?: string;
   actors?: string[];
@@ -185,6 +197,7 @@ export interface AdultItem {
   file_tags?: string[];
   cover?: string;
   thumb?: string;
+  javdb_id?: string;
   source?: string;
   scraped?: boolean;
   starred?: boolean;
@@ -259,10 +272,80 @@ export interface AdultStoryboardFrame {
 }
 
 export interface AdultSubtitleHit {
+  id: string;
   title: string;
+  provider?: string;
+  format?: string;
   lang: string;
   url: string;
   downloads?: string;
+  score?: number;
+}
+
+export interface AdultSubtitleCue {
+  start: number;
+  text: string;
+}
+
+export interface AdultSubtitlePreview {
+  language?: string;
+  format: string;
+  cues: number;
+  end: number;
+  runtime?: number;
+  mismatch_warn?: string;
+  lines: AdultSubtitleCue[];
+}
+
+export interface AdultActorCard {
+  name: string;
+  aliases?: string[];
+  match_names: string[];
+  count: number;
+  avatar?: string;
+  fallback_cover?: string;
+  followed?: boolean;
+  cup?: string;
+  height?: string;
+}
+
+export interface AdultActorProfile {
+  name: string;
+  aliases?: string[];
+  avatar?: string;
+  birthday?: string;
+  height?: string;
+  cup?: string;
+  measurements?: string;
+  debut?: string;
+}
+
+export type AdultWishRule = "cnsub" | "uncensored" | "hd";
+
+export interface AdultWishItem {
+  code: string;
+  title?: string;
+  cover_url?: string;
+  actors?: string[];
+  rule: AdultWishRule;
+  auto_offline: boolean;
+  status: "waiting" | "queued" | "completed";
+  matched_title?: string;
+  matched_url?: string;
+  checked_at?: number;
+  completed_at?: number;
+  last_error?: string;
+  created_at: number;
+}
+
+export interface AdultMPVLinks {
+  stream_url: string;
+  sub_url?: string;
+  iina_url: string;
+  potplayer_url: string;
+  vlc_url: string;
+  mpv_url: string;
+  mpv_cmd: string;
 }
 
 export interface AdultFollowRelease {
@@ -284,11 +367,13 @@ export interface AdultDiscoverItem {
   title: string;
   date?: string;
   runtime?: number;
+  rating?: number;
   studio?: string;
   actors?: string[];
   cover_url: string;
   samples?: string[];
   sample_video?: string;
+  javdb_id?: string;
   in_library?: boolean;
 }
 
@@ -332,19 +417,34 @@ export const adult = {
     get<{ ready: boolean; pending: boolean; dur?: number; frames: AdultStoryboardFrame[] }>("/tgvio/adult/storyboard", { ...adultQuery(), key }),
   play: (key: string) =>
     get<{ dir: string; name: string; password?: string }>("/tgvio/adult/play", { ...adultQuery(), key }),
+  mpvLinks: (key: string) =>
+    get<AdultMPVLinks>("/tgvio/adult/mpv", { ...adultQuery(), key }),
+  strmExport: (mode: "cloud" | "local", local_dir?: string, with_nfo = true) =>
+    post<{ exported: number; target: string; errors?: string[] }>("/tgvio/adult/strm/export", { mode, local_dir, with_nfo }, adultQuery()),
+  strmRotate: () =>
+    post<{ rotated: boolean }>("/tgvio/adult/strm/rotate", {}, adultQuery()),
   searchSubtitles: (code: string) =>
     post<{ items: AdultSubtitleHit[] }>("/tgvio/adult/subtitles/search", { code }, adultQuery()),
+  previewSubtitle: (url: string, runtime?: number) =>
+    post<AdultSubtitlePreview>("/tgvio/adult/subtitles/preview", { url, runtime: runtime ?? 0 }, adultQuery()),
   saveSubtitle: (key: string, url: string) =>
     post<{ name: string }>("/tgvio/adult/subtitles/save", { key, url }, adultQuery()),
   follows: () => get<{ follows: AdultFollow[] }>("/tgvio/adult/follows", adultQuery()),
   followAction: (actor: string, action: "add" | "remove" | "check") =>
     post<{ follows: AdultFollow[] }>("/tgvio/adult/follows", { actor, action }, adultQuery()),
-  discover: (exclude?: string[], category?: "all" | "studio" | "fc2") =>
+  wishlist: () => get<{ items: AdultWishItem[] }>("/tgvio/adult/wishlist", adultQuery()),
+  wishlistAction: (payload: { action: "add" | "remove" | "check"; code?: string; rule?: AdultWishRule; auto_offline?: boolean; title?: string; cover_url?: string; actors?: string[] }) =>
+    post<{ items: AdultWishItem[] }>("/tgvio/adult/wishlist", payload, adultQuery()),
+  discover: (exclude?: string[], category?: "hot" | "cnsub" | "top" | "new" | "fc2" | "all" | "studio") =>
     get<{ items: AdultDiscoverItem[] }>("/tgvio/adult/discover", {
       ...adultQuery(),
       ...(category && category !== "all" ? { category } : {}),
       ...(exclude && exclude.length > 0 ? { exclude: exclude.join(",") } : {}),
     }),
+  actors: () =>
+    get<{ actors: AdultActorCard[] }>("/tgvio/adult/actors", adultQuery()),
+  actorProfile: (name: string) =>
+    get<{ profile: AdultActorProfile }>("/tgvio/adult/actor/profile", { ...adultQuery(), name }),
   actorWorks: (name: string, page = 1) =>
     get<{ actor: string; page: number; items: AdultDiscoverItem[]; has_more: boolean }>("/tgvio/adult/actor", {
       ...adultQuery(),

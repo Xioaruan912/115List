@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -40,6 +41,8 @@ type AdultConfig struct {
 	ScrapeProxy     string   `json:"scrape_proxy,omitempty"`
 	MetaTubeURL     string   `json:"metatube_url,omitempty"`
 	MetaTubeToken   string   `json:"metatube_token,omitempty"`
+	JavDBDeviceUUID string   `json:"javdb_device_uuid,omitempty"`
+	StrmToken       string   `json:"strm_token,omitempty"`
 }
 
 func (c AdultConfig) PasswordActive() bool {
@@ -96,6 +99,7 @@ type AdultItem struct {
 	Date       string          `json:"date,omitempty"`
 	Year       int             `json:"year,omitempty"`
 	Runtime    int             `json:"runtime,omitempty"`
+	Rating     float64         `json:"rating,omitempty"`
 	Studio     string          `json:"studio,omitempty"`
 	Series     string          `json:"series,omitempty"`
 	Actors     []string        `json:"actors,omitempty"`
@@ -105,7 +109,8 @@ type AdultItem struct {
 	ThumbFile  string          `json:"thumb_file,omitempty"`
 	CoverURL   string          `json:"cover_url,omitempty"`
 	ThumbURL   string          `json:"thumb_url,omitempty"`
-	Source     string          `json:"source,omitempty"` // "r18dev" | "javbus" | "metatube" | "nfo" | "filename"
+	JavdbID    string          `json:"javdb_id,omitempty"`
+	Source     string          `json:"source,omitempty"` // "javdb" | "r18dev" | "javbus" | "metatube" | "nfo" | "filename"
 	Scraped    bool            `json:"scraped,omitempty"`
 	None       bool            `json:"none,omitempty"`
 	Manual     bool            `json:"manual,omitempty"`
@@ -124,12 +129,15 @@ type AdultMeta struct {
 	Date     string   `json:"date,omitempty"`
 	Year     int      `json:"year,omitempty"`
 	Runtime  int      `json:"runtime,omitempty"`
+	Rating   float64  `json:"rating,omitempty"`
 	Studio   string   `json:"studio,omitempty"`
 	Series   string   `json:"series,omitempty"`
 	Actors   []string `json:"actors,omitempty"`
 	Genres   []string `json:"genres,omitempty"`
 	CoverURL string   `json:"cover_url,omitempty"`
 	ThumbURL string   `json:"thumb_url,omitempty"`
+	Samples  []string `json:"samples,omitempty"`
+	JavdbID  string   `json:"javdb_id,omitempty"`
 	Source   string   `json:"source"`
 }
 
@@ -176,6 +184,10 @@ var (
 	adultInstance *AdultStore
 
 	reFC2Code      = regexp.MustCompile(`(?i)\bFC2[-_\s]*(?:PPV[-_\s]*)?(\d{5,8})\b`)
+	reHeyzoParse   = regexp.MustCompile(`(?i)\bHEYZO[-_\s]*(\d{3,5})\b`)
+	reUncensPrefix = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(1PONDO|10MUSUME|CARIB|PACO)[-_\s]*(\d{6})[-_](\d{2,3})(?:[^0-9]|$)`)
+	reUncensDate   = regexp.MustCompile(`(?i)(?:^|[^0-9])(\d{6})[-_](\d{2,3})(?:[^0-9]|$)`)
+	reTokyoParse   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(n|k|kb)-?(\d{4})(?:[^a-z0-9]|$)`)
 	reLeadingDate  = regexp.MustCompile(`(?:19|20)\d{2}[-_.]\d{2}[-_.]\d{2}`)
 	reStdAdultCode = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:\d{1,2})?(\d{3}[a-z]{2,5}|[a-z]{2,6})[-_\s]?(\d{3,5})(?:uc|ch|[cu])?(?:[^a-z0-9]|$)`)
 	reGluedCode    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:\d{1,2})?(\d{3}[a-z]{2,5}|[a-z]{2,6})-(\d{3})`)
@@ -291,6 +303,14 @@ func ParseAdultCode(name string) (code string, tags []string) {
 
 	if m := reFC2Code.FindStringSubmatch(cleaned); m != nil {
 		code = "FC2-PPV-" + m[1]
+	} else if m := reHeyzoParse.FindStringSubmatch(cleaned); m != nil {
+		code = "HEYZO-" + m[1]
+	} else if m := reUncensPrefix.FindStringSubmatch(cleaned); m != nil {
+		sep := "-"
+		if len(m[3]) == 2 || strings.EqualFold(m[1], "1PONDO") || strings.EqualFold(m[1], "10MUSUME") || strings.EqualFold(m[1], "PACO") {
+			sep = "_"
+		}
+		code = strings.ToUpper(m[1]) + "-" + m[2] + sep + m[3]
 	} else {
 		tryRegex := func(re *regexp.Regexp) string {
 			for _, m := range re.FindAllStringSubmatch(cleaned, -1) {
@@ -309,6 +329,20 @@ func ParseAdultCode(name string) (code string, tags []string) {
 		code = tryRegex(reStdAdultCode)
 		if code == "" {
 			code = tryRegex(reGluedCode)
+		}
+		if code == "" {
+			if m := reUncensDate.FindStringSubmatch(cleaned); m != nil {
+				sep := "-"
+				if len(m[2]) == 2 {
+					sep = "_"
+				}
+				code = m[1] + sep + m[2]
+			}
+		}
+		if code == "" {
+			if m := reTokyoParse.FindStringSubmatch(cleaned); m != nil {
+				code = strings.ToUpper(m[1]) + m[2]
+			}
 		}
 	}
 
@@ -675,12 +709,18 @@ func (s *AdultStore) ApplyMeta(ctx context.Context, key string, meta AdultMeta, 
 	it.Date = meta.Date
 	it.Year = meta.Year
 	it.Runtime = meta.Runtime
+	if meta.Rating > 0 {
+		it.Rating = meta.Rating
+	}
 	it.Studio = meta.Studio
 	it.Series = meta.Series
 	it.Actors = meta.Actors
 	it.Genres = meta.Genres
 	it.CoverURL = meta.CoverURL
 	it.ThumbURL = meta.ThumbURL
+	if meta.JavdbID != "" {
+		it.JavdbID = meta.JavdbID
+	}
 	if coverFile != "" {
 		it.CoverFile = coverFile
 	}
@@ -1083,8 +1123,10 @@ func (s *AdultStore) cacheImage(ctx context.Context, rawURL string) (string, err
 		req.Header.Set("Referer", "https://www.javbus.com/")
 	} else if strings.Contains(rawURL, "dmm.co.jp") {
 		req.Header.Set("Referer", "https://www.dmm.co.jp/")
+	} else if strings.Contains(rawURL, "javdb.com") || strings.Contains(rawURL, "jdbimgs.com") {
+		req.Header.Set("Referer", "https://javdb.com/")
 	}
-	resp, err := s.http.Do(req)
+	resp, err := s.httpClient().Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -1096,6 +1138,10 @@ func (s *AdultStore) cacheImage(ctx context.Context, rawURL string) (string, err
 	if err != nil || len(body) < 256 {
 		return "", fmt.Errorf("image too small")
 	}
+	body = decodeAdultImagePayload(body)
+	if !strings.HasPrefix(http.DetectContentType(body), "image/") {
+		return "", fmt.Errorf("not an image")
+	}
 	if err := os.MkdirAll(s.posterDir, 0o700); err != nil {
 		return "", err
 	}
@@ -1105,7 +1151,47 @@ func (s *AdultStore) cacheImage(ctx context.Context, rawURL string) (string, err
 	return name, nil
 }
 
-// --- Built-in Auto-Scrapers (MetaTube optional -> r18.dev JSON -> JavBus HTML) ---
+// EnsureStrmToken returns the high-entropy STRM/external-player token, generating one if absent.
+func (s *AdultStore) EnsureStrmToken() string {
+	s.mu.Lock()
+	tok := strings.TrimSpace(s.cfg.StrmToken)
+	if tok != "" {
+		s.mu.Unlock()
+		return tok
+	}
+	raw := make([]byte, 24)
+	_, _ = rand.Read(raw)
+	tok = base64.RawURLEncoding.EncodeToString(raw)
+	s.cfg.StrmToken = tok
+	cfg := s.cfg
+	s.mu.Unlock()
+	_ = s.SaveConfig(cfg)
+	return tok
+}
+
+// RotateStrmToken replaces the STRM token, immediately revoking all previous exported links.
+func (s *AdultStore) RotateStrmToken() string {
+	raw := make([]byte, 24)
+	_, _ = rand.Read(raw)
+	tok := base64.RawURLEncoding.EncodeToString(raw)
+	s.mu.Lock()
+	s.cfg.StrmToken = tok
+	cfg := s.cfg
+	s.mu.Unlock()
+	_ = s.SaveConfig(cfg)
+	return tok
+}
+
+// CacheProxyImage downloads (and XOR-decodes if needed) a trusted external image URL into posterDir.
+func (s *AdultStore) CacheProxyImage(ctx context.Context, rawURL string) (string, bool) {
+	fn, err := s.cacheImage(ctx, rawURL)
+	if err != nil || fn == "" {
+		return "", false
+	}
+	return s.ImagePath(fn)
+}
+
+// --- Built-in Auto-Scrapers (MetaTube optional -> Uncensored/FC2 -> JavDB + r18.dev merge -> JavBus -> Jav321 -> MGStage) ---
 
 // ScrapeCode looks up metadata for a release code across configured & built-in providers.
 func (s *AdultStore) ScrapeCode(ctx context.Context, rawQuery string) ([]AdultMeta, error) {
@@ -1125,15 +1211,17 @@ func (s *AdultStore) ScrapeCode(ctx context.Context, rawQuery string) ([]AdultMe
 			out = append(out, m...)
 		}
 	}
-	// 1.5. Built-in FC2-PPV official embed + sample API (for FC2 amateur releases)
-	if len(out) == 0 && strings.HasPrefix(strings.ToUpper(code), "FC2-PPV-") {
+
+	// 1.5. FC2-PPV official embed + FC2DB enrichment (actresses & tags)
+	if strings.HasPrefix(strings.ToUpper(code), "FC2-PPV-") {
 		if fc2ID := strings.TrimPrefix(strings.ToUpper(code), "FC2-PPV-"); fc2ID != "" {
+			var fc2Official, fc2dbMeta *AdultMeta
 			if d, ok := s.fetchFC2DiscoverDetail(ctx, fc2ID); ok && d != nil {
 				year := 0
 				if len(d.Date) >= 4 {
 					year, _ = strconv.Atoi(d.Date[:4])
 				}
-				out = append(out, AdultMeta{
+				fc2Official = &AdultMeta{
 					Code:     d.Code,
 					Title:    d.Title,
 					Date:     d.Date,
@@ -1143,19 +1231,87 @@ func (s *AdultStore) ScrapeCode(ctx context.Context, rawQuery string) ([]AdultMe
 					CoverURL: d.CoverURL,
 					ThumbURL: d.CoverURL,
 					Source:   "fc2",
-				})
+				}
+			}
+			if m2, err := s.scrapeFC2DB(ctx, fc2ID); err == nil && m2 != nil {
+				fc2dbMeta = m2
+			}
+			if merged := mergeAdultMeta(fc2Official, fc2dbMeta); merged != nil {
+				out = append(out, *merged)
 			}
 		}
 	}
-	// 2. Built-in r18.dev JSON API (fast, structured JSON)
+
+	// 1.8. Dedicated uncensored studio providers (1Pondo / 10Musume / Caribbeancom / HEYZO / Tokyo-Hot)
 	if len(out) == 0 {
-		if m, err := s.scrapeR18Dev(ctx, code); err == nil && m != nil {
+		var uncens *AdultMeta
+		switch {
+		case reHeyzoCode.MatchString(code):
+			uncens, _ = s.scrapeHEYZO(ctx, code)
+		case reTokyoHotCode.MatchString(code):
+			uncens, _ = s.scrapeTokyoHot(ctx, code)
+		case rePondoDateCode.MatchString(code):
+			if m, err := s.scrapePondoFamily(ctx, code); err == nil && m != nil {
+				uncens = m
+			} else if m, err := s.scrapeCaribbeancom(ctx, code); err == nil && m != nil {
+				uncens = m
+			}
+		}
+		if uncens != nil {
+			if jdb, err := s.scrapeJavDB(ctx, code); err == nil && jdb != nil {
+				uncens = mergeAdultMeta(uncens, jdb)
+			}
+			out = append(out, *uncens)
+		}
+	}
+
+	// 2. JavDB + r18.dev concurrent lookup with field-level merge (Chinese title/rating + DMM HD cover)
+	if len(out) == 0 {
+		var (
+			wg      sync.WaitGroup
+			jdbMeta *AdultMeta
+			r18Meta *AdultMeta
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if m, err := s.scrapeJavDB(ctx, code); err == nil && m != nil {
+				jdbMeta = m
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			if m, err := s.scrapeR18Dev(ctx, code); err == nil && m != nil {
+				r18Meta = m
+			}
+		}()
+		wg.Wait()
+
+		if jdbMeta != nil && r18Meta != nil {
+			// Prefer JavDB Chinese title/rating, enrich with r18.dev DMM HD cover if available.
+			if r18Meta.CoverURL != "" {
+				jdbMeta.ThumbURL = jdbMeta.CoverURL
+				jdbMeta.CoverURL = r18Meta.CoverURL
+			}
+			merged := mergeAdultMeta(jdbMeta, r18Meta)
+			out = append(out, *merged)
+			out = append(out, *r18Meta)
+		} else if jdbMeta != nil {
+			out = append(out, *jdbMeta)
+		} else if r18Meta != nil {
+			out = append(out, *r18Meta)
+		}
+	}
+
+	// 3. Built-in JavBus HTML fallback
+	if len(out) == 0 {
+		if m, err := s.scrapeJavBus(ctx, code); err == nil && m != nil {
 			out = append(out, *m)
 		}
 	}
-	// 3. Built-in JavBus HTML fallback (Chinese titles + broad catalog)
+	// 3.5. Built-in Jav321 fallback
 	if len(out) == 0 {
-		if m, err := s.scrapeJavBus(ctx, code); err == nil && m != nil {
+		if m, err := s.scrapeJav321(ctx, code); err == nil && m != nil {
 			out = append(out, *m)
 		}
 	}
@@ -1838,6 +1994,9 @@ func (s *AdultStore) SearchAdultResources(ctx context.Context, query string) (Se
 		fn   func(context.Context) ([]ResourceHit, error)
 	}
 	tasks := []task{
+		{id: "javdb", name: "JavDB", fn: func(c context.Context) ([]ResourceHit, error) {
+			return s.searchJavDBMagnets(c, q)
+		}},
 		{id: "sukebei", name: "Sukebei", fn: func(c context.Context) ([]ResourceHit, error) {
 			hits, err := s.searchSukebei(c, skQuery)
 			if err != nil {
@@ -1945,10 +2104,26 @@ func (s *AdultStore) SearchAdultResources(ctx context.Context, query string) (Se
 			}
 		}
 	}
-	// Attach parsed adult release tags (中字, 4K, 破解, 无码), cover thumbnail proxy URL, and owned hint.
+	// Attach parsed adult release tags (中字, 4K, 破解, 无码), cover thumbnail proxy URL, owned hint, and quality score.
+	targetCode, _ := ParseAdultCode(q)
 	for i := range merged {
 		code, tags := ParseAdultCode(merged[i].Title)
-		merged[i].Tags = tags
+		if len(merged[i].Tags) > 0 {
+			seenTag := map[string]bool{}
+			for _, t := range merged[i].Tags {
+				seenTag[t] = true
+			}
+			for _, t := range tags {
+				if !seenTag[t] {
+					merged[i].Tags = append(merged[i].Tags, t)
+				}
+			}
+		} else {
+			merged[i].Tags = tags
+		}
+		if sc, ok := ScoreAdultMagnet(merged[i], targetCode, ""); ok && sc > 0 {
+			merged[i].QualityScore = sc
+		}
 		if code != "" {
 			merged[i].Cover = "/api/tgvio/adult/thumb?code=" + url.QueryEscape(code)
 			if owned, ok := ownedByCode[strings.ToUpper(code)]; ok {
@@ -1962,6 +2137,11 @@ func (s *AdultStore) SearchAdultResources(ctx context.Context, query string) (Se
 				merged[i].Owned = strings.Join(parts, " · ")
 			}
 		}
+	}
+	if targetCode != "" {
+		sort.SliceStable(merged, func(i, j int) bool {
+			return merged[i].QualityScore > merged[j].QualityScore
+		})
 	}
 	return SearchResult{Items: merged, Sources: statuses}, nil
 }

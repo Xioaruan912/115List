@@ -19,6 +19,7 @@ export interface ResourceHit {
   tags?: string[];
   cover?: string;
   owned?: string;
+  quality_score?: number;
 }
 export interface SourceStatus { id: string; name: string; count: number; error?: string }
 export interface LibraryMatch { name: string; path: string; title?: string; year?: number; season?: number }

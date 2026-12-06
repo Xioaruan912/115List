@@ -134,6 +134,8 @@ export default function AdultLibrary() {
         client.removeQueries({ queryKey: ["adult-library"] });
         client.removeQueries({ queryKey: ["adult-status"] });
         client.removeQueries({ queryKey: ["adult-follows"] });
+        client.removeQueries({ queryKey: ["adult-actors"] });
+        client.removeQueries({ queryKey: ["adult-wishlist"] });
       }
     };
   }, [client]);
@@ -158,6 +160,22 @@ export default function AdultLibrary() {
     queryFn: adult.follows,
     enabled: enabled && unlocked,
     staleTime: 5 * 60_000,
+    retry: false,
+  });
+
+  const actorsQuery = useQuery({
+    queryKey: ["adult-actors"],
+    queryFn: adult.actors,
+    enabled: enabled && unlocked,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+
+  const wishlistQuery = useQuery({
+    queryKey: ["adult-wishlist"],
+    queryFn: adult.wishlist,
+    enabled: enabled && unlocked,
+    staleTime: 60_000,
     retry: false,
   });
 
@@ -186,6 +204,7 @@ export default function AdultLibrary() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<AdultFilter>("all");
   const [actor, setActor] = useState("");
+  const [actorMatchNames, setActorMatchNames] = useState<string[]>([]);
   const [sortBy, setSortBy] = useState<AdultSort>("recent");
   const [aspectOverride, setAspectOverride] = useState<"landscape" | "portrait" | null>(null);
   const [viewMode, setViewMode] = useState<"grid" | "deck" | "actors">("grid");
@@ -279,39 +298,53 @@ export default function AdultLibrary() {
     return out.slice(0, 10);
   }, [followsQuery.data]);
 
+  const queuedWishCount = useMemo(() =>
+    (wishlistQuery.data?.items ?? []).filter(w => w.status === "queued").length,
+  [wishlistQuery.data]);
+  const bellBadgeCount = unseenFollowReleases.length + queuedWishCount;
+
   const topActors = useMemo(() => {
+    if (actorsQuery.data?.actors?.length) {
+      return actorsQuery.data.actors.slice(0, 12).map(a => [a.name, a.count, a.match_names] as const);
+    }
     const counts = new Map<string, number>();
     for (const it of items) {
       for (const a of it.actors ?? []) counts.set(a, (counts.get(a) ?? 0) + 1);
     }
-    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12);
-  }, [items]);
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([n, c]) => [n, c, [n]] as const);
+  }, [items, actorsQuery.data]);
 
   const actorCards = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    if (actorsQuery.data?.actors?.length) {
+      return actorsQuery.data.actors.filter(a =>
+        !needle || a.name.toLowerCase().includes(needle) || (a.aliases ?? []).some(al => al.toLowerCase().includes(needle)),
+      );
+    }
     const followedSet = new Set((followsQuery.data?.follows ?? []).map(f => f.actor));
-    const map = new Map<string, { name: string; count: number; cover: string; followed: boolean }>();
+    const map = new Map<string, { name: string; aliases?: string[]; match_names: string[]; count: number; avatar?: string; fallback_cover?: string; followed: boolean; cup?: string; height?: string }>();
     for (const it of items) {
       const cover = it.cover || it.thumb || "";
       for (const name of it.actors ?? []) {
         const cur = map.get(name);
         if (cur) {
           cur.count += 1;
-          if (!cur.cover && cover) cur.cover = cover;
+          if (!cur.fallback_cover && cover) cur.fallback_cover = cover;
         } else {
-          map.set(name, { name, count: 1, cover, followed: followedSet.has(name) });
+          map.set(name, { name, match_names: [name], count: 1, fallback_cover: cover, followed: followedSet.has(name) });
         }
       }
     }
-    const needle = q.trim().toLowerCase();
     return [...map.values()]
       .filter(a => !needle || a.name.toLowerCase().includes(needle))
       .sort((a, b) => (b.followed ? 1 : 0) - (a.followed ? 1 : 0) || b.count - a.count || a.name.localeCompare(b.name));
-  }, [items, followsQuery.data, q]);
+  }, [items, followsQuery.data, actorsQuery.data, q]);
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
+    const activeMatchSet = actor ? new Set(actorMatchNames.length > 0 ? actorMatchNames : [actor]) : null;
     const list = items.filter(it => {
-      if (actor && !(it.actors ?? []).includes(actor)) return false;
+      if (activeMatchSet && !(it.actors ?? []).some(a => activeMatchSet.has(a))) return false;
       if (filter === "starred" && !it.starred) return false;
       if (filter === "unwatched" && (isFinished(it) || isInProgress(it))) return false;
       if (filter !== "all" && filter !== "starred" && filter !== "unwatched" && !(it.file_tags ?? []).includes(filter)) return false;
@@ -327,7 +360,7 @@ export default function AdultLibrary() {
       if (sortBy === "runtime") return (b.runtime ?? 0) - (a.runtime ?? 0);
       return (b.at ?? 0) - (a.at ?? 0);
     });
-  }, [items, q, filter, actor, sortBy]);
+  }, [items, q, filter, actor, actorMatchNames, sortBy]);
 
   const triggerScan = async (): Promise<void> => {
     if (scanning) return;
@@ -364,6 +397,8 @@ export default function AdultLibrary() {
     await adult.lock();
     void client.invalidateQueries({ queryKey: ["adult-status"] });
     void client.removeQueries({ queryKey: ["adult-library"] });
+    void client.removeQueries({ queryKey: ["adult-actors"] });
+    void client.removeQueries({ queryKey: ["adult-wishlist"] });
     toast.info("已锁定");
   };
 
@@ -435,11 +470,11 @@ export default function AdultLibrary() {
               <button className="icon-btn max-sm:hidden" onClick={() => setOrganizeOpen(true)} title="整理（扁平化 / 归档 / 去重 / 命名）" aria-label="整理片库">
                 <SparkleIcon size={16} />
               </button>
-              <button className="icon-btn relative max-sm:hidden" onClick={() => setFollowsOpen(true)} title={unseenFollowReleases.length > 0 ? `演员订阅追新（${unseenFollowReleases.length} 部未入库新作）` : "演员订阅追新"} aria-label="演员订阅追新">
+              <button className="icon-btn relative max-sm:hidden" onClick={() => setFollowsOpen(true)} title={bellBadgeCount > 0 ? `订阅与心愿单（${bellBadgeCount} 条新动态）` : "订阅与心愿单"} aria-label="订阅与心愿单">
                 <BellIcon size={16} />
-                {unseenFollowReleases.length > 0 && (
+                {bellBadgeCount > 0 && (
                   <span className="absolute -right-0.5 -top-0.5 grid min-w-[16px] h-4 place-items-center rounded-full bg-accent px-1 font-mono text-[10px] font-semibold text-accent-ink tabular">
-                    {unseenFollowReleases.length > 9 ? "9+" : unseenFollowReleases.length}
+                    {bellBadgeCount > 9 ? "9+" : bellBadgeCount}
                   </span>
                 )}
               </button>
@@ -461,7 +496,7 @@ export default function AdultLibrary() {
               </button>
               <button className="icon-btn relative size-8 sm:hidden" onClick={() => setMobileMenu(true)} aria-label="更多操作">
                 <DotsThreeIcon size={19} weight="bold" />
-                {unseenFollowReleases.length > 0 && <span className="absolute right-1 top-1 size-1.5 rounded-full bg-accent" />}
+                {bellBadgeCount > 0 && <span className="absolute right-1 top-1 size-1.5 rounded-full bg-accent" />}
               </button>
             </>
           )}
@@ -478,7 +513,7 @@ export default function AdultLibrary() {
         { label: "随便看一部", icon: <ShuffleIcon size={15} />, run: pickRandom },
         { label: showContinue ? "隐藏继续观看" : "显示继续观看", icon: <ClockCounterClockwiseIcon size={15} />, run: toggleShowContinue },
         { label: "整理片库（扁平化 / 去重 / 命名）", icon: <SparkleIcon size={15} />, run: () => setOrganizeOpen(true) },
-        { label: unseenFollowReleases.length > 0 ? `演员订阅追新（${unseenFollowReleases.length} 新）` : "演员订阅追新", icon: <BellIcon size={15} />, run: () => setFollowsOpen(true) },
+        { label: bellBadgeCount > 0 ? `订阅与心愿单（${bellBadgeCount} 新）` : "订阅与心愿单", icon: <BellIcon size={15} />, run: () => setFollowsOpen(true) },
         { label: scanning ? "正在扫描新片…" : "扫描新片", icon: <ArrowsClockwiseIcon size={15} />, run: () => void triggerScan() },
         { label: viewMode === "actors" ? "返回影片网格" : "演员墙视图", icon: viewMode === "actors" ? <SquaresFourIcon size={15} /> : <UsersIcon size={15} />, run: () => setViewMode(m => m === "actors" ? "grid" : "actors") },
         { label: viewMode === "deck" ? "切换网格模式" : "切换横滑大卡模式", icon: viewMode === "deck" ? <SquaresFourIcon size={15} /> : <CardsIcon size={15} />, run: () => setViewMode(m => m === "deck" ? "grid" : "deck") },
@@ -596,7 +631,7 @@ export default function AdultLibrary() {
             <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-faint"><UserIcon size={13} /></span>
             {actor && (
               <>
-                <button type="button" onClick={() => setActor("")} className="shrink-0 rounded-full bg-surface px-2.5 py-0.5 text-[12px] text-muted hairline hover:text-ink">
+                <button type="button" onClick={() => { setActor(""); setActorMatchNames([]); }} className="shrink-0 rounded-full bg-surface px-2.5 py-0.5 text-[12px] text-muted hairline hover:text-ink">
                   全部
                 </button>
                 <button type="button" onClick={() => setActorWorksTarget(actor)}
@@ -605,8 +640,17 @@ export default function AdultLibrary() {
                 </button>
               </>
             )}
-            {topActors.map(([name, cnt]) => (
-              <button key={name} type="button" onClick={() => { setActor(cur => cur === name ? "" : name); if (viewMode === "actors") setViewMode("grid"); }}
+            {topActors.map(([name, cnt, matchNames]) => (
+              <button key={name} type="button" onClick={() => {
+                if (actor === name) {
+                  setActor("");
+                  setActorMatchNames([]);
+                } else {
+                  setActor(name);
+                  setActorMatchNames([...matchNames]);
+                }
+                if (viewMode === "actors") setViewMode("grid");
+              }}
                 className={`shrink-0 rounded-full px-2.5 py-0.5 text-[12px] transition-colors tabular ${actor === name ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
                 {name} {cnt}
               </button>
@@ -642,35 +686,57 @@ export default function AdultLibrary() {
           ) : (
             <div className="mt-5 grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
               {actorCards.map((a, idx) => {
-                const img = a.cover ? adultImageSrc(a.cover) : "";
+                const primaryImg = a.avatar ? adultImageSrc(a.avatar) : (a.fallback_cover ? adultImageSrc(a.fallback_cover) : "");
+                const fallbackImg = a.fallback_cover ? adultImageSrc(a.fallback_cover) : "";
+                const selectActor = () => {
+                  setActor(a.name);
+                  setActorMatchNames(a.match_names?.length ? a.match_names : [a.name]);
+                  setViewMode("grid");
+                };
                 return (
                   <motion.div key={a.name}
                     className="overflow-hidden rounded-[14px] bg-surface hairline"
                     style={{ boxShadow: "var(--shadow-lift)" }}
                     initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.soft, delay: Math.min(idx, 16) * 0.015 }}>
-                    <button type="button" onClick={() => { setActor(a.name); setViewMode("grid"); }}
-                      className="group relative block aspect-[16/10] w-full overflow-hidden bg-bg text-left">
-                      {img
-                        ? <img src={img} alt="" loading="lazy" decoding="async" className="size-full object-cover transition-transform duration-300 group-hover:scale-[1.03]" />
-                        : <span className="grid size-full place-items-center text-faint"><UserIcon size={28} /></span>}
-                      <span className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
-                      {a.followed && (
-                        <span className="absolute left-2 top-2 rounded-full bg-accent px-2 py-0.5 text-[10.5px] font-semibold text-accent-ink">已订阅</span>
+                    <button type="button" onClick={selectActor}
+                      className="group relative block aspect-[4/3] w-full overflow-hidden bg-bg text-left">
+                      <span className="pointer-events-none absolute inset-0 grid place-items-center text-faint">
+                        <UserIcon size={28} />
+                      </span>
+                      {primaryImg && (
+                        <img src={primaryImg} alt="" loading="lazy" decoding="async"
+                          onError={e => {
+                            if (fallbackImg && e.currentTarget.src !== fallbackImg) {
+                              e.currentTarget.src = fallbackImg;
+                            } else {
+                              e.currentTarget.style.display = "none";
+                            }
+                          }}
+                          className="relative z-[1] size-full object-cover object-top transition-transform duration-300 group-hover:scale-[1.03]" />
                       )}
-                      <span className="absolute bottom-2 right-2 rounded-[6px] bg-black/65 px-1.5 py-0.5 font-mono text-[10.5px] text-white backdrop-blur-md tabular">
+                      <span className="pointer-events-none absolute inset-x-0 bottom-0 z-[2] h-14 bg-gradient-to-t from-black/75 via-black/30 to-transparent" />
+                      {a.followed && (
+                        <span className="absolute left-2 top-2 z-[2] rounded-full bg-accent px-2 py-0.5 text-[10.5px] font-semibold text-accent-ink">已订阅</span>
+                      )}
+                      <span className="absolute bottom-2 right-2 z-[2] rounded-[6px] bg-black/65 px-1.5 py-0.5 font-mono text-[10.5px] text-white backdrop-blur-md tabular">
                         {a.count} 部
                       </span>
                     </button>
                     <div className="p-2.5 sm:p-3">
                       <p className="truncate text-[13.5px] font-semibold text-ink">{a.name}</p>
+                      {(a.aliases?.length || a.height || a.cup) ? (
+                        <p className="mt-0.5 truncate text-[11.5px] text-faint tabular">
+                          {[a.aliases?.length ? `曾用名 ${a.aliases.slice(0, 2).join(" / ")}` : "", a.cup, a.height].filter(Boolean).join(" · ")}
+                        </p>
+                      ) : null}
                       <div className="mt-2 flex items-center gap-1.5">
-                        <button type="button" onClick={() => { setActor(a.name); setViewMode("grid"); }}
+                        <button type="button" onClick={selectActor}
                           className="btn btn-line h-8 flex-1 px-2 text-[11.5px]">
                           库内作品
                         </button>
                         <button type="button" onClick={() => setActorWorksTarget(a.name)}
                           className="btn btn-ghost h-8 shrink-0 px-2 text-[11.5px] text-accent-text hover:bg-accent-soft">
-                          找其他
+                          资料
                         </button>
                       </div>
                     </div>
@@ -772,7 +838,7 @@ export default function AdultLibrary() {
                   </div>
                   <p className="mt-2 line-clamp-2 text-[13.5px] font-medium leading-snug text-ink">{item.title || item.name}</p>
                   <p className="mt-0.5 truncate text-[12px] text-faint tabular">
-                    {[item.actors?.slice(0, 2).join("、"), item.year || "", item.studio || ""].filter(Boolean).join(" · ")}
+                    {[item.actors?.slice(0, 2).join("、"), item.year || "", item.rating ? `${item.rating.toFixed(1)} 分` : "", item.studio || ""].filter(Boolean).join(" · ")}
                   </p>
                 </motion.div>
               );

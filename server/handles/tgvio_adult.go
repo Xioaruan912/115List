@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	stdpath "path"
 	"strconv"
 	"strings"
@@ -15,6 +18,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/offline_download/tool"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/internal/stream"
@@ -30,8 +34,36 @@ func adultStore() *tgvio.AdultStore {
 	st := tgvio.Adult(flags.DataDir)
 	adultHookOnce.Do(func() {
 		st.SetOnScraped(onAdultItemScraped)
+		tgvio.SetAdultOfflineSubmit(submitAdultOfflineMagnet)
+		st.StartWishlistWorker()
 	})
 	return st
+}
+
+func submitAdultOfflineMagnet(ctx context.Context, magnetURL string) error {
+	cfg := adultStore().Config()
+	if !cfg.Enabled || len(cfg.Paths) == 0 {
+		return fmt.Errorf("adult library path not configured")
+	}
+	dstDir := stdpath.Clean(cfg.Paths[0])
+	tools := tool.Tools.NamesForPath(dstDir)
+	if len(tools) == 0 {
+		return fmt.Errorf("no offline download tool for %s", dstDir)
+	}
+	chosen := tools[0]
+	for _, t := range tools {
+		if t == "115 Cloud" || t == "115 Open" || t == "PikPak" || t == "GuangYaPan" {
+			chosen = t
+			break
+		}
+	}
+	_, err := tool.AddURL(ctx, &tool.AddURLArgs{
+		URL:          magnetURL,
+		DstDirPath:   dstDir,
+		Tool:         chosen,
+		DeletePolicy: tool.DeleteOnUploadSucceed,
+	})
+	return err
 }
 
 func adultTokenFrom(c *gin.Context) string {
@@ -127,6 +159,7 @@ type adultItemView struct {
 	Date      string                `json:"date,omitempty"`
 	Year      int                   `json:"year,omitempty"`
 	Runtime   int                   `json:"runtime,omitempty"`
+	Rating    float64               `json:"rating,omitempty"`
 	Studio    string                `json:"studio,omitempty"`
 	Series    string                `json:"series,omitempty"`
 	Actors    []string              `json:"actors,omitempty"`
@@ -134,6 +167,7 @@ type adultItemView struct {
 	FileTags  []string              `json:"file_tags,omitempty"`
 	Cover     string                `json:"cover,omitempty"`
 	Thumb     string                `json:"thumb,omitempty"`
+	JavdbID   string                `json:"javdb_id,omitempty"`
 	Source    string                `json:"source,omitempty"`
 	Scraped   bool                  `json:"scraped,omitempty"`
 	Starred   bool                  `json:"starred,omitempty"`
@@ -161,11 +195,13 @@ func toAdultView(user *model.User, it tgvio.AdultItem) *adultItemView {
 		Date:      it.Date,
 		Year:      it.Year,
 		Runtime:   it.Runtime,
+		Rating:    it.Rating,
 		Studio:    it.Studio,
 		Series:    it.Series,
 		Actors:    it.Actors,
 		Genres:    it.Genres,
 		FileTags:  it.FileTags,
+		JavdbID:   it.JavdbID,
 		Source:    it.Source,
 		Scraped:   it.Scraped,
 		Starred:   it.Starred,
@@ -357,7 +393,7 @@ func isInternalAdultDir(dir string) bool {
 		if seg == "" {
 			continue
 		}
-		if strings.HasPrefix(seg, ".") || strings.HasPrefix(seg, "@") {
+		if strings.HasPrefix(seg, ".") || strings.HasPrefix(seg, "@") || strings.EqualFold(seg, "_strm") {
 			return true
 		}
 	}
@@ -1659,7 +1695,17 @@ func TgvioAdultSubtitlesSave(c *gin.Context) {
 		}
 	}
 	stem := strings.TrimSuffix(baseVideo, stdpath.Ext(baseVideo))
-	subName := stem + ".zh.srt"
+	ext := ".srt"
+	lowerURL := strings.ToLower(req.URL)
+	switch {
+	case strings.Contains(lowerURL, ".ass"):
+		ext = ".ass"
+	case strings.Contains(lowerURL, ".ssa"):
+		ext = ".ssa"
+	case strings.Contains(lowerURL, ".vtt"):
+		ext = ".vtt"
+	}
+	subName := stem + ".zh" + ext
 	file := &stream.FileStream{
 		Obj:      &model.Object{Name: subName, Size: int64(len(data)), Modified: time.Now()},
 		Reader:   bytes.NewReader(data),
@@ -1669,6 +1715,7 @@ func TgvioAdultSubtitlesSave(c *gin.Context) {
 		common.ErrorResp(c, err, 500)
 		return
 	}
+	adultStore().MarkItemHasSubtitle(req.Key)
 	common.SuccessResp(c, gin.H{"name": subName})
 }
 
@@ -1814,6 +1861,185 @@ func TgvioAdultFollowsAction(c *gin.Context) {
 	case "check":
 		follows := adultStore().CheckFollows(ctx, true)
 		common.SuccessResp(c, gin.H{"follows": follows})
+	default:
+		common.ErrorStrResp(c, "invalid action", 400)
+	}
+}
+
+
+func isForbiddenAdultIP(ip net.IP) bool {
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		if v4[0] == 10 || (v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) || (v4[0] == 192 && v4[1] == 168) {
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+func isTrustedAdultImageURL(ctx context.Context, raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return !isForbiddenAdultIP(ip)
+	}
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	if err == nil {
+		for _, ip := range ips {
+			if isForbiddenAdultIP(ip) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// TgvioAdultProxyImage: GET /api/tgvio/adult/proxy-image?u=... — authenticated CDN image proxy with JavDB XOR decoding.
+func TgvioAdultProxyImage(c *gin.Context) {
+	if _, ok := requireAdultImageUnlocked(c); !ok {
+		return
+	}
+	rawURL := strings.TrimSpace(c.Query("u"))
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
+	defer cancel()
+	if !isTrustedAdultImageURL(ctx, rawURL) {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	p, ok := adultStore().CacheProxyImage(ctx, rawURL)
+	if !ok {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.Header("Cache-Control", "private, max-age=86400")
+	c.File(p)
+}
+
+// TgvioAdultActorAvatar: GET /api/tgvio/adult/actor-avatar?name=... — GFriends cached actress portrait.
+func TgvioAdultActorAvatar(c *gin.Context) {
+	if _, ok := requireAdultImageUnlocked(c); !ok {
+		return
+	}
+	name := strings.TrimSpace(c.Query("name"))
+	if name == "" {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
+	defer cancel()
+	p, ok := adultStore().ResolveActorAvatarFile(ctx, name)
+	if !ok {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.Header("Cache-Control", "private, max-age=86400")
+	c.File(p)
+}
+
+// TgvioAdultActorsList: GET /api/tgvio/adult/actors — canonical actor cards with alias merging.
+func TgvioAdultActorsList(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	follows := adultStore().ListFollows()
+	followed := make([]string, 0, len(follows))
+	for _, f := range follows {
+		followed = append(followed, f.Actor)
+	}
+	actors := adultStore().ListActors(followed)
+	common.SuccessResp(c, gin.H{"actors": actors})
+}
+
+// TgvioAdultActorProfile: GET /api/tgvio/adult/actor/profile?name=...
+func TgvioAdultActorProfile(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	name := strings.TrimSpace(c.Query("name"))
+	if name == "" {
+		common.ErrorStrResp(c, "name is required", 400)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
+	defer cancel()
+	prof := adultStore().GetActorProfile(ctx, name)
+	common.SuccessResp(c, gin.H{"profile": prof})
+}
+
+// TgvioAdultSubtitlesPreview: POST /api/tgvio/adult/subtitles/preview {url, runtime}
+func TgvioAdultSubtitlesPreview(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	var req struct {
+		URL     string `json:"url"`
+		Runtime int    `json:"runtime"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.URL) == "" {
+		common.ErrorStrResp(c, "url is required", 400)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+	preview, err := adultStore().PreviewAdultSubtitle(ctx, req.URL, req.Runtime)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	common.SuccessResp(c, preview)
+}
+
+// TgvioAdultWishlistGet: GET /api/tgvio/adult/wishlist
+func TgvioAdultWishlistGet(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	common.SuccessResp(c, gin.H{"items": adultStore().ListWishlist()})
+}
+
+// TgvioAdultWishlistAction: POST /api/tgvio/adult/wishlist {action, code, rule, auto_offline, title, cover_url, actors}
+func TgvioAdultWishlistAction(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	var req struct {
+		Action      string   `json:"action"` // "add" | "remove" | "check"
+		Code        string   `json:"code"`
+		Rule        string   `json:"rule"`
+		AutoOffline *bool    `json:"auto_offline"`
+		Title       string   `json:"title"`
+		CoverURL    string   `json:"cover_url"`
+		Actors      []string `json:"actors"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
+	defer cancel()
+	switch req.Action {
+	case "add":
+		autoOff := true
+		if req.AutoOffline != nil {
+			autoOff = *req.AutoOffline
+		}
+		items := adultStore().AddWish(ctx, req.Code, tgvio.AdultWishRule(req.Rule), autoOff, req.Title, req.CoverURL, req.Actors)
+		common.SuccessResp(c, gin.H{"items": items})
+	case "remove":
+		items := adultStore().RemoveWish(req.Code)
+		common.SuccessResp(c, gin.H{"items": items})
+	case "check":
+		items := adultStore().CheckWishlist(ctx, true)
+		common.SuccessResp(c, gin.H{"items": items})
 	default:
 		common.ErrorStrResp(c, "invalid action", 400)
 	}
