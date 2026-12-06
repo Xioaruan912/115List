@@ -47,6 +47,31 @@ export function sortShortTags(tags: string[]): string[] {
   });
 }
 
+export function shortOrientation(it: Pick<ShortItem, "width" | "height">): "portrait" | "landscape" | "unknown" {
+  if (it.width && it.height) {
+    return it.height > it.width ? "portrait" : "landscape";
+  }
+  return "unknown";
+}
+
+export function formatShortTitle(it: Pick<ShortItem, "title" | "name" | "date" | "batch_index" | "batch_total">): string {
+  let raw = (it.title || it.name || "").trim();
+  raw = raw.replace(/\.(mp4|mkv|mov|webm|m4v|ts|avi|flv)$/i, "");
+  raw = raw.replace(/^(?:[\[【(（][a-z0-9.-]+\.[a-z]{2,6}[\]】)）]\s*)+/i, "");
+  raw = raw.replace(/^(?:www\.)?[a-z0-9-]+\.(?:com|net|org|xyz|top|cc|tv|me|vip)[_\-\s]+/i, "");
+  raw = raw.trim();
+
+  const hexFallback = /^(?:\d{4}-\d{2}-\d{2}\s*·\s*)?(?:短视频\s*)?#[0-9a-f_-]{6,}(?:\s*\((\d+\/\d+)\))?$/i.exec(raw);
+  const bareHex = /^[0-9a-f]{12,}$/i.test(raw);
+  if (hexFallback || bareHex || !raw) {
+    const shortDate = it.date && it.date.length >= 10 ? it.date.slice(5) : "";
+    const part = hexFallback?.[1] ?? (it.batch_total && it.batch_total > 1 && it.batch_index ? `${it.batch_index}/${it.batch_total}` : "");
+    const base = shortDate ? `${shortDate} 收录短片` : "收录短片";
+    return part ? `${base} · ${part}` : base;
+  }
+  return raw;
+}
+
 export interface ShortsListResp {
   paths: string[];
   items: ShortItem[];
@@ -89,8 +114,8 @@ export const shorts = {
     get<{ groups: ShortItem[][]; dedup_running?: boolean; dedup_done?: number; dedup_total?: number; dedup_failed?: number }>("/tgvio/shorts/duplicates", shortsQuery()),
   dedupAll: () =>
     post<{ started: boolean; running: boolean; done: number; total: number; failed: number }>("/tgvio/shorts/dedup", {}, shortsQuery()),
-  markWatched: (key: string) =>
-    post<{ ok: boolean }>("/tgvio/shorts/watched", { key }, shortsQuery()),
+  markWatched: (key: string, extra?: { meta_only?: boolean; width?: number; height?: number; duration?: number }) =>
+    post<{ ok: boolean }>("/tgvio/shorts/watched", { key, ...extra }, shortsQuery()),
   clearWatched: () =>
     post<{ cleared: number }>("/tgvio/shorts/watched", { clear: true }, shortsQuery()),
   batch: (keys: string[], action: "star" | "unstar" | "tag" | "delete", tags?: string[]) =>

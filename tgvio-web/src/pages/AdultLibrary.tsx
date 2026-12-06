@@ -172,7 +172,17 @@ export default function AdultLibrary() {
     refetchInterval: q => ((q.state.data?.length ?? 0) > 0 ? 5000 : 30_000),
   });
 
-  const [section, setSection] = useState<"long" | "shorts">("long");
+  const [section, setSection] = useState<"long" | "shorts">(() => {
+    try {
+      return sessionStorage.getItem("tgvio-web:space-section") === "shorts" ? "shorts" : "long";
+    } catch {
+      return "long";
+    }
+  });
+  const switchSection = (next: "long" | "shorts"): void => {
+    setSection(next);
+    try { sessionStorage.setItem("tgvio-web:space-section", next); } catch { /* ignore */ }
+  };
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<AdultFilter>("all");
   const [actor, setActor] = useState("");
@@ -239,7 +249,7 @@ export default function AdultLibrary() {
   }, [paths]);
 
   const activeOffline = useMemo(() => {
-    const list = offlineQuery.data ?? [];
+    const list = Array.isArray(offlineQuery.data) ? offlineQuery.data : [];
     if (!paths.length) return [];
     return list.filter(t => paths.some(p => t.name.includes(p) || (t.status ?? "").includes(p)));
   }, [offlineQuery.data, paths]);
@@ -391,12 +401,12 @@ export default function AdultLibrary() {
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
           <LockSimpleIcon size={16} weight="fill" className="shrink-0 text-accent-text max-sm:hidden" />
           <div className="inline-flex shrink-0 items-center rounded-full bg-surface p-0.5 hairline" role="tablist" aria-label="私密片库分区">
-            <button type="button" role="tab" aria-selected={section === "long"} onClick={() => setSection("long")}
-              className={`rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors sm:px-3 sm:text-[12.5px] ${section === "long" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"}`}>
+            <button type="button" role="tab" aria-selected={section === "long"} onClick={() => switchSection("long")}
+              className={`h-8 rounded-full px-3.5 text-[13.5px] font-medium transition-colors sm:h-9 sm:px-4 ${section === "long" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"}`}>
               长视频
             </button>
-            <button type="button" role="tab" aria-selected={section === "shorts"} onClick={() => setSection("shorts")}
-              className={`rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors sm:px-3 sm:text-[12.5px] ${section === "shorts" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"}`}>
+            <button type="button" role="tab" aria-selected={section === "shorts"} onClick={() => switchSection("shorts")}
+              className={`h-8 rounded-full px-3.5 text-[13.5px] font-medium transition-colors sm:h-9 sm:px-4 ${section === "shorts" ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"}`}>
               短视频
             </button>
           </div>

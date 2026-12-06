@@ -19,3 +19,35 @@ func TestInferShortTagsAndSetDuration(t *testing.T) {
 		t.Fatalf("expected Duration 42.5, got %v", got.Duration)
 	}
 }
+
+func TestSetMediaMetaUpdatesDimensionsAndDuration(t *testing.T) {
+	dir := t.TempDir()
+	store := newShortsStore(dir)
+	key := "/115/Private/Shorts/demo.mp4"
+	store.Upsert(ShortItem{Key: key, Dir: "/115/Private/Shorts", Name: "demo.mp4"})
+
+	if !store.SetMediaMeta(key, 1080, 1920, 18.5) {
+		t.Fatalf("expected SetMediaMeta to report changed")
+	}
+	got, ok := store.Get(key)
+	if !ok || got.Width != 1080 || got.Height != 1920 || got.Duration != 18.5 {
+		t.Fatalf("unexpected item after SetMediaMeta: %+v", got)
+	}
+
+	// dur == 0 must preserve existing Duration; same W/H must report false.
+	if store.SetMediaMeta(key, 1080, 1920, 0) {
+		t.Fatalf("expected no change when dims match and dur==0")
+	}
+	got, _ = store.Get(key)
+	if got.Duration != 18.5 {
+		t.Fatalf("expected Duration preserved as 18.5, got %v", got.Duration)
+	}
+
+	// Persist and reload from disk.
+	store.SaveNow()
+	reloaded := newShortsStore(dir)
+	got2, ok := reloaded.Get(key)
+	if !ok || got2.Width != 1080 || got2.Height != 1920 || got2.Duration != 18.5 {
+		t.Fatalf("unexpected item after reload: %+v", got2)
+	}
+}

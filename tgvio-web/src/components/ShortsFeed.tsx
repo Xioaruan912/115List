@@ -1,18 +1,25 @@
 import {
-  ArrowsClockwiseIcon, CaretLeftIcon, CaretRightIcon, CheckIcon, CornersInIcon, CornersOutIcon, EyeIcon, EyeSlashIcon, FastForwardIcon, FrameCornersIcon, HeartIcon, PauseIcon, PlayIcon, PlusIcon, RepeatIcon, SkipForwardIcon, SpeakerHighIcon, SpeakerSlashIcon, StackIcon, TagIcon, TrashIcon, XIcon,
+  ArrowsClockwiseIcon, CaretDownIcon, CaretLeftIcon, CaretUpIcon, CheckIcon, CornersInIcon, CornersOutIcon,
+  EyeIcon, EyeSlashIcon, FastForwardIcon, FrameCornersIcon, HeartIcon, PauseIcon, PlayIcon, PlusIcon,
+  RepeatIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerSlashIcon, StackIcon, TagIcon,
+  TrashIcon, XIcon,
 } from "@phosphor-icons/react";
-import { animate, AnimatePresence, motion, useMotionValue } from "motion/react";
+import { useQueryClient } from "@tanstack/react-query";
+import { animate, AnimatePresence, motion, useMotionValue, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { adultImageSrc } from "../api/adult";
 import type { CloudQuality } from "../api/fs";
-import { prettyShortTag, shorts, sortShortTags, type ShortItem, type ShortsPlayResp } from "../api/shorts";
+import {
+  formatShortTitle, prettyShortTag, shorts, sortShortTags, type ShortItem, type ShortsListResp, type ShortsPlayResp,
+} from "../api/shorts";
 import { useWakeLock } from "../hooks/useWakeLock";
 import { apiBase } from "../lib/config";
 import { formatBytes } from "../lib/format";
 import { spring } from "../lib/motion";
 import {
-  QUALITY_KEY, SHORT_SPEEDS, loadFit, loadSound, loadSpeed, mapRotatedDelta, saveFit, saveSound, saveSpeed, type VideoFit,
+  QUALITY_KEY, SHORT_SPEEDS, loadFit, loadShortsLoop, loadSound, loadSpeed, mapRotatedDelta,
+  saveFit, saveShortsLoop, saveSound, saveSpeed, swipeSeekSeconds, type VideoFit,
 } from "../lib/playerPrefs";
 import { formatClock } from "../lib/progress";
 import { toast } from "../stores/toast";
@@ -44,29 +51,60 @@ function useWindowSize() {
   return size;
 }
 
-export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex, onClose, onMutate }: {
+function NeighborSlide({ item, fitMode }: { item: ShortItem | null; fitMode: VideoFit }) {
+  if (!item) return null;
+  const thumb = item.thumb ? adultImageSrc(item.thumb) : "";
+  return (
+    <div className="relative size-full overflow-hidden bg-black">
+      {thumb && (
+        <>
+          <img src={thumb} alt="" aria-hidden className="pointer-events-none absolute inset-0 size-full scale-110 object-cover opacity-30 blur-3xl" />
+          <img src={thumb} alt="" className={`relative size-full ${fitMode === "cover" ? "object-cover" : "object-contain"}`} />
+        </>
+      )}
+    </div>
+  );
+}
+
+export function ShortsFeed({
+  items: initialItems,
+  allItems,
+  allTags,
+  startIndex,
+  onClose,
+  onMutate,
+  onActiveKeyChange,
+}: {
   items: ShortItem[];
   allItems: ShortItem[];
   allTags: string[];
   startIndex: number;
   onClose: () => void;
   onMutate: () => void;
+  onActiveKeyChange?: (key: string) => void;
 }) {
+  const client = useQueryClient();
+  const reducedMotion = useReducedMotion();
   const [playlistItems, setPlaylistItems] = useState<ShortItem[]>(initialItems);
   const [activeTagFeed, setActiveTagFeed] = useState<string>("");
+  const savedPlaylistRef = useRef<{ items: ShortItem[]; index: number } | null>(null);
   const items = playlistItems;
   const [index, setIndex] = useState(() => Math.max(0, Math.min(startIndex, initialItems.length - 1)));
   const current = items[index];
-  const [loop, setLoop] = useState(true);
+  const prevItem = items.length > 1 ? items[(index - 1 + items.length) % items.length] : null;
+  const nextItem = items.length > 1 ? items[(index + 1) % items.length] : null;
+
+  const [loop, setLoop] = useState(loadShortsLoop);
   const [cleanMode, setCleanMode] = useState(false);
   const [speed, setSpeed] = useState(() => loadSpeed(SHORT_SPEEDS, 1));
   const [fitMode, setFitMode] = useState<VideoFit>(() => loadFit("short"));
   const [{ volume, muted }, setSound] = useState(loadSound);
   const [qualityPref, setQualityPref] = useState(preferredQuality);
-  const [qualityMenu, setQualityMenu] = useState(false);
   const [landscape, setLandscape] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [waiting, setWaiting] = useState(true);
+  const [hasFrame, setHasFrame] = useState(false);
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [blocked, setBlocked] = useState(false);
   const [failed, setFailed] = useState(false);
   const [usingOrigin, setUsingOrigin] = useState(false);
@@ -74,10 +112,12 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
   const [duration, setDuration] = useState(0);
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [scrubTime, setScrubTime] = useState<number | null>(null);
+  const [scrubBaseTime, setScrubBaseTime] = useState<number | null>(null);
   const [hold2x, setHold2x] = useState(false);
-  const [heartPop, setHeartPop] = useState(0);
+  const [heartPop, setHeartPop] = useState<{ id: number; x: number; y: number } | null>(null);
   const [tagDrawer, setTagDrawer] = useState(false);
   const [batchDrawer, setBatchDrawer] = useState(false);
+  const [settingsDrawer, setSettingsDrawer] = useState(false);
   const [newTag, setNewTag] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
   const [localStar, setLocalStar] = useState<Record<string, boolean>>({});
@@ -88,23 +128,35 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
   useWakeLock(playing);
 
   const { w: vw, h: vh } = useWindowSize();
-  const dragX = useMotionValue(0);
   const dragY = useMotionValue(0);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
   const preloadCache = useRef<Map<string, Promise<ShortsPlayResp>>>(new Map());
   const watchedSentRef = useRef<Set<string>>(new Set());
-  const touchRef = useRef<{ x: number; y: number; at: number } | null>(null);
+  const gestureRef = useRef<{
+    x: number;
+    y: number;
+    at: number;
+    axis: "v" | "h" | null;
+    baseTime: number;
+    edge: boolean;
+  } | null>(null);
   const tapRef = useRef<{ at: number; timer: number }>({ at: 0, timer: 0 });
   const holdRef = useRef<{ timer: number; active: boolean }>({ timer: 0, active: false });
   const trackRef = useRef<HTMLDivElement>(null);
   const wheelRef = useRef({ sum: 0, last: 0, lockUntil: 0 });
   const pendingSeekRef = useRef<number | null>(null);
+  const scrubValRef = useRef<number | null>(null);
+  scrubValRef.current = scrubTime;
+
+  useEffect(() => {
+    if (current?.key) onActiveKeyChange?.(current.key);
+  }, [current?.key, onActiveKeyChange]);
 
   useEffect(() => {
     if (!notice) return;
-    const t = window.setTimeout(() => setNotice(""), 2400);
+    const t = window.setTimeout(() => setNotice(""), 2200);
     return () => clearTimeout(t);
   }, [notice]);
 
@@ -121,7 +173,7 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
     setConfirmDel(false);
     setTagDrawer(false);
     setBatchDrawer(false);
-    setQualityMenu(false);
+    setSettingsDrawer(false);
     setIndex(cur => {
       if (items.length <= 1) return 0;
       const next = cur + delta;
@@ -142,6 +194,21 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
     });
   }, []);
 
+  const updateVolume = useCallback((val: number) => {
+    const vol = Math.min(1, Math.max(0, val));
+    const next = { volume: vol, muted: vol === 0 };
+    setSound(next);
+    const v = videoRef.current;
+    if (v) { v.volume = next.volume; v.muted = next.muted; }
+    saveSound(next);
+  }, []);
+
+  const applyFit = useCallback((next: VideoFit) => {
+    setFitMode(next);
+    saveFit("short", next);
+    setNotice(next === "cover" ? "画面：铺满全屏" : "画面：完整适应");
+  }, []);
+
   const toggleFit = useCallback(() => {
     setFitMode(cur => {
       const next: VideoFit = cur === "contain" ? "cover" : "contain";
@@ -149,6 +216,13 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
       setNotice(next === "cover" ? "画面：铺满全屏" : "画面：完整适应");
       return next;
     });
+  }, []);
+
+  const applySpeed = useCallback((nextSpeed: number) => {
+    setSpeed(nextSpeed);
+    saveSpeed(nextSpeed);
+    if (videoRef.current) videoRef.current.playbackRate = nextSpeed;
+    setNotice(`播放速度 ${nextSpeed}×`);
   }, []);
 
   const cycleSpeed = useCallback(() => {
@@ -162,11 +236,20 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
     });
   }, []);
 
+  const toggleLoop = useCallback(() => {
+    setLoop(prev => {
+      const next = !prev;
+      saveShortsLoop(next);
+      setNotice(next ? "单条循环" : "播完自动连播");
+      return next;
+    });
+  }, []);
+
   const chooseQuality = (pref: string): void => {
     const v = videoRef.current;
     if (v && v.currentTime > 0.5) pendingSeekRef.current = v.currentTime;
     setQualityPref(pref);
-    setQualityMenu(false);
+    setSettingsDrawer(false);
     try { localStorage.setItem(QUALITY_KEY, pref); } catch { /* ignore */ }
     setNotice(pref === "origin" ? "已切换：原画直连" : `已切换：${pref}`);
   };
@@ -183,18 +266,20 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
     }
     setPlayInfo(null);
     setWaiting(true);
+    setHasFrame(false);
+    setNaturalSize({ w: 0, h: 0 });
     setFailed(false);
     setBlocked(false);
     setUsingOrigin(false);
     setTime(0);
     setBufferedEnd(0);
     setScrubTime(null);
+    setScrubBaseTime(null);
     setDuration(current.duration || 0);
     getPlay(current.key)
       .then(info => { if (alive) setPlayInfo(info); })
       .catch(() => { if (alive) { setFailed(true); setWaiting(false); } });
 
-    // Prewarm next 2 and previous 1 clips + cover thumbs for zero-lag swiping.
     for (const offset of [1, 2, -1]) {
       const near = items[(index + offset + items.length) % items.length];
       if (near && near.key !== current.key) {
@@ -309,15 +394,27 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
     if (!current) return;
     const next = forceOn !== undefined ? forceOn : !starred;
     setLocalStar(s => ({ ...s, [current.key]: next }));
-    if (next) setHeartPop(Date.now());
+    client.setQueryData<ShortsListResp>(["shorts-list"], old => {
+      if (!old) return old;
+      return { ...old, items: old.items.map(x => (x.key === current.key ? { ...x, starred: next } : x)) };
+    });
+    if (next) setHeartPop({ id: Date.now(), x: vw / 2, y: vh / 2 });
     try {
       await shorts.star(current.key, next);
-      onMutate();
     } catch (e) {
       setLocalStar(s => ({ ...s, [current.key]: !next }));
       toast.error("收藏更新失败", e);
     }
-  }, [current, starred, onMutate]);
+  }, [current, starred, client, vw, vh]);
+
+  const seekBy = useCallback((deltaSec: number) => {
+    const v = videoRef.current;
+    if (!v || !duration) return;
+    const target = Math.min(duration, Math.max(0, v.currentTime + deltaSec));
+    v.currentTime = target;
+    setTime(target);
+    setNotice(`${deltaSec > 0 ? "+" : ""}${deltaSec}s`);
+  }, [duration]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -325,28 +422,36 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
       if (tagDrawer && e.target instanceof HTMLInputElement) return;
       const k = e.key.toLowerCase();
       if (e.key === "Escape") {
-        if (qualityMenu) setQualityMenu(false);
+        if (settingsDrawer) setSettingsDrawer(false);
         else if (tagDrawer) setTagDrawer(false);
         else if (batchDrawer) setBatchDrawer(false);
         else if (cleanMode) setCleanMode(false);
         else if (landscape) setLandscape(false);
         else onClose();
-      } else if (e.key === "ArrowRight" || e.key === "ArrowDown") { e.preventDefault(); go(1); }
-      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") { e.preventDefault(); go(-1); }
-      else if (e.key === " ") {
+      } else if (e.key === "ArrowDown" || e.key === "PageDown" || k === "j") { e.preventDefault(); go(1); }
+      else if (e.key === "ArrowUp" || e.key === "PageUp" || k === "k") { e.preventDefault(); go(-1); }
+      else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        if (duration >= 8) seekBy(5);
+        else go(1);
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        if (duration >= 8) seekBy(-5);
+        else go(-1);
+      } else if (e.key === " ") {
         e.preventDefault();
         const v = videoRef.current;
         if (v) { if (v.paused) void v.play(); else v.pause(); }
       } else if (k === "m") { e.preventDefault(); toggleMute(); }
       else if (k === "l") { e.preventDefault(); void toggleStar(); }
       else if (k === "c") { e.preventDefault(); setCleanMode(v => !v); }
-      else if (k === "r") { e.preventDefault(); setLoop(v => { setNotice(!v ? "单条循环" : "播完自动连播"); return !v; }); }
+      else if (k === "r") { e.preventDefault(); toggleLoop(); }
       else if (k === "s") { e.preventDefault(); cycleSpeed(); }
       else if (k === "f") { e.preventDefault(); toggleFit(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [go, onClose, tagDrawer, batchDrawer, qualityMenu, cleanMode, landscape, toggleMute, toggleStar, cycleSpeed, toggleFit]);
+  }, [go, seekBy, duration, onClose, tagDrawer, batchDrawer, settingsDrawer, cleanMode, landscape, toggleMute, toggleStar, toggleLoop, cycleSpeed, toggleFit]);
 
   if (!current) return null;
 
@@ -367,6 +472,7 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
       await shorts.remove(removedKey);
       preloadCache.current.delete(removedKey);
       toast.success("已删除短视频");
+      setSettingsDrawer(false);
       onMutate();
       setPlaylistItems(prev => {
         const nextList = prev.filter(it => it.key !== removedKey);
@@ -415,6 +521,9 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
   const switchToTagFeed = (t: string): void => {
     const matched = allItems.filter(it => (localTags[it.key] ?? it.tags ?? []).includes(t));
     if (matched.length === 0) return;
+    if (!activeTagFeed) {
+      savedPlaylistRef.current = { items: playlistItems, index };
+    }
     const curIdx = matched.findIndex(it => it.key === current.key);
     setPlaylistItems(matched);
     setIndex(curIdx >= 0 ? curIdx : 0);
@@ -422,28 +531,53 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
     toast.info(`已切换至 #${prettyShortTag(t)} 连刷（${matched.length} 条）`);
   };
 
+  const restoreSavedPlaylist = (): void => {
+    const saved = savedPlaylistRef.current;
+    savedPlaylistRef.current = null;
+    setActiveTagFeed("");
+    if (saved) {
+      setPlaylistItems(saved.items);
+      setIndex(Math.max(0, Math.min(saved.index, saved.items.length - 1)));
+    } else {
+      setPlaylistItems(initialItems);
+      setIndex(0);
+    }
+  };
+
   const markWatchedOnce = useCallback((key: string) => {
     if (watchedSentRef.current.has(key)) return;
     watchedSentRef.current.add(key);
-    void shorts.markWatched(key).then(() => onMutate()).catch(() => undefined);
-  }, [onMutate]);
+    const nowMs = Date.now();
+    client.setQueryData<ShortsListResp>(["shorts-list"], old => {
+      if (!old) return old;
+      return { ...old, items: old.items.map(x => (x.key === key ? { ...x, watched_at: nowMs } : x)) };
+    });
+    void shorts.markWatched(key).catch(() => undefined);
+  }, [client]);
 
-  const onStageClick = (): void => {
+  const onStageClick = (e: React.MouseEvent): void => {
     if (holdRef.current.active) return;
-    if (qualityMenu) { setQualityMenu(false); return; }
+    if (settingsDrawer) { setSettingsDrawer(false); return; }
     const now = Date.now();
     if (now - tapRef.current.at < 260) {
       clearTimeout(tapRef.current.timer);
       tapRef.current.at = 0;
+      const x = e.clientX || vw / 2;
+      const y = e.clientY || vh / 2;
       void toggleStar(true);
+      setHeartPop({ id: now, x, y });
       return;
     }
     tapRef.current.at = now;
-    tapRef.current.timer = window.setTimeout(togglePlay, 260);
+    if (!playing && !waiting) {
+      togglePlay();
+      return;
+    }
+    tapRef.current.timer = window.setTimeout(togglePlay, 240);
   };
 
   const onFeedWheel = (e: React.WheelEvent): void => {
-    if (tagDrawer || batchDrawer || items.length <= 1) return;
+    if (tagDrawer || batchDrawer || settingsDrawer || items.length <= 1) return;
     const now = performance.now();
     const st = wheelRef.current;
     const idle = now - st.last;
@@ -455,7 +589,7 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
     if (Math.abs(st.sum) < 55) return;
     go(st.sum > 0 ? 1 : -1);
     st.sum = 0;
-    st.lockUntil = now + 480;
+    st.lockUntil = now + 460;
   };
 
   const ratioAtPointer = (clientX: number, clientY: number): number | null => {
@@ -476,6 +610,9 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
   const pct = duration > 0 ? Math.min(1, Math.max(0, shownTime / duration)) : 0;
   const bufPct = duration > 0 ? Math.min(1, Math.max(0, bufferedEnd / duration)) : 0;
   const tagCandidates = sortShortTags(Array.from(new Set([...allTags, ...tags])));
+  const isHorizontalClip = (naturalSize.w > naturalSize.h && naturalSize.h > 0)
+    || ((current.width ?? 0) > (current.height ?? 0) && (current.height ?? 0) > 0);
+  const scrubDelta = scrubTime !== null && scrubBaseTime !== null ? Math.round(scrubTime - scrubBaseTime) : null;
 
   return createPortal(
     <div className="fixed inset-0 z-[75] select-none overflow-hidden bg-black text-white" role="dialog" aria-modal="true" aria-label="短视频刷片" onWheel={onFeedWheel}>
@@ -487,203 +624,319 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
         initial={false}
         transition={spring.soft}
         onTouchStart={e => {
-          if (tagDrawer || batchDrawer || scrubTime !== null) return;
+          if (tagDrawer || batchDrawer || settingsDrawer || scrubTime !== null) return;
           const t = e.touches[0];
-          if (t) touchRef.current = { x: t.clientX, y: t.clientY, at: Date.now() };
+          if (!t) return;
+          gestureRef.current = {
+            x: t.clientX,
+            y: t.clientY,
+            at: Date.now(),
+            axis: null,
+            baseTime: videoRef.current?.currentTime ?? 0,
+            edge: t.clientX < 24 || t.clientX > vw - 24,
+          };
           startHold();
         }}
         onTouchMove={e => {
-          const st = touchRef.current;
+          const st = gestureRef.current;
           const t = e.touches[0];
-          if (!st || !t || tagDrawer || batchDrawer || scrubTime !== null) return;
+          if (!st || !t || tagDrawer || batchDrawer || settingsDrawer) return;
           const local = mapRotatedDelta(t.clientX - st.x, t.clientY - st.y, landscape);
-          if (Math.abs(local.x) > 14 || Math.abs(local.y) > 14) {
+          if (!st.axis && (Math.abs(local.x) > 12 || Math.abs(local.y) > 12)) {
             clearTimeout(holdRef.current.timer);
-            const damp = (v: number) => Math.sign(v) * Math.min(Math.abs(v) * 0.52, 130);
-            if (Math.abs(local.x) >= Math.abs(local.y)) {
-              dragX.set(damp(local.x));
-              dragY.set(0);
-            } else {
-              dragX.set(0);
-              dragY.set(damp(local.y));
+            st.axis = Math.abs(local.y) >= Math.abs(local.x) ? "v" : "h";
+            if (st.axis === "h" && !st.edge && duration >= 8) {
+              setScrubBaseTime(st.baseTime);
             }
+          }
+          if (st.axis === "v" && items.length > 1) {
+            dragY.set(local.y * 0.88);
+          } else if (st.axis === "h" && !st.edge && duration >= 8) {
+            const deltaSec = swipeSeekSeconds(local.x, 0, false, duration);
+            const target = Math.min(duration, Math.max(0, st.baseTime + deltaSec));
+            setScrubTime(target);
           }
         }}
         onTouchEnd={e => {
           endHold();
-          animate(dragX, 0, spring.snappy);
-          animate(dragY, 0, spring.snappy);
-          const st = touchRef.current;
-          touchRef.current = null;
-          if (!st || tagDrawer || batchDrawer) return;
-          const t = e.changedTouches[0];
-          if (!t) return;
-          const local = mapRotatedDelta(t.clientX - st.x, t.clientY - st.y, landscape);
-          const primary = Math.abs(local.x) > Math.abs(local.y) ? local.x : local.y;
-          if (Math.abs(primary) > 52 && Date.now() - st.at < 700) {
-            go(primary < 0 ? 1 : -1);
+          const st = gestureRef.current;
+          gestureRef.current = null;
+          if (!st || tagDrawer || batchDrawer || settingsDrawer) {
+            animate(dragY, 0, spring.snappy);
+            return;
           }
+          const t = e.changedTouches[0];
+          if (!t) {
+            animate(dragY, 0, spring.snappy);
+            return;
+          }
+          const local = mapRotatedDelta(t.clientX - st.x, t.clientY - st.y, landscape);
+          if (st.axis === "h") {
+            const target = scrubValRef.current;
+            if (target !== null && videoRef.current) {
+              videoRef.current.currentTime = target;
+              setTime(target);
+            }
+            setScrubTime(null);
+            setScrubBaseTime(null);
+            return;
+          }
+          if (st.axis === "v" && items.length > 1) {
+            const stageH = landscape ? vw : vh;
+            const vel = Math.abs(local.y) / Math.max(1, Date.now() - st.at);
+            const shouldSwitch = Math.abs(local.y) > 56 || (Math.abs(local.y) > 26 && vel > 0.42);
+            if (shouldSwitch) {
+              const delta = local.y < 0 ? 1 : -1;
+              if (reducedMotion) {
+                go(delta);
+                dragY.set(0);
+              } else {
+                void animate(dragY, local.y < 0 ? -stageH : stageH, { duration: 0.18, ease: [0.22, 1, 0.36, 1] }).then(() => {
+                  go(delta);
+                  dragY.set(0);
+                });
+              }
+              return;
+            }
+          }
+          animate(dragY, 0, spring.snappy);
         }}
         onTouchCancel={() => {
           endHold();
-          touchRef.current = null;
-          animate(dragX, 0, spring.snappy);
+          gestureRef.current = null;
+          setScrubTime(null);
+          setScrubBaseTime(null);
           animate(dragY, 0, spring.snappy);
         }}
       >
-        <motion.div className="absolute inset-0" style={{ x: dragX, y: dragY }}>
-          {/* Blurred backdrop thumb while buffering */}
-          {thumbUrl && waiting && (
-            <img src={thumbUrl} alt="" className="pointer-events-none absolute inset-0 size-full scale-105 object-cover opacity-35 blur-2xl" />
+        <motion.div className="absolute inset-0" style={{ y: dragY }}>
+          {items.length > 1 && (
+            <div className="pointer-events-none absolute inset-x-0 -top-full h-full">
+              <NeighborSlide item={prevItem} fitMode={fitMode} />
+            </div>
           )}
 
-          <video
-            ref={videoRef}
-            playsInline
-            loop={loop}
-            preload="auto"
-            className={`absolute inset-0 size-full ${fitMode === "cover" ? "object-cover" : "object-contain"}`}
-            onLoadedMetadata={e => {
-              const v = e.currentTarget;
-              v.volume = volume;
-              v.muted = muted;
-              v.playbackRate = speed;
-              setDuration(v.duration || current.duration || 0);
-              if (pendingSeekRef.current !== null && v.duration > 0) {
-                v.currentTime = Math.min(v.duration - 0.5, pendingSeekRef.current);
-                pendingSeekRef.current = null;
-              }
-            }}
-            onPlay={e => { e.currentTarget.playbackRate = holdRef.current.active ? 2 : speed; setPlaying(true); setBlocked(false); }}
-            onPause={() => setPlaying(false)}
-            onPlaying={() => { setWaiting(false); setFailed(false); setBlocked(false); }}
-            onWaiting={() => setWaiting(true)}
-            onCanPlay={() => setWaiting(false)}
-            onProgress={e => {
-              const b = e.currentTarget.buffered;
-              if (b.length > 0) setBufferedEnd(b.end(b.length - 1));
-            }}
-            onTimeUpdate={e => {
-              const t = e.currentTarget.currentTime;
-              setTime(t);
-              if (t >= 5 && current) markWatchedOnce(current.key);
-            }}
-            onEnded={() => {
-              if (current) markWatchedOnce(current.key);
-              if (!loop) go(1);
-            }}
-            onError={() => {
-              if (hlsRef.current) return;
-              if (!usingOrigin && playInfo?.origin_url) {
-                setUsingOrigin(true);
-                const v = videoRef.current;
-                if (v) { v.src = `${apiBase}${playInfo.origin_url}`; v.load(); void v.play().catch(() => setBlocked(true)); }
-                return;
-              }
-              setFailed(true);
-              setWaiting(false);
-            }}
-          />
+          {/* Current Clip Stage */}
+          <div className="relative size-full overflow-hidden bg-black">
+            {thumbUrl && (
+              <img src={thumbUrl} alt="" aria-hidden className="pointer-events-none absolute inset-0 size-full scale-110 object-cover opacity-28 blur-3xl" />
+            )}
 
-          {/* Tap surface */}
-          <div className="absolute inset-0" onClick={onStageClick} onPointerDown={e => { if (e.pointerType === "mouse") startHold(); }} onPointerUp={endHold} onPointerLeave={endHold} />
+            <video
+              ref={videoRef}
+              playsInline
+              loop={loop}
+              preload="auto"
+              className={`relative size-full ${fitMode === "cover" ? "object-cover" : "object-contain"}`}
+              onLoadedMetadata={e => {
+                const v = e.currentTarget;
+                v.volume = volume;
+                v.muted = muted;
+                v.playbackRate = speed;
+                const dur = v.duration || current.duration || 0;
+                setDuration(dur);
+                if (v.videoWidth > 0 && v.videoHeight > 0) {
+                  setNaturalSize({ w: v.videoWidth, h: v.videoHeight });
+                  if (!current.width || !current.height || !current.duration) {
+                    client.setQueryData<ShortsListResp>(["shorts-list"], old => {
+                      if (!old) return old;
+                      return {
+                        ...old,
+                        items: old.items.map(x => (x.key === current.key
+                          ? { ...x, width: v.videoWidth, height: v.videoHeight, duration: x.duration || dur }
+                          : x)),
+                      };
+                    });
+                    void shorts.markWatched(current.key, {
+                      meta_only: true,
+                      width: v.videoWidth,
+                      height: v.videoHeight,
+                      duration: dur || undefined,
+                    }).catch(() => undefined);
+                  }
+                }
+                if (pendingSeekRef.current !== null && v.duration > 0) {
+                  v.currentTime = Math.min(v.duration - 0.5, pendingSeekRef.current);
+                  pendingSeekRef.current = null;
+                }
+              }}
+              onLoadedData={() => setHasFrame(true)}
+              onPlay={e => { e.currentTarget.playbackRate = holdRef.current.active ? 2 : speed; setPlaying(true); setBlocked(false); }}
+              onPause={() => setPlaying(false)}
+              onPlaying={() => { setHasFrame(true); setWaiting(false); setFailed(false); setBlocked(false); }}
+              onWaiting={() => setWaiting(true)}
+              onCanPlay={() => setWaiting(false)}
+              onProgress={e => {
+                const b = e.currentTarget.buffered;
+                if (b.length > 0) setBufferedEnd(b.end(b.length - 1));
+              }}
+              onTimeUpdate={e => {
+                const t = e.currentTarget.currentTime;
+                setTime(t);
+                if (t >= 5 && current) markWatchedOnce(current.key);
+              }}
+              onEnded={() => {
+                if (current) markWatchedOnce(current.key);
+                if (!loop) go(1);
+              }}
+              onError={() => {
+                if (hlsRef.current) return;
+                if (!usingOrigin && playInfo?.origin_url) {
+                  setUsingOrigin(true);
+                  const v = videoRef.current;
+                  if (v) { v.src = `${apiBase}${playInfo.origin_url}`; v.load(); void v.play().catch(() => setBlocked(true)); }
+                  return;
+                }
+                setFailed(true);
+                setWaiting(false);
+              }}
+            />
+
+            {/* Cover-to-Frame Crossfade Overlay */}
+            {thumbUrl && !failed && (
+              <img
+                src={thumbUrl}
+                alt=""
+                aria-hidden
+                className={`pointer-events-none absolute inset-0 size-full transition-opacity duration-200 ${fitMode === "cover" ? "object-cover" : "object-contain"} ${hasFrame ? "opacity-0" : "opacity-100"}`}
+              />
+            )}
+
+            {/* Tap & Hold-2x Surface */}
+            <div
+              className="absolute inset-0"
+              onClick={onStageClick}
+              onPointerDown={e => { if (e.pointerType === "mouse") startHold(); }}
+              onPointerUp={endHold}
+              onPointerLeave={endHold}
+            />
+          </div>
+
+          {items.length > 1 && (
+            <div className="pointer-events-none absolute inset-x-0 top-full h-full">
+              <NeighborSlide item={nextItem} fitMode={fitMode} />
+            </div>
+          )}
         </motion.div>
 
-        {/* Top bar */}
+        {/* Mobile Inline Fullscreen Pill for Horizontal Clips */}
+        {vw < 640 && !landscape && !cleanMode && isHorizontalClip && !tagDrawer && !batchDrawer && !settingsDrawer && (
+          <button
+            type="button"
+            onClick={() => setLandscape(true)}
+            className="absolute left-1/2 top-[calc(50%+32vw)] z-20 inline-flex h-9 -translate-x-1/2 items-center gap-1.5 rounded-full bg-black/70 px-4 text-[13px] font-medium text-white backdrop-blur-md hairline hover:bg-black/85"
+          >
+            <CornersOutIcon size={15} />全屏观看
+          </button>
+        )}
+
+        {/* Top Bar */}
         {!cleanMode && (
-          <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-between gap-2 bg-gradient-to-b from-black/70 to-transparent px-3 pb-8 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5">
-            <button type="button" onClick={landscape ? () => setLandscape(false) : onClose} aria-label={landscape ? "退出横屏" : "关闭"}
-              className="pointer-events-auto grid size-9 shrink-0 place-items-center rounded-full bg-white/12 text-white backdrop-blur-md hover:bg-white/20">
-              {landscape ? <CaretLeftIcon size={18} weight="bold" /> : <XIcon size={18} />}
-            </button>
-            <div className="flex min-w-0 items-center gap-1.5">
-              <span className="rounded-full bg-black/45 px-2.5 py-1 font-mono text-[11.5px] text-white/80 backdrop-blur-md tabular">
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-black/75 to-transparent px-3 pb-10 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5">
+            <div className="pointer-events-auto flex min-w-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={landscape ? () => setLandscape(false) : onClose}
+                aria-label={landscape ? "退出横屏" : "关闭"}
+                className="grid size-10 shrink-0 place-items-center rounded-full bg-black/50 text-white backdrop-blur-md hover:bg-white/20"
+              >
+                {landscape ? <CaretLeftIcon size={19} weight="bold" /> : <XIcon size={19} />}
+              </button>
+              <span className="rounded-full bg-black/50 px-3 py-1 font-mono text-[13px] text-white/90 backdrop-blur-md tabular">
                 {index + 1} / {items.length}
               </span>
               {activeTagFeed && (
-                <button type="button" onClick={() => { setPlaylistItems(initialItems); setActiveTagFeed(""); setIndex(0); }}
-                  className="pointer-events-auto truncate rounded-full bg-accent px-2.5 py-1 text-[11.5px] font-medium text-accent-ink">
+                <button
+                  type="button"
+                  onClick={restoreSavedPlaylist}
+                  className="truncate rounded-full bg-accent px-3 py-1 text-[13px] font-medium text-accent-ink"
+                >
                   #{prettyShortTag(activeTagFeed)} ×
                 </button>
               )}
             </div>
+
             <div className="pointer-events-auto flex shrink-0 items-center gap-1.5">
-              {canSwitchQuality && qualityLabel && (
-                <div className="relative">
-                  <button type="button" onClick={() => setQualityMenu(o => !o)} title="切换清晰度"
-                    className="inline-flex h-8 items-center gap-1 rounded-full bg-white/12 px-2.5 text-[11.5px] text-white/90 backdrop-blur-md hover:bg-white/20">
-                    {!usingOrigin && <span className="size-1.5 rounded-full bg-accent" aria-hidden />}
-                    {qualityLabel}
-                  </button>
-                  <AnimatePresence>
-                    {qualityMenu && playInfo && (
-                      <motion.div
-                        initial={{ opacity: 0, scale: 0.9, y: -4 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.92 }}
-                        transition={spring.snappy}
-                        className="absolute right-0 top-10 z-30 w-36 overflow-hidden rounded-[12px] bg-black/88 p-1 backdrop-blur-xl"
-                        style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)" }}
-                      >
-                        {[...(playInfo.qualities ?? [])].sort((a, b) => b.height - a.height).map(q => {
-                          const act = !usingOrigin && activeQuality?.id === q.id;
-                          return (
-                            <button key={q.id} type="button" onClick={() => chooseQuality(q.name)}
-                              className={`flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[12px] hover:bg-white/12 ${act ? "text-accent font-medium" : "text-white"}`}>
-                              <span>{q.name}</span>
-                              {act && <CheckIcon size={12} weight="bold" />}
-                            </button>
-                          );
-                        })}
-                        {playInfo.origin_url && (
-                          <>
-                            <div className="mx-1.5 my-1 h-px bg-white/10" />
-                            <button type="button" onClick={() => chooseQuality("origin")}
-                              className={`flex w-full items-center justify-between rounded-[8px] px-2.5 py-1.5 text-[12px] hover:bg-white/12 ${usingOrigin ? "text-accent font-medium" : "text-white"}`}>
-                              <span>原画</span>
-                              {usingOrigin && <CheckIcon size={12} weight="bold" />}
-                            </button>
-                          </>
-                        )}
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
+              {speed !== 1 && (
+                <button
+                  type="button"
+                  onClick={() => setSettingsDrawer(o => !o)}
+                  className="inline-flex h-9 items-center rounded-full bg-accent px-2.5 font-mono text-[12.5px] font-semibold text-accent-ink tabular"
+                >
+                  {speed}×
+                </button>
               )}
-              <button type="button" onClick={toggleMute} title={muted ? "取消静音 (M)" : "静音 (M)"} aria-label={muted ? "取消静音" : "静音"}
-                className={`grid size-8 place-items-center rounded-full backdrop-blur-md transition-colors ${muted ? "bg-accent text-accent-ink" : "bg-white/12 text-white/85 hover:bg-white/20"}`}>
-                {muted ? <SpeakerSlashIcon size={15} weight="fill" /> : <SpeakerHighIcon size={15} />}
+
+              {/* Sound + Desktop Volume Slider */}
+              <div className="group/vol relative flex items-center">
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  title={muted ? "取消静音 (M)" : "静音 (M)"}
+                  aria-label={muted ? "取消静音" : "静音"}
+                  className={`grid size-10 place-items-center rounded-full backdrop-blur-md transition-colors ${muted ? "bg-accent text-accent-ink" : "bg-black/50 text-white hover:bg-white/20"}`}
+                >
+                  {muted ? <SpeakerSlashIcon size={17} weight="fill" /> : <SpeakerHighIcon size={17} />}
+                </button>
+                <div className="hidden items-center rounded-full bg-black/75 px-3 py-1.5 backdrop-blur-xl sm:group-hover/vol:flex sm:absolute sm:right-0 sm:top-11">
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={muted ? 0 : volume}
+                    onChange={e => updateVolume(Number(e.target.value))}
+                    aria-label="音量"
+                    className="h-1.5 w-24 accent-[var(--accent)]"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={toggleLoop}
+                title={loop ? "当前：单条循环 (R)" : "当前：播完自动连播 (R)"}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[13px] backdrop-blur-md transition-colors ${loop ? "bg-black/50 text-white hover:bg-white/20" : "bg-accent font-medium text-accent-ink"}`}
+              >
+                {loop ? <><RepeatIcon size={14} />循环</> : <><SkipForwardIcon size={14} weight="fill" />连播</>}
               </button>
-              <button type="button" onClick={cycleSpeed} title="切换倍速 (S)"
-                className={`inline-flex h-8 items-center rounded-full px-2.5 font-mono text-[11.5px] backdrop-blur-md transition-colors ${speed !== 1 ? "bg-accent text-accent-ink font-medium" : "bg-white/12 text-white/85"}`}>
-                {speed}×
-              </button>
-              <button type="button" onClick={() => setLoop(l => !l)} title={loop ? "当前：单条循环 (R)" : "当前：播完自动连播 (R)"}
-                className={`inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[11.5px] backdrop-blur-md transition-colors ${loop ? "bg-white/12 text-white/85" : "bg-accent text-accent-ink font-medium"}`}>
-                {loop ? <><RepeatIcon size={13} />循环</> : <><SkipForwardIcon size={13} weight="fill" />连播</>}
-              </button>
-              <button type="button" onClick={() => setCleanMode(true)} title="清屏模式 (C)" aria-label="清屏模式"
-                className="grid size-8 place-items-center rounded-full bg-white/12 text-white/85 backdrop-blur-md hover:bg-white/20">
-                <EyeSlashIcon size={15} />
+
+              <button
+                type="button"
+                onClick={() => { setSettingsDrawer(o => !o); setTagDrawer(false); setBatchDrawer(false); setConfirmDel(false); }}
+                title="播放设置"
+                aria-label="播放设置"
+                className={`grid size-10 place-items-center rounded-full backdrop-blur-md transition-colors ${settingsDrawer ? "bg-accent text-accent-ink" : "bg-black/50 text-white hover:bg-white/20"}`}
+              >
+                <SlidersHorizontalIcon size={18} />
               </button>
             </div>
           </div>
         )}
+
         {cleanMode && (
           <>
             <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-[2px] bg-white/15">
               <div className="h-full origin-left bg-accent" style={{ transform: `scaleX(${pct})` }} />
             </div>
-            <button type="button" onClick={() => setCleanMode(false)} aria-label="退出清屏"
-              className="absolute bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-20 inline-flex items-center gap-1 rounded-full bg-black/50 px-3 py-1.5 text-[12px] text-white/80 backdrop-blur-md hover:bg-black/75">
-              <EyeIcon size={14} />还原
+            <button
+              type="button"
+              onClick={() => setCleanMode(false)}
+              aria-label="退出清屏"
+              className="absolute bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-20 inline-flex h-9 items-center gap-1.5 rounded-full bg-black/60 px-3.5 text-[13px] text-white/90 backdrop-blur-md hover:bg-black/80"
+            >
+              <EyeIcon size={15} />还原
             </button>
           </>
         )}
 
         {/* Toast / Status Pill */}
         <AnimatePresence>
-          {notice && !hold2x && !qualityMenu && (
-            <motion.div className="pointer-events-none absolute left-1/2 top-16 z-20 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/75 px-3.5 py-1.5 text-[12.5px] text-white backdrop-blur-xl"
-              initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}>
+          {notice && !hold2x && !settingsDrawer && (
+            <motion.div
+              className="pointer-events-none absolute left-1/2 top-18 z-20 -translate-x-1/2 whitespace-nowrap rounded-full bg-black/80 px-4 py-1.5 text-[13px] text-white backdrop-blur-xl"
+              initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
+            >
               {notice}
             </motion.div>
           )}
@@ -692,9 +945,11 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
         {/* 2x Speed Indicator */}
         <AnimatePresence>
           {hold2x && (
-            <motion.div className="pointer-events-none absolute left-1/2 top-16 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-black/75 px-3.5 py-1.5 text-[12.5px] font-medium text-accent backdrop-blur-xl"
-              initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}>
-              <FastForwardIcon size={14} weight="fill" />2× 倍速播放中
+            <motion.div
+              className="pointer-events-none absolute left-1/2 top-18 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-black/80 px-4 py-1.5 text-[13px] font-medium text-accent backdrop-blur-xl"
+              initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
+            >
+              <FastForwardIcon size={15} weight="fill" />2× 倍速播放中
             </motion.div>
           )}
         </AnimatePresence>
@@ -702,22 +957,36 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
         {/* Live Scrubber Preview Time Pill */}
         <AnimatePresence>
           {scrubTime !== null && duration > 0 && (
-            <motion.div className="pointer-events-none absolute bottom-28 left-1/2 z-20 -translate-x-1/2 rounded-full bg-black/80 px-4 py-1.5 font-mono text-[15px] font-semibold text-white backdrop-blur-xl tabular"
+            <motion.div
+              className="pointer-events-none absolute bottom-32 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/85 px-4 py-1.5 font-mono text-[15px] font-semibold text-white backdrop-blur-xl tabular"
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.14)" }}
-              initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0 }}>
+              initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0 }}
+            >
               <span className="text-accent">{formatClock(scrubTime)}</span>
-              <span className="text-white/45"> / {formatClock(duration)}</span>
+              <span className="text-white/50">/ {formatClock(duration)}</span>
+              {scrubDelta !== null && scrubDelta !== 0 && (
+                <span className="rounded-full bg-white/12 px-2 py-0.5 text-[12px] text-white/90">
+                  {scrubDelta > 0 ? `+${scrubDelta}s` : `${scrubDelta}s`}
+                </span>
+              )}
             </motion.div>
           )}
         </AnimatePresence>
 
-        {/* Double-tap heart pop */}
+        {/* Coordinate Double-Tap Heart Pop */}
         <AnimatePresence>
-          {heartPop > 0 && (
-            <motion.span key={heartPop} className="pointer-events-none absolute left-1/2 top-1/2 z-20 -ml-10 -mt-10 grid size-20 place-items-center text-accent"
-              initial={{ scale: 0.4, opacity: 0 }} animate={{ scale: 1.15, opacity: 1 }} exit={{ scale: 1.5, opacity: 0 }}
-              transition={{ duration: 0.45 }} onAnimationComplete={() => setHeartPop(0)}>
-              <HeartIcon size={58} weight="fill" />
+          {heartPop && (
+            <motion.span
+              key={heartPop.id}
+              className="pointer-events-none fixed z-30 -ml-10 -mt-10 grid size-20 place-items-center text-accent drop-shadow-[0_6px_18px_rgba(0,0,0,0.45)]"
+              style={{ left: heartPop.x, top: heartPop.y }}
+              initial={{ scale: 0.35, opacity: 0, rotate: -12 }}
+              animate={{ scale: 1.15, opacity: 1, rotate: 0 }}
+              exit={{ scale: 1.55, opacity: 0, y: -24 }}
+              transition={{ duration: 0.48 }}
+              onAnimationComplete={() => setHeartPop(null)}
+            >
+              <HeartIcon size={60} weight="fill" />
             </motion.span>
           )}
         </AnimatePresence>
@@ -738,112 +1007,102 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
         )}
         {!playing && !waiting && !blocked && !failed && (
           <button type="button" onClick={togglePlay} aria-label="继续播放"
-            className="pointer-events-auto absolute left-1/2 top-1/2 z-10 -ml-8 -mt-8 grid size-16 place-items-center rounded-full bg-black/50 text-white backdrop-blur-md">
-            <PlayIcon size={26} weight="fill" className="translate-x-0.5" />
+            className="pointer-events-auto absolute left-1/2 top-1/2 z-10 -ml-8 -mt-8 grid size-16 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md">
+            <PlayIcon size={28} weight="fill" className="translate-x-0.5" />
           </button>
         )}
         {failed && (
-          <div className="absolute inset-0 z-20 grid place-items-center p-6">
-            <div className="w-full max-w-xs rounded-[16px] bg-black/75 p-5 text-center backdrop-blur-xl" style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)" }}>
-              <p className="text-[14px] font-medium">这条短视频暂时无法播放</p>
+          <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center p-6">
+            <div className="pointer-events-auto w-full max-w-xs rounded-[16px] bg-black/80 p-5 text-center backdrop-blur-xl" style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)" }}>
+              <p className="text-[15px] font-medium">这条短视频暂时无法播放</p>
               <div className="mt-4 flex justify-center gap-2">
-                <button type="button" className="btn btn-line h-9 px-3.5 text-[13px] text-white" onClick={() => { preloadCache.current.delete(current.key); setReloadKey(k => k + 1); }}>
-                  <ArrowsClockwiseIcon size={14} />重试
+                <button type="button" className="btn btn-line h-10 px-4 text-[13.5px] text-white" onClick={() => { preloadCache.current.delete(current.key); setReloadKey(k => k + 1); }}>
+                  <ArrowsClockwiseIcon size={15} />重试
                 </button>
-                <button type="button" className="btn btn-primary h-9 px-4 text-[13px]" onClick={() => go(1)}>下一条</button>
+                {items.length > 1 && (
+                  <button type="button" className="btn btn-primary h-10 px-4 text-[13.5px]" onClick={() => go(1)}>下一条</button>
+                )}
               </div>
             </div>
           </div>
         )}
 
-        {/* Desktop Left/Right Arrows */}
-        {items.length > 1 && !landscape && !cleanMode && (
-          <>
-            <button type="button" onClick={() => go(-1)} aria-label="上一条"
-              className="absolute left-4 top-1/2 z-10 hidden size-11 -translate-y-1/2 place-items-center rounded-full bg-white/10 text-white backdrop-blur-md hover:bg-white/20 sm:grid">
-              <CaretLeftIcon size={20} />
-            </button>
-            <button type="button" onClick={() => go(1)} aria-label="下一条"
-              className="absolute right-18 top-1/2 z-10 hidden size-11 -translate-y-1/2 place-items-center rounded-full bg-white/10 text-white backdrop-blur-md hover:bg-white/20 sm:grid">
-              <CaretRightIcon size={20} />
-            </button>
-          </>
-        )}
-
-        {/* Right-side Action Rail */}
+        {/* Right-Side Action Rail + Desktop Up/Down Switchers */}
         {!cleanMode && (
-          <div className="absolute bottom-24 right-3 z-20 flex flex-col items-center gap-3 sm:right-5">
-            <button type="button" onClick={() => void toggleStar()} className="flex flex-col items-center gap-0.5" aria-label={starred ? "取消收藏" : "收藏"}>
+          <div className="absolute bottom-28 right-3 z-20 flex flex-col items-center gap-3 sm:bottom-24 sm:right-5">
+            {items.length > 1 && !landscape && (
+              <div className="hidden flex-col gap-2 pb-1 sm:flex">
+                <button type="button" onClick={() => go(-1)} aria-label="上一条" title="上一条 (↑)"
+                  className="grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/20">
+                  <CaretUpIcon size={18} weight="bold" />
+                </button>
+                <button type="button" onClick={() => go(1)} aria-label="下一条" title="下一条 (↓)"
+                  className="grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/20">
+                  <CaretDownIcon size={18} weight="bold" />
+                </button>
+              </div>
+            )}
+
+            <button type="button" onClick={() => void toggleStar()} className="flex flex-col items-center gap-1" aria-label={starred ? "取消收藏" : "收藏"}>
               <span className={`grid size-11 place-items-center rounded-full backdrop-blur-md transition-transform active:scale-90 ${starred ? "bg-accent text-accent-ink" : "bg-black/55 text-white hover:bg-black/75"}`}>
-                <HeartIcon size={20} weight={starred ? "fill" : "regular"} />
+                <HeartIcon size={21} weight={starred ? "fill" : "regular"} />
               </span>
-              <span className="text-[10.5px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">{starred ? "已藏" : "收藏"}</span>
+              <span className="text-[12px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">{starred ? "已藏" : "收藏"}</span>
             </button>
 
-            <button type="button" onClick={() => { setTagDrawer(o => !o); setBatchDrawer(false); }} className="flex flex-col items-center gap-0.5" aria-label="打标签">
+            <button type="button" onClick={() => { setTagDrawer(o => !o); setBatchDrawer(false); setSettingsDrawer(false); }} className="flex flex-col items-center gap-1" aria-label="打标签">
               <span className={`grid size-11 place-items-center rounded-full backdrop-blur-md transition-transform active:scale-90 ${tags.length > 0 ? "bg-black/65 text-accent ring-1 ring-accent/55" : "bg-black/55 text-white hover:bg-black/75"}`}>
-                <TagIcon size={20} weight={tags.length > 0 ? "fill" : "regular"} />
+                <TagIcon size={21} weight={tags.length > 0 ? "fill" : "regular"} />
               </span>
-              <span className="text-[10.5px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">{tags.length > 0 ? `${tags.length} 标签` : "标签"}</span>
+              <span className="text-[12px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">{tags.length > 0 ? `${tags.length} 标签` : "标签"}</span>
             </button>
 
             {batchClips.length > 1 && (
-              <button type="button" onClick={() => { setBatchDrawer(o => !o); setTagDrawer(false); }} className="flex flex-col items-center gap-0.5" aria-label="本合集">
+              <button type="button" onClick={() => { setBatchDrawer(o => !o); setTagDrawer(false); setSettingsDrawer(false); }} className="flex flex-col items-center gap-1" aria-label="本合集">
                 <span className="grid size-11 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md transition-transform hover:bg-black/75 active:scale-90">
-                  <StackIcon size={20} />
+                  <StackIcon size={21} />
                 </span>
-                <span className="text-[10.5px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] tabular">{current.batch_index}/{batchClips.length}</span>
+                <span className="text-[12px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] tabular">{current.batch_index}/{batchClips.length}</span>
               </button>
             )}
 
-            <button type="button" onClick={toggleFit} className="flex flex-col items-center gap-0.5" aria-label={fitMode === "cover" ? "完整适应" : "铺满全屏"}>
-              <span className={`grid size-11 place-items-center rounded-full backdrop-blur-md transition-transform active:scale-90 ${fitMode === "cover" ? "bg-black/65 text-accent ring-1 ring-accent/55" : "bg-black/55 text-white hover:bg-black/75"}`}>
-                <FrameCornersIcon size={19} />
+            <button type="button" onClick={() => setCleanMode(true)} className="flex flex-col items-center gap-1" aria-label="清屏模式">
+              <span className="grid size-11 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md transition-transform hover:bg-black/75 active:scale-90">
+                <EyeSlashIcon size={20} />
               </span>
-              <span className="text-[10.5px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">{fitMode === "cover" ? "铺满" : "适应"}</span>
-            </button>
-
-            <button type="button" onClick={() => setLandscape(l => !l)} className="flex flex-col items-center gap-0.5 sm:hidden" aria-label={landscape ? "退出横屏" : "横屏播放"}>
-              <span className="grid size-11 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md transition-transform active:scale-90">
-                {landscape ? <CornersInIcon size={19} /> : <CornersOutIcon size={19} />}
-              </span>
-              <span className="text-[10.5px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">{landscape ? "竖屏" : "横屏"}</span>
-            </button>
-
-            <button type="button" onClick={() => void deleteCurrent()} className="flex flex-col items-center gap-0.5" aria-label="删除此视频">
-              <span className={`grid size-11 place-items-center rounded-full backdrop-blur-md transition-transform active:scale-90 ${confirmDel ? "bg-danger text-white" : "bg-black/55 text-white/85 hover:bg-danger/85 hover:text-white"}`}>
-                <TrashIcon size={19} />
-              </span>
-              <span className="text-[10.5px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">{confirmDel ? "确认删" : "删除"}</span>
+              <span className="text-[12px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">清屏</span>
             </button>
           </div>
         )}
 
-        {/* Bottom Info + Upgraded Scrubber */}
+        {/* Bottom Info + Scrubber */}
         {!cleanMode && (
-          <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/85 via-black/40 to-transparent px-4 pb-[max(0.9rem,env(safe-area-inset-bottom))] pt-14 pr-18 sm:px-6 sm:pr-24">
-            <p className="line-clamp-2 text-[14.5px] font-medium leading-snug text-white">{current.title || current.name}</p>
-            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-white/65 tabular">
+          <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-14 pr-20 sm:px-6 sm:pr-24">
+            <p className="line-clamp-2 text-[15.5px] font-medium leading-snug text-white">{formatShortTitle(current)}</p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[13px] text-white/75 tabular">
               {current.date && <span>{current.date}</span>}
               {current.size ? <span>· {formatBytes(current.size)}</span> : null}
               {tags.map(t => (
                 <button key={t} type="button" onClick={() => switchToTagFeed(t)}
-                  className="rounded-full bg-white/15 px-2 py-px text-[11px] text-white transition-colors hover:bg-accent hover:text-accent-ink">
+                  className="rounded-full bg-white/16 px-2.5 py-0.5 text-[12.5px] text-white transition-colors hover:bg-accent hover:text-accent-ink">
                   #{prettyShortTag(t)}
                 </button>
               ))}
             </div>
 
-            <div className="mt-3 flex items-center gap-2.5">
+            <div className="mt-3 flex items-center gap-3">
               <button type="button" onClick={togglePlay} aria-label={playing ? "暂停" : "播放"} className="shrink-0 text-white">
-                {playing ? <PauseIcon size={17} weight="fill" /> : <PlayIcon size={17} weight="fill" />}
+                {playing ? <PauseIcon size={18} weight="fill" /> : <PlayIcon size={18} weight="fill" />}
               </button>
-              <div ref={trackRef} className="group/sbar relative flex h-6 flex-1 cursor-pointer touch-none items-center"
+              <div
+                ref={trackRef}
+                className="group/sbar relative flex h-7 flex-1 cursor-pointer touch-none items-center"
                 onPointerDown={e => {
                   e.stopPropagation();
                   const r = ratioAtPointer(e.clientX, e.clientY);
                   if (r === null) return;
                   e.currentTarget.setPointerCapture(e.pointerId);
+                  setScrubBaseTime(videoRef.current?.currentTime ?? 0);
                   setScrubTime(r * duration);
                 }}
                 onPointerMove={e => {
@@ -860,57 +1119,155 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
                   if (videoRef.current) videoRef.current.currentTime = target;
                   setTime(target);
                   setScrubTime(null);
+                  setScrubBaseTime(null);
                 }}
-                onPointerCancel={() => setScrubTime(null)}>
-                <div className={`relative w-full overflow-hidden rounded-full bg-white/22 transition-[height] duration-150 ${scrubTime !== null ? "h-[6px]" : "h-[3px] group-hover/sbar:h-[5px]"}`}>
+                onPointerCancel={() => { setScrubTime(null); setScrubBaseTime(null); }}
+              >
+                <div className={`relative w-full overflow-hidden rounded-full bg-white/25 transition-[height] duration-150 ${scrubTime !== null ? "h-[7px]" : "h-[4px] group-hover/sbar:h-[6px]"}`}>
                   <span className="absolute inset-y-0 left-0 origin-left bg-white/30" style={{ width: "100%", transform: `scaleX(${bufPct})` }} />
                   <span className="absolute inset-y-0 left-0 origin-left bg-accent" style={{ width: "100%", transform: `scaleX(${pct})` }} />
                 </div>
                 {duration > 0 && (
-                  <span className={`pointer-events-none absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent shadow-[0_0_0_4px_rgb(196_236_92/0.25)] transition-transform ${scrubTime !== null ? "scale-115" : "scale-0 group-hover/sbar:scale-100"}`}
+                  <span className={`pointer-events-none absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent shadow-[0_0_0_4px_rgb(196_236_92/0.25)] transition-transform ${scrubTime !== null ? "scale-115" : "scale-0 group-hover/sbar:scale-100"}`}
                     style={{ left: `${pct * 100}%` }} />
                 )}
               </div>
-              <span className="shrink-0 whitespace-nowrap font-mono text-[11px] text-white/75 tabular">
+              <span className="shrink-0 whitespace-nowrap font-mono text-[12.5px] text-white/80 tabular">
                 {formatClock(shownTime)} / {duration ? formatClock(duration) : "--:--"}
               </span>
             </div>
           </div>
         )}
 
+        {/* Settings Sheet (Speed, Quality, Fit, View, Delete) */}
+        <AnimatePresence>
+          {settingsDrawer && (
+            <motion.div
+              className="absolute inset-x-0 bottom-0 z-30 rounded-t-[22px] bg-[#141416]/95 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:bottom-5 sm:left-auto sm:right-5 sm:w-[360px] sm:rounded-[22px]"
+              style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)" }}
+              initial={{ y: "100%", opacity: 0.6 }}
+              animate={{ y: 0, opacity: 1 }}
+              exit={{ y: "100%", opacity: 0 }}
+              transition={spring.snappy}
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <p className="text-[15px] font-semibold">播放设置</p>
+                <button type="button" onClick={() => setSettingsDrawer(false)} aria-label="关闭设置"
+                  className="grid size-8 place-items-center rounded-full bg-white/10 text-white hover:bg-white/20">
+                  <XIcon size={16} />
+                </button>
+              </div>
+
+              <div className="mt-4 space-y-4">
+                <div>
+                  <p className="mb-2 text-[13px] text-white/65">播放倍速</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SHORT_SPEEDS.map(sp => (
+                      <button
+                        key={sp}
+                        type="button"
+                        onClick={() => applySpeed(sp)}
+                        className={`h-9 rounded-full px-3.5 font-mono text-[13px] tabular transition-colors ${speed === sp ? "bg-accent font-semibold text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}
+                      >
+                        {sp}×
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {canSwitchQuality && playInfo && (
+                  <div>
+                    <p className="mb-2 text-[13px] text-white/65">视频清晰度{qualityLabel ? `（当前 ${qualityLabel}）` : ""}</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[...(playInfo.qualities ?? [])].sort((a, b) => b.height - a.height).map(q => {
+                        const act = !usingOrigin && activeQuality?.id === q.id;
+                        return (
+                          <button key={q.id} type="button" onClick={() => chooseQuality(q.name)}
+                            className={`inline-flex h-9 items-center gap-1 rounded-full px-3.5 text-[13px] transition-colors ${act ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
+                            {act && <CheckIcon size={13} weight="bold" />}{q.name}
+                          </button>
+                        );
+                      })}
+                      {playInfo.origin_url && (
+                        <button type="button" onClick={() => chooseQuality("origin")}
+                          className={`inline-flex h-9 items-center gap-1 rounded-full px-3.5 text-[13px] transition-colors ${usingOrigin ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
+                          {usingOrigin && <CheckIcon size={13} weight="bold" />}原画
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <p className="mb-2 text-[13px] text-white/65">画面与视图</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={() => applyFit("contain")}
+                      className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] transition-colors ${fitMode === "contain" ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
+                      <FrameCornersIcon size={15} />完整适应
+                    </button>
+                    <button type="button" onClick={() => applyFit("cover")}
+                      className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] transition-colors ${fitMode === "cover" ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
+                      <FrameCornersIcon size={15} />铺满全屏
+                    </button>
+                    <button type="button" onClick={() => { setSettingsDrawer(false); setCleanMode(true); }}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/10 px-3.5 text-[13px] text-white hover:bg-white/18">
+                      <EyeSlashIcon size={15} />清屏模式
+                    </button>
+                    <button type="button" onClick={() => { setLandscape(l => !l); setSettingsDrawer(false); }}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/10 px-3.5 text-[13px] text-white hover:bg-white/18 sm:hidden">
+                      {landscape ? <CornersInIcon size={15} /> : <CornersOutIcon size={15} />}{landscape ? "退出横屏" : "横屏旋转"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="border-t border-white/10 pt-3">
+                  <button
+                    type="button"
+                    onClick={() => void deleteCurrent()}
+                    className={`flex h-10 w-full items-center justify-center gap-2 rounded-[12px] text-[13.5px] font-medium transition-colors ${confirmDel ? "bg-danger text-white" : "bg-white/8 text-danger hover:bg-danger/15"}`}
+                  >
+                    <TrashIcon size={16} />{confirmDel ? "确认永久删除此短视频" : "删除此短视频"}
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Quick Tag Drawer */}
         <AnimatePresence>
           {tagDrawer && (
-            <motion.div className="absolute inset-x-0 bottom-0 z-30 rounded-t-[20px] bg-[#141416]/95 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl"
-              style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.1)" }}
+            <motion.div className="absolute inset-x-0 bottom-0 z-30 rounded-t-[22px] bg-[#141416]/95 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:bottom-5 sm:left-auto sm:right-5 sm:w-[380px] sm:rounded-[22px]"
+              style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)" }}
               initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }} transition={spring.snappy}
               onClick={e => e.stopPropagation()}>
               <div className="flex items-center justify-between">
-                <p className="text-[14px] font-semibold">给这条短视频打标签</p>
-                <button type="button" onClick={() => setTagDrawer(false)} className="grid size-8 place-items-center rounded-full bg-white/10 text-white"><XIcon size={16} /></button>
+                <p className="text-[15px] font-semibold">给这条短视频打标签</p>
+                <button type="button" onClick={() => setTagDrawer(false)} aria-label="关闭标签" className="grid size-8 place-items-center rounded-full bg-white/10 text-white"><XIcon size={16} /></button>
               </div>
               <div className="mt-3 flex flex-wrap gap-2">
                 {tagCandidates.map(t => {
                   const active = tags.includes(t);
                   return (
                     <button key={t} type="button" onClick={() => void saveTags(active ? tags.filter(x => x !== t) : [...tags, t])}
-                      className={`rounded-full px-3 py-1 text-[12.5px] transition-colors ${active ? "bg-accent text-accent-ink font-medium" : "bg-white/10 text-white/80 hover:bg-white/20"}`}>
+                      className={`rounded-full px-3.5 py-1.5 text-[13px] transition-colors ${active ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white/85 hover:bg-white/20"}`}>
                       #{prettyShortTag(t)}
                     </button>
                   );
                 })}
               </div>
-              <form className="mt-3 flex gap-2" onSubmit={e => {
+              <form className="mt-4 flex gap-2" onSubmit={e => {
                 e.preventDefault();
                 const clean = newTag.trim().replace(/^#/, "");
                 if (!clean) return;
                 setNewTag("");
                 if (!tags.includes(clean)) void saveTags([...tags, clean]);
               }}>
-                <input className="h-9 flex-1 rounded-[10px] bg-white/10 px-3 text-[13px] text-white placeholder:text-white/40 focus:outline-none"
+                <input className="h-10 flex-1 rounded-[10px] bg-white/10 px-3.5 text-[14px] text-white placeholder:text-white/45 focus:outline-none"
                   value={newTag} onChange={e => setNewTag(e.target.value)} placeholder="输入新标签名…" />
-                <button type="submit" className="btn btn-primary h-9 shrink-0 px-3.5 text-[12.5px]">
-                  <PlusIcon size={14} />添加
+                <button type="submit" className="btn btn-primary h-10 shrink-0 px-4 text-[13.5px]">
+                  <PlusIcon size={15} />添加
                 </button>
               </form>
             </motion.div>
@@ -920,29 +1277,40 @@ export function ShortsFeed({ items: initialItems, allItems, allTags, startIndex,
         {/* Batch Collection Drawer */}
         <AnimatePresence>
           {batchDrawer && batchClips.length > 1 && (
-            <motion.div className="absolute inset-x-0 bottom-0 z-30 max-h-[55dvh] overflow-y-auto rounded-t-[20px] bg-[#141416]/95 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl"
-              style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.1)" }}
+            <motion.div className="absolute inset-x-0 bottom-0 z-30 max-h-[58dvh] overflow-y-auto rounded-t-[22px] bg-[#141416]/95 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:bottom-5 sm:left-auto sm:right-5 sm:w-[460px] sm:rounded-[22px]"
+              style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)" }}
               initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }} transition={spring.snappy}
               onClick={e => e.stopPropagation()}>
               <div className="flex items-center justify-between">
-                <p className="text-[14px] font-semibold">同批次合集（共 {batchClips.length} 段）</p>
-                <button type="button" onClick={() => setBatchDrawer(false)} className="grid size-8 place-items-center rounded-full bg-white/10 text-white"><XIcon size={16} /></button>
+                <p className="text-[15px] font-semibold">同批次合集（共 {batchClips.length} 段）</p>
+                <button type="button" onClick={() => setBatchDrawer(false)} aria-label="关闭合集" className="grid size-8 place-items-center rounded-full bg-white/10 text-white"><XIcon size={16} /></button>
               </div>
-              <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {batchClips.map(clip => {
+              <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                {batchClips.map((clip, bIdx) => {
                   const targetIdx = items.findIndex(x => x.key === clip.key);
                   const active = clip.key === current.key;
                   const cThumb = clip.thumb ? adultImageSrc(clip.thumb) : "";
                   return (
                     <button key={clip.key} type="button"
-                      onClick={() => { if (targetIdx >= 0) { setIndex(targetIdx); setBatchDrawer(false); } }}
-                      className={`flex items-center gap-2 rounded-[10px] p-1.5 text-left transition-colors ${active ? "bg-accent/20 ring-1 ring-accent" : "bg-white/8 hover:bg-white/14"}`}>
-                      <div className="h-11 w-16 shrink-0 overflow-hidden rounded-[6px] bg-black/50">
+                      onClick={() => {
+                        if (targetIdx >= 0) {
+                          setIndex(targetIdx);
+                        } else {
+                          if (!savedPlaylistRef.current) {
+                            savedPlaylistRef.current = { items: playlistItems, index };
+                          }
+                          setPlaylistItems(batchClips);
+                          setIndex(bIdx);
+                        }
+                        setBatchDrawer(false);
+                      }}
+                      className={`flex items-center gap-2 rounded-[10px] p-2 text-left transition-colors ${active ? "bg-accent/20 ring-1 ring-accent" : "bg-white/8 hover:bg-white/14"}`}>
+                      <div className="h-12 w-16 shrink-0 overflow-hidden rounded-[6px] bg-black/50">
                         {cThumb && <img src={cThumb} alt="" className="size-full object-cover" />}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[12px] font-medium">第 {clip.batch_index} 段</p>
-                        <p className="text-[11px] text-white/55 tabular">{clip.size ? formatBytes(clip.size) : ""}</p>
+                        <p className="truncate text-[13px] font-medium">第 {clip.batch_index} 段</p>
+                        <p className="text-[12px] text-white/65 tabular">{clip.size ? formatBytes(clip.size) : ""}</p>
                       </div>
                     </button>
                   );

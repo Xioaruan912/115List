@@ -4,6 +4,8 @@ import {
   LONG_SPEEDS,
   loadFit,
   loadPreferredExternal,
+  loadShortsCardAspect,
+  loadShortsLoop,
   loadSkipIntro,
   loadSkipOutro,
   loadSound,
@@ -14,6 +16,8 @@ import {
   nearestPreviewFrame,
   saveFit,
   savePreferredExternal,
+  saveShortsCardAspect,
+  saveShortsLoop,
   saveSkipIntro,
   saveSkipOutro,
   saveSound,
@@ -106,5 +110,19 @@ describe("playerPrefs", () => {
     expect(loadSubDelay("/tv/show")).toBe(-30);
     expect(saveSubDelay("/tv/show", 0)).toBe(0);
     expect(loadSubDelay("/tv/show")).toBe(0);
+  });
+
+  it("persists shorts loop and card aspect preferences", () => {
+    expect(loadShortsLoop()).toBe(true);
+    saveShortsLoop(false);
+    expect(loadShortsLoop()).toBe(false);
+    saveShortsLoop(true);
+    expect(loadShortsLoop()).toBe(true);
+
+    expect(loadShortsCardAspect()).toBe("portrait");
+    saveShortsCardAspect("landscape");
+    expect(loadShortsCardAspect()).toBe("landscape");
+    saveShortsCardAspect("portrait");
+    expect(loadShortsCardAspect()).toBe("portrait");
   });
 });

@@ -328,17 +328,36 @@ func InferShortTags(title string) []string {
 	return out
 }
 
-// SetDuration saves a probed duration (seconds) onto an indexed short clip when missing.
-func (s *ShortsStore) SetDuration(key string, dur float64) {
-	if key == "" || dur <= 0 {
-		return
+// SetMediaMeta updates missing/changed video dimensions and duration onto an indexed short clip.
+func (s *ShortsStore) SetMediaMeta(key string, width, height int, dur float64) bool {
+	if key == "" {
+		return false
 	}
 	s.mu.Lock()
-	if it, ok := s.items[key]; ok && it.Duration <= 0 {
+	defer s.mu.Unlock()
+	it, ok := s.items[key]
+	if !ok {
+		return false
+	}
+	changed := false
+	if width > 0 && height > 0 && (it.Width != width || it.Height != height) {
+		it.Width = width
+		it.Height = height
+		changed = true
+	}
+	if dur > 0 && it.Duration <= 0 {
 		it.Duration = dur
+		changed = true
+	}
+	if changed {
 		s.scheduleSaveLocked()
 	}
-	s.mu.Unlock()
+	return changed
+}
+
+// SetDuration saves a probed duration (seconds) onto an indexed short clip when missing.
+func (s *ShortsStore) SetDuration(key string, dur float64) {
+	s.SetMediaMeta(key, 0, 0, dur)
 }
 
 func mergeUniqueTags(a, b []string) []string {

@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net/http"
 	"net/url"
@@ -235,7 +238,7 @@ func startShortsScan(force bool) bool {
 
 				switch dName {
 				case "收藏":
-					crawlShortsSubtree(ctx, store, dPath, "", nil, true, 0)
+					crawlShortsSubtree(ctx, store, dPath, "", nil, true, nil, 0)
 				case "标签收藏":
 					tagDirs, err := fs.List(ctx, dPath, &fs.ListArgs{})
 					if err == nil {
@@ -247,7 +250,7 @@ func startShortsScan(force bool) bool {
 								return
 							}
 							tName := td.GetName()
-							crawlShortsSubtree(ctx, store, stdpath.Join(dPath, tName), "", []string{tName}, false, 0)
+							crawlShortsSubtree(ctx, store, stdpath.Join(dPath, tName), "", []string{tName}, false, nil, 0)
 						}
 					}
 				default:
@@ -255,7 +258,7 @@ func startShortsScan(force bool) bool {
 					if isDate {
 						dateHint = dName
 					}
-					allComplete := crawlShortsSubtree(ctx, store, dPath, dateHint, nil, false, 0)
+					allComplete := crawlShortsSubtree(ctx, store, dPath, dateHint, nil, false, nil, 0)
 					if isDate && allComplete {
 						// Only freeze date folders older than 2 days so today/yesterday keep picking up new batches.
 						if t, err := time.Parse("2006-01-02", dName); err == nil && time.Since(t) > 48*time.Hour {
@@ -293,8 +296,17 @@ func indexLooseShort(store *tgvio.ShortsStore, dir string, o model.Obj, dateHint
 	})
 }
 
+type shortManifestMedia struct {
+	originalName string
+	duration     float64
+	width        int
+	height       int
+	sha256       string
+	index        int
+}
+
 // crawlShortsSubtree scans a date/batch/tag folder up to depth 3, reading TGVIO manifest.json when present.
-func crawlShortsSubtree(ctx context.Context, store *tgvio.ShortsStore, dir, dateHint string, tags []string, starred bool, depth int) bool {
+func crawlShortsSubtree(ctx context.Context, store *tgvio.ShortsStore, dir, dateHint string, tags []string, starred bool, inherited map[string]shortManifestMedia, depth int) bool {
 	if depth > 3 || ctx.Err() != nil {
 		return false
 	}
@@ -337,15 +349,11 @@ func crawlShortsSubtree(ctx context.Context, store *tgvio.ShortsStore, dir, date
 		}
 	}
 
-	// Parse manifest.json if present in this batch folder.
-	manifestByName := map[string]struct {
-		originalName string
-		duration     float64
-		width        int
-		height       int
-		sha256       string
-		index        int
-	}{}
+	// Parse manifest.json if present in this batch folder, inheriting parent media metadata if needed.
+	manifestByName := map[string]shortManifestMedia{}
+	for k, v := range inherited {
+		manifestByName[k] = v
+	}
 	manifestDate := dateHint
 	if hasManifest {
 		var m tgvioManifest
@@ -355,14 +363,7 @@ func crawlShortsSubtree(ctx context.Context, store *tgvio.ShortsStore, dir, date
 			}
 			for _, item := range m.Media {
 				base := stdpath.Base(item.Path)
-				manifestByName[base] = struct {
-					originalName string
-					duration     float64
-					width        int
-					height       int
-					sha256       string
-					index        int
-				}{
+				manifestByName[base] = shortManifestMedia{
 					originalName: strings.TrimSpace(item.OriginalName),
 					duration:     item.DurationSeconds,
 					width:        item.Width,
@@ -401,6 +402,9 @@ func crawlShortsSubtree(ctx context.Context, store *tgvio.ShortsStore, dir, date
 				base := strings.TrimSuffix(name, stdpath.Ext(name))
 				if len(base) >= 10 && isHexLike(base) {
 					parentLabel := stdpath.Base(dir)
+					if parentLabel == "media" {
+						parentLabel = stdpath.Base(stdpath.Dir(dir))
+					}
 					if manifestDate != "" {
 						title = manifestDate + " · #" + parentLabel
 					} else {
@@ -448,7 +452,11 @@ func crawlShortsSubtree(ctx context.Context, store *tgvio.ShortsStore, dir, date
 		if subDate == "" && reShortsDateDir.MatchString(sd.GetName()) {
 			subDate = sd.GetName()
 		}
-		if !crawlShortsSubtree(ctx, store, subPath, subDate, tags, starred, depth+1) {
+		var subInherited map[string]shortManifestMedia
+		if sd.GetName() == "media" && len(manifestByName) > 0 {
+			subInherited = manifestByName
+		}
+		if !crawlShortsSubtree(ctx, store, subPath, subDate, tags, starred, subInherited, depth+1) {
 			allSubComplete = false
 		}
 	}
@@ -509,6 +517,55 @@ var (
 	}{m: map[string]chan struct{}{}}
 )
 
+func decodeThumbDims(filePath string) (int, int) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return 0, 0
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
+		return 0, 0
+	}
+	return cfg.Width, cfg.Height
+}
+
+var shortsDimBackfillOnce sync.Once
+
+func backfillShortDimsFromThumbs() {
+	store := shortsStore()
+	items := store.List()
+	if len(items) == 0 {
+		return
+	}
+	vThumbs := tgvio.VideoThumbs(flags.DataDir)
+	sDir := filepath.Join(flags.DataDir, "tgvio", "shorts_thumbs")
+	for _, it := range items {
+		if it.Width > 0 && it.Height > 0 {
+			continue
+		}
+		storage, actual, err := op.GetStorageAndActualPath(it.Key)
+		if err != nil {
+			continue
+		}
+		tKey := tgvio.ThumbKey(storage.GetStorage().ID, actual, it.Size, time.Unix(it.ModTime, 0))
+		thumbPath := ""
+		if existing, ok := vThumbs.File(tKey); ok {
+			thumbPath = existing
+		} else {
+			cand := filepath.Join(sDir, tKey+".jpg")
+			if info, statErr := os.Stat(cand); statErr == nil && info.Size() > 0 {
+				thumbPath = cand
+			}
+		}
+		if thumbPath != "" {
+			if w, h := decodeThumbDims(thumbPath); w > 0 && h > 0 {
+				store.SetMediaMeta(it.Key, w, h, 0)
+			}
+		}
+	}
+}
+
 // TgvioShortsThumb: GET /api/tgvio/shorts/thumb?key=...&tk=...&at=...
 // Serves cached JPEG thumbnail or lazily captures 1 frame (115 Cloud HLS first, direct link ffmpeg fallback for tiny clips).
 func TgvioShortsThumb(c *gin.Context) {
@@ -533,6 +590,11 @@ func TgvioShortsThumb(c *gin.Context) {
 	tKey := tgvio.ThumbKey(storage.GetStorage().ID, actual, it.Size, time.Unix(it.ModTime, 0))
 	// 1. Check shared VideoThumbs cache first
 	if existing, ok := tgvio.VideoThumbs(flags.DataDir).File(tKey); ok {
+		if it.Width == 0 || it.Height == 0 {
+			if w, h := decodeThumbDims(existing); w > 0 && h > 0 {
+				shortsStore().SetMediaMeta(it.Key, w, h, 0)
+			}
+		}
 		c.Header("Cache-Control", "private, max-age=604800")
 		c.File(existing)
 		return
@@ -541,6 +603,11 @@ func TgvioShortsThumb(c *gin.Context) {
 	dir := filepath.Join(flags.DataDir, "tgvio", "shorts_thumbs")
 	outPath := filepath.Join(dir, tKey+".jpg")
 	if info, err := os.Stat(outPath); err == nil && info.Size() > 0 {
+		if it.Width == 0 || it.Height == 0 {
+			if w, h := decodeThumbDims(outPath); w > 0 && h > 0 {
+				shortsStore().SetMediaMeta(it.Key, w, h, 0)
+			}
+		}
 		c.Header("Cache-Control", "private, max-age=604800")
 		c.File(outPath)
 		return
@@ -685,6 +752,11 @@ func TgvioShortsThumb(c *gin.Context) {
 		c.String(http.StatusNotFound, fmt.Sprintf("thumb unavailable for %s", tKey))
 		return
 	}
+	if it.Width == 0 || it.Height == 0 {
+		if w, h := decodeThumbDims(outPath); w > 0 && h > 0 {
+			shortsStore().SetMediaMeta(it.Key, w, h, 0)
+		}
+	}
 	c.Header("Cache-Control", "private, max-age=604800")
 	c.File(outPath)
 }
@@ -713,6 +785,7 @@ func TgvioShortsList(c *gin.Context) {
 		return
 	}
 	store := shortsStore()
+	shortsDimBackfillOnce.Do(func() { go backfillShortDimsFromThumbs() })
 	items := store.List()
 	running, scanned, total, lastErr := shortsScanStatus()
 
@@ -955,14 +1028,18 @@ func TgvioShortsDedup(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"started": true, "running": true, "done": 0, "total": len(targets), "failed": 0})
 }
 
-// TgvioShortsWatched: POST /api/tgvio/shorts/watched {key?: string, clear?: bool}
+// TgvioShortsWatched: POST /api/tgvio/shorts/watched {key?: string, clear?: bool, meta_only?: bool, width?: int, height?: int, duration?: float64}
 func TgvioShortsWatched(c *gin.Context) {
 	if _, ok := requireAdultUnlocked(c); !ok {
 		return
 	}
 	var req struct {
-		Key   string `json:"key"`
-		Clear bool   `json:"clear"`
+		Key      string  `json:"key"`
+		Clear    bool    `json:"clear"`
+		MetaOnly bool    `json:"meta_only"`
+		Width    int     `json:"width"`
+		Height   int     `json:"height"`
+		Duration float64 `json:"duration"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ErrorResp(c, err, 400)
@@ -975,6 +1052,13 @@ func TgvioShortsWatched(c *gin.Context) {
 	}
 	if req.Key == "" {
 		common.ErrorStrResp(c, "key is required", 400)
+		return
+	}
+	if req.Width > 0 || req.Height > 0 || req.Duration > 0 {
+		shortsStore().SetMediaMeta(req.Key, req.Width, req.Height, req.Duration)
+	}
+	if req.MetaOnly {
+		common.SuccessResp(c, gin.H{"ok": true})
 		return
 	}
 	ok := shortsStore().MarkWatched(req.Key)
@@ -1072,6 +1156,11 @@ func warmCaptureOneShort(ctx context.Context, it tgvio.ShortItem, dir string) bo
 									_, copyErr := io.Copy(seg, io.LimitReader(resp.Body, 32<<20))
 									seg.Close()
 									if copyErr == nil && tgvio.Frame(ctx, seg.Name(), outPath) == nil {
+										if it.Width == 0 || it.Height == 0 {
+											if w, h := decodeThumbDims(outPath); w > 0 && h > 0 {
+												shortsStore().SetMediaMeta(it.Key, w, h, 0)
+											}
+										}
 										_ = os.Remove(seg.Name())
 										resp.Body.Close()
 										return true
@@ -1117,6 +1206,14 @@ func warmCaptureOneShort(ctx context.Context, it tgvio.ShortItem, dir string) bo
 		if err := cmd.Run(); err == nil {
 			if info, statErr := os.Stat(tmp); statErr == nil && info.Size() > 0 {
 				if os.Rename(tmp, outPath) == nil {
+					if it.Width == 0 || it.Height == 0 {
+						if w, h := decodeThumbDims(outPath); w > 0 && h > 0 {
+							shortsStore().SetMediaMeta(it.Key, w, h, 0)
+						}
+					}
+					if it.Duration == 0 {
+						go probeShortDuration(it.Key, link.URL, hdrs.String())
+					}
 					return true
 				}
 			}
@@ -1197,6 +1294,7 @@ var shortsAutoWarmOnce sync.Once
 func StartShortsAutoWarm() {
 	shortsAutoWarmOnce.Do(func() {
 		go func() {
+			shortsDimBackfillOnce.Do(backfillShortDimsFromThumbs)
 			time.Sleep(15 * time.Second)
 			startShortsThumbWarm()
 
@@ -1258,8 +1356,19 @@ func TgvioShortsThumbWarm(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"running": running, "done": done, "total": total})
 }
 
+type shortsPlayEntry struct {
+	ticket    string
+	qualities []tgvio.CloudQuality
+	expires   time.Time
+}
+
+var shortsPlayCache = struct {
+	sync.Mutex
+	m map[string]shortsPlayEntry
+}{m: map[string]shortsPlayEntry{}}
+
 // TgvioShortsPlay: GET /api/tgvio/shorts/play?key=...
-// Resolves folder password + issues a 115 cloud HLS playback ticket in one single round-trip.
+// Resolves folder password + issues (or reuses cached) 115 cloud HLS playback ticket in one single round-trip.
 func TgvioShortsPlay(c *gin.Context) {
 	user, ok := requireAdultUnlocked(c)
 	if !ok {
@@ -1287,17 +1396,65 @@ func TgvioShortsPlay(c *gin.Context) {
 
 	var qualities []tgvio.CloudQuality
 	ticket := ""
-	if storage, actual, err := op.GetStorageAndActualPath(it.Key); err == nil {
-		if cloud, ok := storage.(tgvio.CloudVideo); ok {
-			ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
-			defer cancel()
-			if obj, err := op.Get(ctx, storage, actual); err == nil && obj != nil {
-				if qs, err := cloud.CloudQualities(ctx, obj); err == nil && len(qs) > 0 {
-					qualities = qs
-					ticket = issueTicket(it.Key)
-					videoTickets.Lock()
-					videoTickets.m[ticket].storage, videoTickets.m[ticket].obj = storage, obj
-					videoTickets.Unlock()
+	now := time.Now()
+	shortsPlayCache.Lock()
+	if cached, hit := shortsPlayCache.m[it.Key]; hit && now.Before(cached.expires) {
+		if _, valid := lookupTicket(cached.ticket); valid {
+			ticket = cached.ticket
+			qualities = cached.qualities
+		}
+	}
+	shortsPlayCache.Unlock()
+
+	if ticket == "" {
+		if storage, actual, err := op.GetStorageAndActualPath(it.Key); err == nil {
+			if cloud, ok := storage.(tgvio.CloudVideo); ok {
+				ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+				defer cancel()
+				if obj, err := op.Get(ctx, storage, actual); err == nil && obj != nil {
+					if qs, err := cloud.CloudQualities(ctx, obj); err == nil && len(qs) > 0 {
+						qualities = qs
+						ticket = issueTicket(it.Key)
+						videoTickets.Lock()
+						videoTickets.m[ticket].storage, videoTickets.m[ticket].obj = storage, obj
+						videoTickets.Unlock()
+
+						shortsPlayCache.Lock()
+						if len(shortsPlayCache.m) > 1000 {
+							for k, v := range shortsPlayCache.m {
+								if now.After(v.expires) {
+									delete(shortsPlayCache.m, k)
+								}
+							}
+						}
+						shortsPlayCache.m[it.Key] = shortsPlayEntry{
+							ticket:    ticket,
+							qualities: qs,
+							expires:   now.Add(25 * time.Minute),
+						}
+						shortsPlayCache.Unlock()
+
+						// Background-warm the CloudPlaylist and backfill duration if missing.
+						pick := qs[0]
+						for _, q := range qs {
+							if q.Height > 0 && q.Height <= 1080 && (pick.Height == 0 || pick.Height > 1080 || q.Height > pick.Height) {
+								pick = q
+							}
+						}
+						go func(itemKey string, duration float64, cl tgvio.CloudVideo, o model.Obj, qid string) {
+							bgCtx, bgCancel := context.WithTimeout(context.Background(), 5*time.Second)
+							defer bgCancel()
+							if pl, err := cl.CloudPlaylist(bgCtx, o, qid); err == nil && len(pl.Segments) > 0 && duration <= 0 {
+								var totalDur float64
+								for _, seg := range pl.Segments {
+									totalDur += seg.Duration
+								}
+								if totalDur > 0 {
+									shortsStore().SetDuration(itemKey, totalDur)
+								}
+							}
+						}(it.Key, it.Duration, cloud, obj, pick.ID)
+					}
 				}
 			}
 		}

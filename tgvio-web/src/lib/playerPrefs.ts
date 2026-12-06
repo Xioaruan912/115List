@@ -13,8 +13,11 @@ export const SKIP_OUTRO_KEY = "tgvio-web:skip-outro";
 export const SUB_DELAY_KEY = "tgvio-web:sub-delay";
 export const SUB_STYLE_KEY = "tgvio-web:sub-style";
 export const EXT_PLAYER_KEY = "tgvio-web:ext-player";
+export const SHORTS_LOOP_KEY = "tgvio-web:shorts-loop";
+export const SHORTS_CARD_ASPECT_KEY = "tgvio-web:shorts-card-aspect";
 
 export type VideoFit = "contain" | "cover";
+export type ShortsCardAspect = "portrait" | "landscape";
 export type SubtitleSize = "sm" | "md" | "lg";
 export type SubtitleBottom = "low" | "mid" | "high";
 
@@ -72,6 +75,30 @@ export function loadFit(scope: "long" | "short"): VideoFit {
 
 export function saveFit(scope: "long" | "short", fit: VideoFit): void {
   try { localStorage.setItem(`${FIT_KEY}:${scope}`, fit); } catch { /* ignore */ }
+}
+
+export function loadShortsLoop(): boolean {
+  try {
+    return localStorage.getItem(SHORTS_LOOP_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function saveShortsLoop(loop: boolean): void {
+  try { localStorage.setItem(SHORTS_LOOP_KEY, loop ? "1" : "0"); } catch { /* ignore */ }
+}
+
+export function loadShortsCardAspect(): ShortsCardAspect {
+  try {
+    return localStorage.getItem(SHORTS_CARD_ASPECT_KEY) === "landscape" ? "landscape" : "portrait";
+  } catch {
+    return "portrait";
+  }
+}
+
+export function saveShortsCardAspect(aspect: ShortsCardAspect): void {
+  try { localStorage.setItem(SHORTS_CARD_ASPECT_KEY, aspect); } catch { /* ignore */ }
 }
 
 export function loadSkipIntro(folderKey: string, fallback = 90): number {
