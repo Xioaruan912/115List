@@ -191,13 +191,44 @@ func TgvioLibrary(c *gin.Context) {
 		allowed[dir] = ok
 		return ok
 	}
+	inCollectionParent := func(entry tgvio.Poster, path string) bool {
+		if entry.Kind != "movie" {
+			return false
+		}
+		up := stdpath.Dir(path)
+		if up == "/" || posters().InLibrary(up) && posters().InLibrary(stdpath.Dir(up)) == false {
+			// up is the library root itself (e.g. /影视库), not a collection folder
+			for _, root := range posters().Config().Paths {
+				if root == up {
+					return false
+				}
+			}
+		}
+		upBase := tgvio.Fold(stdpath.Base(up))
+		if upBase == "" {
+			return false
+		}
+		titleFold := tgvio.Fold(entry.Title)
+		if titleFold != "" && (strings.HasPrefix(titleFold, upBase) || strings.HasPrefix(upBase, titleFold)) {
+			return true
+		}
+		_, colName := posters().CachedFilmCollection(entry.ID)
+		if entry.CollectionName != "" {
+			colName = entry.CollectionName
+		}
+		colFold := tgvio.Fold(strings.TrimSuffix(strings.TrimSuffix(colName, "（系列）"), "系列"))
+		return colFold != "" && (strings.Contains(upBase, colFold) || strings.Contains(colFold, upBase))
+	}
 	better := func(cur *pick, file bool, entry tgvio.Poster, path string) bool {
-		// A folder over a file, the series' own folder over a season's, then the shallower one.
+		// A folder over a file, the series' own folder over a season's, then inside a collection folder, then the shallower one.
 		if cur.file != file {
 			return !file
 		}
 		if (cur.entry.Season == 0) != (entry.Season == 0) {
 			return entry.Season == 0
+		}
+		if curIn, newIn := inCollectionParent(cur.entry, cur.path), inCollectionParent(entry, path); curIn != newIn {
+			return newIn
 		}
 		return strings.Count(path, "/") < strings.Count(cur.path, "/")
 	}

@@ -1,6 +1,9 @@
 package handles
 
 import (
+	stdpath "path"
+	"strings"
+
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
@@ -117,6 +120,31 @@ func seriesFor(c *gin.Context, req *seriesReq) {
 		for i := range films.Parts {
 			films.Parts[i].Poster = posterURL("w342", films.Parts[i].Poster)
 			films.Parts[i].Backdrop = posterURL("w1280", films.Parts[i].Backdrop)
+			if pl := films.Parts[i].Place; strings.HasPrefix(pl, "/") {
+				if share != nil {
+					if share.mayOpen(pl) {
+						if shown, ok := share.shown(pl); ok {
+							films.Parts[i].Place = shown
+						} else {
+							films.Parts[i].Place = ""
+						}
+					} else {
+						films.Parts[i].Place = ""
+					}
+				} else {
+					dirOf := stdpath.Dir(pl)
+					meta, merr := op.GetNearestMeta(dirOf)
+					if (merr == nil || errors.Is(errors.Cause(merr), errs.MetaNotFound)) && webCanAccess(user, meta, dirOf, "") {
+						if shown, ok := user.ShowPath(pl); ok {
+							films.Parts[i].Place = shown
+						} else {
+							films.Parts[i].Place = ""
+						}
+					} else {
+						films.Parts[i].Place = ""
+					}
+				}
+			}
 		}
 		common.SuccessResp(c, gin.H{"series": nil, "films": films})
 		return

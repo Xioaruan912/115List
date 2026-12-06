@@ -20,18 +20,20 @@ import (
 // Posters for films and series, from TMDB (see internal/tgvio/tmdb.go).
 
 type posterOut struct {
-	Kind     string  `json:"kind"`
-	ID       int     `json:"id"`
-	Title    string  `json:"title"`
-	Original string  `json:"original,omitempty"`
-	Year     int     `json:"year,omitempty"`
-	Poster   string  `json:"poster,omitempty"`
-	Backdrop string  `json:"backdrop,omitempty"`
-	Overview string  `json:"overview,omitempty"`
-	Rating   float64 `json:"rating,omitempty"`
-	Manual   bool    `json:"manual,omitempty"`
-	Season   int     `json:"season,omitempty"`
-	Cat      string  `json:"cat,omitempty"`
+	Kind           string  `json:"kind"`
+	ID             int     `json:"id"`
+	Title          string  `json:"title"`
+	Original       string  `json:"original,omitempty"`
+	Year           int     `json:"year,omitempty"`
+	Poster         string  `json:"poster,omitempty"`
+	Backdrop       string  `json:"backdrop,omitempty"`
+	Overview       string  `json:"overview,omitempty"`
+	Rating         float64 `json:"rating,omitempty"`
+	Manual         bool    `json:"manual,omitempty"`
+	Season         int     `json:"season,omitempty"`
+	Cat            string  `json:"cat,omitempty"`
+	Collection     int     `json:"collection,omitempty"`
+	CollectionName string  `json:"collection_name,omitempty"`
 }
 
 func posterURL(size, file string) string {
@@ -45,8 +47,13 @@ func toPosterOut(p *tgvio.Poster) *posterOut {
 	if p == nil || p.None {
 		return nil
 	}
+	col, colName := p.Collection, p.CollectionName
+	if col == 0 && p.Kind == "movie" {
+		col, colName = posters().CachedFilmCollection(p.ID)
+	}
 	return &posterOut{Kind: p.Kind, ID: p.ID, Title: p.Title, Original: p.Original, Year: p.Year,
-		Poster: posterURL("w342", p.Poster), Backdrop: posterURL("w1280", p.Backdrop), Overview: p.Overview, Rating: p.Rating, Manual: p.Manual, Season: p.Season, Cat: p.Cat}
+		Poster: posterURL("w342", p.Poster), Backdrop: posterURL("w1280", p.Backdrop), Overview: p.Overview, Rating: p.Rating, Manual: p.Manual, Season: p.Season, Cat: p.Cat,
+		Collection: col, CollectionName: colName}
 }
 
 func posters() *tgvio.TMDB { return tgvio.Posters(flags.DataDir) }

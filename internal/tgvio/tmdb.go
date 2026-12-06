@@ -592,6 +592,20 @@ func (t *TMDB) FilmCollection(ctx context.Context, id int) (int, string) {
 	return p.Collection, p.CollectionName
 }
 
+// CachedFilmCollection returns the film's TMDB collection from the in-memory details
+// cache without triggering any network request.
+func (t *TMDB) CachedFilmCollection(id int) (int, string) {
+	if id <= 0 {
+		return 0, ""
+	}
+	key := "movie/" + strconv.Itoa(id) + "/" + t.Config().Language
+	p, _, ok := detailsMemo.get(key)
+	if !ok || p == nil || p.None {
+		return 0, ""
+	}
+	return p.Collection, p.CollectionName
+}
+
 // DiscoverShelf holds high-rated, multi-genre movies, TV shows, and variety shows
 // for the empty-state discovery shelf in ResourceFinder.
 type DiscoverShelf struct {

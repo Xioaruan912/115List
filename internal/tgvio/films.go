@@ -5,6 +5,7 @@ import (
 	stdpath "path"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -222,11 +223,25 @@ func (t *TMDB) Films(ctx context.Context, dir string, entries []RenameEntry) (*F
 		return nil, err
 	}
 	// The folder is one film: its series' other films may be beside it
-	// ("星球大战合集/星球大战2 (2002)/"), known from the poster records of the
-	// folder above (no drive listing). A folder there over a video file.
+	// ("星球大战合集/星球大战2 (2002)/"), or anywhere else in the library
+	// ("潜伏/潜伏2 (2013)/" while looking at "潜伏 (2011)/"), known from the
+	// poster records (no drive listing). A folder over a video file.
+	partIDs := map[int]bool{}
+	for _, item := range c.Parts {
+		partIDs[item.ID] = true
+	}
+	hasExtrasSeg := func(p string) bool {
+		for _, seg := range strings.Split(strings.Trim(p, "/"), "/") {
+			if seg != "" && extrasFolder.MatchString(strings.TrimSpace(seg)) {
+				return true
+			}
+		}
+		return false
+	}
+	up := stdpath.Dir(dir)
+	var libEntries []Poster
+	t.mu.Lock()
 	if own != nil {
-		up := stdpath.Dir(dir)
-		t.mu.Lock()
 		for _, entry := range t.entries {
 			if entry.Dir != up || entry.None || entry.Kind != "movie" || entry.Name == "" || entry.Name == pathBase(dir) {
 				continue
@@ -235,7 +250,24 @@ func (t *TMDB) Films(ctx context.Context, dir string, entries []RenameEntry) (*F
 				byFilm[entry.ID] = entry.Name
 			}
 		}
-		t.mu.Unlock()
+	}
+	for _, entry := range t.entries {
+		if !entry.None && entry.Kind == "movie" && entry.Name != "" && partIDs[entry.ID] {
+			libEntries = append(libEntries, *entry)
+		}
+	}
+	t.mu.Unlock()
+	for _, entry := range libEntries {
+		if !t.InLibrary(entry.Dir) {
+			continue
+		}
+		full := stdpath.Join(entry.Dir, entry.Name)
+		if full == dir || hasExtrasSeg(full) {
+			continue
+		}
+		if cur := byFilm[entry.ID]; cur == "" || cur != "." && mediaExt.MatchString(cur) && !mediaExt.MatchString(entry.Name) {
+			byFilm[entry.ID] = full
+		}
 	}
 	view := &FilmsView{Kind: "collection", Film: own, ID: c.ID, Name: c.Name, Overview: c.Overview, Poster: c.PosterPath, Backdrop: c.BackdropPath}
 	for _, item := range c.Parts {

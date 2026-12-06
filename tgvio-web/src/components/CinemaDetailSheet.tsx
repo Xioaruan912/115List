@@ -1,0 +1,455 @@
+import {
+  BellSimpleIcon,
+  BroomIcon,
+  CheckIcon,
+  DiscIcon,
+  FilmSlateIcon,
+  FolderOpenIcon,
+  MagnetIcon,
+  PlayIcon,
+  StarIcon,
+} from "@phosphor-icons/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState, useSyncExternalStore } from "react";
+import { follow } from "../api/follow";
+import * as fs from "../api/fs";
+import { posterSrc, type LibraryItem } from "../api/posters";
+import { series as fetchSeries, type FilmPart, type SeriesEpisode } from "../api/series";
+import { useResourceRoot } from "../hooks/useResourceRoot";
+import { formatBytes } from "../lib/format";
+import { kindOf } from "../lib/kind";
+import { basename, join, parent } from "../lib/path";
+import { subscribeProgress, watched } from "../lib/progress";
+import { toast } from "../stores/toast";
+import { useUi } from "../stores/ui";
+import { cnNumeral } from "./SeriesPanel";
+import { Sheet } from "./Sheet";
+
+export type CinemaTarget =
+  | { kind: "collection"; name: string; dir?: string; members: LibraryItem[] }
+  | { kind: "item"; item: LibraryItem };
+
+const QUALITY_TAGS: [RegExp, string][] = [
+  [/\b(2160p|4k|uhd)\b/i, "4K"],
+  [/\b1080[pi]\b/i, "1080P"],
+  [/(杜比视界|\bdv\b|dovi|dolby\.?vision)/i, "杜比视界"],
+  [/\bhdr(10\+?)?\b/i, "HDR"],
+  [/\bremux\b/i, "REMUX"],
+  [/\.iso$/i, "ISO"],
+];
+
+function extractTags(name: string): string[] {
+  const out: string[] = [];
+  for (const [re, label] of QUALITY_TAGS) {
+    if (re.test(name)) out.push(label);
+  }
+  return out;
+}
+
+function aired(date?: string): boolean {
+  return !!date && date <= new Date().toISOString().slice(0, 10);
+}
+
+let pTick = 0;
+subscribeProgress(() => { pTick++; });
+
+export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir }: {
+  target: CinemaTarget | null;
+  allItems: LibraryItem[];
+  onClose: () => void;
+  onOpenDir: (dir: string) => void;
+}) {
+  useSyncExternalStore(subscribeProgress, () => pTick);
+  const client = useQueryClient();
+  const finder = useResourceRoot();
+
+  const [activeMovie, setActiveMovie] = useState<LibraryItem | null>(null);
+  const [pickedSeasonDir, setPickedSeasonDir] = useState<string>("");
+
+  const currentItem = target?.kind === "item" ? target.item : activeMovie;
+  const activeDir = useMemo(() => {
+    if (!target) return "";
+    if (currentItem) return currentItem.file ? parent(currentItem.path) : currentItem.path;
+    if (target.kind === "collection") {
+      return target.dir || (target.members[0]?.file ? parent(target.members[0].path) : target.members[0]?.path ?? "");
+    }
+    return "";
+  }, [target, currentItem]);
+
+  const seriesDir = pickedSeasonDir || activeDir;
+
+  const seriesQuery = useQuery({
+    queryKey: ["cinema-detail-series", seriesDir],
+    queryFn: () => fetchSeries(seriesDir, ""),
+    enabled: !!seriesDir,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  const dirQuery = useQuery({
+    queryKey: ["cinema-detail-list", seriesDir],
+    queryFn: () => fs.listDir(seriesDir, ""),
+    enabled: !!seriesDir && (target?.kind === "item" || !!activeMovie),
+    staleTime: 30_000,
+    retry: false,
+  });
+
+  const follows = useQuery({
+    queryKey: ["follow"],
+    queryFn: follow.list,
+    staleTime: 60_000,
+    enabled: !!target,
+  });
+  const [followBusy, setFollowBusy] = useState(false);
+
+  const ownedById = useMemo(() => {
+    const map = new Map<number, LibraryItem>();
+    for (const it of allItems) {
+      if (it.kind === "movie" && !map.has(it.id)) map.set(it.id, it);
+    }
+    return map;
+  }, [allItems]);
+
+  const videos = useMemo(() => {
+    const list = (dirQuery.data?.content ?? []).filter(o => !o.is_dir && kindOf(o) === "video");
+    return [...list].sort((a, b) => b.size - a.size);
+  }, [dirQuery.data]);
+
+  const openViewerAt = (dir: string, name: string): void => {
+    onClose();
+    useUi.getState().openViewer(dir, name, null);
+  };
+
+  const openFinder = (query: string, base: string, folder?: string): void => {
+    onClose();
+    useUi.getState().openDialog({ kind: "resources", query, base, folder });
+  };
+
+  const openOrganize = (dir: string): void => {
+    onClose();
+    useUi.getState().openDialog({ kind: "tmdb-rename", targets: [{ path: dir }] });
+  };
+
+  const handleClose = (): void => {
+    setActiveMovie(null);
+    setPickedSeasonDir("");
+    onClose();
+  };
+
+  if (!target) return null;
+
+  // 1. Collection / Shelf view (when no single movie inside the collection is drilled into)
+  if (target.kind === "collection" && !activeMovie) {
+    const members = [...target.members].sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999));
+    const films = seriesQuery.data?.films;
+    const parts: FilmPart[] = films?.parts?.length
+      ? films.parts
+      : members.map(m => ({
+          id: m.id,
+          title: m.title,
+          original: m.original,
+          year: m.year,
+          poster: m.poster,
+          backdrop: m.backdrop,
+          overview: m.overview,
+          rating: m.rating,
+          place: m.path,
+          released: true,
+          kind: m.kind,
+        }));
+
+    // Merge TMDB parts with full library inventory so cross-folder sequels never read as missing.
+    const mergedParts = parts.map(p => {
+      const libMatch = ownedById.get(p.id) ?? members.find(m => m.id === p.id);
+      return { part: p, owned: libMatch };
+    });
+    const ownedCount = mergedParts.filter(x => x.owned || x.part.place).length;
+    const missingParts = mergedParts.filter(x => !x.owned && !x.part.place && x.part.released);
+    const backdrop = films?.backdrop || members.find(m => m.backdrop)?.backdrop || members[0]?.poster;
+    const baseDir = target.dir || (members[0] ? parent(members[0].path) : "");
+
+    return (
+      <Sheet open onClose={handleClose} width={860} title="系列合集">
+        <div className="space-y-5">
+          <div className="relative overflow-hidden rounded-[16px] bg-stage p-5 text-white sm:p-6" style={{ boxShadow: "inset 0 0 0 1px var(--line)" }}>
+            {backdrop && (
+              <img src={posterSrc(backdrop, "w780")} alt="" className="absolute inset-0 size-full object-cover opacity-35" />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-t from-stage via-stage/80 to-stage/35" />
+            <div className="relative flex flex-wrap items-end justify-between gap-4">
+              <div className="min-w-0">
+                <h2 className="text-[clamp(22px,3vw,30px)] font-semibold tracking-tight">{target.name}</h2>
+                <p className="mt-1.5 flex flex-wrap items-center gap-2.5 text-[14px] text-white/80 tabular">
+                  <span>共 {mergedParts.length} 部</span>
+                  <span className="rounded-full bg-accent/20 px-2.5 py-0.5 text-[13px] font-medium text-accent">已入库 {ownedCount} 部</span>
+                  {missingParts.length > 0 && (
+                    <span className="rounded-full bg-white/15 px-2.5 py-0.5 text-[13px] text-white">缺 {missingParts.length} 部</span>
+                  )}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {finder.enabled && missingParts.length > 0 && (
+                  <button type="button" className="btn btn-primary h-10 px-4 text-[14px]"
+                    onClick={() => openFinder(missingParts.length === 1 ? missingParts[0].part.title : target.name, baseDir || "/影视库")}>
+                    <MagnetIcon size={15} />{missingParts.length === 1 ? `找《${missingParts[0].part.title}》` : `找缺的 ${missingParts.length} 部`}
+                  </button>
+                )}
+                {baseDir && (
+                  <button type="button" className="btn h-10 bg-white/12 px-4 text-[14px] text-white hover:bg-white/20"
+                    onClick={() => { handleClose(); onOpenDir(baseDir); }}>
+                    <FolderOpenIcon size={15} />打开目录
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-4 sm:gap-4">
+            {mergedParts.map(({ part, owned }) => {
+              const here = !!(owned || part.place);
+              const findable = !here && part.released && finder.enabled;
+              return (
+                <button
+                  key={`${part.kind ?? "movie"}-${part.id}-${part.title}`}
+                  type="button"
+                  disabled={!here && !findable}
+                  onClick={() => {
+                    if (owned) {
+                      if (owned.file) openViewerAt(parent(owned.path), basename(owned.path));
+                      else setActiveMovie(owned);
+                    } else if (part.place) {
+                      const resolved = part.place.startsWith("/") ? part.place : join(baseDir, part.place);
+                      if (/\.[a-z0-9]{2,4}$/i.test(resolved)) openViewerAt(parent(resolved), basename(resolved));
+                      else { handleClose(); onOpenDir(resolved); }
+                    } else if (findable) {
+                      openFinder(part.title, baseDir || "/影视库");
+                    }
+                  }}
+                  className={`group/part text-left ${here ? "" : "opacity-55 enabled:hover:opacity-90"}`}
+                >
+                  <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] group-enabled/part:group-hover/part:-translate-y-1"
+                    style={{ boxShadow: "inset 0 0 0 1px var(--line)" }}>
+                    {part.poster || owned?.poster
+                      ? <img src={posterSrc(part.poster || owned?.poster, "w342")} alt="" loading="lazy" className="size-full object-cover" />
+                      : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={28} /></span>}
+                    {owned?.iso && (
+                      <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-0.5 text-[12px] font-medium text-white backdrop-blur-md">
+                        <DiscIcon size={12} className="text-accent" />ISO
+                      </span>
+                    )}
+                    {!here && (
+                      <span className="absolute inset-x-2 bottom-2 flex items-center justify-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[12px] font-medium text-white backdrop-blur-md">
+                        {findable ? <><MagnetIcon size={12} />找资源</> : part.released ? "未下载" : part.release ? `${part.release.slice(0, 7)} 上映` : "待映"}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-2 line-clamp-2 text-[14.5px] font-medium leading-snug text-ink">{part.title}</p>
+                  <p className="mt-0.5 flex items-center gap-2 text-[13px] text-muted tabular">
+                    {part.year ? <span>{part.year}</span> : null}
+                    {part.rating ? <span className="inline-flex items-center gap-0.5"><StarIcon size={11} weight="fill" className="text-accent-text" />{part.rating.toFixed(1)}</span> : null}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </Sheet>
+    );
+  }
+
+  // 2. Single Movie or TV Series detail view
+  const item = currentItem!;
+  const isTV = item.kind === "tv" || !!seriesQuery.data?.series;
+  const tv = seriesQuery.data?.series;
+  const film = seriesQuery.data?.films?.film;
+  const backdrop = tv?.base.backdrop || tv?.subject.backdrop || film?.backdrop || item.backdrop;
+  const poster = tv?.subject.poster || film?.poster || item.poster;
+  const overview = tv?.subject.overview || tv?.base.overview || film?.overview || item.overview;
+  const rating = tv?.base.rating || film?.rating || item.rating;
+  const year = tv?.base.year || film?.year || item.year;
+  const displayTitle = tv?.base.title || film?.title || item.title;
+  const followed = !!follows.data?.items.some(f => f.path === seriesDir);
+
+  const toggleFollow = async (): Promise<void> => {
+    if (followBusy) return;
+    setFollowBusy(true);
+    try {
+      if (followed) {
+        await follow.remove(seriesDir);
+        toast.success("已取消追番");
+      } else {
+        const res = await follow.add(seriesDir);
+        toast.success("已追番", `${res.item.title} 有新集时自动下载`);
+      }
+      void client.invalidateQueries({ queryKey: ["follow"] });
+    } catch (e) {
+      toast.error("操作失败", e);
+    } finally {
+      setFollowBusy(false);
+    }
+  };
+
+  const primaryVideoName = item.file ? basename(item.path) : videos[0]?.name;
+
+  const mainSeen = primaryVideoName ? watched(join(seriesDir, primaryVideoName)) : 0;
+
+  return (
+    <Sheet open onClose={handleClose} width={860} title={isTV ? "剧集详情" : "影片详情"}>
+      <div className="space-y-5">
+        {target.kind === "collection" && activeMovie && (
+          <button type="button" className="btn btn-ghost h-9 px-3 text-[13.5px] text-muted" onClick={() => setActiveMovie(null)}>
+            返回「{target.name}」合集
+          </button>
+        )}
+
+        <div className="relative overflow-hidden rounded-[16px] bg-stage p-5 text-white sm:p-6" style={{ boxShadow: "inset 0 0 0 1px var(--line)" }}>
+          {backdrop && (
+            <img src={posterSrc(backdrop, "w780")} alt="" className="absolute inset-0 size-full object-cover opacity-35" />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-stage via-stage/80 to-stage/35" />
+          <div className="relative flex gap-5">
+            {poster && (
+              <img src={posterSrc(poster, "w342")} alt="" className="hidden h-[174px] w-[116px] shrink-0 rounded-[10px] object-cover shadow-2xl sm:block" />
+            )}
+            <div className="min-w-0 flex-1">
+              <h2 className="text-[clamp(22px,3vw,30px)] font-semibold leading-tight tracking-tight">{displayTitle}</h2>
+              <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px] text-white/80 tabular">
+                {year ? <span>{year}</span> : null}
+                {rating ? <span className="inline-flex items-center gap-1"><StarIcon size={13} weight="fill" className="text-accent" />{rating.toFixed(1)}</span> : null}
+                {isTV && tv?.season ? <span>第 {tv.season} 季 · {tv.episodes.filter(e => e.file).length}/{tv.episodes.length} 集</span> : null}
+                {isTV && !tv?.season && tv?.seasons.length ? <span>共 {tv.seasons.filter(s => s.season > 0).length} 季</span> : null}
+                {!isTV && videos.length > 1 ? <span>{videos.length} 个版本</span> : null}
+              </p>
+              {overview && <p className="mt-3 line-clamp-3 text-[14px] leading-relaxed text-white/80">{overview}</p>}
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                {!isTV && primaryVideoName && (
+                  <button type="button" className="btn btn-primary h-10 px-5 text-[14.5px] font-medium"
+                    onClick={() => openViewerAt(seriesDir, primaryVideoName)}>
+                    <PlayIcon size={16} weight="fill" />{mainSeen > 0 && mainSeen < 1 ? "继续观看" : mainSeen >= 1 ? "再看一遍" : "立即播放"}
+                  </button>
+                )}
+                {isTV && tv?.episodes.find(e => e.file) && (() => {
+                  const nextEp = tv.episodes.find(e => e.file && watched(join(seriesDir, e.file)) < 1) ?? tv.episodes.find(e => e.file)!;
+                  return (
+                    <button type="button" className="btn btn-primary h-10 px-5 text-[14.5px] font-medium"
+                      onClick={() => openViewerAt(seriesDir, nextEp.file!)}>
+                      <PlayIcon size={16} weight="fill" />播放 第 {nextEp.episode} 集
+                    </button>
+                  );
+                })()}
+                {isTV && tv?.season ? (
+                  <button type="button" disabled={followBusy} onClick={() => void toggleFollow()}
+                    className="btn h-10 bg-white/12 px-4 text-[14px] text-white hover:bg-white/20">
+                    {followed ? <CheckIcon size={15} /> : <BellSimpleIcon size={15} />}{followed ? "已追番" : "追番"}
+                  </button>
+                ) : null}
+                <button type="button" className="btn h-10 bg-white/12 px-4 text-[14px] text-white hover:bg-white/20"
+                  onClick={() => { handleClose(); onOpenDir(seriesDir); }}>
+                  <FolderOpenIcon size={15} />打开目录
+                </button>
+                <button type="button" className="btn h-10 bg-white/12 px-4 text-[14px] text-white hover:bg-white/20"
+                  onClick={() => openOrganize(seriesDir)}>
+                  <BroomIcon size={15} />整理
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Multi-version selector for movies */}
+        {!isTV && videos.length > 1 && (
+          <div className="space-y-2">
+            <h3 className="text-[15px] font-semibold text-ink">可选版本 ({videos.length})</h3>
+            <div className="divide-y divide-line rounded-[14px] bg-surface hairline">
+              {videos.map(v => {
+                const tags = extractTags(v.name);
+                return (
+                  <button key={v.name} type="button" onClick={() => openViewerAt(seriesDir, v.name)}
+                    className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--hover)]">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[14.5px] font-medium text-ink">{v.name}</p>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-muted tabular">
+                        <span>{formatBytes(v.size)}</span>
+                        {tags.map(t => (
+                          <span key={t} className="rounded-[6px] bg-accent-soft px-2 py-0.5 text-[12px] font-medium text-accent-text">{t}</span>
+                        ))}
+                      </div>
+                    </div>
+                    <span className="btn btn-line h-9 shrink-0 px-3.5 text-[13.5px]">
+                      <PlayIcon size={14} weight="fill" />播放
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* TV Season Tabs */}
+        {isTV && tv && tv.seasons.filter(s => s.folder).length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {tv.seasons.filter(s => s.folder).map(s => {
+              const targetPath = join(activeDir, s.folder!);
+              const active = seriesDir === targetPath || (s.season === tv.season && !pickedSeasonDir);
+              return (
+                <button key={s.season} type="button"
+                  onClick={() => setPickedSeasonDir(targetPath)}
+                  className={`h-9 rounded-full px-4 text-[14px] font-medium transition-colors tabular ${active ? "bg-accent text-accent-ink" : "bg-surface text-muted hairline hover:text-ink"}`}>
+                  {s.season ? `第${cnNumeral(s.season)}季` : "特别篇"} · {s.episodes} 集
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* TV Episodes Grid */}
+        {isTV && tv && tv.episodes.length > 0 && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {tv.episodes.map((ep: SeriesEpisode) => {
+              const seen = ep.file ? watched(join(seriesDir, ep.file)) : 0;
+              const canFindEp = !ep.file && aired(ep.air) && finder.enabled && tv.season > 0;
+              const epTag = `S${String(tv.season).padStart(2, "0")}E${String(ep.episode).padStart(2, "0")}`;
+              return (
+                <button key={ep.episode} type="button" disabled={!ep.file && !canFindEp}
+                  onClick={() => {
+                    if (ep.file) openViewerAt(seriesDir, ep.file);
+                    else if (canFindEp) openFinder(`${displayTitle} ${epTag}`, parent(seriesDir), basename(seriesDir));
+                  }}
+                  className={`group/ep rounded-[12px] bg-surface p-2.5 text-left hairline transition-colors ${ep.file || canFindEp ? "hover:bg-[var(--hover)]" : "opacity-55"}`}>
+                  <div className="relative aspect-video overflow-hidden rounded-[8px] bg-stage">
+                    {ep.still
+                      ? <img src={ep.still} alt="" loading="lazy" className="size-full object-cover transition-transform duration-300 group-hover/ep:scale-105" />
+                      : backdrop
+                        ? <img src={posterSrc(backdrop, "w780")} alt="" loading="lazy" className="size-full object-cover opacity-45" />
+                        : null}
+                    {!ep.still && (
+                      <span className="absolute inset-0 grid place-items-center text-[24px] font-semibold text-white/85 tabular">{ep.episode}</span>
+                    )}
+                    {seen >= 1 && (
+                      <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[12px] font-medium text-white backdrop-blur-md">
+                        <CheckIcon size={12} weight="bold" className="text-accent" />已看
+                      </span>
+                    )}
+                    {seen > 0 && seen < 1 && (
+                      <span className="absolute inset-x-0 bottom-0 h-1 bg-black/50">
+                        <span className="block h-full origin-left bg-accent" style={{ transform: `scaleX(${seen})` }} />
+                      </span>
+                    )}
+                    {!ep.file && (
+                      <span className="absolute bottom-2 left-2 rounded-full bg-black/70 px-2.5 py-0.5 text-[12px] font-medium text-white backdrop-blur-md">
+                        {canFindEp ? "未下载 · 找本集" : ep.air ? `${ep.air} 播出` : "未播出"}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-2 truncate text-[14.5px] font-medium text-ink">
+                    <span className="text-muted tabular">{ep.episode}. </span>{ep.name || `第 ${ep.episode} 集`}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </Sheet>
+  );
+}

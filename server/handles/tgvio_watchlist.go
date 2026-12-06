@@ -737,18 +737,44 @@ func TgvioLibraryRelocate(c *gin.Context) {
 	}
 	var targetReal string
 	if obj.IsDir() {
-		dst := stdpath.Join(libRoot, obj.GetName())
+		dstParent := libRoot
+		// If this movie belongs to a TMDB collection whose folder already exists at libRoot, merge into it.
+		p, _ := posters().Lookup(srcParent, []string{obj.GetName()})
+		if mPoster := p[obj.GetName()]; mPoster != nil && !mPoster.None && mPoster.Kind == "movie" {
+			if cid, cname := posters().FilmCollection(ctx, mPoster.ID); cid > 0 {
+				colFolder := tgvio.CollectionFolderName(cid, cname, []string{mPoster.Title})
+				if colFolder != "" {
+					colPath := stdpath.Join(libRoot, colFolder)
+					if colObj, _ := fs.Get(ctx, colPath, &fs.GetArgs{NoLog: true}); colObj != nil && colObj.IsDir() {
+						dstParent = colPath
+					}
+				}
+			}
+		}
+		dst := stdpath.Join(dstParent, obj.GetName())
+		if dst == reqPath {
+			common.ErrorStrResp(c, "已在目标目录中", 400)
+			return
+		}
 		if exists, _ := fs.Get(ctx, dst, &fs.GetArgs{NoLog: true}); exists != nil {
-			common.ErrorStrResp(c, "目标目录已存在同名文件夹："+obj.GetName(), 409)
-			return
+			if !exists.IsDir() {
+				common.ErrorStrResp(c, "目标目录已存在同名文件："+obj.GetName(), 409)
+				return
+			}
+			if err := mergeDirIntoExisting(ctx, reqPath, dst); err != nil {
+				common.ErrorResp(c, err, 500)
+				return
+			}
+			targetReal = dst
+		} else {
+			if err := moveRetrying(ctx, reqPath, dstParent); err != nil {
+				common.ErrorResp(c, err, 500)
+				return
+			}
+			posters().Moved(srcParent, dstParent, obj.GetName())
+			posters().RenamedDir(reqPath, dst)
+			targetReal = dst
 		}
-		if err := moveRetrying(ctx, reqPath, libRoot); err != nil {
-			common.ErrorResp(c, err, 500)
-			return
-		}
-		posters().Moved(srcParent, libRoot, obj.GetName())
-		posters().RenamedDir(reqPath, dst)
-		targetReal = dst
 	} else {
 		box := tgvio.SafeName(strings.TrimSpace(req.Title))
 		if box == "" {

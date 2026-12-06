@@ -92,6 +92,7 @@ var (
 	epBracket = regexp.MustCompile(`[\[【(（]\s*(\d{1,4})(?:v\d)?\s*(?:END|完)?\s*[\]】)）]`)
 	epDash    = regexp.MustCompile(`\s-\s(\d{1,4})(?:v\d)?(?:\s|$|[\[(.])`)
 	epBare    = regexp.MustCompile(`^(\d{1,4})$`)
+	epLead    = regexp.MustCompile(`^0*(\d{1,3})(?:[._\-\s]+|$)`)
 	epTail    = regexp.MustCompile(`(?:^|[\s._\-])(\d{1,3})$`)
 	// TMDB's stand-in for an episode with no title yet ("第 1 集", "Episode 1"): not worth a file name.
 	placeholderTitle = regexp.MustCompile(`(?i)^(?:第\s*\d+\s*[集话話]|episode\s*\d+|ep\.?\s*\d+)$`)
@@ -258,6 +259,11 @@ var collectionSuffix = regexp.MustCompile(`(?i)\s*(?:[（(]?系列[）)]?|collec
 // extrasFolder: a release's bonus folders, no episodes of the series.
 var extrasFolder = regexp.MustCompile(`(?i)^(?:pv|pvs|sp|specials?|extras?|bonus|featurettes?|ncop|nced|ncop[&+ ]?nced|menu|menus|cds?|scans?|artwork|trailers?|previews?|samples?|特典|映像特典|花絮|预告|菜单|音楽|音乐)$`)
 
+// IsSpecialsFolder reports whether a folder name explicitly denotes Season 0 / Specials.
+func IsSpecialsFolder(name string) bool {
+	return specialS0.MatchString(strings.TrimSpace(name)) || strings.EqualFold(strings.TrimSpace(name), "specials") || strings.EqualFold(strings.TrimSpace(name), "special")
+}
+
 // releaseTail: what follows an episode number in a release's own name is
 // release detail, never a title.
 var releaseTail = regexp.MustCompile(`(?i)^(?:\d{3,4}p|4k|uhd|web[- ]?dl|webrip|bluray|blu-ray|bdrip|bd|hdtv|remux|x26[45]|h\.?26[45]|hevc|avc|aac|dts|flac|truehd|10bit|hdr|dolby|end|v\d)`)
@@ -322,6 +328,16 @@ func ParseEpisode(name string) (season, episode int) {
 	if m := epBare.FindStringSubmatch(trimmed); m != nil {
 		n, _ := strconv.Atoi(m[1])
 		return 0, n
+	}
+	if m := epLead.FindStringSubmatch(trimmed); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		switch n {
+		case 264, 265, 360, 480, 576, 720:
+		default:
+			if n > 0 {
+				return SeasonOf(base), n
+			}
+		}
 	}
 	if m := epTail.FindStringSubmatch(trimmed); m != nil {
 		n, _ := strconv.Atoi(m[1])
@@ -595,10 +611,16 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 	if err != nil {
 		return nil, err
 	}
-	// A release's extras ("PV", "menu", "NCOP&NCED", "CDs", "SP") are no
-	// episodes: they stay as they are, beside the episodes.
-	if extrasFolder.MatchString(pathBase(dir)) && !t.isRoot(dir) {
-		return &RenamePlan{Items: []RenameItem{}}, nil
+	// A release's extras ("PV", "menu", "NCOP&NCED", "CDs", "SP") and explicit Season 0 / Specials
+	// folders are kept intact (while still sweeping any ad/junk files inside).
+	if (extrasFolder.MatchString(pathBase(dir)) || (IsSpecialsFolder(pathBase(dir)) && season == 0)) && !t.isRoot(dir) {
+		p := &RenamePlan{Items: []RenameItem{}}
+		for _, e := range entries {
+			if IsJunk(e) {
+				p.Items = append(p.Items, RenameItem{Old: e.Name, Kind: "junk", Action: "delete", Size: e.Size})
+			}
+		}
+		return p, nil
 	}
 	plan := &RenamePlan{Items: []RenameItem{}}
 	// A folder named like no film ("[DBD-Raws][潜伏3][1080P]…", a release's own
@@ -841,10 +863,24 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 			byEpisode[[2]int{s, ep}] = append(byEpisode[[2]int{s, ep}], f)
 		}
 		// One episode in several files (a 14 GB remux beside a 2 GB encode):
-		// the largest takes the plain name, the others a version tag, and the
-		// person confirms each (they come unticked).
+		// if all files already carry curated title + SxxEyy + release specs, keep them as-is;
+		// otherwise the largest takes the plain name, the others a version tag.
 		for _, group := range byEpisode {
 			if len(group) < 2 {
+				continue
+			}
+			allCurated := true
+			for _, f := range group {
+				if !isCuratedVersionName(f.old, title, 0) {
+					allCurated = false
+					break
+				}
+			}
+			if allCurated {
+				for _, f := range group {
+					f.name = strings.TrimSuffix(f.old, stdpath.Ext(f.old))
+					f.version = "curated"
+				}
 				continue
 			}
 			sort.SliceStable(group, func(i, j int) bool { return size[group[i].old] > size[group[j].old] })
@@ -895,7 +931,7 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 				item.Into = titleYear(title+" 第"+cnNumeral(f.s)+"季", firstYear(years[f.s], base.Year))
 				into[stem] = item.Into
 			}
-			if f.version != "" {
+			if f.version != "" && f.version != "curated" {
 				item.Reason, item.Size = "version", size[f.old]
 			}
 			add(item)
@@ -1010,6 +1046,21 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 			if len(group) < 2 {
 				continue
 			}
+			allCurated := true
+			for _, at := range group {
+				if !isCuratedVersionName(list[at].video, list[at].title, base.Year) {
+					allCurated = false
+					break
+				}
+			}
+			if allCurated {
+				for _, at := range group {
+					list[at].name = strings.TrimSuffix(list[at].video, stdpath.Ext(list[at].video))
+					list[at].part = ""
+					version[at] = "curated"
+				}
+				continue
+			}
 			// "魔戒再现1.iso", "魔戒再现2.iso": the two discs of one film, parts.
 			if len(group) == 2 && list[group[0]].part == "" {
 				a, b := mediaExt.ReplaceAllString(list[group[0]].video, ""), mediaExt.ReplaceAllString(list[group[1]].video, "")
@@ -1037,14 +1088,14 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 		}
 		for i, p := range list {
 			name := p.name + p.part
-			if version[i] != "" && version[i] != "main" {
+			if version[i] != "" && version[i] != "main" && version[i] != "curated" {
 				name += " - " + version[i]
 			}
 			item := RenameItem{Old: p.video, New: name + extOf(p.video), Kind: "video"}
 			if multi {
 				item.Into = p.name // each film of a folder of several in a folder of its own
 			}
-			if version[i] != "" {
+			if version[i] != "" && version[i] != "curated" {
 				item.Reason, item.Size = "version", size[p.video]
 			}
 			stem := strings.TrimSuffix(p.video, stdpath.Ext(p.video))
@@ -1309,8 +1360,56 @@ func IsVideo(name string) bool { return mediaExt.MatchString(name) }
 // VideoStem strips the video extension from a name.
 func VideoStem(name string) string { return mediaExt.ReplaceAllString(name, "") }
 
-// versionTag tells apart the versions of one episode: by resolution when the
-// names say different ones ("2160p"), else by number ("版本2").
+var (
+	curatedSpecRe = regexp.MustCompile(`(?i)(?:-\s*(?:bluray|remux|web-?dl|webrip|uhd|hdr|dv|x26[45]|h\.?26[45]|1080p|2160p|720p)|\{tmdb-\d+\}|\[[^\]]+\])`)
+	specSourceRe  = regexp.MustCompile(`(?i)\b(remux|blu-?ray|bdrip|web-?dl|webrip|hdtv)\b`)
+	specHDRRe     = regexp.MustCompile(`(?i)\b(dv|dovi|dolby\.?vision|hdr10\+?|hdr)\b`)
+	specCodecRe   = regexp.MustCompile(`(?i)\b([xh]\.?26[45]|hevc|avc|av1)\b`)
+	specGroupRe   = regexp.MustCompile(`(?i)-([a-z0-9]{2,14})(?:\.[a-z0-9]{2,4})?$`)
+)
+
+// isCuratedVersionName reports whether a file already starts with the clean title
+// (and year when known) plus explicit PT/BluRay version metadata, so multi-encode
+// collections stay intact without halting autoOrganize.
+func isCuratedVersionName(fileName, cleanTitle string, year int) bool {
+	stem := mediaExt.ReplaceAllString(fileName, "")
+	normFile := normalizeTitle(stem)
+	normTitle := normalizeTitle(cleanTitle)
+	if normTitle == "" || !strings.HasPrefix(normFile, normTitle) {
+		return false
+	}
+	if year > 0 && !strings.Contains(stem, strconv.Itoa(year)) {
+		return false
+	}
+	return curatedSpecRe.MatchString(stem)
+}
+
+func specLabel(name string) string {
+	stem := mediaExt.ReplaceAllString(name, "")
+	var parts []string
+	if r := strings.ToLower(resolutionTag.FindString(stem)); r != "" {
+		if r == "2160p" {
+			r = "4K"
+		}
+		parts = append(parts, strings.ToUpper(r))
+	}
+	if s := specSourceRe.FindString(stem); s != "" {
+		parts = append(parts, strings.ToUpper(strings.ReplaceAll(s, "-", "")))
+	}
+	if h := specHDRRe.FindString(stem); h != "" {
+		parts = append(parts, strings.ToUpper(h))
+	}
+	if c := specCodecRe.FindString(stem); c != "" {
+		parts = append(parts, strings.ToLower(strings.ReplaceAll(c, ".", "")))
+	}
+	if m := specGroupRe.FindStringSubmatch(name); m != nil && !resolutionTag.MatchString(m[1]) && !specCodecRe.MatchString(m[1]) {
+		parts = append(parts, m[1])
+	}
+	return strings.Join(parts, " ")
+}
+
+// versionTag tells apart the versions of one episode or film: by resolution when the
+// names say different ones ("2160p"), else by rich spec label, else by number ("版本2").
 func versionTag(names []string, i int) string {
 	seen := map[string]bool{}
 	byResolution := true
@@ -1324,6 +1423,21 @@ func versionTag(names []string, i int) string {
 	}
 	if byResolution {
 		return strings.ToLower(resolutionTag.FindString(names[i]))
+	}
+	specs := make([]string, len(names))
+	seenSpec := map[string]bool{}
+	uniqueSpecs := true
+	for idx, name := range names {
+		lbl := specLabel(name)
+		if lbl == "" || seenSpec[lbl] {
+			uniqueSpecs = false
+			break
+		}
+		seenSpec[lbl] = true
+		specs[idx] = lbl
+	}
+	if uniqueSpecs {
+		return specs[i]
 	}
 	// Discs of one film in a box: say what each is ("3D", "4K") when the names tell them apart.
 	if tags := discTags(names); tags != nil {

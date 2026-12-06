@@ -3,11 +3,15 @@ package handles
 import (
 	"context"
 	stdpath "path"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
@@ -80,17 +84,18 @@ func groupCollectionsIn(ctx context.Context, root string, apply bool) ([]collect
 		collName[id] = cname
 	}
 	out := []collectionGroup{}
+	dirSet := make(map[string]bool, len(names))
+	for _, n := range names {
+		dirSet[n] = true
+	}
 	for id, films := range groups {
-		if len(films) < 2 {
-			continue
-		}
 		single := make([]film, 0, len(films))
 		for _, f := range films {
 			if folderHoldsFilm(ctx, stdpath.Join(root, f.name)) {
 				single = append(single, f)
 			}
 		}
-		if len(single) < 2 {
+		if len(single) == 0 {
 			continue
 		}
 		members := make([]string, 0, len(single))
@@ -105,15 +110,23 @@ func groupCollectionsIn(ctx context.Context, root string, apply bool) ([]collect
 		if g.Target == "" {
 			continue
 		}
-		target := ""
-		for _, m := range members {
-			if m == g.Target {
-				target = m // the series' folder is already one of them
-			}
-		}
 		targetPath := stdpath.Join(root, g.Target)
-		if target != "" {
-			continue // nothing to make or move
+		targetExists := dirSet[g.Target]
+		if !targetExists && len(single) < 2 {
+			continue
+		}
+		if targetExists {
+			filtered := members[:0]
+			for _, m := range members {
+				if m != g.Target {
+					filtered = append(filtered, m)
+				}
+			}
+			members = filtered
+			g.Members = members
+		}
+		if len(members) == 0 {
+			continue
 		}
 		if obj, _ := fs.Get(ctx, targetPath, &fs.GetArgs{NoLog: true}); obj != nil && !obj.IsDir() {
 			g.Error = "there is a file by that name"
@@ -142,7 +155,15 @@ func groupCollectionsIn(ctx context.Context, root string, apply bool) ([]collect
 				}
 			}
 			for _, m := range members {
-				if err := moveRetrying(ctx, stdpath.Join(root, m), targetPath); err != nil {
+				srcMember := stdpath.Join(root, m)
+				dstMember := stdpath.Join(targetPath, m)
+				if existing, _ := fs.Get(ctx, dstMember, &fs.GetArgs{NoLog: true}); existing != nil && existing.IsDir() {
+					if err := mergeDirIntoExisting(ctx, srcMember, dstMember); err != nil {
+						return err
+					}
+					continue
+				}
+				if err := moveRetrying(ctx, srcMember, targetPath); err != nil {
 					return err
 				}
 				posters().Moved(root, targetPath, m)
@@ -182,6 +203,147 @@ func TgvioCollectionsGroup(c *gin.Context) {
 // lastCollectionScan: first look half an hour after a restart (a person may
 // want to see what the sweep would do first), then every half hour.
 var lastCollectionScan = time.Now()
+
+var unorganizedWrapperRe = regexp.MustCompile(`(?i)(?:^[\[【]|\.(?:mkv|mp4|avi|mov|ts)$|web[- ]?dl|webrip|bluray|1080p|2160p|\bS\d{1,2}E\d{1,3}\b)`)
+var explicitYearSuffixRe = regexp.MustCompile(`\(\d{4}\)\s*$`)
+
+type ConsolidateAction struct {
+	Kind   string `json:"kind"` // "organize" | "merge" | "collection"
+	Path   string `json:"path"`
+	Name   string `json:"name"`
+	Target string `json:"target"`
+	Done   bool   `json:"done,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// TgvioLibraryConsolidate: POST /api/tgvio/library/consolidate {apply}
+// Finds and optionally consolidates messy root release wrappers, duplicate bare
+// series folders alongside "(YYYY)" folders, and loose collection movie folders.
+func TgvioLibraryConsolidate(c *gin.Context) {
+	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	if !user.CanMove() && !user.CanRename() {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return
+	}
+	var req struct {
+		Apply bool `json:"apply"`
+	}
+	_ = c.ShouldBindJSON(&req)
+	ctx := context.WithoutCancel(c.Request.Context())
+	actions := []ConsolidateAction{}
+
+	for _, root := range posters().Config().Paths {
+		if root == "/" || !posters().InLibrary(root) || isPrivateOrLockedRealPath(root) {
+			continue
+		}
+		objs, err := fs.List(ctx, root, &fs.ListArgs{Refresh: req.Apply})
+		if err != nil {
+			continue
+		}
+		var dirNames []string
+		for _, o := range objs {
+			if o.IsDir() && !tgvio.Skip(o.GetName()) {
+				dirNames = append(dirNames, o.GetName())
+			}
+		}
+		found, _ := posters().Lookup(root, dirNames)
+
+		// 1. Bare TV series folders sitting beside their canonical "Title (YYYY)" folder
+		yearedTV := map[int]string{}
+		for _, n := range dirNames {
+			if p := found[n]; p != nil && !p.None && p.Kind == "tv" && tgvio.SeasonOf(n) == 0 && explicitYearSuffixRe.MatchString(n) {
+				yearedTV[p.ID] = n
+			}
+		}
+		mergedBare := map[string]bool{}
+		for _, n := range dirNames {
+			p := found[n]
+			if p == nil || p.None || p.Kind != "tv" {
+				continue
+			}
+			canon := yearedTV[p.ID]
+			if canon == "" || canon == n || (explicitYearSuffixRe.MatchString(n) && tgvio.SeasonOf(n) == 0) {
+				continue
+			}
+			srcPath := stdpath.Join(root, n)
+			dstPath := stdpath.Join(root, canon)
+			shownSrc, _ := user.ShowPath(srcPath)
+			shownDst, _ := user.ShowPath(dstPath)
+			act := ConsolidateAction{Kind: "merge", Path: shownSrc, Name: n, Target: shownDst}
+			if req.Apply {
+				release, ok := acquireOrganize([]string{srcPath, dstPath}, "", false)
+				if !ok {
+					act.Error = "正在整理中，请稍后再试"
+				} else {
+					err := mergeDirIntoExisting(ctx, srcPath, dstPath)
+					release()
+					if err != nil {
+						act.Error = err.Error()
+					} else {
+						act.Done = true
+						mergedBare[n] = true
+						forgetNotes(srcPath)
+						_ = organizeStore().Mark(srcPath, false)
+						_, _, _, _ = autoOrganize(ctx, dstPath)
+					}
+				}
+			}
+			actions = append(actions, act)
+		}
+
+		// 2. Unorganized release / episode wrappers at root (e.g. "[Feibanyama] Black Clover S02E07...")
+		for _, n := range dirNames {
+			if mergedBare[n] || !unorganizedWrapperRe.MatchString(n) {
+				continue
+			}
+			full := stdpath.Join(root, n)
+			shown, _ := user.ShowPath(full)
+			act := ConsolidateAction{Kind: "organize", Path: shown, Name: n, Target: "自动整理归类"}
+			if req.Apply {
+				done, final, why, err := autoOrganize(ctx, full)
+				if err != nil {
+					act.Error = err.Error()
+				} else if !done {
+					if why.need != "" {
+						act.Error = why.need
+					} else {
+						act.Error = "需手动确认"
+					}
+				} else {
+					act.Done = true
+					if shownFinal, ok := user.ShowPath(final); ok {
+						act.Target = shownFinal
+					}
+					forgetNotes(full)
+					_ = organizeStore().Mark(full, false)
+					_ = organizeStore().Mark(final, false)
+					mergeIntoSeries(ctx, full, final)
+				}
+			}
+			actions = append(actions, act)
+		}
+
+		// 3. Loose collection movies at root -> existing or new collection folder
+		if groups, err := groupCollectionsIn(ctx, root, req.Apply); err == nil {
+			for _, g := range groups {
+				dstShown, _ := user.ShowPath(stdpath.Join(root, g.Target))
+				for _, m := range g.Members {
+					srcShown, _ := user.ShowPath(stdpath.Join(root, m))
+					actions = append(actions, ConsolidateAction{
+						Kind:   "collection",
+						Path:   srcShown,
+						Name:   m,
+						Target: dstShown,
+						Done:   g.Moved,
+						Error:  g.Error,
+					})
+				}
+			}
+		}
+	}
+
+	common.SuccessResp(c, gin.H{"apply": req.Apply, "actions": actions})
+}
 
 // autoGroupCollections: a film that lands beside others of its series joins
 // them by itself. Only when the organizer is idle, so no folder moves under a

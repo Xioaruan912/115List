@@ -6,8 +6,9 @@ import { useLocation } from "wouter";
 import { adult, isAdultPath } from "../api/adult";
 import * as fs from "../api/fs";
 import { categoryCounts, categoryOf, library, libraryNews, posterSrc, type Category, type LibraryItem, type NewsItem } from "../api/posters";
-import { libraryDuplicates, relocateLibraryItem, watchlist, type LibraryDupCopy, type LibraryDupGroup, type MisplacedItem, type MissingEpisodeGap, type WatchlistItem } from "../api/watchlist";
+import { libraryDuplicates, relocateLibraryItem, consolidateLibrary, watchlist, type ConsolidateItem, type LibraryDupCopy, type LibraryDupGroup, type MisplacedItem, type MissingEpisodeGap, type WatchlistItem } from "../api/watchlist";
 import { CategoryFilter } from "../components/CategoryFilter";
+import { CinemaDetailSheet, type CinemaTarget } from "../components/CinemaDetailSheet";
 import { ErrorState } from "../components/ErrorState";
 import { Mark } from "../components/Mark";
 import { Dialogs } from "../components/Dialogs";
@@ -69,15 +70,15 @@ const Card = memo(function Card({ item, index, onOpen }: { item: LibraryItem; in
           ? <img src={posterSrc(item.poster, "w342")} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
           : <span className="absolute inset-0 grid place-items-center text-faint"><FilmSlateIcon size={32} /></span>}
         {seen >= 1 && (
-          <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/55 py-0.5 pl-1.5 pr-2 text-[11px] font-medium text-white backdrop-blur-md">
-            <CheckIcon size={11} weight="bold" className="text-accent" />已看完
+          <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/65 py-0.5 pl-2 pr-2.5 text-[12px] font-medium text-white backdrop-blur-md">
+            <CheckIcon size={12} weight="bold" className="text-accent" />已看完
           </span>
         )}
         {item.seasons ? (
-          <span className="absolute left-2 top-2 rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-md tabular">{item.seasons} 季</span>
+          <span className="absolute left-2 top-2 rounded-full bg-black/65 px-2.5 py-0.5 text-[12px] font-medium text-white backdrop-blur-md tabular">{item.seasons} 季</span>
         ) : item.iso ? (
-          <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 font-mono text-[10.5px] font-medium text-white backdrop-blur-md">
-            <DiscIcon size={11} className="text-accent" />ISO
+          <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-0.5 font-mono text-[12px] font-medium text-white backdrop-blur-md">
+            <DiscIcon size={12} className="text-accent" />ISO
           </span>
         ) : null}
         {seen > 0 && seen < 1 && (
@@ -86,27 +87,27 @@ const Card = memo(function Card({ item, index, onOpen }: { item: LibraryItem; in
           </span>
         )}
       </div>
-      <p className="mt-2 line-clamp-2 px-0.5 text-[13px] font-medium leading-snug" title={item.path}>{item.title}</p>
-      <p className="flex items-center gap-1.5 px-0.5 text-[12px] text-muted tabular">
+      <p className="mt-2 line-clamp-2 px-0.5 text-[14.5px] font-medium leading-snug" title={item.path}>{item.title}</p>
+      <p className="mt-0.5 flex items-center gap-2 px-0.5 text-[13px] text-muted tabular">
         {item.year ? <span>{item.year}</span> : null}
-        {item.rating ? <span className="inline-flex items-center gap-0.5"><StarIcon size={10} weight="fill" className="text-accent-text" />{item.rating.toFixed(1)}</span> : null}
+        {item.rating ? <span className="inline-flex items-center gap-0.5"><StarIcon size={11} weight="fill" className="text-accent-text" />{item.rating.toFixed(1)}</span> : null}
       </p>
     </motion.button>
   );
 });
 
-/** A series' folder of films, folded into one card (哈利·波特/, 指环王/). */
-interface Shelf { dir: string; members: LibraryItem[] }
+/** A series' folder or TMDB collection folded into one card (哈利·波特, 潜伏). */
+interface Shelf { key: string; name: string; dir?: string; members: LibraryItem[] }
 
 /** Where a film sits: the folder holding its folder (or its file). */
 function ownerOf(item: LibraryItem): string {
   return parent(item.file ? parent(item.path) : item.path);
 }
 
-const ShelfCard = memo(function ShelfCard({ shelf, index, onOpen }: { shelf: Shelf; index: number; onOpen: (dir: string) => void }) {
+const ShelfCard = memo(function ShelfCard({ shelf, index, onOpen }: { shelf: Shelf; index: number; onOpen: (shelf: Shelf) => void }) {
   const cover = [...shelf.members].sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999))[0];
   return (
-    <motion.button type="button" className="tile group/card text-left" onClick={() => onOpen(shelf.dir)}
+    <motion.button type="button" className="tile group/card text-left" onClick={() => onOpen(shelf)}
       initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.soft, delay: Math.min(index, 24) * 0.02 }}>
       <div className="relative aspect-[2/3]">
         {/* A stack of the series' films: two cards behind the first one fan out on hover. */}
@@ -119,13 +120,13 @@ const ShelfCard = memo(function ShelfCard({ shelf, index, onOpen }: { shelf: She
           {cover?.poster
             ? <img src={posterSrc(cover.poster, "w342")} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
             : <span className="absolute inset-0 grid place-items-center text-faint"><StackIcon size={32} /></span>}
-          <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-medium text-white backdrop-blur-md tabular">
-            <StackIcon size={11} weight="bold" />{shelf.members.length} 部
+          <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-0.5 text-[12px] font-medium text-white backdrop-blur-md tabular">
+            <StackIcon size={12} weight="bold" />{shelf.members.length} 部
           </span>
         </div>
       </div>
-      <p className="mt-2 line-clamp-2 px-0.5 text-[13px] font-medium leading-snug" title={shelf.dir}>{basename(shelf.dir)}</p>
-      <p className="px-0.5 text-[12px] text-muted tabular">
+      <p className="mt-2 line-clamp-2 px-0.5 text-[14.5px] font-medium leading-snug" title={shelf.dir ?? shelf.name}>{shelf.name}</p>
+      <p className="mt-0.5 px-0.5 text-[13px] text-muted tabular">
         {[...new Set(shelf.members.map(member => member.year).filter(Boolean))].sort().filter((_, i, all) => i === 0 || i === all.length - 1).join(" - ")}
       </p>
     </motion.button>
@@ -185,14 +186,14 @@ function NewsRow({ onOpen }: { onOpen: (dir: string) => void }) {
   return (
     <section className="mt-8">
       <div className="mb-3 flex items-baseline justify-between px-2 sm:px-0">
-        <h2 className="text-[17px] font-semibold tracking-tight">追剧与新片</h2>
-        <span className="text-[12px] text-faint tabular">{items.length} 条</span>
+        <h2 className="text-[19px] font-semibold tracking-tight">追剧与新片</h2>
+        <span className="text-[13px] text-faint tabular">{items.length} 条</span>
       </div>
       <Strip className="-mx-3 flex snap-x scroll-px-3 gap-3 overflow-x-auto px-3 pb-2 [scrollbar-width:none] sm:-mx-8 sm:scroll-px-8 sm:px-8">
         {items.slice(0, 30).map((item, index) => {
           const line = newsLine(item);
           return (
-            <motion.div key={newsKey(item)} className="group/news relative flex w-[min(80vw,320px)] shrink-0 snap-start gap-3 rounded-[14px] bg-surface p-2.5 hairline"
+            <motion.div key={newsKey(item)} className="group/news relative flex w-[min(82vw,330px)] shrink-0 snap-start gap-3 rounded-[14px] bg-surface p-3 hairline"
               initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.soft, delay: Math.min(index, 8) * 0.04 }}>
               <button type="button" className="relative aspect-[2/3] w-[68px] shrink-0 overflow-hidden rounded-[10px] bg-[var(--hover)]" aria-label={`打开「${item.title}」`}
                 disabled={!item.dir} onClick={() => item.dir && onOpen(item.dir)}>
@@ -200,11 +201,10 @@ function NewsRow({ onOpen }: { onOpen: (dir: string) => void }) {
                   : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={22} /></span>}
               </button>
               <div className="flex min-w-0 flex-1 flex-col">
-                <p className="truncate pr-6 text-[13.5px] font-medium">{item.title}</p>
-                <p className={`mt-0.5 text-[12.5px] ${item.kind === "season" || item.kind === "episode" ? "text-accent-text" : "text-muted"}`}>{line.head}</p>
-                <p className="line-clamp-2 text-[12px] text-faint">{line.tail}</p>
+                <p className="truncate pr-6 text-[14.5px] font-medium">{item.title}</p>
+                <p className={`mt-0.5 truncate text-[13px] ${item.kind === "season" || item.kind === "episode" ? "text-accent-text" : "text-muted"}`}>{line.head}</p>
                 {resourceRoot.enabled && item.kind !== "upcoming" && (
-                  <button className="btn btn-line mt-auto h-8 self-start px-2.5 text-[12.5px]" onClick={() => find(item)}><MagnetIcon size={14} />找资源</button>
+                  <button className="btn btn-line mt-auto h-9 self-start px-3 text-[13px]" onClick={() => find(item)}><MagnetIcon size={14} />找资源</button>
                 )}
               </div>
               <button aria-label="不再提示" title="不再提示" onClick={() => dismiss(item)}
@@ -304,13 +304,13 @@ function RecentRow({ items, onOpen }: { items: LibraryItem[]; onOpen: (item: Lib
   return (
     <section className="mt-8">
       <div className="mb-3 flex items-baseline justify-between px-2 sm:px-0">
-        <h2 className="text-[17px] font-semibold tracking-tight">刚入库</h2>
-        <span className="text-[12px] text-faint tabular">最近 {newest.length} 部</span>
+        <h2 className="text-[19px] font-semibold tracking-tight">刚入库</h2>
+        <span className="text-[13px] text-faint tabular">最近 {newest.length} 部</span>
       </div>
       <Strip className="-mx-3 flex snap-x scroll-px-3 gap-3 overflow-x-auto px-3 pb-2 [scrollbar-width:none] sm:-mx-8 sm:scroll-px-8 sm:px-8">
         {newest.map((item, index) => (
           <motion.button key={item.path} type="button" onClick={() => onOpen(item)}
-            className="tile group/rec w-[124px] shrink-0 snap-start text-left sm:w-[138px]"
+            className="tile group/rec w-[132px] shrink-0 snap-start text-left sm:w-[144px]"
             initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.soft, delay: Math.min(index, 8) * 0.03 }}>
             <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] group-hover/rec:-translate-y-1"
               style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}>
@@ -318,16 +318,16 @@ function RecentRow({ items, onOpen }: { items: LibraryItem[]; onOpen: (item: Lib
                 ? <img src={posterSrc(item.poster, "w342")} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
                 : <span className="absolute inset-0 grid place-items-center text-faint"><FilmSlateIcon size={28} /></span>}
               {item.at >= weekAgo && (
-                <span className="absolute left-2 top-2 rounded-full bg-accent px-2 py-0.5 text-[10px] font-semibold text-accent-ink">新</span>
+                <span className="absolute left-2 top-2 rounded-full bg-accent px-2 py-0.5 text-[12px] font-semibold text-accent-ink">新</span>
               )}
               {item.rating ? (
-                <span className="absolute bottom-2 right-2 inline-flex items-center gap-0.5 rounded-full bg-black/65 px-1.5 py-0.5 font-mono text-[10.5px] text-white backdrop-blur-md tabular">
-                  <StarIcon size={9} weight="fill" className="text-accent" />{item.rating.toFixed(1)}
+                <span className="absolute bottom-2 right-2 inline-flex items-center gap-0.5 rounded-full bg-black/65 px-2 py-0.5 font-mono text-[12px] text-white backdrop-blur-md tabular">
+                  <StarIcon size={10} weight="fill" className="text-accent" />{item.rating.toFixed(1)}
                 </span>
               ) : null}
             </div>
-            <p className="mt-1.5 line-clamp-1 px-0.5 text-[12.5px] font-medium">{item.title}</p>
-            <p className="px-0.5 text-[11px] text-muted tabular">{item.year || ""}</p>
+            <p className="mt-2 line-clamp-1 px-0.5 text-[14px] font-medium">{item.title}</p>
+            <p className="px-0.5 text-[13px] text-muted tabular">{item.year || ""}</p>
           </motion.button>
         ))}
       </Strip>
@@ -421,12 +421,13 @@ function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
   );
 }
 
-/** 片库体检弹窗: lists missing-episode gaps, misplaced items (with 1-click relocate), and duplicate versions. */
-function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, canFind, loading, onClose, onOpenDir, onDeleted }: {
+/** 片库体检与目录规整弹窗 */
+function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, consolidateItems, canFind, loading, onClose, onOpenDir, onDeleted }: {
   open: boolean;
   groups: LibraryDupGroup[];
   misplaced: MisplacedItem[];
   missingGaps: MissingEpisodeGap[];
+  consolidateItems: ConsolidateItem[];
   canFind: boolean;
   loading: boolean;
   onClose: () => void;
@@ -436,6 +437,7 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, canFind,
   const [confirmPath, setConfirmPath] = useState("");
   const [busyPath, setBusyPath] = useState("");
   const [movingPath, setMovingPath] = useState("");
+  const [consolidating, setConsolidating] = useState(false);
 
   const removeCopy = async (copy: LibraryDupCopy): Promise<void> => {
     setBusyPath(copy.path);
@@ -464,29 +466,71 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, canFind,
     }
   };
 
+  const runConsolidate = async (): Promise<void> => {
+    setConsolidating(true);
+    try {
+      const res = await consolidateLibrary(true);
+      const okCount = res.actions.filter(a => a.done).length;
+      const errCount = res.actions.filter(a => a.error).length;
+      if (errCount > 0) toast.info(`已完成 ${okCount} 项，${errCount} 项需手动查看`);
+      else toast.success(`已完成 ${okCount} 项目录规整`);
+      onDeleted();
+    } catch (e) {
+      toast.error("目录规整失败", e);
+    } finally {
+      setConsolidating(false);
+    }
+  };
+
+  const empty = !loading && groups.length === 0 && misplaced.length === 0 && missingGaps.length === 0 && consolidateItems.length === 0;
+
   return (
-    <Sheet open={open} onClose={onClose} width={700} title="片库体检：重复、错放与缺集">
-      <p className="text-[12.5px] leading-relaxed text-muted">
-        从本地 TMDB 海报与名称索引比对（零 115 请求），排查剧集缺集、串门错放以及同片多版本。删除仅安全移入 115 回收站。
-      </p>
+    <Sheet open={open} onClose={onClose} width={740} title="片库体检与目录规整">
       {loading && (
-        <div className="mt-4 space-y-2">
+        <div className="mt-2 space-y-2.5">
           {[0, 1, 2].map(i => <div key={i} className="skeleton h-20 rounded-[12px]" />)}
         </div>
       )}
-      {!loading && groups.length === 0 && misplaced.length === 0 && missingGaps.length === 0 && (
+      {empty && (
         <div className="py-12 text-center">
-          <CheckCircleIcon size={34} weight="fill" className="mx-auto text-accent-text" />
-          <p className="mt-2.5 text-[14px] font-medium">片库结构整洁</p>
-          <p className="mt-1 text-[12.5px] text-muted">未发现缺集、串门错放或重复入库的影片。</p>
+          <CheckCircleIcon size={36} weight="fill" className="mx-auto text-accent-text" />
+          <p className="mt-3 text-[15px] font-medium">片库结构整洁</p>
         </div>
       )}
-      {!loading && (missingGaps.length > 0 || misplaced.length > 0 || groups.length > 0) && (
-        <div className="mt-4 max-h-[62dvh] space-y-4 overflow-y-auto pr-0.5">
+      {!loading && !empty && (
+        <div className="mt-1 max-h-[68dvh] space-y-5 overflow-y-auto pr-0.5">
+          {consolidateItems.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-ink">
+                  <WarningCircleIcon size={16} weight="fill" className="text-accent-text" />
+                  目录结构规整 ({consolidateItems.length})
+                </span>
+                <button type="button" disabled={consolidating} onClick={() => void runConsolidate()}
+                  className="btn btn-primary h-9 px-3.5 text-[13.5px]">
+                  {consolidating ? "正在合并…" : "一键合并规整"}
+                </button>
+              </div>
+              {consolidateItems.map(act => (
+                <div key={act.path} className="flex items-center justify-between gap-3 rounded-[14px] bg-surface p-3.5 hairline">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[14.5px] font-medium text-ink">{act.name}</p>
+                    <p className="mt-0.5 truncate text-[13px] text-muted" title={act.path}>
+                      {act.kind === "organize" ? "自动整理归类" : `合并至 ${basename(act.target) || act.target}`}
+                    </p>
+                  </div>
+                  <button type="button" className="btn btn-ghost h-9 shrink-0 px-3 text-[13.5px]"
+                    onClick={() => { onClose(); onOpenDir(act.path); }}>
+                    <FolderOpenIcon size={15} />打开
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           {missingGaps.length > 0 && (
-            <div className="space-y-2">
-              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
-                <WarningCircleIcon size={15} weight="fill" className="text-accent-text" />
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-1.5 text-[14px] font-semibold text-ink">
+                <WarningCircleIcon size={16} weight="fill" className="text-accent-text" />
                 <span>剧集缺集巡检 ({missingGaps.length})</span>
               </div>
               {missingGaps.map(g => {
@@ -495,32 +539,32 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, canFind,
                   ? `${g.title} S${String(g.season).padStart(2, "0")}E${String(g.missing[0]).padStart(2, "0")}`
                   : `${g.title} 第${cnNumeral(g.season)}季`;
                 return (
-                  <div key={`${g.dir}:${g.season}`} className="flex flex-col gap-2.5 rounded-[14px] bg-surface p-3 hairline sm:flex-row sm:items-center sm:justify-between">
+                  <div key={`${g.dir}:${g.season}`} className="flex flex-col gap-2.5 rounded-[14px] bg-surface p-3.5 hairline sm:flex-row sm:items-center sm:justify-between">
                     <div className="flex min-w-0 flex-1 items-center gap-3">
-                      <div className="relative aspect-[2/3] w-9 shrink-0 overflow-hidden rounded-[7px] bg-[var(--hover)]">
+                      <div className="relative aspect-[2/3] w-10 shrink-0 overflow-hidden rounded-[7px] bg-[var(--hover)]">
                         {g.poster
                           ? <img src={posterSrc(g.poster, "w185")} alt="" className="size-full object-cover" />
-                          : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={14} /></span>}
+                          : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={15} /></span>}
                       </div>
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[13.5px] font-medium">{g.title} · 第 {g.season} 季</p>
-                        <p className="mt-0.5 text-[12px] text-muted tabular">
+                        <p className="truncate text-[14.5px] font-medium">{g.title} · 第 {g.season} 季</p>
+                        <p className="mt-0.5 text-[13px] text-muted tabular">
                           已有 {g.have}/{g.max_ep} 集 · <span className="font-medium text-accent-text">缺 {epList}</span>
                         </p>
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button type="button" className="btn btn-ghost h-8 px-2.5 text-[12px]"
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button type="button" className="btn btn-ghost h-9 px-3 text-[13.5px]"
                         onClick={() => { onClose(); onOpenDir(g.dir); }}>
-                        <FolderOpenIcon size={14} />打开
+                        <FolderOpenIcon size={15} />打开
                       </button>
                       {canFind && (
-                        <button type="button" className="btn btn-line h-8 px-2.5 text-[12px] text-accent-text"
+                        <button type="button" className="btn btn-line h-9 px-3 text-[13.5px] text-accent-text"
                           onClick={() => {
                             onClose();
                             useUi.getState().openDialog({ kind: "resources", query, base: parent(g.dir), folder: basename(g.dir) });
                           }}>
-                          <MagnetIcon size={14} />搜缺集
+                          <MagnetIcon size={15} />搜缺集
                         </button>
                       )}
                     </div>
@@ -530,29 +574,29 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, canFind,
             </div>
           )}
           {misplaced.length > 0 && (
-            <div className="space-y-2">
-              <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
-                <WarningCircleIcon size={15} weight="fill" className="text-accent-text" />
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-1.5 text-[14px] font-semibold text-ink">
+                <WarningCircleIcon size={16} weight="fill" className="text-accent-text" />
                 <span>疑似串门错放 ({misplaced.length})</span>
               </div>
               {misplaced.map(m => {
                 const moving = movingPath === m.path;
                 return (
-                  <div key={m.path} className="flex flex-col gap-2 rounded-[14px] bg-surface p-3 hairline sm:flex-row sm:items-center sm:justify-between">
+                  <div key={m.path} className="flex flex-col gap-2.5 rounded-[14px] bg-surface p-3.5 hairline sm:flex-row sm:items-center sm:justify-between">
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-[13.5px] font-medium">
-                        「{m.title}{m.year ? ` (${m.year})` : ""}」套在「{m.parent_title}{m.parent_year ? ` (${m.parent_year})` : ""}」内
+                      <p className="truncate text-[14.5px] font-medium">
+                        「{m.title}{m.year ? ` (${m.year})` : ""}」放在了「{m.parent_title}{m.parent_year ? ` (${m.parent_year})` : ""}」内
                       </p>
-                      <p className="mt-0.5 truncate font-mono text-[11.5px] text-muted" title={m.path}>{m.path}</p>
+                      <p className="mt-0.5 truncate text-[13px] text-muted" title={m.path}>{m.name}</p>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5 self-start sm:self-center">
-                      <button type="button" className="btn btn-ghost h-8 px-2.5 text-[12px]"
+                    <div className="flex shrink-0 items-center gap-2 self-start sm:self-center">
+                      <button type="button" className="btn btn-ghost h-9 px-3 text-[13.5px]"
                         onClick={() => { onClose(); onOpenDir(m.dir); }}>
-                        <FolderOpenIcon size={14} />打开
+                        <FolderOpenIcon size={15} />打开
                       </button>
-                      <button type="button" disabled={moving} className="btn btn-line h-8 px-2.5 text-[12px] text-accent-text"
+                      <button type="button" disabled={moving} className="btn btn-line h-9 px-3 text-[13.5px] text-accent-text"
                         onClick={() => void relocate(m)}>
-                        <ArrowUpRightIcon size={14} />{moving ? "归位中…" : "一键归位"}
+                        <ArrowUpRightIcon size={15} />{moving ? "归位中…" : "一键归位"}
                       </button>
                     </div>
                   </div>
@@ -562,22 +606,22 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, canFind,
           )}
           {groups.length > 0 && (
             <div className="space-y-3">
-              {(misplaced.length > 0 || missingGaps.length > 0) && (
-                <p className="text-[12.5px] font-semibold text-ink">多版本重复 ({groups.length} 组)</p>
+              {(misplaced.length > 0 || missingGaps.length > 0 || consolidateItems.length > 0) && (
+                <p className="text-[14px] font-semibold text-ink">多版本重复 ({groups.length} 组)</p>
               )}
               {groups.map(group => (
-                <div key={group.key} className="rounded-[14px] bg-surface p-3 hairline">
+                <div key={group.key} className="rounded-[14px] bg-surface p-3.5 hairline">
                   <div className="flex items-center gap-3">
-                    <div className="relative aspect-[2/3] w-10 shrink-0 overflow-hidden rounded-[8px] bg-[var(--hover)]">
+                    <div className="relative aspect-[2/3] w-11 shrink-0 overflow-hidden rounded-[8px] bg-[var(--hover)]">
                       {group.poster
                         ? <img src={posterSrc(group.poster, "w185")} alt="" className="size-full object-cover" />
                         : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={16} /></span>}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-[14px] font-semibold">
+                      <p className="truncate text-[15px] font-semibold">
                         {group.title}{group.season ? ` 第 ${group.season} 季` : ""}
                       </p>
-                      <p className="text-[12px] text-muted tabular">
+                      <p className="text-[13px] text-muted tabular">
                         {group.year ? `${group.year} · ` : ""}{group.copies.length} 份版本
                       </p>
                     </div>
@@ -589,31 +633,31 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, canFind,
                       return (
                         <li key={copy.path} className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center">
                           <div className="min-w-0 flex-1">
-                            <p className="break-all text-[13px] font-medium leading-snug sm:truncate" title={copy.path}>{copy.name}</p>
-                            <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted">
-                              <span className="max-w-full truncate text-faint sm:max-w-[260px]" title={copy.dir}>{copy.dir}</span>
+                            <p className="break-all text-[14px] font-medium leading-snug sm:truncate" title={copy.path}>{copy.name}</p>
+                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-muted">
+                              <span className="max-w-full truncate text-faint sm:max-w-[240px]" title={copy.dir}>{basename(copy.dir) || copy.dir}</span>
                               {copy.size ? <span className="font-mono tabular text-ink">{formatBytes(copy.size)}</span> : null}
                               {copy.tags?.map(tag => (
-                                <span key={tag} className={`rounded-[5px] px-1.5 py-px text-[10.5px] ${tag === "4K" || tag === "杜比视界" || tag === "中字" ? "bg-accent-soft text-accent-text font-medium" : "hairline text-muted"}`}>
+                                <span key={tag} className={`rounded-[6px] px-2 py-0.5 text-[12px] ${tag === "4K" || tag === "杜比视界" || tag === "中字" ? "bg-accent-soft text-accent-text font-medium" : "hairline text-muted"}`}>
                                   {tag}
                                 </span>
                               ))}
                             </div>
                           </div>
                           <div className="flex shrink-0 items-center justify-end gap-1.5 sm:justify-start">
-                            <button type="button" className="btn btn-ghost h-8 px-2 text-[12px]" onClick={() => { onClose(); onOpenDir(copy.file ? copy.dir : copy.path); }}>
-                              <FolderOpenIcon size={14} />打开
+                            <button type="button" className="btn btn-ghost h-9 px-2.5 text-[13px]" onClick={() => { onClose(); onOpenDir(copy.file ? copy.dir : copy.path); }}>
+                              <FolderOpenIcon size={15} />打开
                             </button>
                             {asking ? (
                               <>
-                                <button type="button" disabled={busy} className="btn btn-danger h-8 px-2.5 text-[12px]" onClick={() => void removeCopy(copy)}>
+                                <button type="button" disabled={busy} className="btn btn-danger h-9 px-3 text-[13px]" onClick={() => void removeCopy(copy)}>
                                   {busy ? "删除中…" : "确认移入回收站"}
                                 </button>
-                                <button type="button" className="btn btn-ghost h-8 px-2 text-[12px]" onClick={() => setConfirmPath("")}>取消</button>
+                                <button type="button" className="btn btn-ghost h-9 px-2.5 text-[13px]" onClick={() => setConfirmPath("")}>取消</button>
                               </>
                             ) : (
-                              <button type="button" className="btn btn-ghost h-8 px-2 text-[12px] text-danger" onClick={() => setConfirmPath(copy.path)}>
-                                <TrashIcon size={14} />删除
+                              <button type="button" className="btn btn-ghost h-9 px-2.5 text-[13px] text-danger" onClick={() => setConfirmPath(copy.path)}>
+                                <TrashIcon size={15} />删除
                               </button>
                             )}
                           </div>
@@ -638,13 +682,16 @@ export default function Library() {
   const title = useSession(state => state.settings.site_title) || "OpenList";
   const query = useQuery({ queryKey: ["library"], queryFn: library, staleTime: 60_000 });
   const dupQuery = useQuery({ queryKey: ["library-duplicates"], queryFn: libraryDuplicates, staleTime: 120_000, retry: false });
+  const [dupOpen, setDupOpen] = useState(false);
+  const consolidateQuery = useQuery({ queryKey: ["library-consolidate"], queryFn: () => consolidateLibrary(false), enabled: dupOpen, staleTime: 30_000, retry: false });
   const adultStatus = useQuery({ queryKey: ["adult-status"], queryFn: adult.status, staleTime: 5 * 60_000, retry: false });
   const libStealth = useStealthTrigger(!!adultStatus.data?.enabled, () => navigate("/@space"), { allowTriple: true });
-  const [dupOpen, setDupOpen] = useState(false);
+  const [cinemaTarget, setCinemaTarget] = useState<CinemaTarget | null>(null);
   const dupGroups = dupQuery.data?.groups ?? [];
   const dupMisplaced = dupQuery.data?.misplaced ?? [];
   const dupMissing = dupQuery.data?.missing_episodes ?? [];
-  const auditCount = dupGroups.length + dupMisplaced.length + dupMissing.length;
+  const consolidateItems = consolidateQuery.data?.actions ?? [];
+  const auditCount = dupGroups.length + dupMisplaced.length + dupMissing.length + consolidateItems.length;
   const saved = useMemo(savedView, []);
   const [search, setSearch] = useState(saved.search ?? "");
   // Not in the library: look it up on the resource sites, from the folder downloads go to.
@@ -677,31 +724,76 @@ export default function Library() {
   const byPath = useMemo(() => Object.fromEntries(all.map(item => [item.path, item])), [all]);
   const counts = useMemo(() => categoryCounts(all.map(item => item.path), byPath), [all, byPath]);
   const chosen = counts.some(([key]) => key === cat) ? cat : "all";
+  const categoryFiltered = useMemo(
+    () => sortItems(all.filter(item => chosen === "all" || categoryOf(item) === chosen), sort),
+    [all, chosen, sort],
+  );
   const items = useMemo(
-    () => sortItems(all.filter(item => (chosen === "all" || categoryOf(item) === chosen) && matches(item, deferred)), sort),
-    [all, chosen, deferred, sort],
+    () => categoryFiltered.filter(item => matches(item, deferred)),
+    [categoryFiltered, deferred],
   );
 
-  // One card per series' folder, where the first of its films would be. Not while searching.
+  // Logical collection grouping (by TMDB collection first, then shared non-root folder).
+  // Kept active during search so searching "潜伏" shows the unified collection card rather than scattered parts.
   const view = useMemo((): (LibraryItem | Shelf)[] => {
     if (shelfDir) return items.filter(item => ownerOf(item) === shelfDir);
-    if (!grouped || deferred) return items;
+    if (!grouped) return items;
     const roots = new Set(scope.paths);
-    const counts = new Map<string, number>();
-    for (const item of items) counts.set(ownerOf(item), (counts.get(ownerOf(item)) ?? 0) + 1);
+    const colGroups = new Map<number, LibraryItem[]>();
+    for (const item of categoryFiltered) {
+      if (item.kind === "movie" && item.collection) {
+        const arr = colGroups.get(item.collection) ?? [];
+        arr.push(item);
+        colGroups.set(item.collection, arr);
+      }
+    }
+    const dirCounts = new Map<string, number>();
+    for (const item of categoryFiltered) {
+      if (item.kind === "movie" && item.collection && (colGroups.get(item.collection)?.length ?? 0) >= 2) continue;
+      dirCounts.set(ownerOf(item), (dirCounts.get(ownerOf(item)) ?? 0) + 1);
+    }
     const shelves = new Map<string, Shelf>();
     const out: (LibraryItem | Shelf)[] = [];
-    for (const item of items) {
+    for (const item of categoryFiltered) {
+      const colId = item.kind === "movie" ? item.collection : undefined;
+      if (colId && (colGroups.get(colId)?.length ?? 0) >= 2) {
+        const key = `col:${colId}`;
+        let shelf = shelves.get(key);
+        if (!shelf) {
+          const cleanName = (item.collection_name || basename(ownerOf(item)) || item.title)
+            .replace(/[（(]系列[）)]$|系列$|\s*Collection$/i, "")
+            .trim();
+          const dir = ownerOf(item);
+          shelf = { key, name: cleanName, dir: !roots.has(dir) && dir !== "/" ? dir : undefined, members: [] };
+          shelves.set(key, shelf);
+          out.push(shelf);
+        }
+        shelf.members.push(item);
+        continue;
+      }
       const dir = ownerOf(item);
-      if ((counts.get(dir) ?? 0) < 2 || roots.has(dir) || dir === "/") { out.push(item); continue; }
-      const shelf = shelves.get(dir);
-      if (shelf) { shelf.members.push(item); continue; }
-      const made = { dir, members: [item] };
-      shelves.set(dir, made);
-      out.push(made);
+      if ((dirCounts.get(dir) ?? 0) < 2 || roots.has(dir) || dir === "/") {
+        out.push(item);
+        continue;
+      }
+      const key = `dir:${dir}`;
+      let shelf = shelves.get(key);
+      if (!shelf) {
+        shelf = { key, name: basename(dir), dir, members: [] };
+        shelves.set(key, shelf);
+        out.push(shelf);
+      }
+      shelf.members.push(item);
     }
-    return out;
-  }, [items, grouped, deferred, shelfDir, scope.paths]);
+    if (!deferred) return out;
+    const q = deferred.toLowerCase();
+    return out.filter(entry => {
+      if ("members" in entry) {
+        return entry.name.toLowerCase().includes(q) || entry.members.some(m => matches(m, deferred));
+      }
+      return matches(entry, deferred);
+    });
+  }, [categoryFiltered, items, grouped, deferred, shelfDir, scope.paths]);
 
   useEffect(() => { document.title = `片库 - ${title}`; }, [title]);
 
@@ -714,8 +806,14 @@ export default function Library() {
   }, [query.data]);
 
   const open = (item: LibraryItem): void => {
-    if (!item.file) { navigate(encodePath(item.path)); return; }
-    useUi.getState().openViewer(parent(item.path), basename(item.path), null);
+    if (item.file) {
+      useUi.getState().openViewer(parent(item.path), basename(item.path), null);
+      return;
+    }
+    setCinemaTarget({ kind: "item", item });
+  };
+  const openShelf = (shelf: Shelf): void => {
+    setCinemaTarget({ kind: "collection", name: shelf.name, dir: shelf.dir, members: shelf.members });
   };
 
   return (
@@ -843,25 +941,34 @@ export default function Library() {
         {view.length > 0 && (
           <div className={`${shelfDir ? "mt-5" : "mt-8"} grid grid-cols-3 gap-x-2.5 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-x-5 sm:gap-y-7`}>
             {view.slice(0, 600).map((entry, index) => "members" in entry
-              ? <ShelfCard key={entry.dir} shelf={entry} index={index} onOpen={setShelfDir} />
+              ? <ShelfCard key={entry.key} shelf={entry} index={index} onOpen={openShelf} />
               : <Card key={entry.path} item={entry} index={index} onOpen={open} />)}
           </div>
         )}
-        {items.length > 600 && <p className="mt-8 text-center text-[12.5px] text-muted">只显示前 600 部，用搜索或分类缩小范围</p>}
+        {items.length > 600 && <p className="mt-8 text-center text-[13px] text-muted">只显示前 600 部，用搜索或分类缩小范围</p>}
       </main>
       <LibraryDuplicatesSheet
         open={dupOpen}
         groups={dupGroups}
         misplaced={dupMisplaced}
         missingGaps={dupMissing}
+        consolidateItems={consolidateItems}
         canFind={resourceRoot.enabled}
-        loading={dupQuery.isPending}
+        loading={dupQuery.isPending || consolidateQuery.isPending}
         onClose={() => setDupOpen(false)}
         onOpenDir={dir => navigate(encodePath(dir))}
         onDeleted={() => {
           void client.invalidateQueries({ queryKey: ["library"] });
           void client.invalidateQueries({ queryKey: ["library-duplicates"] });
+          void client.invalidateQueries({ queryKey: ["library-consolidate"] });
         }}
+      />
+      <CinemaDetailSheet
+        key={cinemaTarget ? (cinemaTarget.kind === "collection" ? `col:${cinemaTarget.name}` : `item:${cinemaTarget.item.path}`) : "closed"}
+        target={cinemaTarget}
+        allItems={all}
+        onClose={() => setCinemaTarget(null)}
+        onOpenDir={dir => navigate(encodePath(dir))}
       />
       {/* The library is its own page: without this, 找资源 opened a dialog nothing showed. */}
       <Dialogs />

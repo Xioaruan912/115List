@@ -29,15 +29,15 @@ import { organize } from "../api/organize";
  * A season nothing pins down waits for the person to pick it.
  */
 const WHY: Record<NonNullable<RenameItem["reason"]>, string> = {
-  same: "已经是规整的名字",
-  "no-episode": "认不出是第几集",
-  several: "文件夹里有好几部，分不清",
-  conflict: "会和别的文件重名",
-  unknown: "TMDB 上没认出来",
-  "pick-season": "先在上面选是第几季",
-  inner: "子文件夹，名字保留",
-  version: "同一部有好几个文件：最大的用标准名，其余加上版本，确认后勾上",
-  spill: "要拆开的话勾上",
+  same: "已是标准名",
+  "no-episode": "未识别集数",
+  several: "含多部影片",
+  conflict: "重名冲突",
+  unknown: "TMDB 未匹配",
+  "pick-season": "需先选季",
+  inner: "保留子目录",
+  version: "多版本，确认后勾选",
+  spill: "可拆开合集",
 };
 
 type RowState = { status: "busy" } | { status: "done" } | { status: "error"; message: string };
@@ -407,7 +407,6 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
                       {multi && <span className="text-faint"> · {label(target)}</span>}
                       {plan.inherited && <span className="text-faint"> · 跟随上级</span>}
                     </p>
-                    {!multi && <p className="mt-1.5 text-[12.5px] text-faint">名字来自 TMDB。逐条看一眼，不要的点掉。</p>}
                   </div>
                   {!plan.inherited && !running && !finished && (
                     <button className="btn btn-ghost h-8 shrink-0 px-2.5 text-[12.5px]" onClick={() => changeFilm(target)} title="认错了？换成别的片，封面和名字一起改">
@@ -528,10 +527,10 @@ function Row({ item, on, state, index, locked, onToggle }: { item: RenameItem; o
             </motion.span>
           )}
         </span>
-        <span className="mt-0.5 flex shrink-0 items-center gap-1.5 text-[11.5px] text-muted">
+        <span className="mt-0.5 flex shrink-0 items-center gap-1.5 text-[12.5px] text-muted">
           {state?.status === "busy" && <span className="loader-bars -my-2 scale-50" aria-label="正在改名"><i /><i /><i /><i /></span>}
-          {tag && <span className="tabular rounded-[6px] bg-surface px-1.5 py-0.5 font-mono hairline">{tag}</span>}
-          <Icon size={14} className="text-faint" />
+          {tag && <span className="tabular rounded-[6px] bg-surface px-2 py-0.5 font-mono hairline">{tag}</span>}
+          <Icon size={15} className="text-faint" />
         </span>
       </button>
     </motion.li>

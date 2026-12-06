@@ -16,6 +16,9 @@ export interface Poster {
   season?: number;
   /** What it is for browsing, from TMDB's genres; missing while the server is still asking. */
   cat?: Category;
+  /** TMDB collection id & name for multi-part movie series. */
+  collection?: number;
+  collection_name?: string;
 }
 
 export type Category = "movie" | "tv" | "anime" | "variety" | "documentary";

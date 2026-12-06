@@ -73,11 +73,6 @@ function openFinder(query: string, base: string, folder?: string): void {
 let tick = 0;
 subscribeProgress(() => { tick++; });
 
-function clock(minutes?: number): string {
-  if (!minutes) return "";
-  return minutes >= 60 ? `${Math.floor(minutes / 60)} 小时 ${minutes % 60 ? `${minutes % 60} 分` : ""}` : `${minutes} 分钟`;
-}
-
 /** The episode to offer: the one in progress, else the one after the last finished, else the first. */
 function nextUp(path: string, episodes: SeriesEpisode[], share: SharePanel | null): { episode: SeriesEpisode; resume: boolean } | null {
   const withFiles = episodes.filter(e => e.file);
@@ -302,8 +297,8 @@ export function SeriesPanel({ path, items }: { path: string; items: Obj[] }) {
                 <div className="aspect-[2/3] overflow-hidden rounded-[10px] bg-white/10 transition-transform duration-300 ease-[var(--ease-expo)] group-enabled/season:group-hover/season:-translate-y-1">
                   {s.poster && <img src={posterSrc(s.poster, "w185")} alt="" draggable={false} loading="lazy" className="size-full object-cover" />}
                 </div>
-                <p className="mt-1.5 truncate text-[12.5px] font-medium">{s.season ? `第 ${s.season} 季` : "特别篇"}</p>
-                <p className="text-[11.5px] text-white/55 tabular">{s.folder ? `${s.episodes} 集` : aired(s.air) ? "未下载" : s.air ? `${s.air} 播出` : "还没播出"}</p>
+                <p className="mt-1.5 truncate text-[13.5px] font-medium">{s.season ? `第 ${s.season} 季` : "特别篇"}</p>
+                <p className="text-[12.5px] text-white/65 tabular">{s.folder ? `${s.episodes} 集` : aired(s.air) ? "未下载" : s.air ? `${s.air} 播出` : "还没播出"}</p>
               </button>
             ))}
           </Strip>
@@ -337,17 +332,16 @@ export function SeriesPanel({ path, items }: { path: string; items: Obj[] }) {
                       </span>
                     )}
                     {seen >= 1 && (
-                      <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-black/60 py-0.5 pl-1.5 pr-2 text-[10.5px] font-medium backdrop-blur-md">
-                        <CheckIcon size={10} weight="bold" className="text-accent" />看完
+                      <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-black/65 py-0.5 pl-2 pr-2.5 text-[12px] font-medium backdrop-blur-md">
+                        <CheckIcon size={11} weight="bold" className="text-accent" />看完
                       </span>
                     )}
                     {seen > 0 && seen < 1 && (
                       <span className="absolute inset-x-0 bottom-0 h-1 bg-black/45"><span className="block h-full origin-left bg-accent" style={{ transform: `scaleX(${seen})` }} /></span>
                     )}
-                    {!e.file && <span className="absolute bottom-1.5 left-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10.5px]">{aired(e.air) ? (canFindEp ? "未下载 · 找本集" : "未下载") : e.air ? `${e.air} 播出` : "还没播出"}</span>}
+                    {!e.file && <span className="absolute bottom-1.5 left-1.5 rounded-full bg-black/65 px-2.5 py-0.5 text-[12px] font-medium">{aired(e.air) ? (canFindEp ? "未下载 · 找本集" : "未下载") : e.air ? `${e.air} 播出` : "还没播出"}</span>}
                   </div>
-                  <p className="mt-2 truncate text-[13px] font-medium"><span className="text-white/55 tabular">{e.episode}. </span>{e.name || `第 ${e.episode} 集`}</p>
-                  <p className="mt-0.5 line-clamp-2 text-[12px] leading-snug text-white/55">{e.overview || [e.air, clock(e.runtime)].filter(Boolean).join(" · ")}</p>
+                  <p className="mt-2 truncate text-[14px] font-medium"><span className="text-white/60 tabular">{e.episode}. </span>{e.name || `第 ${e.episode} 集`}</p>
                 </button>
               );
             })}
@@ -387,11 +381,12 @@ function FilmsPanel({ path, films, items, canFind }: { path: string; films: Film
   const seen = video ? watched(progressKey(share, join(path, video.name))) : 0;
   const open = (place: string): void => {
     if (place === ".") return;
-    if (/\.[a-z0-9]{2,4}$/i.test(place)) {
-      if (share) share.play(join(path, place));
-      else useUi.getState().openViewer(path, place, null);
-    } else if (share) share.openDir(join(path, place));
-    else navigate(encodePath(join(path, place)));
+    const targetPath = place.startsWith("/") ? place : join(path, place);
+    if (/\.[a-z0-9]{2,4}$/i.test(targetPath)) {
+      if (share) share.play(targetPath);
+      else useUi.getState().openViewer(parent(targetPath), basename(targetPath), null);
+    } else if (share) share.openDir(targetPath);
+    else navigate(encodePath(targetPath));
   };
   const title = own?.title ?? films.name;
   const poster = own?.poster || films.poster || (shelf ? parts.find(part => part.poster)?.poster : undefined);
@@ -446,22 +441,22 @@ function FilmsPanel({ path, films, items, canFind }: { path: string; films: Film
               const place = own && part.place === "." ? "." : part.place;
               return (
                 <button key={`${part.kind}-${part.id}-${part.place ?? ""}`} disabled={!here && !findable}
-                  onClick={() => { if (place) { if (own && place !== ".") navigate(encodePath(join(home, place))); else open(place); } else if (findable) openFinder(part.title, home); }}
+                  onClick={() => { if (place) { if (place.startsWith("/")) open(place); else if (own && place !== ".") navigate(encodePath(join(home, place))); else open(place); } else if (findable) openFinder(part.title, home); }}
                   title={here ? place === "." ? "就是这个文件夹" : part.place : findable ? `找「${part.title}」的资源` : part.release ? `${part.release} 上映` : "还没上映"}
-                  className={`group/part w-[120px] shrink-0 snap-start text-left ${here ? "" : "opacity-50 enabled:hover:opacity-85"}`}>
+                  className={`group/part w-[126px] shrink-0 snap-start text-left ${here ? "" : "opacity-50 enabled:hover:opacity-85"}`}>
                   <div className="relative aspect-[2/3] overflow-hidden rounded-[10px] bg-white/10 transition-transform duration-300 ease-[var(--ease-expo)] group-enabled/part:group-hover/part:-translate-y-1">
                     {part.poster && <img src={posterSrc(part.poster, "w342")} alt="" draggable={false} loading="lazy" className="size-full object-cover" />}
-                    {place === "." && <span className="absolute left-1.5 top-1.5 rounded-full bg-accent px-2 py-0.5 text-[10.5px] font-medium text-accent-ink">当前</span>}
-                    {part.kind === "tv" && <span className="absolute left-1.5 top-1.5 rounded-full bg-black/65 px-2 py-0.5 text-[10.5px] backdrop-blur-md">剧集</span>}
+                    {place === "." && <span className="absolute left-1.5 top-1.5 rounded-full bg-accent px-2 py-0.5 text-[12px] font-medium text-accent-ink">当前</span>}
+                    {part.kind === "tv" && <span className="absolute left-1.5 top-1.5 rounded-full bg-black/65 px-2 py-0.5 text-[12px] backdrop-blur-md">剧集</span>}
                     {!here && (
-                      <span className="absolute inset-x-1.5 bottom-1.5 flex items-center justify-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[10.5px] backdrop-blur-md">
-                        {findable ? <><MagnetIcon size={11} />找资源</> : part.released ? "未下载" : part.release ? `${part.release} 上映` : "还没上映"}
+                      <span className="absolute inset-x-1.5 bottom-1.5 flex items-center justify-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[12px] backdrop-blur-md">
+                        {findable ? <><MagnetIcon size={12} />找资源</> : part.released ? "未下载" : part.release ? `${part.release} 上映` : "还没上映"}
                       </span>
                     )}
                   </div>
-                  <p className="mt-1.5 line-clamp-2 text-[12.5px] font-medium leading-snug">{part.title}</p>
-                  <p className="text-[11.5px] text-white/55 tabular">
-                    {part.year || ""}{part.rating ? <span className="ml-1.5 inline-flex items-center gap-0.5"><StarIcon size={10} weight="fill" className="text-accent" />{part.rating.toFixed(1)}</span> : null}
+                  <p className="mt-1.5 line-clamp-2 text-[14px] font-medium leading-snug">{part.title}</p>
+                  <p className="text-[12.5px] text-white/60 tabular">
+                    {part.year || ""}{part.rating ? <span className="ml-1.5 inline-flex items-center gap-0.5"><StarIcon size={11} weight="fill" className="text-accent" />{part.rating.toFixed(1)}</span> : null}
                   </p>
                 </button>
               );

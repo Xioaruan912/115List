@@ -72,3 +72,15 @@ export const libraryDuplicates = () =>
 
 export const relocateLibraryItem = (body: { path: string; title?: string; year?: number }) =>
   post<{ target: string }>("/tgvio/library/relocate", body);
+
+export interface ConsolidateItem {
+  kind: "organize" | "merge" | "collection";
+  path: string;
+  name: string;
+  target: string;
+  done?: boolean;
+  error?: string;
+}
+
+export const consolidateLibrary = (apply = false) =>
+  post<{ apply: boolean; actions: ConsolidateItem[] }>("/tgvio/library/consolidate", { apply });

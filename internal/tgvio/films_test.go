@@ -69,6 +69,30 @@ func TestFilmsOfSeriesBesideFilm(t *testing.T) {
 	}
 }
 
+func TestFilmsFindsSequelsAcrossLibrary(t *testing.T) {
+	tm := filmsTMDB(t, []tmdbItem{
+		film(1, "潜伏", "2011-04-01", 77, "潜伏（系列）"),
+		film(2, "潜伏2", "2013-09-13", 77, "潜伏（系列）"),
+		film(3, "潜伏3", "2015-06-05", 77, "潜伏（系列）"),
+	}, map[string]int{"潜伏 (2011)": 1, "潜伏2 (2013)": 2, "潜伏3 (2015)": 3})
+	tm.entries[Key("潜伏 (2011)")].Dir = "/lib"
+	tm.entries[Key("潜伏2 (2013)")].Dir = "/lib/潜伏"
+	tm.entries[Key("潜伏3 (2015)")].Dir = "/lib/潜伏"
+	fakeCollection(tm, 77, "潜伏（系列）", 1, 2, 3)
+
+	view, err := tm.Films(context.Background(), "/lib/潜伏 (2011)", []RenameEntry{{Name: "潜伏 (2011).mkv", Size: 9}})
+	if err != nil || view == nil || view.Kind != "collection" {
+		t.Fatalf("view -> %+v %v", view, err)
+	}
+	places := map[int]string{}
+	for _, p := range view.Parts {
+		places[p.ID] = p.Place
+	}
+	if places[1] != "." || places[2] != "/lib/潜伏/潜伏2 (2013)" || places[3] != "/lib/潜伏/潜伏3 (2015)" {
+		t.Fatalf("places -> %v", places)
+	}
+}
+
 // fakeCollection puts a TMDB collection of those films in the cache.
 func fakeCollection(tm *TMDB, id int, name string, films ...int) {
 	c := &tmdbCollection{ID: id, Name: name}

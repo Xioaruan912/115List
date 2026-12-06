@@ -674,3 +674,44 @@ func TestPlanKeepsLocalEpisodeTitle(t *testing.T) {
 		t.Fatalf("episode -> %q", got)
 	}
 }
+
+func TestPlanSeasonZeroFolderStaysSpecials(t *testing.T) {
+	tm := planTMDB(t, nil, nil)
+	tm.http.Transport = rawTMDB{
+		"tv/4327": `{"id":4327,"name":"憨豆先生","first_air_date":"1990-01-01","seasons":[
+			{"season_number":1,"name":"第 1 季","episode_count":14,"air_date":"1990-01-01"}]}`,
+	}
+	tm.entries[Key("憨豆先生 (1990)")] = &Poster{Kind: "tv", ID: 4327, Title: "憨豆先生", Year: 1990, Name: "憨豆先生 (1990)", Dir: "/lib", Rev: cleanerRev}
+	plan, err := tm.PlanRenameIn(context.Background(), "/lib/憨豆先生 (1990)/Season 0", []RenameEntry{
+		{Name: "憨豆先生 - S01E01 - 憨豆先生.mkv", Size: 500 << 20},
+		{Name: "推广www.bad.com.url", Size: 128},
+	}, 0, &RenameInherit{Kind: "tv", ID: 4327})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item := find(plan, "Season 0"); item.Old != "" && item.New != "" {
+		t.Fatalf("Season 0 should never be renamed, got %+v", item)
+	}
+	if item := find(plan, "推广www.bad.com.url"); item.Old == "" || item.Action != "delete" {
+		t.Fatalf("junk inside Season 0 should still be swept, got %+v", item)
+	}
+}
+
+func TestPlanCuratedMultiVersionStaysIntact(t *testing.T) {
+	tm := planTMDB(t, []tmdbItem{film(9486, "憨豆特工", "2003-04-06", 86117, "憨豆特工（系列）")}, map[string]int{"憨豆特工 (2003) {tmdb-9486}": 9486})
+	f1 := "憨豆特工 (2003) {tmdb-9486} - BluRay - 1080p - X265 10bit - DDP 5.1 - MNHD-FRDS.mkv"
+	f2 := "憨豆特工 (2003) {tmdb-9486} - BluRay Remux - 1080p - VC1 - DTS-HD MA 5.1-ADE.mkv"
+	plan, err := tm.PlanRenameIn(context.Background(), "/lib/憨豆特工/憨豆特工 (2003) {tmdb-9486}", []RenameEntry{
+		{Name: f1, Size: 6 << 30},
+		{Name: f2, Size: 20 << 30},
+	}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{f1, f2} {
+		it := find(plan, f)
+		if it.Old == "" || it.Reason != "same" || it.New != "" {
+			t.Fatalf("curated file %s should stay intact as 'same', got %+v", f, it)
+		}
+	}
+}

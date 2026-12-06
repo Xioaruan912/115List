@@ -39,6 +39,12 @@ const EMPTY = new Set<string>();
 const PULL = 72;
 const scrollPositions = new Map<string, number>();
 
+const SIDECAR_FILE = /\.(?:nfo|srt|ass|ssa|vtt|sub|idx|sup)$/i;
+const SIDECAR_ART = /^(?:poster|fanart|clearlogo|logo|banner|landscape|thumb|folder|season\d*-poster|.*-(?:thumb|poster|fanart|clearlogo))\.(?:jpe?g|png|webp)$/i;
+function isSidecarFile(obj: Obj): boolean {
+  return !obj.is_dir && (SIDECAR_FILE.test(obj.name) || SIDECAR_ART.test(obj.name));
+}
+
 /** Where the last folder was opened from, so the next view can zoom out of that point. */
 export const navOrigin = { x: 0.5, y: 0.3 };
 
@@ -184,8 +190,16 @@ export function DirectoryView({ path }: { path: string }) {
     retry: false,
   });
   const wants = wantsQuery.data?.wants;
-  const items = useMemo(() => organizing ? byCategory.filter(item => needsOrganizing(item, wants?.[item.name], pending, done)) : byCategory,
-    [byCategory, organizing, wants, pending, done]);
+  const [showSidecars, setShowSidecars] = useState(false);
+  const sidecarCount = useMemo(
+    () => (titled && !organizing ? byCategory.filter(isSidecarFile).length : 0),
+    [byCategory, titled, organizing],
+  );
+  const items = useMemo(() => {
+    if (organizing) return byCategory.filter(item => needsOrganizing(item, wants?.[item.name], pending, done));
+    if (titled && !showSidecars) return byCategory.filter(item => !isSidecarFile(item));
+    return byCategory;
+  }, [byCategory, organizing, wants, pending, done, titled, showSidecars]);
   const thumbMap = useThumbs(path, items);
   // Videos the drive lists without a picture get the one made for them; only
   // those objects change, so the other tiles keep their memo.
@@ -584,8 +598,14 @@ export function DirectoryView({ path }: { path: string }) {
               {listed.length > 1 && <SortControl path={path} media={Object.keys(posterMap).length > 0} />}
               {organizable && listed.length > 0 && (
                 <button aria-pressed={organizing} onClick={() => { flip.capture(); setOrganizing(!organizing); }}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] transition-colors touch:h-10 ${organizing ? "bg-accent text-accent-ink" : "text-muted hairline hover:text-ink"}`}>
-                  <BroomIcon size={14} />整理模式{organizing && query.data ? <span className="tabular opacity-70">{items.length}</span> : null}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13.5px] transition-colors touch:h-10 ${organizing ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
+                  <BroomIcon size={15} />整理模式{organizing && query.data ? <span className="tabular opacity-75">{items.length}</span> : null}
+                </button>
+              )}
+              {sidecarCount > 0 && (
+                <button type="button" aria-pressed={showSidecars} onClick={() => setShowSidecars(s => !s)}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13.5px] transition-colors touch:h-10 ${showSidecars ? "bg-surface text-ink hairline" : "text-muted hairline hover:text-ink"}`}>
+                  {showSidecars ? "隐藏附属" : `附属文件 ${sidecarCount}`}
                 </button>
               )}
             </div>

@@ -424,16 +424,29 @@ func renameFolderTo(ctx context.Context, path, name string, subject *tgvio.Renam
 	if strings.TrimSpace(name) == "" || name == old {
 		return "", fmt.Errorf("nothing to rename")
 	}
+	moved := stdpath.Join(parent, name)
 	if !strings.EqualFold(old, name) {
-		if res, _ := fs.Get(ctx, stdpath.Join(parent, name), &fs.GetArgs{NoLog: true}); res != nil {
-			return "", fmt.Errorf("file [%s] exists", name)
+		if res, _ := fs.Get(ctx, moved, &fs.GetArgs{NoLog: true}); res != nil {
+			if !res.IsDir() {
+				return "", fmt.Errorf("file [%s] exists", name)
+			}
+			if err := mergeDirIntoExisting(ctx, path, moved); err != nil {
+				return "", err
+			}
+			store := posters()
+			if subject != nil && subject.ID > 0 && (subject.Kind == "tv" || subject.Kind == "movie") {
+				store.RenamedAs(ctx, parent, old, name, parent, *subject)
+			} else {
+				store.Renamed(parent, old, name, parent)
+			}
+			store.RenamedDir(path, moved)
+			return moved, nil
 		}
 	}
 	if err := fs.Rename(ctx, path, name); err != nil {
 		return "", err
 	}
 	store := posters()
-	moved := stdpath.Join(parent, name)
 	if subject != nil && subject.ID > 0 && (subject.Kind == "tv" || subject.Kind == "movie") {
 		store.RenamedAs(ctx, parent, old, name, parent, *subject)
 	} else {
@@ -482,7 +495,21 @@ func nestFolder(ctx context.Context, path, box, leaf string, subject *tgvio.Rena
 		return "", fmt.Errorf("file [%s] exists", box)
 	}
 	if res, _ := fs.Get(ctx, stdpath.Join(folder, leaf), &fs.GetArgs{NoLog: true}); res != nil {
-		return "", fmt.Errorf("file [%s/%s] exists", box, leaf)
+		if !res.IsDir() {
+			return "", fmt.Errorf("file [%s/%s] exists", box, leaf)
+		}
+		final := stdpath.Join(folder, leaf)
+		if err := mergeDirIntoExisting(ctx, path, final); err != nil {
+			return "", err
+		}
+		store := posters()
+		if subject != nil && subject.ID > 0 && (subject.Kind == "tv" || subject.Kind == "movie") {
+			store.RenamedAs(ctx, parent, old, leaf, folder, *subject)
+		} else {
+			store.Renamed(parent, old, leaf, folder)
+		}
+		store.RenamedDir(path, final)
+		return final, nil
 	}
 	at := path
 	if leaf != old {
@@ -550,6 +577,98 @@ func moveRetrying(ctx context.Context, src, dst string) error {
 		case <-time.After(wait):
 		}
 	}
+}
+
+// mergeDirIntoExisting safely merges contents of srcDir into an already-existing dstDir:
+// sweeps junk, moves non-conflicting entries, recursively merges subdirectories, removes
+// exact same-size duplicates to the recycle bin, and renames size-differing collisions
+// so zero unique media is lost. Removes srcDir once empty.
+func mergeDirIntoExisting(ctx context.Context, srcDir, dstDir string) error {
+	srcDir = stdpath.Clean(srcDir)
+	dstDir = stdpath.Clean(dstDir)
+	if srcDir == dstDir || strings.HasPrefix(dstDir, srcDir+"/") {
+		return fmt.Errorf("cannot merge folder into itself")
+	}
+	srcObjs, err := fs.List(ctx, srcDir, &fs.ListArgs{Refresh: true})
+	if err != nil {
+		return err
+	}
+	dstObjs, err := fs.List(ctx, dstDir, &fs.ListArgs{Refresh: true})
+	if err != nil {
+		return err
+	}
+	dstByLower := make(map[string]model.Obj, len(dstObjs))
+	for _, o := range dstObjs {
+		dstByLower[strings.ToLower(o.GetName())] = o
+	}
+	for _, obj := range srcObjs {
+		name := obj.GetName()
+		srcChild := stdpath.Join(srcDir, name)
+		if tgvio.IsJunk(tgvio.RenameEntry{Name: name, IsDir: obj.IsDir(), Size: obj.GetSize()}) {
+			_ = fs.Remove(ctx, srcChild)
+			continue
+		}
+		existing, conflict := dstByLower[strings.ToLower(name)]
+		if !conflict {
+			if err := moveRetrying(ctx, srcChild, dstDir); err != nil {
+				return err
+			}
+			posters().Moved(srcDir, dstDir, name)
+			if obj.IsDir() {
+				posters().RenamedDir(srcChild, stdpath.Join(dstDir, name))
+			}
+			time.Sleep(250 * time.Millisecond)
+			continue
+		}
+		if obj.IsDir() && existing.IsDir() {
+			if err := mergeDirIntoExisting(ctx, srcChild, stdpath.Join(dstDir, existing.GetName())); err != nil {
+				return err
+			}
+			continue
+		}
+		if !obj.IsDir() && !existing.IsDir() {
+			if obj.GetSize() > 0 && obj.GetSize() == existing.GetSize() {
+				if err := fs.Remove(ctx, srcChild); err != nil {
+					return err
+				}
+				time.Sleep(200 * time.Millisecond)
+				continue
+			}
+			ext := stdpath.Ext(name)
+			stem := strings.TrimSuffix(name, ext)
+			alt := stem + " - 保留版" + ext
+			for n := 2; n < 50; n++ {
+				if _, taken := dstByLower[strings.ToLower(alt)]; !taken {
+					if res, _ := fs.Get(ctx, stdpath.Join(srcDir, alt), &fs.GetArgs{NoLog: true}); res == nil {
+						break
+					}
+				}
+				alt = fmt.Sprintf("%s - 保留版%d%s", stem, n, ext)
+			}
+			if err := renameIn(ctx, srcDir, name, alt); err != nil {
+				return err
+			}
+			if err := moveRetrying(ctx, stdpath.Join(srcDir, alt), dstDir); err != nil {
+				return err
+			}
+			posters().Moved(srcDir, dstDir, alt)
+			dstByLower[strings.ToLower(alt)] = obj
+			time.Sleep(250 * time.Millisecond)
+			continue
+		}
+		return fmt.Errorf("file/folder type mismatch for [%s]", name)
+	}
+	left, err := fs.List(ctx, srcDir, &fs.ListArgs{Refresh: true})
+	if err != nil {
+		return err
+	}
+	if len(left) == 0 {
+		if err := fs.Remove(ctx, srcDir); err != nil {
+			return err
+		}
+		posters().RenamedDir(srcDir, dstDir)
+	}
+	return nil
 }
 
 // placedOp is what placeFile did, for the journal.

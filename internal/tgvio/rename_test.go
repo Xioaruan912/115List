@@ -17,6 +17,8 @@ func TestParseEpisode(t *testing.T) {
 		{"Show 1080p x265 12.mkv", 0, 12},
 		{"刃牙.S1_23.mkv", 1, 23},
 		{"Baki S3 - 01.mkv", 3, 1},
+		{"01.2160p.HD国语中字无水印[最新电影www.5266ys.com].mkv", 0, 1},
+		{"12.1080p.HD国语中字.mp4", 0, 12},
 		{"最后孤屋 (2026).mkv", 0, 0},
 		{"Movie.2023.1080p.BluRay.x264.mkv", 0, 0},
 	}
