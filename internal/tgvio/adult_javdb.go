@@ -68,9 +68,10 @@ type javdbDetail struct {
 	Series   string
 	Actors   []string
 	Genres   []string
-	CoverURL string
-	Samples  []string
-	Magnets  []ResourceHit
+	CoverURL   string
+	Samples    []string
+	TrailerURL string
+	Magnets    []ResourceHit
 }
 
 func javdbSignature(ts int64) string {
@@ -187,7 +188,7 @@ func (s *AdultStore) javdbBrowse(ctx context.Context, filterBy, sortBy string, p
 		"page":               {strconv.Itoa(page)},
 		"limit":              {strconv.Itoa(limit)},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, javdbBaseURL+"/api/v1/movies/tags?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.javdbAPIHost(ctx)+"/api/v1/movies/tags?"+q.Encode(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -376,6 +377,14 @@ func (s *AdultStore) javdbLookupByCode(ctx context.Context, code string) (*javdb
 	javdbCacheMu.Unlock()
 
 	v, err, _ := javdbFlight.Do("code:"+canon, func() (any, error) {
+		if s.HasJavDBAuth() {
+			if detail, appErr := s.javdbAppLookupByCode(ctx, code); appErr == nil && detail != nil {
+				javdbCacheMu.Lock()
+				javdbDetailMap[canon] = javdbCacheEntry{detail: detail, at: time.Now()}
+				javdbCacheMu.Unlock()
+				return detail, nil
+			}
+		}
 		searchBody, err := s.fetchJavdbHTML(ctx, "/search?q="+url.QueryEscape(code)+"&f=all")
 		if err != nil {
 			return nil, err
@@ -597,20 +606,21 @@ func (s *AdultStore) scrapeJavDB(ctx context.Context, code string) (*AdultMeta, 
 		yr, _ = strconv.Atoi(d.Date[:4])
 	}
 	return &AdultMeta{
-		Code:     d.Code,
-		Title:    d.Title,
-		Date:     d.Date,
-		Year:     yr,
-		Runtime:  d.Runtime,
-		Rating:   d.Rating,
-		Studio:   d.Studio,
-		Series:   d.Series,
-		Actors:   d.Actors,
-		Genres:   d.Genres,
-		CoverURL: d.CoverURL,
-		Samples:  d.Samples,
-		JavdbID:  d.ID,
-		Source:   "javdb",
+		Code:       d.Code,
+		Title:      d.Title,
+		Date:       d.Date,
+		Year:       yr,
+		Runtime:    d.Runtime,
+		Rating:     d.Rating,
+		Studio:     d.Studio,
+		Series:     d.Series,
+		Actors:     d.Actors,
+		Genres:     d.Genres,
+		CoverURL:   d.CoverURL,
+		Samples:    d.Samples,
+		TrailerURL: d.TrailerURL,
+		JavdbID:    d.ID,
+		Source:     "javdb",
 	}, nil
 }
 

@@ -743,6 +743,37 @@ func (s *AdultStore) DiscoverAdult(ctx context.Context, excludeCodes []string, c
 	if category == "fc2" {
 		return s.discoverFC2Adult(ctx, excludeCodes, 6)
 	}
+	if category == "weekly" || category == "top250" {
+		owned := map[string]bool{}
+		for _, it := range s.Library() {
+			if it.Code != "" {
+				owned[strings.ToUpper(it.Code)] = true
+			}
+		}
+		excluded := map[string]bool{}
+		for _, c := range excludeCodes {
+			if cc := strings.ToUpper(strings.TrimSpace(c)); cc != "" {
+				excluded[cc] = true
+			}
+		}
+		if list, err := s.discoverJavDBRankings(ctx, category); err == nil && len(list) > 0 {
+			var out []AdultDiscoverItem
+			for _, it := range list {
+				uc := strings.ToUpper(it.Code)
+				if excluded[uc] {
+					continue
+				}
+				it.InLibrary = owned[uc]
+				out = append(out, it)
+				if len(out) >= 12 {
+					break
+				}
+			}
+			if len(out) > 0 {
+				return out, nil
+			}
+		}
+	}
 	if category == "hot" || category == "cnsub" || category == "top" || category == "new" {
 		filterBy := ":t:::::"
 		sortBy := "hit"

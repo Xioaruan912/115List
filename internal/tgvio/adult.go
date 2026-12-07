@@ -27,22 +27,33 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// JavDBAccount stores an optional JavDB App API account for pure-JSON access.
+type JavDBAccount struct {
+	UserID   int64  `json:"user_id,omitempty"`
+	Username string `json:"username"`
+	Password string `json:"password,omitempty"`
+	Token    string `json:"token,omitempty"`
+	Updated  int64  `json:"updated,omitempty"`
+}
+
 // AdultConfig configures the isolated private adult media library.
 type AdultConfig struct {
-	Enabled         bool     `json:"enabled"`
-	Paths           []string `json:"paths"`
-	PasswordHash    string   `json:"password_hash,omitempty"`
-	PasswordEnabled *bool    `json:"password_enabled,omitempty"`
-	HideNav         *bool    `json:"hide_nav,omitempty"`
-	Blur            *bool    `json:"blur,omitempty"`
-	Aspect          string   `json:"aspect,omitempty"` // "landscape" | "portrait"
-	AutoScrape      *bool    `json:"auto_scrape,omitempty"`
-	AutoRename      *bool    `json:"auto_rename,omitempty"`
-	ScrapeProxy     string   `json:"scrape_proxy,omitempty"`
-	MetaTubeURL     string   `json:"metatube_url,omitempty"`
-	MetaTubeToken   string   `json:"metatube_token,omitempty"`
-	JavDBDeviceUUID string   `json:"javdb_device_uuid,omitempty"`
-	StrmToken       string   `json:"strm_token,omitempty"`
+	Enabled         bool           `json:"enabled"`
+	Paths           []string       `json:"paths"`
+	PasswordHash    string         `json:"password_hash,omitempty"`
+	PasswordEnabled *bool          `json:"password_enabled,omitempty"`
+	HideNav         *bool          `json:"hide_nav,omitempty"`
+	Blur            *bool          `json:"blur,omitempty"`
+	Aspect          string         `json:"aspect,omitempty"` // "landscape" | "portrait"
+	AutoScrape      *bool          `json:"auto_scrape,omitempty"`
+	AutoRename      *bool          `json:"auto_rename,omitempty"`
+	ScrapeProxy     string         `json:"scrape_proxy,omitempty"`
+	MetaTubeURL     string         `json:"metatube_url,omitempty"`
+	MetaTubeToken   string         `json:"metatube_token,omitempty"`
+	JavDBDeviceUUID string         `json:"javdb_device_uuid,omitempty"`
+	JavDBHost       string         `json:"javdb_host,omitempty"`
+	JavDBAccounts   []JavDBAccount `json:"javdb_accounts,omitempty"`
+	StrmToken       string         `json:"strm_token,omitempty"`
 }
 
 func (c AdultConfig) PasswordActive() bool {
@@ -107,6 +118,7 @@ type AdultItem struct {
 	FileTags   []string        `json:"file_tags,omitempty"` // 中字, 4K, 无码, 破解, VR
 	Plot       string          `json:"plot,omitempty"`
 	Samples    []string        `json:"samples,omitempty"`
+	TrailerURL string          `json:"trailer_url,omitempty"`
 	CoverFile  string          `json:"cover_file,omitempty"`
 	ThumbFile  string          `json:"thumb_file,omitempty"`
 	CoverURL   string          `json:"cover_url,omitempty"`
@@ -137,10 +149,11 @@ type AdultMeta struct {
 	Actors   []string `json:"actors,omitempty"`
 	Genres   []string `json:"genres,omitempty"`
 	Plot     string   `json:"plot,omitempty"`
-	CoverURL string   `json:"cover_url,omitempty"`
-	ThumbURL string   `json:"thumb_url,omitempty"`
-	Samples  []string `json:"samples,omitempty"`
-	JavdbID  string   `json:"javdb_id,omitempty"`
+	CoverURL   string   `json:"cover_url,omitempty"`
+	ThumbURL   string   `json:"thumb_url,omitempty"`
+	Samples    []string `json:"samples,omitempty"`
+	TrailerURL string   `json:"trailer_url,omitempty"`
+	JavdbID    string   `json:"javdb_id,omitempty"`
 	Source   string   `json:"source"`
 }
 
@@ -175,12 +188,15 @@ type AdultStore struct {
 	cfg        AdultConfig
 	items      map[string]*AdultItem
 	saveAt     *time.Timer
-	queue       chan adultJob
-	queued      map[string]bool
-	enrichTried map[string]time.Time
-	onScraped   func(AdultItem)
-	sessionMu  sync.Mutex
-	sessions   map[string]*adultUnlockSession // token -> session
+	queue        chan adultJob
+	queued       map[string]bool
+	enrichTried  map[string]time.Time
+	onScraped    func(AdultItem)
+	sessionMu    sync.Mutex
+	sessions     map[string]*adultUnlockSession // token -> session
+	javdbHostMem string
+	javdbHostAt  time.Time
+	javdbAcctSeq uint64
 }
 
 var (
@@ -727,6 +743,9 @@ func (s *AdultStore) ApplyMeta(ctx context.Context, key string, meta AdultMeta, 
 	if len(meta.Samples) > 0 {
 		it.Samples = dedupStringsCap(meta.Samples, 10)
 	}
+	if tr := strings.TrimSpace(meta.TrailerURL); tr != "" {
+		it.TrailerURL = tr
+	}
 	it.CoverURL = meta.CoverURL
 	it.ThumbURL = meta.ThumbURL
 	if meta.JavdbID != "" {
@@ -886,6 +905,10 @@ func (s *AdultStore) EnrichItem(ctx context.Context, key string) (*AdultItem, er
 	}
 	if cur.JavdbID == "" && meta.JavdbID != "" {
 		cur.JavdbID = meta.JavdbID
+		changed = true
+	}
+	if cur.TrailerURL == "" && strings.TrimSpace(meta.TrailerURL) != "" {
+		cur.TrailerURL = strings.TrimSpace(meta.TrailerURL)
 		changed = true
 	}
 	if changed {
@@ -1557,6 +1580,7 @@ func parseR18DevJSON(body []byte) (*AdultMeta, error) {
 		SeriesNameEN   string `json:"series_name_en"`
 		JacketFullURL  string `json:"jacket_full_url"`
 		JacketThumbURL string `json:"jacket_thumb_url"`
+		SampleURL      string `json:"sample_url"`
 		Gallery        []struct {
 			ImageFull  string `json:"image_full"`
 			ImageThumb string `json:"image_thumb"`
@@ -1641,10 +1665,11 @@ func parseR18DevJSON(body []byte) (*AdultMeta, error) {
 		Actors:   actors,
 		Genres:   genres,
 		Plot:     plot,
-		CoverURL: strings.TrimSpace(d.JacketFullURL),
-		ThumbURL: strings.TrimSpace(d.JacketThumbURL),
-		Samples:  dedupStringsCap(samples, 10),
-		Source:   "r18dev",
+		CoverURL:   strings.TrimSpace(d.JacketFullURL),
+		ThumbURL:   strings.TrimSpace(d.JacketThumbURL),
+		Samples:    dedupStringsCap(samples, 10),
+		TrailerURL: strings.TrimSpace(d.SampleURL),
+		Source:     "r18dev",
 	}, nil
 }
 

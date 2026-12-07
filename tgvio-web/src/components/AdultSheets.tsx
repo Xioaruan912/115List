@@ -1,12 +1,12 @@
 import {
-  ArrowsClockwiseIcon, BellIcon, BookmarkSimpleIcon, BroadcastIcon, CaretLeftIcon, CaretRightIcon, CheckIcon, CloudArrowDownIcon, CopyIcon, EyeIcon, FilmStripIcon, FolderOpenIcon, FolderSimpleIcon, HeartIcon, LinkIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, PlusIcon, SparkleIcon, StarIcon, SubtitlesIcon, TrashIcon, UserIcon, UserPlusIcon, XIcon,
+  ArrowsClockwiseIcon, BellIcon, BookmarkSimpleIcon, BroadcastIcon, CaretLeftIcon, CaretRightIcon, ChatCenteredTextIcon, CheckIcon, CloudArrowDownIcon, CopyIcon, EyeIcon, FilmSlateIcon, FilmStripIcon, FolderOpenIcon, FolderSimpleIcon, HeartIcon, ImageIcon, LinkIcon, ListBulletsIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, PlusIcon, SparkleIcon, StarIcon, SubtitlesIcon, TrashIcon, UserIcon, UserPlusIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import {
-  adult, adultActorAvatarSrc, adultImageSrc, adultProxyImageSrc, type AdultActorCard, type AdultBookmark, type AdultDiscoverItem, type AdultFollow, type AdultItem, type AdultMPVLinks, type AdultMeta, type AdultOrganizeStep, type AdultRenameStep, type AdultSubtitleHit, type AdultSubtitlePreview, type AdultWishItem, type AdultWishRule,
+  adult, adultActorAvatarSrc, adultImageSrc, adultProxyImageSrc, type AdultActorCard, type AdultBookmark, type AdultDiscoverItem, type AdultFollow, type AdultItem, type AdultMPVLinks, type AdultMeta, type AdultOrganizeStep, type AdultRenameStep, type AdultReverseCandidate, type AdultSubtitleHit, type AdultSubtitlePreview, type AdultWishItem, type AdultWishRule,
 } from "../api/adult";
 import * as fs from "../api/fs";
 import type { ResourceHit } from "../api/resources";
@@ -143,8 +143,8 @@ function AdultResourceThumb({ src }: { src: string }) {
 type ResFilter = "all" | "中字" | "4K" | "破解无码";
 type ResSort = "default" | "seeders" | "size";
 
-export function AdultResourceSheet({ defaultDir, initialQuery = "", ownedItems = [], onClose, onFindActor }: {
-  defaultDir: string; initialQuery?: string; ownedItems?: AdultItem[]; onClose: () => void; onFindActor?: (actor: string) => void;
+export function AdultResourceSheet({ defaultDir, initialQuery = "", initialPlaylistId = "", ownedItems = [], onClose, onFindActor }: {
+  defaultDir: string; initialQuery?: string; initialPlaylistId?: string; ownedItems?: AdultItem[]; onClose: () => void; onFindActor?: (actor: string) => void;
 }) {
   const client = useQueryClient();
   const [query, setQuery] = useState(initialQuery);
@@ -154,10 +154,21 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", ownedItems =
   const [saving, setSaving] = useState<Set<string>>(new Set());
   const [done, setDone] = useState<Set<string>>(new Set());
   const [wished, setWished] = useState<Set<string>>(new Set());
-  const [discCat, setDiscCat] = useState<"hot" | "cnsub" | "top" | "new" | "fc2" | "all">("hot");
+  const [discCat, setDiscCat] = useState<"hot" | "cnsub" | "top" | "new" | "weekly" | "top250" | "fc2" | "all" | "list">(
+    initialPlaylistId ? "list" : "hot",
+  );
   const [discRound, setDiscRound] = useState(() => Date.now());
   const seenDiscRef = useRef<string[]>(readSeenDisc());
   const [gallery, setGallery] = useState<{ images: string[]; index: number } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [reverseBusy, setReverseBusy] = useState(false);
+  const [reversePreview, setReversePreview] = useState<string | null>(null);
+  const [reverseResults, setReverseResults] = useState<AdultReverseCandidate[] | null>(null);
+  const [playlistInput, setPlaylistInput] = useState(initialPlaylistId);
+  const [playlistTarget, setPlaylistTarget] = useState(initialPlaylistId.trim());
+  const [playlistPage, setPlaylistPage] = useState(1);
+  const [playlistItems, setPlaylistItems] = useState<AdultDiscoverItem[]>([]);
+  const [batchWishing, setBatchWishing] = useState(false);
 
   const ownedMatch = useMemo(() => {
     const qNorm = searched.trim().toUpperCase();
@@ -165,17 +176,66 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", ownedItems =
     return ownedItems.find(it => (it.code || "").toUpperCase() === qNorm) ?? null;
   }, [searched, ownedItems]);
 
+  useEffect(() => {
+    return () => {
+      if (reversePreview) URL.revokeObjectURL(reversePreview);
+    };
+  }, [reversePreview]);
+
+  const runReverseSearch = async (blob: Blob, filename = "capture.jpg"): Promise<void> => {
+    if (reverseBusy) return;
+    const objUrl = URL.createObjectURL(blob);
+    setReversePreview(prev => { if (prev) URL.revokeObjectURL(prev); return objUrl; });
+    setReverseBusy(true);
+    setSearched("");
+    try {
+      const res = await adult.reverseSearch(blob, filename);
+      setReverseResults(res.candidates ?? []);
+      if (!(res.candidates?.length)) toast.info("未识别到匹配的番号", "可换一张更清晰的画面截图");
+    } catch (e) {
+      toast.error("以图搜番失败", e);
+      setReverseResults([]);
+    } finally {
+      setReverseBusy(false);
+    }
+  };
+
+  const playlistQuery = useQuery({
+    queryKey: ["adult-playlist", playlistTarget, playlistPage],
+    queryFn: () => adult.playlist(playlistTarget, playlistPage),
+    enabled: discCat === "list" && !!playlistTarget && !searched && reverseResults === null,
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (!playlistQuery.data) return;
+    setPlaylistItems(prev => {
+      const base = playlistPage === 1 ? [] : prev;
+      const seen = new Set(base.map(i => i.code));
+      const next = [...base];
+      for (const it of playlistQuery.data.items ?? []) {
+        if (!seen.has(it.code)) {
+          seen.add(it.code);
+          next.push(it);
+        }
+      }
+      return next;
+    });
+  }, [playlistQuery.data, playlistPage]);
+
   const discoverQuery = useQuery({
     queryKey: ["adult-discover", discCat, discRound],
     queryFn: async () => {
-      const res = await adult.discover(seenDiscRef.current.slice(-120), discCat);
+      const cat = discCat === "list" ? "hot" : discCat;
+      const res = await adult.discover(seenDiscRef.current.slice(-120), cat);
       const newCodes = (res.items ?? []).map(i => i.code).filter(Boolean);
       const merged = Array.from(new Set([...seenDiscRef.current, ...newCodes])).slice(-120);
       seenDiscRef.current = merged;
       saveSeenDisc(merged);
       return res;
     },
-    enabled: !searched,
+    enabled: !searched && discCat !== "list" && reverseResults === null,
     staleTime: Infinity,
     gcTime: 5 * 60_000,
     retry: false,
@@ -224,19 +284,136 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", ownedItems =
   }, [rawItems, resFilter, resSort]);
   const sources = searchQuery.data?.sources ?? [];
 
+  const submitSearch = (e: React.FormEvent): void => {
+    e.preventDefault();
+    const raw = query.trim();
+    if (!raw) return;
+    if (/javdb[^/]*\/lists\/[A-Za-z0-9]+/i.test(raw)) {
+      setReverseResults(null);
+      setSearched("");
+      setDiscCat("list");
+      setPlaylistInput(raw);
+      setPlaylistTarget(raw);
+      setPlaylistPage(1);
+      setPlaylistItems([]);
+      return;
+    }
+    setReverseResults(null);
+    setSearched(raw);
+  };
+
   return (
     <Sheet open onClose={onClose} width={700} title="私密找资源">
-      <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); if (query.trim()) setSearched(query.trim()); }}>
+      <div onPaste={e => {
+        const items = e.clipboardData?.items;
+        if (!items) return;
+        for (const it of Array.from(items)) {
+          if (it.type.startsWith("image/")) {
+            const file = it.getAsFile();
+            if (file) {
+              e.preventDefault();
+              void runReverseSearch(file, file.name || "paste.png");
+            }
+            break;
+          }
+        }
+      }}>
+      <form className="flex items-center gap-2" onSubmit={submitSearch}>
         <div className="relative flex-1">
           <MagnifyingGlassIcon size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
           <input type="text" inputMode="search" enterKeyHint="search" className="field h-11 pl-10 pr-4 text-[15px]"
             value={query} onChange={e => setQuery(e.target.value)}
-            placeholder="输入番号或中文/日文演员名…" autoFocus aria-label="番号或演员名" />
+            placeholder="输入番号、演员名或粘贴截图/JavDB片单链接…" autoFocus aria-label="番号或演员名" />
         </div>
+        <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden"
+          onChange={e => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) void runReverseSearch(f, f.name);
+          }} />
+        <button type="button" className="btn btn-line h-11 shrink-0 px-3 text-[13px]" disabled={reverseBusy}
+          onClick={() => fileInputRef.current?.click()} aria-label="以图搜番" title="上传或直接 Ctrl+V 粘贴截图以图搜番">
+          <ImageIcon size={17} /><span className={reverseBusy ? "inline" : "hidden sm:inline"}>{reverseBusy ? "识图中…" : "以图搜番"}</span>
+        </button>
         <button type="submit" className="btn btn-primary h-11 shrink-0 px-4 text-[14px]" disabled={!query.trim() || searchQuery.isFetching}>
           {searchQuery.isFetching ? "搜索中…" : "搜索"}
         </button>
       </form>
+
+      {/* Reverse Image Search Results Panel */}
+      {(reverseBusy || reverseResults !== null) && !searched && (
+        <div className="mt-4 rounded-[12px] p-3 hairline">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              {reversePreview && (
+                <img src={reversePreview} alt="" className="h-10 w-16 rounded-[6px] object-cover hairline" />
+              )}
+              <span className="text-[12.5px] font-medium text-muted">
+                {reverseBusy ? "正在识别截图中的番号…" : `以图搜番候选（${reverseResults?.length ?? 0}）`}
+              </span>
+            </div>
+            <button type="button" className="btn btn-ghost h-7 px-2 text-[12px] text-faint hover:text-ink"
+              onClick={() => { setReverseResults(null); setReversePreview(null); }}>
+              清除识图
+            </button>
+          </div>
+          {reverseBusy && <div className="mt-2.5 skeleton h-24 rounded-[10px]" />}
+          {!reverseBusy && reverseResults && reverseResults.length > 0 && (
+            <div className="mt-2.5 max-h-[48dvh] space-y-2.5 overflow-y-auto pr-0.5">
+              {reverseResults.map(cand => {
+                const topFrame = cand.frames?.[0];
+                const isWished = wished.has(cand.video_code);
+                return (
+                  <div key={cand.video_code} className="rounded-[10px] p-2.5 hairline">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-[6px] bg-accent px-1.5 py-px font-mono text-[12px] font-semibold text-accent-ink">{cand.video_code}</span>
+                        <span className="font-mono text-[11.5px] text-muted tabular">相似度 {Math.round(cand.similarity * 100)}%</span>
+                        {topFrame?.timestamp && <span className="font-mono text-[11px] text-faint tabular">@{topFrame.timestamp}</span>}
+                        {cand.in_library && <span className="rounded-[6px] bg-accent-soft px-1.5 py-px text-[10.5px] font-medium text-accent-text">库内已有</span>}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {!cand.in_library && (
+                          <button type="button" disabled={isWished}
+                            onClick={() => {
+                              setWished(s => new Set(s).add(cand.video_code));
+                              void adult.wishlistAction({ action: "add", code: cand.video_code, rule: "cnsub", auto_offline: true })
+                                .then(() => { void client.invalidateQueries({ queryKey: ["adult-wishlist"] }); toast.success("已加入心愿单", cand.video_code); })
+                                .catch(e => { setWished(s => { const n = new Set(s); n.delete(cand.video_code); return n; }); toast.error("添加失败", e); });
+                            }}
+                            className={`btn h-7 px-2 text-[11.5px] ${isWished ? "btn-line text-accent-text" : "btn-line"}`}>
+                            {isWished ? "已蹲守" : "+ 等中字"}
+                          </button>
+                        )}
+                        <button type="button" className="btn btn-primary h-7 px-2.5 text-[11.5px]"
+                          onClick={() => { setReverseResults(null); setQuery(cand.video_code); setSearched(cand.video_code); }}>
+                          搜资源
+                        </button>
+                      </div>
+                    </div>
+                    {cand.frames && cand.frames.length > 0 && (
+                      <div className="mt-2 flex gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+                        {cand.frames.slice(0, 5).map((fr, idx) => (
+                          fr.thumbnail_url ? (
+                            <div key={idx} className="relative h-14 w-24 shrink-0 overflow-hidden rounded-[6px] bg-surface hairline">
+                              <img src={externalCoverSrc(fr.thumbnail_url)} alt="" loading="lazy" referrerPolicy="no-referrer"
+                                onError={e => { if (fr.thumbnail_url && e.currentTarget.src !== fr.thumbnail_url) e.currentTarget.src = fr.thumbnail_url; }}
+                                className="size-full object-cover" />
+                              {fr.timestamp && (
+                                <span className="absolute bottom-0.5 right-0.5 rounded bg-black/70 px-1 py-px font-mono text-[9.5px] text-white tabular">{fr.timestamp}</span>
+                              )}
+                            </div>
+                          ) : null
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {defaultDir && (
         <p className="mt-2 text-[12px] text-faint">离线下载将自动保存到私密目录：<span className="font-mono">{defaultDir}</span></p>
@@ -251,30 +428,129 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", ownedItems =
         </div>
       )}
 
-      {/* Random Discover + Highlight Stills when search box is empty */}
-      {!searched && (
+      {/* Random Discover / Rankings / Playlist Inspector when search box is empty */}
+      {!searched && reverseResults === null && !reverseBusy && (
         <div className="mt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               {([
                 ["hot", "热门榜"],
                 ["cnsub", "中字热榜"],
+                ["weekly", "周榜"],
+                ["top250", "TOP250"],
                 ["top", "高分榜"],
                 ["new", "最新发售"],
                 ["fc2", "FC2 素人"],
                 ["all", "随机探索"],
-              ] as ["hot" | "cnsub" | "top" | "new" | "fc2" | "all", string][]).map(([k, lbl]) => (
+                ["list", "片单导入"],
+              ] as ["hot" | "cnsub" | "weekly" | "top250" | "top" | "new" | "fc2" | "all" | "list", string][]).map(([k, lbl]) => (
                 <button key={k} type="button" onClick={() => setDiscCat(k)}
                   className={`rounded-full px-2.5 py-0.5 text-[12px] transition-colors ${discCat === k ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
                   {lbl}
                 </button>
               ))}
             </div>
-            <button type="button" className="btn btn-ghost h-7 px-2 text-[12px] text-muted hover:text-ink"
-              disabled={discoverQuery.isFetching} onClick={() => setDiscRound(r => r + 1)}>
-              <ArrowsClockwiseIcon size={13} className={discoverQuery.isFetching ? "animate-spin" : ""} />换一批
-            </button>
+            {discCat !== "list" && (
+              <button type="button" className="btn btn-ghost h-7 px-2 text-[12px] text-muted hover:text-ink"
+                disabled={discoverQuery.isFetching} onClick={() => setDiscRound(r => r + 1)}>
+                <ArrowsClockwiseIcon size={13} className={discoverQuery.isFetching ? "animate-spin" : ""} />换一批
+              </button>
+            )}
           </div>
+          {discCat === "list" ? (
+            <div className="mt-3">
+              <form className="flex gap-2" onSubmit={e => {
+                e.preventDefault();
+                if (!playlistInput.trim()) return;
+                setPlaylistTarget(playlistInput.trim());
+                setPlaylistPage(1);
+                setPlaylistItems([]);
+              }}>
+                <input className="field h-9 flex-1 font-mono text-[12.5px]" value={playlistInput}
+                  onChange={e => setPlaylistInput(e.target.value)} placeholder="粘贴 JavDB 片单链接或 ID，如 https://javdb.com/lists/76vKe4" />
+                <button type="submit" className="btn btn-primary h-9 shrink-0 px-3 text-[12.5px]" disabled={!playlistInput.trim() || playlistQuery.isFetching}>
+                  {playlistQuery.isFetching ? "解析中…" : "解析片单"}
+                </button>
+              </form>
+              {playlistQuery.isError && <ErrorState compact className="mt-3" error={playlistQuery.error} onRetry={() => playlistQuery.refetch()} />}
+              {playlistQuery.data && (
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-surface/60 px-3 py-2 hairline">
+                  <div className="min-w-0">
+                    <p className="truncate text-[13px] font-semibold text-ink">{playlistQuery.data.list.name}</p>
+                    <p className="text-[11.5px] text-faint tabular">
+                      共 {playlistQuery.data.list.movies_count || playlistItems.length} 部 · 本页已入库 {playlistItems.filter(i => i.in_library).length}/{playlistItems.length}
+                    </p>
+                  </div>
+                  {playlistItems.some(i => !i.in_library) && (
+                    <button type="button" disabled={batchWishing}
+                      onClick={() => {
+                        const targets = playlistItems.filter(i => !i.in_library && !wished.has(i.code)).slice(0, 24);
+                        if (!targets.length) { toast.info("本页未入库作品均已蹲守"); return; }
+                        setBatchWishing(true);
+                        void Promise.allSettled(targets.map(it =>
+                          adult.wishlistAction({ action: "add", code: it.code, rule: "cnsub", auto_offline: true, title: it.title, cover_url: it.cover_url, actors: it.actors }),
+                        )).then(() => {
+                          setWished(s => { const n = new Set(s); targets.forEach(t => n.add(t.code)); return n; });
+                          void client.invalidateQueries({ queryKey: ["adult-wishlist"] });
+                          toast.success(`已将 ${targets.length} 部未入库作品加入等中字心愿单`);
+                        }).finally(() => setBatchWishing(false));
+                      }}
+                      className="btn btn-line h-8 shrink-0 px-2.5 text-[12px]">
+                      <ListBulletsIcon size={14} />{batchWishing ? "加入中…" : "未入库一键等中字"}
+                    </button>
+                  )}
+                </div>
+              )}
+              {playlistItems.length > 0 && (
+                <div className="mt-2.5 max-h-[48dvh] space-y-2.5 overflow-y-auto pr-0.5">
+                  {playlistItems.map(rec => {
+                    const isWished = wished.has(rec.code);
+                    return (
+                      <div key={rec.code} className="flex items-start gap-3 rounded-[12px] p-2.5 hairline">
+                        <img src={externalCoverSrc(rec.cover_url)} alt="" loading="lazy" referrerPolicy="no-referrer"
+                          onError={e => { if (rec.cover_url && e.currentTarget.src !== rec.cover_url) e.currentTarget.src = rec.cover_url; }}
+                          className="aspect-[16/10] w-[104px] shrink-0 rounded-[8px] bg-surface object-cover hairline" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="rounded-[6px] bg-accent px-1.5 py-px font-mono text-[11px] font-semibold text-accent-ink">{rec.code}</span>
+                              {rec.rating ? <span className="font-mono text-[11px] text-muted tabular">{rec.rating.toFixed(1)} 分</span> : null}
+                              {rec.in_library && <span className="rounded-[6px] bg-accent-soft px-1.5 py-px text-[10.5px] font-medium text-accent-text">库内已有</span>}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              {!rec.in_library && (
+                                <button type="button" disabled={isWished}
+                                  onClick={() => {
+                                    setWished(s => new Set(s).add(rec.code));
+                                    void adult.wishlistAction({ action: "add", code: rec.code, rule: "cnsub", auto_offline: true, title: rec.title, cover_url: rec.cover_url, actors: rec.actors })
+                                      .then(() => { void client.invalidateQueries({ queryKey: ["adult-wishlist"] }); toast.success("已加入心愿单", rec.code); });
+                                  }}
+                                  className="btn btn-line h-7 px-2 text-[11px]">
+                                  {isWished ? "已蹲守" : "+ 等中字"}
+                                </button>
+                              )}
+                              <button type="button" className="btn btn-primary h-7 px-2.5 text-[11px]"
+                                onClick={() => { setQuery(rec.code); setSearched(rec.code); }}>
+                                搜资源
+                              </button>
+                            </div>
+                          </div>
+                          <p className="mt-1 line-clamp-2 text-[12.5px] font-medium leading-snug text-ink">{rec.title || rec.code}</p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {playlistQuery.data?.has_more && (
+                    <button type="button" disabled={playlistQuery.isFetching} onClick={() => setPlaylistPage(p => p + 1)}
+                      className="btn btn-line h-9 w-full text-[12.5px]">
+                      {playlistQuery.isFetching ? "加载中…" : "加载下一页"}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
           {discoverQuery.isPending && (
             <div className="mt-2.5 space-y-3">
               {Array.from({ length: 2 }, (_, i) => <div key={i} className="skeleton h-36 rounded-[12px]" />)}
@@ -349,6 +625,8 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", ownedItems =
             </div>
           )}
           <AdultLightbox gallery={gallery} setGallery={setGallery} />
+            </>
+          )}
         </div>
       )}
 
@@ -434,6 +712,7 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", ownedItems =
           {sources.map(src => <span key={src.id} title={src.error || undefined}>{src.name} {src.error ? "不可用" : src.count}</span>)}
         </p>
       )}
+      </div>
     </Sheet>
   );
 }
@@ -966,11 +1245,12 @@ export function AdultFollowsSheet({ onClose, onSearchCode }: {
   );
 }
 
-export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelectRelated, onFindActor, onSearchCode, onFilterTag, onClose, onUpdated }: {
+export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelectRelated, onFindActor, onSearchCode, onFilterTag, onOpenPlaylist, onClose, onUpdated }: {
   item: AdultItem; allItems: AdultItem[]; actorGroups?: AdultActorCard[]; onPlay: (item: AdultItem, at?: number) => void;
   onSelectRelated: (next: AdultItem) => void; onFindActor?: (actor: string) => void;
   onSearchCode?: (code: string) => void;
   onFilterTag?: (tag: { kind: "studio" | "series" | "genre"; value: string }) => void;
+  onOpenPlaylist?: (listId: string) => void;
   onClose: () => void; onUpdated: () => void;
 }) {
   const client = useQueryClient();
@@ -994,7 +1274,17 @@ export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelect
   const [mpvData, setMpvData] = useState<AdultMPVLinks | null>(null);
   const [mpvLoading, setMpvLoading] = useState(false);
   const [plotExpanded, setPlotExpanded] = useState(false);
+  const [trailerOpen, setTrailerOpen] = useState(false);
+  const [reviewsOpen, setReviewsOpen] = useState(false);
   const [gallery, setGallery] = useState<{ images: string[]; index: number } | null>(null);
+
+  const reviewsQuery = useQuery({
+    queryKey: ["adult-reviews", item.key, item.javdb_id, item.code],
+    queryFn: () => adult.reviews({ key: item.key, code: item.code, javdb_id: item.javdb_id }),
+    enabled: reviewsOpen && !!(item.code || item.javdb_id),
+    staleTime: 30 * 60_000,
+    retry: false,
+  });
 
   const enrichQuery = useQuery({
     queryKey: ["adult-enrich", item.key],
@@ -1017,6 +1307,7 @@ export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelect
       ...item,
       plot: item.plot || enriched.plot,
       samples: item.samples?.length ? item.samples : enriched.samples,
+      trailer_url: item.trailer_url || enriched.trailer_url,
       rating: item.rating || enriched.rating,
       genres: item.genres?.length ? item.genres : enriched.genres,
       studio: item.studio || enriched.studio,
@@ -1311,7 +1602,7 @@ export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelect
         </div>
       )}
 
-      {/* Quick Action Bar: Find Actor Other Works + Upgrade Magnet + External Chinese Subtitles + External Player */}
+      {/* Quick Action Bar: Find Actor Other Works + Upgrade Magnet + Trailer + Reviews + Subtitles + External Player */}
       <div className="mt-4 flex flex-wrap gap-2">
         {displayItem.actors && displayItem.actors.length > 0 && onFindActor && (
           <button type="button" className="btn btn-primary h-8 px-3 text-[12.5px]" onClick={() => onFindActor(displayItem.actors![0])}>
@@ -1323,6 +1614,16 @@ export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelect
             <MagnetIcon size={14} />搜洗版资源
           </button>
         )}
+        {displayItem.trailer_url && (
+          <button type="button" className={`btn h-8 px-3 text-[12.5px] ${trailerOpen ? "btn-primary" : "btn-line"}`} onClick={() => setTrailerOpen(v => !v)}>
+            <FilmSlateIcon size={14} />{trailerOpen ? "收起预告片" : "预告片"}
+          </button>
+        )}
+        {(displayItem.code || displayItem.javdb_id) && (
+          <button type="button" className={`btn h-8 px-3 text-[12.5px] ${reviewsOpen ? "btn-primary" : "btn-line"}`} onClick={() => setReviewsOpen(v => !v)}>
+            <ChatCenteredTextIcon size={14} />短评与片单
+          </button>
+        )}
         {displayItem.code && (
           <button type="button" className="btn btn-line h-8 px-3 text-[12.5px]" onClick={() => void searchSubs()} disabled={subLoading}>
             <SubtitlesIcon size={14} />{subLoading ? "搜字幕中…" : "搜外挂中文字幕"}
@@ -1332,6 +1633,58 @@ export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelect
           <LinkIcon size={14} />{mpvLoading ? "生成中…" : "外部播放"}
         </button>
       </div>
+
+      {/* Official Preview Trailer Player */}
+      {trailerOpen && displayItem.trailer_url && (
+        <div className="mt-3 overflow-hidden rounded-[12px] bg-black hairline">
+          <video src={displayItem.trailer_url} controls autoPlay playsInline preload="metadata" className="aspect-video w-full" />
+        </div>
+      )}
+
+      {/* Community Reviews & Related Curated Playlists */}
+      {reviewsOpen && (
+        <div className="mt-3 rounded-[12px] p-3 hairline">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[12px] font-medium text-muted">JavDB 高赞短评与精选片单</p>
+            <button type="button" className="text-[11.5px] text-faint hover:text-ink" onClick={() => setReviewsOpen(false)}>收起</button>
+          </div>
+          {reviewsQuery.isPending && <div className="mt-2 skeleton h-16 rounded-[8px]" />}
+          {reviewsQuery.isError && <ErrorState compact className="mt-2" error={reviewsQuery.error} onRetry={() => reviewsQuery.refetch()} />}
+          {!reviewsQuery.isPending && !reviewsQuery.isError && (
+            <>
+              {(reviewsQuery.data?.related_lists ?? []).length > 0 && (
+                <div className="mt-2">
+                  <p className="text-[11px] text-faint">收录了这部作品的片单：</p>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {(reviewsQuery.data?.related_lists ?? []).map(lst => (
+                      <button key={lst.id} type="button" onClick={() => onOpenPlaylist?.(lst.id)}
+                        className="inline-flex items-center gap-1 rounded-full bg-surface px-2.5 py-0.5 text-[11.5px] text-ink hairline transition-colors hover:border-[var(--accent)] hover:text-accent-text">
+                        <ListBulletsIcon size={12} />{lst.name}
+                        <span className="font-mono text-[10.5px] text-faint tabular">({lst.movies_count})</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {(reviewsQuery.data?.reviews ?? []).length > 0 ? (
+                <ul className="mt-2.5 max-h-52 space-y-2 overflow-y-auto pr-0.5">
+                  {(reviewsQuery.data?.reviews ?? []).map(rv => (
+                    <li key={rv.id} className="rounded-[9px] bg-surface/60 px-2.5 py-2 hairline">
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-faint tabular">
+                        <span className="font-medium text-muted">{rv.username}</span>
+                        <span>{rv.score > 0 ? `${rv.score} 分 · ` : ""}{rv.likes} 赞{rv.created_at ? ` · ${rv.created_at}` : ""}</span>
+                      </div>
+                      <p className="mt-1 text-[12.5px] leading-relaxed text-ink">{rv.content}</p>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 text-[12px] text-faint">暂无高赞短评。</p>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {/* Official HD Stills Gallery */}
       {(displayItem.samples ?? []).length > 0 && (

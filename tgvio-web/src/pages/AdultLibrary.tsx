@@ -215,6 +215,7 @@ export default function AdultLibrary() {
   const [scanning, setScanning] = useState(false);
   const [activeItem, setActiveItem] = useState<AdultItem | null>(null);
   const [finderQuery, setFinderQuery] = useState<string | null>(null);
+  const [playlistTarget, setPlaylistTarget] = useState("");
   const [actorWorksTarget, setActorWorksTarget] = useState<string | null>(null);
   const [organizeOpen, setOrganizeOpen] = useState(false);
   const [followsOpen, setFollowsOpen] = useState(false);
@@ -960,15 +961,16 @@ export default function AdultLibrary() {
           onPlay={(it, at) => void playItem(it, at)}
           onSelectRelated={next => setActiveItem(next)}
           onFindActor={a => { setActiveItem(null); setActorWorksTarget(a); }}
-          onSearchCode={code => { setActiveItem(null); setFinderQuery(code); }}
+          onSearchCode={code => { setActiveItem(null); setPlaylistTarget(""); setFinderQuery(code); }}
+          onOpenPlaylist={listId => { setActiveItem(null); setPlaylistTarget(listId); setFinderQuery(""); }}
           onFilterTag={tf => { setActiveItem(null); setTagFilter(tf); if (viewMode === "actors") setViewMode("grid"); }}
           onClose={() => setActiveItem(null)}
           onUpdated={() => void client.invalidateQueries({ queryKey: ["adult-library"] })} />
       )}
       {finderQuery !== null && (
-        <AdultResourceSheet defaultDir={defaultDir} initialQuery={finderQuery} ownedItems={items}
-          onFindActor={a => { setFinderQuery(null); setActorWorksTarget(a); }}
-          onClose={() => setFinderQuery(null)} />
+        <AdultResourceSheet defaultDir={defaultDir} initialQuery={finderQuery} initialPlaylistId={playlistTarget} ownedItems={items}
+          onFindActor={a => { setFinderQuery(null); setPlaylistTarget(""); setActorWorksTarget(a); }}
+          onClose={() => { setFinderQuery(null); setPlaylistTarget(""); }} />
       )}
       {actorWorksTarget && (
         <AdultActorWorksSheet actor={actorWorksTarget}

@@ -2,8 +2,13 @@ package tgvio
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/md5"
+	"encoding/base64"
 	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -244,5 +249,74 @@ func TestAdultPlotAndSamplesExtractionAndMerge(t *testing.T) {
 	}
 	if updated.Plot != "Detailed plot summary for testing." || len(updated.Samples) != 2 {
 		t.Fatalf("ApplyMeta did not persist plot/samples: %+v", updated)
+	}
+}
+
+func TestJavdbDecryptBackupDomainsAndSSRF(t *testing.T) {
+	payload := `{"apiDomains":["https://jdforrepam.com/","http://insecure.example.com","https://127.0.0.1","https://apidd.spthgb.com","https://jdforrepam.com"]}`
+	pad := aes.BlockSize - (len(payload) % aes.BlockSize)
+	padded := append([]byte(payload), make([]byte, pad)...)
+	for i := len(payload); i < len(padded); i++ {
+		padded[i] = byte(pad)
+	}
+	blk, err := aes.NewCipher(javdbBackupKey)
+	if err != nil {
+		t.Fatalf("NewCipher: %v", err)
+	}
+	enc := make([]byte, len(padded))
+	cipher.NewCBCEncrypter(blk, javdbBackupIV).CryptBlocks(enc, padded)
+
+	hosts, err := DecryptJavdbBackupDomains(base64.StdEncoding.EncodeToString(enc))
+	if err != nil {
+		t.Fatalf("DecryptJavdbBackupDomains: %v", err)
+	}
+	if len(hosts) != 2 || hosts[0] != "https://jdforrepam.com" || hosts[1] != "https://apidd.spthgb.com" {
+		t.Fatalf("unexpected decrypted hosts: %v", hosts)
+	}
+}
+
+func TestReverseSearchImageAndParseListID(t *testing.T) {
+	if got := ParseJavDBListID("https://javdb581.com/lists/76vKe4"); got != "76vKe4" {
+		t.Fatalf("unexpected list id: %q", got)
+	}
+	if got := ParseJavDBListID("BR1n9"); got != "BR1n9" {
+		t.Fatalf("unexpected bare list id: %q", got)
+	}
+	if got := ParseJavDBListID("bad/id!"); got != "" {
+		t.Fatalf("expected invalid list id to be empty, got %q", got)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Fatalf("expected POST, got %s", r.Method)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"results": [{
+				"video_code": "sone-001",
+				"best_similarity": 0.94,
+				"frames": [{"image_name": "sone001_12-34.jpg", "similarity": 0.94}]
+			}]
+		}`))
+	}))
+	defer srv.Close()
+
+	s := newAdultStore(t.TempDir())
+	s.mu.Lock()
+	s.cfg.Enabled = true
+	s.cfg.Paths = []string{"/private"}
+	s.items["/private/SONE-001.mp4"] = &AdultItem{Key: "/private/SONE-001.mp4", Code: "SONE-001", Name: "SONE-001.mp4", Dir: "/private"}
+	s.mu.Unlock()
+
+	fakePNG := append([]byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}, make([]byte, 16)...)
+	cands, err := s.reverseSearchImageWithEndpoint(context.Background(), fakePNG, srv.URL)
+	if err != nil {
+		t.Fatalf("reverseSearchImageWithEndpoint failed: %v", err)
+	}
+	if len(cands) != 1 || cands[0].VideoCode != "SONE-001" || !cands[0].InLibrary {
+		t.Fatalf("unexpected reverse search candidates: %+v", cands)
+	}
+	if cands[0].Frames[0].Timestamp != "12:34" || !strings.Contains(cands[0].Frames[0].ThumbnailURL, "SONE-001") {
+		t.Fatalf("unexpected frame derivation: %+v", cands[0].Frames[0])
 	}
 }

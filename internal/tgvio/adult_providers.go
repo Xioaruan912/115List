@@ -88,6 +88,9 @@ func (s *AdultStore) scrapePondoFamily(ctx context.Context, code string) (*Adult
 		UCNAME      []string `json:"UCNAME"`
 		Series      string   `json:"Series"`
 		Desc        string   `json:"Desc"`
+		SampleFiles []struct {
+			URL string `json:"URL"`
+		} `json:"SampleFiles"`
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return nil, err
@@ -115,20 +118,25 @@ func (s *AdultStore) scrapePondoFamily(ctx context.Context, code string) (*Adult
 	if len(date) >= 4 {
 		yr, _ = strconv.Atoi(date[:4])
 	}
+	trailer := ""
+	if len(doc.SampleFiles) > 0 {
+		trailer = strings.TrimSpace(doc.SampleFiles[0].URL)
+	}
 	return &AdultMeta{
-		Code:     up,
-		Title:    title,
-		Date:     date,
-		Year:     yr,
-		Runtime:  doc.Duration / 60,
-		Studio:   studio,
-		Series:   strings.TrimSpace(doc.Series),
-		Actors:   actors,
-		Genres:   doc.UCNAME,
-		Plot:     strings.TrimSpace(doc.Desc),
-		CoverURL: cover,
-		ThumbURL: cover,
-		Source:   source,
+		Code:       up,
+		Title:      title,
+		Date:       date,
+		Year:       yr,
+		Runtime:    doc.Duration / 60,
+		Studio:     studio,
+		Series:     strings.TrimSpace(doc.Series),
+		Actors:     actors,
+		Genres:     doc.UCNAME,
+		Plot:       strings.TrimSpace(doc.Desc),
+		CoverURL:   cover,
+		ThumbURL:   cover,
+		TrailerURL: trailer,
+		Source:     source,
 	}, nil
 }
 
@@ -535,6 +543,9 @@ func mergeAdultMeta(primary *AdultMeta, extras ...*AdultMeta) *AdultMeta {
 		}
 		if out.JavdbID == "" {
 			out.JavdbID = ex.JavdbID
+		}
+		if out.TrailerURL == "" {
+			out.TrailerURL = ex.TrailerURL
 		}
 	}
 	return &out

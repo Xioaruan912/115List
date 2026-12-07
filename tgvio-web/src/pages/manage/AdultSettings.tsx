@@ -41,6 +41,10 @@ export default function AdultSettings() {
   const [mtUrl, setMtUrl] = useState<string | null>(null);
   const [mtToken, setMtToken] = useState("");
   const [proxyDraft, setProxyDraft] = useState<string | null>(null);
+  const [jdbUser, setJdbUser] = useState("");
+  const [jdbPass, setJdbPass] = useState("");
+  const [jdbBusy, setJdbBusy] = useState(false);
+  const [probingHost, setProbingHost] = useState(false);
   const [showContinue, setShowContinue] = useState(() => {
     try { return localStorage.getItem("tgvio-web:adult-continue-watching") === "1"; } catch { return false; }
   });
@@ -254,6 +258,72 @@ export default function AdultSettings() {
           <button type="button" role="switch" aria-checked={config.auto_rename} aria-label="自动整理与命名" className="switch"
             onClick={() => void save({ auto_rename: !config.auto_rename }, config.auto_rename ? "已关闭自动整理命名" : "已开启自动整理命名")} />
         </Row>
+
+        {/* Optional JavDB Host Selector & Account Pool */}
+        <div className="py-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-[14px] font-medium">JavDB 镜像选线与账号池（可选增强）</p>
+              <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">
+                当前节点：<span className="font-mono">{config.javdb_host || "https://jdforrepam.com（默认镜像）"}</span>；添加免费账号后可解锁纯 JSON 磁力、官方预告片与 TOP250 榜单。
+              </p>
+            </div>
+            <button type="button" className="btn btn-line h-8 shrink-0 px-3 text-[12.5px]" disabled={probingHost}
+              onClick={() => {
+                setProbingHost(true);
+                void adultAdmin.javdbProbeHost()
+                  .then(r => {
+                    void client.invalidateQueries({ queryKey: ["adult-admin"] });
+                    toast.success("已切换最快 JavDB 节点", `${r.host} · ${r.latency_ms} ms`);
+                  })
+                  .catch(e => toast.error("节点测速失败", e))
+                  .finally(() => setProbingHost(false));
+              }}>
+              {probingHost ? "测速中…" : "自动测速选线"}
+            </button>
+          </div>
+          {(config.javdb_accounts ?? []).length > 0 && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {(config.javdb_accounts ?? []).map(a => (
+                <span key={a.username} className="inline-flex items-center gap-2 rounded-[10px] bg-surface px-3 py-1.5 text-[12.5px] hairline">
+                  <span className="font-medium text-ink">{a.username}</span>
+                  {a.auto_relogin && <span className="rounded bg-accent-soft px-1.5 py-px text-[10.5px] text-accent-text">自动续期</span>}
+                  <button type="button" className="text-faint hover:text-danger" aria-label={`移除 ${a.username}`}
+                    onClick={() => void adultAdmin.javdbRemove(a.username).then(() => {
+                      void client.invalidateQueries({ queryKey: ["adult-admin"] });
+                      void client.invalidateQueries({ queryKey: ["adult-status"] });
+                      toast.info("已移除 JavDB 账号", a.username);
+                    })}>
+                    <XIcon size={13} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <form className="mt-3 grid gap-2 sm:grid-cols-[1fr_1fr_auto]" onSubmit={e => {
+            e.preventDefault();
+            if (!jdbUser.trim() || !jdbPass || jdbBusy) return;
+            setJdbBusy(true);
+            void adultAdmin.javdbLogin(jdbUser.trim(), jdbPass, true)
+              .then(() => {
+                setJdbUser("");
+                setJdbPass("");
+                void client.invalidateQueries({ queryKey: ["adult-admin"] });
+                void client.invalidateQueries({ queryKey: ["adult-status"] });
+                toast.success("JavDB 账号已登录并加入轮询池");
+              })
+              .catch(err => toast.error("JavDB 登录失败", err))
+              .finally(() => setJdbBusy(false));
+          }}>
+            <input className="field h-9 text-[12.5px]" value={jdbUser} onChange={e => setJdbUser(e.target.value)}
+              placeholder="JavDB 用户名或邮箱" autoComplete="off" />
+            <input className="field h-9 text-[12.5px]" type="password" value={jdbPass} onChange={e => setJdbPass(e.target.value)}
+              placeholder="密码（仅用于令牌过期自动续期）" autoComplete="new-password" />
+            <button type="submit" className="btn btn-line h-9 px-3 text-[13px]" disabled={!jdbUser.trim() || !jdbPass || jdbBusy}>
+              {jdbBusy ? "登录中…" : "添加账号"}
+            </button>
+          </form>
+        </div>
 
         {/* Optional Scrape Proxy for MGS */}
         <div className="py-5">

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -165,9 +166,10 @@ type adultItemView struct {
 	Actors    []string              `json:"actors,omitempty"`
 	Genres    []string              `json:"genres,omitempty"`
 	FileTags  []string              `json:"file_tags,omitempty"`
-	Plot      string                `json:"plot,omitempty"`
-	Samples   []string              `json:"samples,omitempty"`
-	Cover     string                `json:"cover,omitempty"`
+	Plot       string                `json:"plot,omitempty"`
+	Samples    []string              `json:"samples,omitempty"`
+	TrailerURL string                `json:"trailer_url,omitempty"`
+	Cover      string                `json:"cover,omitempty"`
 	Thumb     string                `json:"thumb,omitempty"`
 	JavdbID   string                `json:"javdb_id,omitempty"`
 	Source    string                `json:"source,omitempty"`
@@ -203,9 +205,10 @@ func toAdultView(user *model.User, it tgvio.AdultItem) *adultItemView {
 		Actors:    it.Actors,
 		Genres:    it.Genres,
 		FileTags:  it.FileTags,
-		Plot:      it.Plot,
-		Samples:   it.Samples,
-		JavdbID:   it.JavdbID,
+		Plot:       it.Plot,
+		Samples:    it.Samples,
+		TrailerURL: it.TrailerURL,
+		JavdbID:    it.JavdbID,
 		Source:    it.Source,
 		Scraped:   it.Scraped,
 		Starred:   it.Starred,
@@ -256,14 +259,15 @@ func TgvioAdultStatus(c *gin.Context) {
 		}
 	}
 	common.SuccessResp(c, gin.H{
-		"enabled":      cfg.Enabled,
-		"hide_nav":     cfg.HideNavEnabled(),
-		"has_password": cfg.PasswordActive(),
-		"unlocked":     unlocked,
-		"blur":         cfg.BlurEnabled(),
-		"aspect":       cfg.EffectiveAspect(),
-		"paths":        shownPaths,
-		"path_hashes":  pathHashes,
+		"enabled":        cfg.Enabled,
+		"hide_nav":       cfg.HideNavEnabled(),
+		"has_password":   cfg.PasswordActive(),
+		"unlocked":       unlocked,
+		"blur":           cfg.BlurEnabled(),
+		"aspect":         cfg.EffectiveAspect(),
+		"has_javdb_auth": unlocked && adultStore().HasJavDBAuth(),
+		"paths":          shownPaths,
+		"path_hashes":    pathHashes,
 	})
 }
 
@@ -1184,6 +1188,8 @@ func TgvioAdultAdmin(c *gin.Context) {
 			"scrape_proxy":     cfg.ScrapeProxy,
 			"metatube_url":     cfg.MetaTubeURL,
 			"metatube_token":   cfg.MetaTubeToken != "",
+			"javdb_host":       cfg.JavDBHost,
+			"javdb_accounts":   adultStore().ListJavDBAccounts(),
 		},
 		"stats": adultStore().Stats(),
 	})
@@ -2079,4 +2085,155 @@ func TgvioAdultWishlistAction(c *gin.Context) {
 	default:
 		common.ErrorStrResp(c, "invalid action", 400)
 	}
+}
+
+// TgvioAdultReverseSearch: POST /api/tgvio/adult/reverse-search (multipart file)
+func TgvioAdultReverseSearch(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, (8<<20)+65536)
+	fh, err := c.FormFile("file")
+	if err != nil {
+		common.ErrorStrResp(c, "请上传截图文件", 400)
+		return
+	}
+	f, err := fh.Open()
+	if err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, (8<<20)+1))
+	if err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	if len(raw) > 8<<20 {
+		common.ErrorStrResp(c, "图片不能超过 8MB", 400)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+	cands, err := adultStore().ReverseSearchImage(ctx, raw)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	if cands == nil {
+		cands = []tgvio.AdultReverseCandidate{}
+	}
+	common.SuccessResp(c, gin.H{"candidates": cands})
+}
+
+// TgvioAdultReviews: GET /api/tgvio/adult/reviews?key=...&code=...&javdb_id=...
+func TgvioAdultReviews(c *gin.Context) {
+	user, ok := requireAdultUnlocked(c)
+	if !ok {
+		return
+	}
+	key := strings.TrimSpace(c.Query("key"))
+	code := strings.TrimSpace(c.Query("code"))
+	javdbID := strings.TrimSpace(c.Query("javdb_id"))
+	if key != "" {
+		it, exists := adultStore().Get(key)
+		if !exists {
+			common.ErrorStrResp(c, "item not found", 404)
+			return
+		}
+		if _, visible := user.ShowPath(it.Dir); !visible {
+			common.ErrorStrResp(c, "item not found", 404)
+			return
+		}
+		if code == "" {
+			code = it.Code
+		}
+		if javdbID == "" {
+			javdbID = it.JavdbID
+		}
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+	reviews, lists, err := adultStore().FetchMovieReviewsAndLists(ctx, javdbID, code)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	if reviews == nil {
+		reviews = []tgvio.AdultMovieReview{}
+	}
+	if lists == nil {
+		lists = []tgvio.AdultPlaylistMeta{}
+	}
+	common.SuccessResp(c, gin.H{"reviews": reviews, "related_lists": lists})
+}
+
+// TgvioAdultPlaylist: GET /api/tgvio/adult/playlist?id=...&page=...
+func TgvioAdultPlaylist(c *gin.Context) {
+	if _, ok := requireAdultUnlocked(c); !ok {
+		return
+	}
+	id := strings.TrimSpace(c.Query("id"))
+	if id == "" {
+		common.ErrorStrResp(c, "id is required", 400)
+		return
+	}
+	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+	detail, err := adultStore().FetchJavDBPlaylist(ctx, id, page)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	common.SuccessResp(c, detail)
+}
+
+// TgvioAdultAdminJavDBLogin: POST /api/admin/tgvio/adult/javdb/login
+func TgvioAdultAdminJavDBLogin(c *gin.Context) {
+	var req struct {
+		Username         string `json:"username"`
+		Password         string `json:"password"`
+		RememberPassword *bool  `json:"remember_password"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	remember := true
+	if req.RememberPassword != nil {
+		remember = *req.RememberPassword
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+	acct, err := adultStore().LoginJavDBAccount(ctx, req.Username, req.Password, remember)
+	if err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	common.SuccessResp(c, gin.H{"account": acct, "accounts": adultStore().ListJavDBAccounts()})
+}
+
+// TgvioAdultAdminJavDBRemove: POST /api/admin/tgvio/adult/javdb/remove
+func TgvioAdultAdminJavDBRemove(c *gin.Context) {
+	var req struct {
+		Username string `json:"username"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Username) == "" {
+		common.ErrorStrResp(c, "username is required", 400)
+		return
+	}
+	common.SuccessResp(c, gin.H{"accounts": adultStore().RemoveJavDBAccount(req.Username)})
+}
+
+// TgvioAdultAdminJavDBProbeHost: POST /api/admin/tgvio/adult/javdb/probe-host
+func TgvioAdultAdminJavDBProbeHost(c *gin.Context) {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	defer cancel()
+	host, latMs, err := adultStore().SelectJavDBHost(ctx, true)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	common.SuccessResp(c, gin.H{"host": host, "latency_ms": latMs})
 }

@@ -1,4 +1,4 @@
-import { get, getToken, post } from "../lib/api";
+import { authHeaders, get, getToken, post } from "../lib/api";
 import { apiBase } from "../lib/config";
 import type { ResourceSearchResult } from "./resources";
 
@@ -168,6 +168,7 @@ export interface AdultStatus {
   unlocked: boolean;
   blur: boolean;
   aspect: "landscape" | "portrait";
+  has_javdb_auth?: boolean;
   paths: string[];
   path_hashes?: string[];
 }
@@ -197,6 +198,7 @@ export interface AdultItem {
   file_tags?: string[];
   plot?: string;
   samples?: string[];
+  trailer_url?: string;
   cover?: string;
   thumb?: string;
   javdb_id?: string;
@@ -225,6 +227,7 @@ export interface AdultMeta {
   cover_url?: string;
   thumb_url?: string;
   samples?: string[];
+  trailer_url?: string;
   source: string;
 }
 
@@ -256,6 +259,55 @@ export interface AdultAdminConfig {
   scrape_proxy: string;
   metatube_url: string;
   metatube_token: boolean;
+  javdb_host?: string;
+  javdb_accounts?: JavDBAccountView[];
+}
+
+export interface JavDBAccountView {
+  user_id?: number;
+  username: string;
+  has_token: boolean;
+  auto_relogin: boolean;
+  updated?: number;
+}
+
+export interface AdultReverseFrame {
+  image_name: string;
+  similarity: number;
+  timestamp?: string;
+  thumbnail_url?: string;
+}
+
+export interface AdultReverseCandidate {
+  video_code: string;
+  similarity: number;
+  in_library: boolean;
+  frames?: AdultReverseFrame[];
+}
+
+export interface AdultMovieReview {
+  id: number;
+  username: string;
+  score: number;
+  content: string;
+  likes: number;
+  watched_count?: number;
+  created_at?: string;
+}
+
+export interface AdultPlaylistMeta {
+  id: string;
+  name: string;
+  description?: string;
+  movies_count: number;
+  collections_count?: number;
+}
+
+export interface AdultPlaylistDetail {
+  list: AdultPlaylistMeta;
+  items: AdultDiscoverItem[];
+  page: number;
+  has_more: boolean;
 }
 
 export interface AdultOrganizeStep {
@@ -441,12 +493,35 @@ export const adult = {
   wishlist: () => get<{ items: AdultWishItem[] }>("/tgvio/adult/wishlist", adultQuery()),
   wishlistAction: (payload: { action: "add" | "remove" | "check"; code?: string; rule?: AdultWishRule; auto_offline?: boolean; title?: string; cover_url?: string; actors?: string[] }) =>
     post<{ items: AdultWishItem[] }>("/tgvio/adult/wishlist", payload, adultQuery()),
-  discover: (exclude?: string[], category?: "hot" | "cnsub" | "top" | "new" | "fc2" | "all" | "studio") =>
+  discover: (exclude?: string[], category?: "hot" | "cnsub" | "top" | "new" | "weekly" | "top250" | "fc2" | "all" | "studio") =>
     get<{ items: AdultDiscoverItem[] }>("/tgvio/adult/discover", {
       ...adultQuery(),
       ...(category && category !== "all" ? { category } : {}),
       ...(exclude && exclude.length > 0 ? { exclude: exclude.join(",") } : {}),
     }),
+  reverseSearch: async (file: Blob, filename = "capture.jpg"): Promise<{ candidates: AdultReverseCandidate[] }> => {
+    const fd = new FormData();
+    fd.append("file", file, filename);
+    const at = getAdultToken();
+    const qs = at ? `?at=${encodeURIComponent(at)}` : "";
+    const resp = await fetch(`${apiBase}/api/tgvio/adult/reverse-search${qs}`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: fd,
+    });
+    const body = await resp.json() as { code: number; message: string; data: { candidates: AdultReverseCandidate[] } };
+    if (body.code !== 200) throw new Error(body.message || "以图搜番失败");
+    return body.data;
+  },
+  reviews: (params: { key?: string; code?: string; javdb_id?: string }) =>
+    get<{ reviews: AdultMovieReview[]; related_lists: AdultPlaylistMeta[] }>("/tgvio/adult/reviews", {
+      ...adultQuery(),
+      ...(params.key ? { key: params.key } : {}),
+      ...(params.code ? { code: params.code } : {}),
+      ...(params.javdb_id ? { javdb_id: params.javdb_id } : {}),
+    }),
+  playlist: (id: string, page = 1) =>
+    get<AdultPlaylistDetail>("/tgvio/adult/playlist", { ...adultQuery(), id, page: String(page) }),
   actors: () =>
     get<{ actors: AdultActorCard[] }>("/tgvio/adult/actors", adultQuery()),
   actorProfile: (name: string) =>
@@ -465,4 +540,10 @@ export const adultAdmin = {
     post<{ config: AdultAdminConfig; stats: AdultStats }>("/admin/tgvio/adult", patch),
   scan: () => post<{ scanned: number; stats: AdultStats }>("/admin/tgvio/adult/scan", {}),
   reset: () => post<{ cleared: number }>("/admin/tgvio/adult/reset"),
+  javdbLogin: (username: string, password: string, remember_password = true) =>
+    post<{ account: JavDBAccountView; accounts: JavDBAccountView[] }>("/admin/tgvio/adult/javdb/login", { username, password, remember_password }),
+  javdbRemove: (username: string) =>
+    post<{ accounts: JavDBAccountView[] }>("/admin/tgvio/adult/javdb/remove", { username }),
+  javdbProbeHost: () =>
+    post<{ host: string; latency_ms: number }>("/admin/tgvio/adult/javdb/probe-host", {}),
 };
