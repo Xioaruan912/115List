@@ -11,10 +11,10 @@
 ## 1. 分支与开发交付流程
 
 - **唯一主分支**：所有开发与推送均在 `main` 分支进行（历史分支 `cc`、`tgvio`、`tgvio-web` 已归档清理，不再保留）。
-- **本地开发，验收后上线**：
-  1. 在本地工作区完成代码修改、自动化检查与真实浏览器验收。
-  2. 未经维护者确认验收前，不直接修改线上生产服务二进制；线上运行时配置、凭据与数据库严禁进入 Git 仓库。
-  3. 保留生产环境现有运行时备份（`/root/backup/`），升级必须先备份旧二进制并验证健康后再切换。
+- **本地开发，验收后自动部署上线**：
+  1. 在本地工作区完成代码修改、全量自动化检查（`go test ./...`、`cd tgvio-web && npm run check`、`bash tgvio/build.sh`）与真实浏览器验收。
+  2. 验收全部通过后，**无需再次询问维护者确认**，自动提交并推送 `main` 分支至 `origin`，随后通过安全备份切换流程自动部署至生产服务器（`root@199.47.242.40`，SSH 密钥 `~/.ssh/tgvio_hostdzire_ed25519`）；线上运行时配置、凭据与数据库严禁进入 Git 仓库。
+  3. 保留生产环境现有运行时备份（`/root/backup/`），每次升级必须先确认播放空闲、备份 `/opt/openlist/openlist` 为 `openlist.previous`、切换重启后验证本机 `127.0.0.1:5244/api/ping` 与公网 `https://file.722225.xyz` 健康，异常时自动回滚至 `openlist.previous`。
 - **提交规范（Conventional Commits）**：
   - 标题格式：`type(scope): subject`（允许 `feat`, `fix`, `refactor`, `perf`, `docs`, `style`, `test`, `build`, `ci`, `chore`, `revert`），祈使语气、如实描述改动。
   - 正文用简洁 Markdown 列表说明关键变更，不虚构未执行的测试或未发生的改动。
@@ -239,3 +239,9 @@ bash tgvio/build.sh
 - **迅雷 + SubtitleCat 双源字幕与台词预览**：新增 [adult_subtitles.go](file:///root/.gemini/antigravity/scratch/115List/internal/tgvio/adult_subtitles.go)，并发检索迅雷云字幕与 SubtitleCat、支持 UTF-8/UTF-16/GB18030 自动转码及 SRT/ASS/VTT 台词时间轴预览与片长偏差提示，保存字幕后自动补充 `中字` 标签。
 - **单番号心愿单与智能选种自动离线**：新增 [adult_wishlist.go](file:///root/.gemini/antigravity/scratch/115List/internal/tgvio/adult_wishlist.go)，实现 `ScoreAdultMagnet` 磁力评分器与「等中字 / 等破解无码 / 任意高清」心愿单，后台每 6 小时自动巡检并推送 115 离线下载。
 - **外部播放器直连与隔离 STRM 导出**：新增 [tgvio_adult_strm.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_adult_strm.go) 与 [tgvio_adult_strm_test.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_adult_strm_test.go)，提供高熵 `StrmToken` + 115 HLS 中继直连（规避 UA/Cookie 403 且禁止子档案访问）、IINA/PotPlayer/MPV/VLC 一键唤起、隔离 `/_strm`（或管理员本地路径）导出及令牌重置；同步升级 [AdultLibrary.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/pages/AdultLibrary.tsx) 与 [AdultSheets.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/components/AdultSheets.tsx)，并经两轮 Playwright `1440px`/`390px` 实测验收通过。
+
+### 2026-12-07 · 验收后自动部署规范更新与 Miyabi 第二波交互体验升级
+
+- **交付规则更新**：经维护者明确授权，将第 1 节「本地开发，验收后上线」更新为「本地开发，验收后自动部署上线」——本地完成自动化检查、真实浏览器验收与构建后，无需再次询问确认，直接推送 `main` 并经备份与健康检查流程自动部署至生产服务器。
+- **官方高清剧照画廊、剧情简介与按需补全**：[adult.go](file:///root/.gemini/antigravity/scratch/115List/internal/tgvio/adult.go) 与 [adult_providers.go](file:///root/.gemini/antigravity/scratch/115List/internal/tgvio/adult_providers.go) 持久化 `Plot` 与 `Samples`（支持 `R18.dev`、`JavBus`、`MetaTube`、`NFO`、`1Pondo`/`10Musume`、`Caribbeancom`），新增 `EnrichItem`（30 分钟防重冷却）及 `POST /api/tgvio/adult/item/enrich`（[tgvio_adult.go](file:///root/.gemini/antigravity/scratch/115List/server/handles/tgvio_adult.go)、[router.go](file:///root/.gemini/antigravity/scratch/115List/server/router.go)）为历史已刮削条目按需补齐剧照与简介；[adult_miyabi_test.go](file:///root/.gemini/antigravity/scratch/115List/internal/tgvio/adult_miyabi_test.go) 补充提取、合并与持久化单测。
+- **多维筛选、观看历史、洗版直搜与相关推荐**：[AdultLibrary.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/pages/AdultLibrary.tsx) 与 [AdultSheets.tsx](file:///root/.gemini/antigravity/scratch/115List/tgvio-web/src/components/AdultSheets.tsx) 新增「评分最高」排序、「历史」观看记录视图与清空、「待补全」未刮削筛选、热门题材快捷胶囊、`/` 快捷键聚焦、详情页可点击复制番号、可点击片商/系列/题材筛选、公共 `AdultLightbox` 高清剧照灯箱、「搜洗版资源」库内版本对比横幅、演员别名感知的多维加权相关推荐，以及保存外挂字幕后即时刷新目录列表缓存。

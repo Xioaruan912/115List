@@ -1,6 +1,7 @@
 package tgvio
 
 import (
+	"context"
 	"crypto/md5"
 	"encoding/hex"
 	"strconv"
@@ -184,5 +185,64 @@ func TestStrmTokenEnsureAndRotate(t *testing.T) {
 	t2 := s.RotateStrmToken()
 	if t2 == "" || t2 == t1 {
 		t.Fatalf("RotateStrmToken failed to issue new token")
+	}
+}
+
+func TestAdultPlotAndSamplesExtractionAndMerge(t *testing.T) {
+	r18Payload := []byte(`{
+		"dvd_id": "SONE-001",
+		"title_ja": "测试作品标题",
+		"comment_en": "Detailed plot summary for testing.",
+		"release_date": "2024-02-10",
+		"runtime_mins": 120,
+		"maker_name_ja": "S1 NO.1 STYLE",
+		"jacket_full_url": "https://pics.dmm.co.jp/mono/movie/adult/sone001/sone001pl.jpg",
+		"gallery": [
+			{"image_full": "https://pics.dmm.co.jp/digital/video/sone00001/sone00001jp-1.jpg"},
+			{"image_thumb": "https://pics.dmm.co.jp/digital/video/sone00001/sone00001-2.jpg"},
+			{"image_full": "https://pics.dmm.co.jp/digital/video/sone00001/sone00001jp-1.jpg"}
+		]
+	}`)
+	m, err := parseR18DevJSON(r18Payload)
+	if err != nil {
+		t.Fatalf("parseR18DevJSON failed: %v", err)
+	}
+	if m.Plot != "Detailed plot summary for testing." {
+		t.Fatalf("unexpected plot: %q", m.Plot)
+	}
+	if len(m.Samples) != 2 {
+		t.Fatalf("expected 2 deduplicated samples, got %d (%v)", len(m.Samples), m.Samples)
+	}
+
+	javbusHTML := []byte(`<html><body>
+		<h3>SSIS-001 标题</h3>
+		<a class="bigImage" href="/pics/cover/ssis001.jpg"></a>
+		<div class="info"><p>長度: 150分鐘</p></div>
+		<a class="sample-box" href="https://pics.dmm.co.jp/digital/video/ssis00001/ssis00001jp-1.jpg"></a>
+		<a class="sample-box" href="/pics/sample/ssis001_2.jpg"></a>
+	</body></html>`)
+	jb, err := parseJavBusHTML("SSIS-001", javbusHTML)
+	if err != nil {
+		t.Fatalf("parseJavBusHTML failed: %v", err)
+	}
+	if len(jb.Samples) != 2 || jb.Samples[1] != "https://www.javbus.com/pics/sample/ssis001_2.jpg" {
+		t.Fatalf("unexpected javbus samples: %v", jb.Samples)
+	}
+
+	merged := mergeAdultMeta(&AdultMeta{Code: "SONE-001", Title: "中文标题", Source: "javdb"}, m)
+	if merged.Plot != "Detailed plot summary for testing." || len(merged.Samples) != 2 {
+		t.Fatalf("mergeAdultMeta lost plot or samples: %+v", merged)
+	}
+
+	s := newAdultStore(t.TempDir())
+	s.mu.Lock()
+	s.items["/private/SONE-001.mp4"] = &AdultItem{Key: "/private/SONE-001.mp4", Code: "SONE-001", Name: "SONE-001.mp4", Dir: "/private"}
+	s.mu.Unlock()
+	updated, err := s.ApplyMeta(context.Background(), "/private/SONE-001.mp4", *merged, false)
+	if err != nil {
+		t.Fatalf("ApplyMeta failed: %v", err)
+	}
+	if updated.Plot != "Detailed plot summary for testing." || len(updated.Samples) != 2 {
+		t.Fatalf("ApplyMeta did not persist plot/samples: %+v", updated)
 	}
 }

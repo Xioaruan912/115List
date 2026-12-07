@@ -23,13 +23,14 @@ import { useUi } from "../stores/ui";
 
 const Viewer = lazy(() => import("../components/Viewer").then(m => ({ default: m.Viewer })));
 
-type AdultFilter = "all" | "starred" | "unwatched" | "中字" | "4K" | "破解" | "无码";
-type AdultSort = "recent" | "date" | "code" | "runtime";
+type AdultFilter = "all" | "starred" | "unwatched" | "watched" | "unscraped" | "中字" | "4K" | "破解" | "无码";
+type AdultSort = "recent" | "date" | "rating" | "code" | "runtime";
 
-const FILTERS: [AdultFilter, string][] = [
+const BASE_FILTERS: [AdultFilter, string][] = [
   ["all", "全部"],
   ["starred", "收藏"],
   ["unwatched", "未看"],
+  ["watched", "历史"],
   ["中字", "中字"],
   ["4K", "4K"],
   ["破解", "破解"],
@@ -39,6 +40,7 @@ const FILTERS: [AdultFilter, string][] = [
 const SORTS: [AdultSort, string][] = [
   ["recent", "最近添加"],
   ["date", "发行日期"],
+  ["rating", "评分最高"],
   ["code", "番号"],
   ["runtime", "片长"],
 ];
@@ -205,7 +207,9 @@ export default function AdultLibrary() {
   const [filter, setFilter] = useState<AdultFilter>("all");
   const [actor, setActor] = useState("");
   const [actorMatchNames, setActorMatchNames] = useState<string[]>([]);
+  const [tagFilter, setTagFilter] = useState<{ kind: "studio" | "series" | "genre"; value: string } | null>(null);
   const [sortBy, setSortBy] = useState<AdultSort>("recent");
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [aspectOverride, setAspectOverride] = useState<"landscape" | "portrait" | null>(null);
   const [viewMode, setViewMode] = useState<"grid" | "deck" | "actors">("grid");
   const [scanning, setScanning] = useState(false);
@@ -284,6 +288,43 @@ export default function AdultLibrary() {
   const aspect = aspectOverride ?? (libQuery.data?.aspect ?? statusQuery.data?.aspect ?? "landscape");
   const defaultDir = paths[0] ?? "";
 
+  const currentActiveItem = useMemo(() => {
+    if (!activeItem) return null;
+    return items.find(i => i.key === activeItem.key) ?? activeItem;
+  }, [activeItem, items]);
+
+  const unscrapedCount = useMemo(() => items.filter(it => !it.scraped).length, [items]);
+  const filterOptions = useMemo<[AdultFilter, string][]>(() => {
+    if (unscrapedCount > 0) {
+      return [...BASE_FILTERS, ["unscraped", `待补全 ${unscrapedCount}`]];
+    }
+    return BASE_FILTERS;
+  }, [unscrapedCount]);
+
+  const topGenres = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const it of items) {
+      for (const g of it.genres ?? []) {
+        if (g) counts.set(g, (counts.get(g) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+  }, [items]);
+
+  useEffect(() => {
+    if (section !== "long") return;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (activeItem || finderQuery !== null || actorWorksTarget || organizeOpen || followsOpen || viewerOpen) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target as HTMLElement | null)?.isContentEditable) return;
+      e.preventDefault();
+      searchInputRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [section, activeItem, finderQuery, actorWorksTarget, organizeOpen, followsOpen, viewerOpen]);
+
   const continueWatching = useMemo(() =>
     items.filter(isInProgress).sort((a, b) => (b.watched_at ?? 0) - (a.watched_at ?? 0)).slice(0, 8),
   [items]);
@@ -347,20 +388,38 @@ export default function AdultLibrary() {
       if (activeMatchSet && !(it.actors ?? []).some(a => activeMatchSet.has(a))) return false;
       if (filter === "starred" && !it.starred) return false;
       if (filter === "unwatched" && (isFinished(it) || isInProgress(it))) return false;
-      if (filter !== "all" && filter !== "starred" && filter !== "unwatched" && !(it.file_tags ?? []).includes(filter)) return false;
+      if (filter === "watched" && !(it.watched_at || (it.pos ?? 0) > 0)) return false;
+      if (filter === "unscraped" && it.scraped) return false;
+      if (filter !== "all" && filter !== "starred" && filter !== "unwatched" && filter !== "watched" && filter !== "unscraped" && !(it.file_tags ?? []).includes(filter)) return false;
+      if (tagFilter) {
+        if (tagFilter.kind === "studio" && it.studio !== tagFilter.value) return false;
+        if (tagFilter.kind === "series" && it.series !== tagFilter.value) return false;
+        if (tagFilter.kind === "genre" && !(it.genres ?? []).includes(tagFilter.value)) return false;
+      }
       if (needle) {
-        const hay = `${it.code} ${it.title ?? ""} ${it.name} ${it.studio ?? ""} ${it.series ?? ""} ${(it.actors ?? []).join(" ")}`.toLowerCase();
+        const hay = `${it.code} ${it.title ?? ""} ${it.name} ${it.studio ?? ""} ${it.series ?? ""} ${(it.actors ?? []).join(" ")} ${(it.genres ?? []).join(" ")}`.toLowerCase();
         if (!hay.includes(needle)) return false;
       }
       return true;
     });
     return [...list].sort((a, b) => {
+      if (filter === "watched") return (b.watched_at ?? 0) - (a.watched_at ?? 0) || (b.at ?? 0) - (a.at ?? 0);
       if (sortBy === "date") return (b.date || "").localeCompare(a.date || "");
+      if (sortBy === "rating") return (b.rating ?? 0) - (a.rating ?? 0) || (b.at ?? 0) - (a.at ?? 0);
       if (sortBy === "code") return (a.code || a.name).localeCompare(b.code || b.name);
       if (sortBy === "runtime") return (b.runtime ?? 0) - (a.runtime ?? 0);
       return (b.at ?? 0) - (a.at ?? 0);
     });
-  }, [items, q, filter, actor, actorMatchNames, sortBy]);
+  }, [items, q, filter, actor, actorMatchNames, tagFilter, sortBy]);
+
+  const hasActiveFilters = !!(q.trim() || filter !== "all" || actor || tagFilter);
+  const resetAllFilters = (): void => {
+    setQ("");
+    setFilter("all");
+    setActor("");
+    setActorMatchNames([]);
+    setTagFilter(null);
+  };
 
   const triggerScan = async (): Promise<void> => {
     if (scanning) return;
@@ -601,17 +660,25 @@ export default function AdultLibrary() {
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative max-w-[360px] flex-1">
             <MagnifyingGlassIcon size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
-            <input className="field h-10 pl-9 pr-3 text-[14px]" value={q} onChange={e => setQ(e.target.value)}
-              placeholder="搜番号、演员、片商或标题…" aria-label="筛选私密片库" />
+            <input ref={searchInputRef} className="field h-10 pl-9 pr-10 text-[14px]" value={q} onChange={e => setQ(e.target.value)}
+              placeholder="搜番号、演员、片商或题材…" aria-label="筛选私密片库" />
+            {q ? (
+              <button type="button" onClick={() => setQ("")} aria-label="清除搜索"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 grid size-6 place-items-center rounded-full text-faint hover:bg-[var(--hover)] hover:text-ink">
+                <XIcon size={13} />
+              </button>
+            ) : (
+              <kbd className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded-[5px] bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-faint hairline sm:inline-block">/</kbd>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            {FILTERS.map(([key, label]) => (
+            {filterOptions.map(([key, label]) => (
               <button key={key} type="button" onClick={() => setFilter(key)}
                 className={`rounded-full px-3 py-1 text-[12.5px] transition-colors ${filter === key ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
                 {label}
               </button>
             ))}
-            <span className="mx-1 h-4 w-px bg-line max-sm:hidden" />
+            <span className="my-0.5 h-px w-full bg-line sm:mx-1 sm:my-0 sm:h-4 sm:w-px" />
             {SORTS.map(([key, label]) => (
               <button key={key} type="button" onClick={() => setSortBy(key)}
                 className={`rounded-[8px] px-2 py-1 text-[12px] transition-colors ${sortBy === key ? "bg-accent-soft font-medium text-accent-text" : "text-faint hover:text-ink"}`}>
@@ -620,6 +687,46 @@ export default function AdultLibrary() {
             ))}
           </div>
         </div>
+
+        {/* Active Filter Indicator + Top Genres Strip */}
+        {(hasActiveFilters || topGenres.length > 0) && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {tagFilter && (
+              <button type="button" onClick={() => setTagFilter(null)}
+                className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 text-[12px] font-medium text-accent-ink">
+                {tagFilter.kind === "studio" ? "片商" : tagFilter.kind === "series" ? "系列" : "题材"}：{tagFilter.value}
+                <XIcon size={11} weight="bold" />
+              </button>
+            )}
+            {hasActiveFilters && (
+              <button type="button" onClick={resetAllFilters}
+                className="rounded-full bg-surface px-2.5 py-0.5 text-[12px] text-muted hairline hover:text-ink">
+                重置筛选
+              </button>
+            )}
+            {topGenres.map(([g, cnt]) => {
+              const active = tagFilter?.kind === "genre" && tagFilter.value === g;
+              return (
+                <button key={g} type="button"
+                  onClick={() => setTagFilter(active ? null : { kind: "genre", value: g })}
+                  className={`rounded-full px-2.5 py-0.5 text-[11.5px] transition-colors tabular ${active ? "bg-accent-soft font-medium text-accent-text" : "text-faint hairline hover:text-ink"}`}>
+                  #{g} {cnt}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Watch History contextual bar */}
+        {filter === "watched" && filtered.length > 0 && (
+          <div className="mt-3 flex items-center justify-between rounded-[10px] bg-surface px-3 py-2 hairline">
+            <span className="text-[12.5px] text-muted tabular">观看历史 · 共 {filtered.length} 部（按最近观看排序）</span>
+            <button type="button" onClick={() => void clearContinue()}
+              className="rounded-md px-2.5 py-1 text-[12px] text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink">
+              清空观看记录
+            </button>
+          </div>
+        )}
 
         {/* Actor quick chips */}
         {topActors.length > 0 && (
@@ -848,16 +955,18 @@ export default function AdultLibrary() {
         </>}
       </main>
 
-      {activeItem && (
-        <AdultDetailSheet item={activeItem} allItems={items}
+      {currentActiveItem && (
+        <AdultDetailSheet item={currentActiveItem} allItems={items} actorGroups={actorsQuery.data?.actors}
           onPlay={(it, at) => void playItem(it, at)}
           onSelectRelated={next => setActiveItem(next)}
           onFindActor={a => { setActiveItem(null); setActorWorksTarget(a); }}
+          onSearchCode={code => { setActiveItem(null); setFinderQuery(code); }}
+          onFilterTag={tf => { setActiveItem(null); setTagFilter(tf); if (viewMode === "actors") setViewMode("grid"); }}
           onClose={() => setActiveItem(null)}
           onUpdated={() => void client.invalidateQueries({ queryKey: ["adult-library"] })} />
       )}
       {finderQuery !== null && (
-        <AdultResourceSheet defaultDir={defaultDir} initialQuery={finderQuery}
+        <AdultResourceSheet defaultDir={defaultDir} initialQuery={finderQuery} ownedItems={items}
           onFindActor={a => { setFinderQuery(null); setActorWorksTarget(a); }}
           onClose={() => setFinderQuery(null)} />
       )}

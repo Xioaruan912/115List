@@ -165,6 +165,8 @@ type adultItemView struct {
 	Actors    []string              `json:"actors,omitempty"`
 	Genres    []string              `json:"genres,omitempty"`
 	FileTags  []string              `json:"file_tags,omitempty"`
+	Plot      string                `json:"plot,omitempty"`
+	Samples   []string              `json:"samples,omitempty"`
 	Cover     string                `json:"cover,omitempty"`
 	Thumb     string                `json:"thumb,omitempty"`
 	JavdbID   string                `json:"javdb_id,omitempty"`
@@ -201,6 +203,8 @@ func toAdultView(user *model.User, it tgvio.AdultItem) *adultItemView {
 		Actors:    it.Actors,
 		Genres:    it.Genres,
 		FileTags:  it.FileTags,
+		Plot:      it.Plot,
+		Samples:   it.Samples,
 		JavdbID:   it.JavdbID,
 		Source:    it.Source,
 		Scraped:   it.Scraped,
@@ -906,6 +910,38 @@ func TgvioAdultSet(c *gin.Context) {
 		return
 	}
 	common.SuccessResp(c, gin.H{"item": toAdultView(user, *it)})
+}
+
+// TgvioAdultItemEnrich: POST /api/tgvio/adult/item/enrich {key}
+func TgvioAdultItemEnrich(c *gin.Context) {
+	user, ok := requireAdultUnlocked(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Key string `json:"key"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Key) == "" {
+		common.ErrorStrResp(c, "key is required", 400)
+		return
+	}
+	it, exists := adultStore().Get(req.Key)
+	if !exists {
+		common.ErrorStrResp(c, "item not found", 404)
+		return
+	}
+	if _, visible := user.ShowPath(it.Dir); !visible {
+		common.ErrorStrResp(c, "item not found", 404)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 12*time.Second)
+	defer cancel()
+	updated, err := adultStore().EnrichItem(ctx, req.Key)
+	if err != nil || updated == nil {
+		common.SuccessResp(c, gin.H{"item": toAdultView(user, it)})
+		return
+	}
+	common.SuccessResp(c, gin.H{"item": toAdultView(user, *updated)})
 }
 
 // TgvioAdultImage: GET /api/tgvio/adult/image/:file — strictly authenticated & unlocked cover image server.

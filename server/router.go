@@ -236,6 +236,7 @@ func Init(e *gin.Engine) {
 	auth.GET("/tgvio/adult/actors", middlewares.AuthNotGuest, handles.TgvioAdultActorsList)
 	auth.GET("/tgvio/adult/actor", middlewares.AuthNotGuest, handles.TgvioAdultActorWorks)
 	auth.GET("/tgvio/adult/actor/profile", middlewares.AuthNotGuest, handles.TgvioAdultActorProfile)
+	auth.POST("/tgvio/adult/item/enrich", middlewares.AuthNotGuest, handles.TgvioAdultItemEnrich)
 
 	// Private Shorts (短视频专区 — shares adult vault password lock & isolation)
 	auth.GET("/tgvio/shorts/list", middlewares.AuthNotGuest, handles.TgvioShortsList)

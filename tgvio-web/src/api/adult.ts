@@ -195,6 +195,8 @@ export interface AdultItem {
   actors?: string[];
   genres?: string[];
   file_tags?: string[];
+  plot?: string;
+  samples?: string[];
   cover?: string;
   thumb?: string;
   javdb_id?: string;
@@ -214,12 +216,15 @@ export interface AdultMeta {
   date?: string;
   year?: number;
   runtime?: number;
+  rating?: number;
   studio?: string;
   series?: string;
   actors?: string[];
   genres?: string[];
+  plot?: string;
   cover_url?: string;
   thumb_url?: string;
+  samples?: string[];
   source: string;
 }
 
@@ -394,6 +399,7 @@ export const adult = {
     setAdultToken("");
   },
   library: () => get<{ items: AdultItem[]; blur: boolean; aspect: "landscape" | "portrait"; paths: string[]; pending_thumbs?: number }>("/tgvio/adult/library", adultQuery()),
+  enrichItem: (key: string) => post<{ item: AdultItem }>("/tgvio/adult/item/enrich", { key }, adultQuery()),
   scan: () => post<{ scanned: number; stats: AdultStats }>("/tgvio/adult/scan", {}, adultQuery()),
   searchMeta: (q: string) => post<{ results: AdultMeta[] }>("/tgvio/adult/search", { q }, adultQuery()),
   setMeta: (key: string, meta: AdultMeta) => post<{ item: AdultItem }>("/tgvio/adult/set", { key, meta }, adultQuery()),

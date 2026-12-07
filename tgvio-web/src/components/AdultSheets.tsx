@@ -1,12 +1,12 @@
 import {
-  ArrowsClockwiseIcon, BellIcon, BookmarkSimpleIcon, BroadcastIcon, CaretLeftIcon, CaretRightIcon, CheckIcon, CloudArrowDownIcon, CopyIcon, EyeIcon, FilmStripIcon, FolderOpenIcon, FolderSimpleIcon, HeartIcon, LinkIcon, MagnifyingGlassIcon, PlayIcon, PlusIcon, SparkleIcon, StarIcon, SubtitlesIcon, TrashIcon, UserIcon, UserPlusIcon, XIcon,
+  ArrowsClockwiseIcon, BellIcon, BookmarkSimpleIcon, BroadcastIcon, CaretLeftIcon, CaretRightIcon, CheckIcon, CloudArrowDownIcon, CopyIcon, EyeIcon, FilmStripIcon, FolderOpenIcon, FolderSimpleIcon, HeartIcon, LinkIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, PlusIcon, SparkleIcon, StarIcon, SubtitlesIcon, TrashIcon, UserIcon, UserPlusIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import {
-  adult, adultActorAvatarSrc, adultImageSrc, adultProxyImageSrc, type AdultBookmark, type AdultDiscoverItem, type AdultFollow, type AdultItem, type AdultMPVLinks, type AdultMeta, type AdultOrganizeStep, type AdultRenameStep, type AdultSubtitleHit, type AdultSubtitlePreview, type AdultWishItem, type AdultWishRule,
+  adult, adultActorAvatarSrc, adultImageSrc, adultProxyImageSrc, type AdultActorCard, type AdultBookmark, type AdultDiscoverItem, type AdultFollow, type AdultItem, type AdultMPVLinks, type AdultMeta, type AdultOrganizeStep, type AdultRenameStep, type AdultSubtitleHit, type AdultSubtitlePreview, type AdultWishItem, type AdultWishRule,
 } from "../api/adult";
 import * as fs from "../api/fs";
 import type { ResourceHit } from "../api/resources";
@@ -42,42 +42,21 @@ function upgradeSampleUrl(url: string): string {
 
 function externalCoverSrc(url?: string): string {
   if (!url) return "";
+  if (url.startsWith("/api/")) {
+    return adultImageSrc(url);
+  }
   if (url.startsWith("https://")) {
     return adultProxyImageSrc(url);
   }
   return url;
 }
 
-function AdultResourceThumb({ src }: { src: string }) {
-  const [failed, setFailed] = useState(false);
-  if (!src || failed) return null;
-  return (
-    <div className="relative aspect-[16/10] w-[92px] shrink-0 overflow-hidden rounded-[8px] bg-surface hairline sm:w-[116px]">
-      <img src={adultImageSrc(src)} alt="" loading="lazy" onError={() => setFailed(true)} className="size-full object-cover" />
-    </div>
-  );
-}
-
-type ResFilter = "all" | "中字" | "4K" | "破解无码";
-type ResSort = "default" | "seeders" | "size";
-
-export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose, onFindActor }: {
-  defaultDir: string; initialQuery?: string; onClose: () => void; onFindActor?: (actor: string) => void;
+function AdultLightbox({ gallery, setGallery, proxyExternal = true }: {
+  gallery: { images: string[]; index: number } | null;
+  setGallery: React.Dispatch<React.SetStateAction<{ images: string[]; index: number } | null>>;
+  proxyExternal?: boolean;
 }) {
-  const client = useQueryClient();
-  const [query, setQuery] = useState(initialQuery);
-  const [searched, setSearched] = useState(initialQuery.trim());
-  const [resFilter, setResFilter] = useState<ResFilter>("all");
-  const [resSort, setResSort] = useState<ResSort>("default");
-  const [saving, setSaving] = useState<Set<string>>(new Set());
-  const [done, setDone] = useState<Set<string>>(new Set());
-  const [wished, setWished] = useState<Set<string>>(new Set());
-  const [discCat, setDiscCat] = useState<"hot" | "cnsub" | "top" | "new" | "fc2" | "all">("hot");
-  const [discRound, setDiscRound] = useState(() => Date.now());
-  const seenDiscRef = useRef<string[]>(readSeenDisc());
-  const [gallery, setGallery] = useState<{ images: string[]; index: number } | null>(null);
   const touchStartX = useRef<number | null>(null);
-
   useEffect(() => {
     if (!gallery) return;
     const onKey = (e: KeyboardEvent): void => {
@@ -95,7 +74,96 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose, onF
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [gallery]);
+  }, [gallery, setGallery]);
+
+  if (!gallery || gallery.images.length === 0) return null;
+  const rawUrl = gallery.images[gallery.index] ?? gallery.images[0];
+  const upgraded = upgradeSampleUrl(rawUrl);
+  const src = upgraded.startsWith("/api/")
+    ? adultImageSrc(upgraded)
+    : (proxyExternal ? externalCoverSrc(upgraded) : upgraded);
+
+  return createPortal(
+    <div className="fixed inset-0 z-[80] flex flex-col items-center justify-center bg-black/95 p-3 select-none"
+      onClick={() => setGallery(null)}
+      onTouchStart={e => { touchStartX.current = e.touches[0]?.clientX ?? null; }}
+      onTouchEnd={e => {
+        if (touchStartX.current === null) return;
+        const dx = (e.changedTouches[0]?.clientX ?? touchStartX.current) - touchStartX.current;
+        touchStartX.current = null;
+        if (Math.abs(dx) > 40) {
+          setGallery(g => g ? { ...g, index: dx < 0 ? (g.index + 1) % g.images.length : (g.index - 1 + g.images.length) % g.images.length } : null);
+        }
+      }}>
+      <div className="absolute right-4 top-4 flex items-center gap-2" onClick={e => e.stopPropagation()}>
+        <span className="rounded-full bg-white/15 px-2.5 py-1 font-mono text-[12px] text-white tabular backdrop-blur-md">
+          {gallery.index + 1} / {gallery.images.length}
+        </span>
+        <button type="button" onClick={() => setGallery(null)} aria-label="关闭预览"
+          className="grid size-9 place-items-center rounded-full bg-white/15 text-white backdrop-blur-md hover:bg-white/25">
+          <XIcon size={18} />
+        </button>
+      </div>
+      {gallery.images.length > 1 && (
+        <>
+          <button type="button" aria-label="上一张"
+            onClick={e => { e.stopPropagation(); setGallery(g => g ? { ...g, index: (g.index - 1 + g.images.length) % g.images.length } : null); }}
+            className="absolute left-2.5 top-1/2 z-10 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/25">
+            <CaretLeftIcon size={20} />
+          </button>
+          <button type="button" aria-label="下一张"
+            onClick={e => { e.stopPropagation(); setGallery(g => g ? { ...g, index: (g.index + 1) % g.images.length } : null); }}
+            className="absolute right-2.5 top-1/2 z-10 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/25">
+            <CaretRightIcon size={20} />
+          </button>
+        </>
+      )}
+      <img src={src} alt="" referrerPolicy="no-referrer"
+        onClick={e => e.stopPropagation()}
+        onError={e => {
+          if (e.currentTarget.src !== rawUrl && !rawUrl.startsWith("/api/")) e.currentTarget.src = rawUrl;
+        }}
+        className="w-[94vw] max-w-[960px] max-h-[82dvh] rounded-[12px] object-contain" />
+      <p className="mt-3 text-[12px] text-white/60">左右滑动或点击箭头切换</p>
+    </div>,
+    document.body,
+  );
+}
+
+function AdultResourceThumb({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) return null;
+  return (
+    <div className="relative aspect-[16/10] w-[92px] shrink-0 overflow-hidden rounded-[8px] bg-surface hairline sm:w-[116px]">
+      <img src={adultImageSrc(src)} alt="" loading="lazy" onError={() => setFailed(true)} className="size-full object-cover" />
+    </div>
+  );
+}
+
+type ResFilter = "all" | "中字" | "4K" | "破解无码";
+type ResSort = "default" | "seeders" | "size";
+
+export function AdultResourceSheet({ defaultDir, initialQuery = "", ownedItems = [], onClose, onFindActor }: {
+  defaultDir: string; initialQuery?: string; ownedItems?: AdultItem[]; onClose: () => void; onFindActor?: (actor: string) => void;
+}) {
+  const client = useQueryClient();
+  const [query, setQuery] = useState(initialQuery);
+  const [searched, setSearched] = useState(initialQuery.trim());
+  const [resFilter, setResFilter] = useState<ResFilter>("all");
+  const [resSort, setResSort] = useState<ResSort>("default");
+  const [saving, setSaving] = useState<Set<string>>(new Set());
+  const [done, setDone] = useState<Set<string>>(new Set());
+  const [wished, setWished] = useState<Set<string>>(new Set());
+  const [discCat, setDiscCat] = useState<"hot" | "cnsub" | "top" | "new" | "fc2" | "all">("hot");
+  const [discRound, setDiscRound] = useState(() => Date.now());
+  const seenDiscRef = useRef<string[]>(readSeenDisc());
+  const [gallery, setGallery] = useState<{ images: string[]; index: number } | null>(null);
+
+  const ownedMatch = useMemo(() => {
+    const qNorm = searched.trim().toUpperCase();
+    if (!qNorm || ownedItems.length === 0) return null;
+    return ownedItems.find(it => (it.code || "").toUpperCase() === qNorm) ?? null;
+  }, [searched, ownedItems]);
 
   const discoverQuery = useQuery({
     queryKey: ["adult-discover", discCat, discRound],
@@ -172,6 +240,15 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose, onF
 
       {defaultDir && (
         <p className="mt-2 text-[12px] text-faint">离线下载将自动保存到私密目录：<span className="font-mono">{defaultDir}</span></p>
+      )}
+      {ownedMatch && (
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-[10px] bg-accent-soft px-3 py-2 text-[12px] text-accent-text">
+          <span>
+            库内已有 <strong className="font-mono">{ownedMatch.code}</strong>
+            {" · "}当前版本：{[ownedMatch.size ? formatBytes(ownedMatch.size) : "", ...(ownedMatch.file_tags ?? [])].filter(Boolean).join(" / ") || "标准版"}
+          </span>
+          <span className="text-[11.5px] opacity-85">可直接离线中字或 4K 磁力洗版</span>
+        </div>
       )}
 
       {/* Random Discover + Highlight Stills when search box is empty */}
@@ -271,52 +348,7 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", onClose, onF
               ); })}
             </div>
           )}
-          {gallery && createPortal(
-            <div className="fixed inset-0 z-[80] flex flex-col items-center justify-center bg-black/95 p-3 select-none"
-              onClick={() => setGallery(null)}
-              onTouchStart={e => { touchStartX.current = e.touches[0]?.clientX ?? null; }}
-              onTouchEnd={e => {
-                if (touchStartX.current === null) return;
-                const dx = (e.changedTouches[0]?.clientX ?? touchStartX.current) - touchStartX.current;
-                touchStartX.current = null;
-                if (Math.abs(dx) > 40) {
-                  setGallery(g => g ? { ...g, index: dx < 0 ? (g.index + 1) % g.images.length : (g.index - 1 + g.images.length) % g.images.length } : null);
-                }
-              }}>
-              <div className="absolute right-4 top-4 flex items-center gap-2" onClick={e => e.stopPropagation()}>
-                <span className="rounded-full bg-white/15 px-2.5 py-1 font-mono text-[12px] text-white tabular backdrop-blur-md">
-                  {gallery.index + 1} / {gallery.images.length}
-                </span>
-                <button type="button" onClick={() => setGallery(null)} aria-label="关闭预览"
-                  className="grid size-9 place-items-center rounded-full bg-white/15 text-white backdrop-blur-md hover:bg-white/25">
-                  <XIcon size={18} />
-                </button>
-              </div>
-              {gallery.images.length > 1 && (
-                <>
-                  <button type="button" aria-label="上一张"
-                    onClick={e => { e.stopPropagation(); setGallery(g => g ? { ...g, index: (g.index - 1 + g.images.length) % g.images.length } : null); }}
-                    className="absolute left-2.5 top-1/2 z-10 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/25">
-                    <CaretLeftIcon size={20} />
-                  </button>
-                  <button type="button" aria-label="下一张"
-                    onClick={e => { e.stopPropagation(); setGallery(g => g ? { ...g, index: (g.index + 1) % g.images.length } : null); }}
-                    className="absolute right-2.5 top-1/2 z-10 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/25">
-                    <CaretRightIcon size={20} />
-                  </button>
-                </>
-              )}
-              <img src={externalCoverSrc(upgradeSampleUrl(gallery.images[gallery.index]))} alt="" referrerPolicy="no-referrer"
-                onClick={e => e.stopPropagation()}
-                onError={e => {
-                  const orig = gallery.images[gallery.index];
-                  if (e.currentTarget.src !== orig) e.currentTarget.src = orig;
-                }}
-                className="w-[94vw] max-w-[960px] max-h-[82dvh] rounded-[12px] object-contain" />
-              <p className="mt-3 text-[12px] text-white/60">左右滑动或点击箭头切换</p>
-            </div>,
-            document.body,
-          )}
+          <AdultLightbox gallery={gallery} setGallery={setGallery} />
         </div>
       )}
 
@@ -934,10 +966,14 @@ export function AdultFollowsSheet({ onClose, onSearchCode }: {
   );
 }
 
-export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onFindActor, onClose, onUpdated }: {
-  item: AdultItem; allItems: AdultItem[]; onPlay: (item: AdultItem, at?: number) => void;
-  onSelectRelated: (next: AdultItem) => void; onFindActor?: (actor: string) => void; onClose: () => void; onUpdated: () => void;
+export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelectRelated, onFindActor, onSearchCode, onFilterTag, onClose, onUpdated }: {
+  item: AdultItem; allItems: AdultItem[]; actorGroups?: AdultActorCard[]; onPlay: (item: AdultItem, at?: number) => void;
+  onSelectRelated: (next: AdultItem) => void; onFindActor?: (actor: string) => void;
+  onSearchCode?: (code: string) => void;
+  onFilterTag?: (tag: { kind: "studio" | "series" | "genre"; value: string }) => void;
+  onClose: () => void; onUpdated: () => void;
 }) {
+  const client = useQueryClient();
   const [, navigate] = useLocation();
   const [scrapeQ, setScrapeQ] = useState(item.code || item.name);
   const [results, setResults] = useState<AdultMeta[] | null>(null);
@@ -957,6 +993,36 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onFi
   const [mpvOpen, setMpvOpen] = useState(false);
   const [mpvData, setMpvData] = useState<AdultMPVLinks | null>(null);
   const [mpvLoading, setMpvLoading] = useState(false);
+  const [plotExpanded, setPlotExpanded] = useState(false);
+  const [gallery, setGallery] = useState<{ images: string[]; index: number } | null>(null);
+
+  const enrichQuery = useQuery({
+    queryKey: ["adult-enrich", item.key],
+    queryFn: async () => {
+      const res = await adult.enrichItem(item.key);
+      if ((res.item?.samples?.length ?? 0) > 0 || (res.item?.plot && !item.plot)) {
+        onUpdated();
+      }
+      return res;
+    },
+    enabled: !!item.code && (!item.samples || item.samples.length === 0),
+    staleTime: 30 * 60_000,
+    retry: false,
+  });
+
+  const displayItem = useMemo<AdultItem>(() => {
+    const enriched = enrichQuery.data?.item;
+    if (!enriched) return item;
+    return {
+      ...item,
+      plot: item.plot || enriched.plot,
+      samples: item.samples?.length ? item.samples : enriched.samples,
+      rating: item.rating || enriched.rating,
+      genres: item.genres?.length ? item.genres : enriched.genres,
+      studio: item.studio || enriched.studio,
+      series: item.series || enriched.series,
+    };
+  }, [item, enrichQuery.data]);
 
   const sbQuery = useQuery({
     queryKey: ["adult-storyboard", item.key],
@@ -966,13 +1032,54 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onFi
   });
 
   const related = useMemo(() => {
-    const actorSet = new Set(item.actors ?? []);
-    return allItems.filter(cand => {
-      if (cand.key === item.key) return false;
-      if (item.series && cand.series === item.series) return true;
-      return (cand.actors ?? []).some(a => actorSet.has(a));
-    }).slice(0, 8);
-  }, [allItems, item]);
+    const actorExpanded = new Set<string>(displayItem.actors ?? []);
+    if (actorGroups && actorGroups.length > 0) {
+      for (const grp of actorGroups) {
+        const names = new Set([grp.name, ...(grp.match_names ?? []), ...(grp.aliases ?? [])]);
+        if ((displayItem.actors ?? []).some(a => names.has(a))) {
+          for (const n of names) actorExpanded.add(n);
+        }
+      }
+    }
+    const genreSet = new Set(displayItem.genres ?? []);
+    const scored: { it: AdultItem; score: number; reason: string }[] = [];
+    for (const cand of allItems) {
+      if (cand.key === displayItem.key) continue;
+      let score = 0;
+      let reason = "";
+      if (displayItem.series && cand.series === displayItem.series) {
+        score += 50;
+        reason = "同系列";
+      }
+      if ((cand.actors ?? []).some(a => actorExpanded.has(a))) {
+        score += 40;
+        if (!reason) reason = "同主演";
+      }
+      if (displayItem.studio && cand.studio === displayItem.studio) {
+        score += 12;
+        if (!reason) reason = "同片商";
+      }
+      if (genreSet.size > 0 && (cand.genres ?? []).length > 0) {
+        let shared = 0;
+        for (const g of cand.genres ?? []) {
+          if (genreSet.has(g)) shared++;
+        }
+        if (shared > 0) {
+          score += Math.min(24, shared * 6);
+          if (!reason) reason = "相似题材";
+        }
+      }
+      if (score >= 12) {
+        scored.push({ it: cand, score, reason });
+      }
+    }
+    scored.sort((a, b) =>
+      b.score - a.score
+      || (b.it.rating ?? 0) - (a.it.rating ?? 0)
+      || (b.it.at ?? 0) - (a.it.at ?? 0),
+    );
+    return scored.slice(0, 10);
+  }, [allItems, displayItem, actorGroups]);
 
   const playAt = (at?: number): void => {
     onClose();
@@ -1038,6 +1145,8 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onFi
     try {
       const r = await adult.saveSubtitle(item.key, hit.url);
       toast.success("中文字幕已保存", r.name);
+      setMpvData(null);
+      void client.invalidateQueries({ queryKey: ["list"] });
       onUpdated();
     } catch (e) { toast.error("保存字幕失败", e); } finally { setSavingSub(null); }
   };
@@ -1097,44 +1206,77 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onFi
     } catch (e) { toast.error("保存失败", e); } finally { setBinding(false); }
   };
 
-  const coverSrc = adultImageSrc(item.cover || item.thumb);
+  const coverRaw = displayItem.cover || displayItem.thumb || "";
+  const coverSrc = adultImageSrc(coverRaw);
+  const allGalleryImgs = useMemo(() => {
+    const list: string[] = [];
+    if (coverRaw) list.push(coverRaw);
+    for (const s of displayItem.samples ?? []) {
+      if (s) list.push(s);
+    }
+    return list;
+  }, [coverRaw, displayItem.samples]);
 
   return (
-    <Sheet open onClose={onClose} width={660} title={item.code || item.name}
+    <Sheet open onClose={onClose} width={660} title={displayItem.code || displayItem.name}
       footer={<>
-        <button className="btn btn-line" onClick={() => { onClose(); navigate(encodePath(item.dir)); }}>
+        <button className="btn btn-line" onClick={() => { onClose(); navigate(encodePath(displayItem.dir)); }}>
           <FolderOpenIcon size={15} />所在目录
         </button>
         <button className={`btn ${starred ? "btn-line text-amber-400" : "btn-line"}`} onClick={() => void toggleStar()}>
           <StarIcon size={15} weight={starred ? "fill" : "regular"} />{starred ? "已收藏" : "收藏"}
         </button>
         <button className="btn btn-primary ml-auto" onClick={() => playAt()}>
-          <PlayIcon size={15} weight="fill" />{item.pos && item.dur && item.pos > 15 && item.pos < item.dur * 0.92 ? `继续播放 ${formatClock(item.pos)}` : "立即播放"}
+          <PlayIcon size={15} weight="fill" />{displayItem.pos && displayItem.dur && displayItem.pos > 15 && displayItem.pos < displayItem.dur * 0.92 ? `继续播放 ${formatClock(displayItem.pos)}` : "立即播放"}
         </button>
       </>}>
 
       {coverSrc && (
         <div className="mb-4 overflow-hidden rounded-[12px] bg-surface hairline">
-          <img src={coverSrc} alt="" className="thumb max-h-[260px] w-full object-cover" />
+          <img src={coverSrc} alt="" onClick={() => allGalleryImgs.length > 0 && setGallery({ images: allGalleryImgs, index: 0 })}
+            className="thumb max-h-[260px] w-full cursor-pointer object-cover" />
         </div>
       )}
 
-      <h3 className="text-[15.5px] font-semibold leading-snug text-ink">{item.title || item.name}</h3>
+      <h3 className="text-[15.5px] font-semibold leading-snug text-ink">{displayItem.title || displayItem.name}</h3>
       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[12px] text-muted tabular">
-        {item.code && <span className="rounded-[6px] bg-accent text-accent-ink px-1.5 py-px font-mono font-medium">{item.code}</span>}
-        {(item.file_tags ?? []).map(tag => (
+        {displayItem.code && (
+          <button type="button" onClick={() => copyText(displayItem.code, `番号 ${displayItem.code}`)}
+            title="点击复制番号"
+            className="inline-flex items-center gap-1 rounded-[6px] bg-accent px-1.5 py-px font-mono font-medium text-accent-ink hover:opacity-90">
+            {displayItem.code}<CopyIcon size={11} />
+          </button>
+        )}
+        {(displayItem.file_tags ?? []).map(tag => (
           <span key={tag} className={`rounded-[6px] px-1.5 py-px ${tag === "中字" ? "bg-accent-soft text-accent-text" : "hairline"}`}>{tag}</span>
         ))}
-        {item.date && <span>{item.date}</span>}
-        {item.runtime ? <span>{item.runtime} 分钟</span> : null}
-        {item.rating ? <span className="font-mono text-ink">{item.rating.toFixed(1)} 分</span> : null}
-        {item.studio && <span>{item.studio}</span>}
-        {item.size ? <span>{formatBytes(item.size)}</span> : null}
+        {displayItem.date && <span>{displayItem.date}</span>}
+        {displayItem.runtime ? <span>{displayItem.runtime} 分钟</span> : null}
+        {displayItem.rating ? <span className="font-mono text-ink">{displayItem.rating.toFixed(1)} 分</span> : null}
+        {displayItem.studio && (
+          onFilterTag ? (
+            <button type="button" onClick={() => onFilterTag({ kind: "studio", value: displayItem.studio! })}
+              className="rounded-[6px] bg-surface px-1.5 py-px text-muted hairline transition-colors hover:border-[var(--accent)] hover:text-accent-text"
+              title={`筛选片商：${displayItem.studio}`}>
+              {displayItem.studio}
+            </button>
+          ) : <span>{displayItem.studio}</span>
+        )}
+        {displayItem.series && (
+          onFilterTag ? (
+            <button type="button" onClick={() => onFilterTag({ kind: "series", value: displayItem.series! })}
+              className="rounded-[6px] bg-surface px-1.5 py-px text-muted hairline transition-colors hover:border-[var(--accent)] hover:text-accent-text"
+              title={`筛选系列：${displayItem.series}`}>
+              系列：{displayItem.series}
+            </button>
+          ) : <span>{displayItem.series}</span>
+        )}
+        {displayItem.size ? <span>{formatBytes(displayItem.size)}</span> : null}
       </div>
-      {item.actors && item.actors.length > 0 && (
+      {displayItem.actors && displayItem.actors.length > 0 && (
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[12.5px]">
           <span className="text-faint">主演：</span>
-          {item.actors.map(a => (
+          {displayItem.actors.map(a => (
             <button key={a} type="button" onClick={() => onFindActor?.(a)}
               className="inline-flex items-center gap-1 rounded-full bg-surface px-2.5 py-0.5 text-[12px] text-ink hairline transition-colors hover:border-[var(--accent)] hover:text-accent-text"
               title={`查找 ${a} 的其他作品`}>
@@ -1143,15 +1285,45 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onFi
           ))}
         </div>
       )}
+      {displayItem.genres && displayItem.genres.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          {displayItem.genres.slice(0, 10).map(g => (
+            onFilterTag ? (
+              <button key={g} type="button" onClick={() => onFilterTag({ kind: "genre", value: g })}
+                className="rounded-full px-2 py-0.5 text-[11.5px] text-muted hairline transition-colors hover:border-[var(--accent)] hover:text-accent-text">
+                {g}
+              </button>
+            ) : (
+              <span key={g} className="rounded-full px-2 py-0.5 text-[11.5px] text-muted hairline">{g}</span>
+            )
+          ))}
+        </div>
+      )}
+      {displayItem.plot && (
+        <div className="mt-3 rounded-[10px] bg-surface/60 px-3 py-2 text-[12.5px] leading-relaxed text-muted hairline">
+          <p className={plotExpanded ? "" : "line-clamp-2"}>{displayItem.plot}</p>
+          {displayItem.plot.length > 90 && (
+            <button type="button" onClick={() => setPlotExpanded(v => !v)}
+              className="mt-1 text-[11.5px] text-accent-text hover:underline">
+              {plotExpanded ? "收起简介" : "展开简介"}
+            </button>
+          )}
+        </div>
+      )}
 
-      {/* Quick Action Bar: Find Actor Other Works + External Chinese Subtitles + External Player */}
+      {/* Quick Action Bar: Find Actor Other Works + Upgrade Magnet + External Chinese Subtitles + External Player */}
       <div className="mt-4 flex flex-wrap gap-2">
-        {item.actors && item.actors.length > 0 && onFindActor && (
-          <button type="button" className="btn btn-primary h-8 px-3 text-[12.5px]" onClick={() => onFindActor(item.actors![0])}>
-            <MagnifyingGlassIcon size={14} />找「{item.actors[0]}」的其他作品
+        {displayItem.actors && displayItem.actors.length > 0 && onFindActor && (
+          <button type="button" className="btn btn-primary h-8 px-3 text-[12.5px]" onClick={() => onFindActor(displayItem.actors![0])}>
+            <MagnifyingGlassIcon size={14} />找「{displayItem.actors[0]}」的其他作品
           </button>
         )}
-        {item.code && (
+        {displayItem.code && onSearchCode && (
+          <button type="button" className="btn btn-line h-8 px-3 text-[12.5px]" onClick={() => onSearchCode(displayItem.code)}>
+            <MagnetIcon size={14} />搜洗版资源
+          </button>
+        )}
+        {displayItem.code && (
           <button type="button" className="btn btn-line h-8 px-3 text-[12.5px]" onClick={() => void searchSubs()} disabled={subLoading}>
             <SubtitlesIcon size={14} />{subLoading ? "搜字幕中…" : "搜外挂中文字幕"}
           </button>
@@ -1160,6 +1332,21 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onFi
           <LinkIcon size={14} />{mpvLoading ? "生成中…" : "外部播放"}
         </button>
       </div>
+
+      {/* Official HD Stills Gallery */}
+      {(displayItem.samples ?? []).length > 0 && (
+        <div className="mt-4 rounded-[12px] p-3 hairline">
+          <p className="text-[12px] font-medium text-muted">官方高清剧照（{(displayItem.samples ?? []).length}）</p>
+          <div className="mt-2 flex gap-2 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+            {(displayItem.samples ?? []).map((imgUrl, idx) => (
+              <img key={`${imgUrl}-${idx}`} src={externalCoverSrc(upgradeSampleUrl(imgUrl))} alt="" loading="lazy" referrerPolicy="no-referrer"
+                onError={e => { if (e.currentTarget.src !== imgUrl) e.currentTarget.src = imgUrl; }}
+                onClick={() => setGallery({ images: allGalleryImgs, index: coverRaw ? idx + 1 : idx })}
+                className="h-20 w-32 shrink-0 cursor-pointer rounded-[8px] bg-surface object-cover hairline transition-transform hover:scale-[1.03]" />
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* External Player Launcher */}
       {mpvOpen && mpvData && (
@@ -1305,19 +1492,20 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onFi
         </div>
       </div>
 
-      {/* Related movies (same actor / same series) */}
+      {/* Related movies (alias-aware actor / series / studio / genre weighted) */}
       {related.length > 0 && (
         <div className="mt-4 border-t border-line pt-4">
-          <p className="text-[12.5px] font-medium text-muted">同演员 / 同系列藏片</p>
+          <p className="text-[12.5px] font-medium text-muted">同主演 / 同系列相关藏片</p>
           <div className="mt-2 flex gap-2.5 overflow-x-auto pb-1 [scrollbar-width:none]">
-            {related.map(rel => {
+            {related.map(({ it: rel, reason }) => {
               const rImg = adultImageSrc(rel.cover || rel.thumb);
               return (
                 <button key={rel.key} type="button" onClick={() => onSelectRelated(rel)}
-                  className="w-[132px] shrink-0 text-left group">
+                  className="w-[136px] shrink-0 text-left group">
                   <div className="relative aspect-[16/10] overflow-hidden rounded-[8px] bg-surface hairline">
                     {rImg && <img src={rImg} alt="" loading="lazy" className="size-full object-cover transition-transform group-hover:scale-105" />}
                     {rel.code && <span className="absolute left-1 top-1 rounded bg-black/70 px-1 py-px font-mono text-[10px] text-white">{rel.code}</span>}
+                    {reason && <span className="absolute bottom-1 right-1 rounded bg-black/70 px-1 py-px text-[9.5px] text-white/90">{reason}</span>}
                   </div>
                   <p className="mt-1 truncate text-[11.5px] text-muted group-hover:text-ink">{rel.title || rel.name}</p>
                 </button>
@@ -1355,6 +1543,7 @@ export function AdultDetailSheet({ item, allItems, onPlay, onSelectRelated, onFi
           </ul>
         )}
       </div>
+      <AdultLightbox gallery={gallery} setGallery={setGallery} />
     </Sheet>
   );
 }
@@ -1367,7 +1556,6 @@ export function AdultActorWorksSheet({ actor, onClose, onSearchCode }: {
   const [allItems, setAllItems] = useState<AdultDiscoverItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [gallery, setGallery] = useState<{ images: string[]; index: number } | null>(null);
-  const touchStartX = useRef<number | null>(null);
   const [following, setFollowing] = useState(false);
   const [wished, setWished] = useState<Set<string>>(new Set());
 
@@ -1540,52 +1728,7 @@ export function AdultActorWorksSheet({ actor, onClose, onSearchCode }: {
           )}
         </div>
       )}
-      {gallery && createPortal(
-        <div className="fixed inset-0 z-[80] flex flex-col items-center justify-center bg-black/95 p-3 select-none"
-          onClick={() => setGallery(null)}
-          onTouchStart={e => { touchStartX.current = e.touches[0]?.clientX ?? null; }}
-          onTouchEnd={e => {
-            if (touchStartX.current === null) return;
-            const dx = (e.changedTouches[0]?.clientX ?? touchStartX.current) - touchStartX.current;
-            touchStartX.current = null;
-            if (Math.abs(dx) > 40) {
-              setGallery(g => g ? { ...g, index: dx < 0 ? (g.index + 1) % g.images.length : (g.index - 1 + g.images.length) % g.images.length } : null);
-            }
-          }}>
-          <div className="absolute right-4 top-4 flex items-center gap-2" onClick={e => e.stopPropagation()}>
-            <span className="rounded-full bg-white/15 px-2.5 py-1 font-mono text-[12px] text-white tabular backdrop-blur-md">
-              {gallery.index + 1} / {gallery.images.length}
-            </span>
-            <button type="button" onClick={() => setGallery(null)} aria-label="关闭预览"
-              className="grid size-9 place-items-center rounded-full bg-white/15 text-white backdrop-blur-md hover:bg-white/25">
-              <XIcon size={18} />
-            </button>
-          </div>
-          {gallery.images.length > 1 && (
-            <>
-              <button type="button" aria-label="上一张"
-                onClick={e => { e.stopPropagation(); setGallery(g => g ? { ...g, index: (g.index - 1 + g.images.length) % g.images.length } : null); }}
-                className="absolute left-2.5 top-1/2 z-10 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/25">
-                <CaretLeftIcon size={20} />
-              </button>
-              <button type="button" aria-label="下一张"
-                onClick={e => { e.stopPropagation(); setGallery(g => g ? { ...g, index: (g.index + 1) % g.images.length } : null); }}
-                className="absolute right-2.5 top-1/2 z-10 -translate-y-1/2 grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/25">
-                <CaretRightIcon size={20} />
-              </button>
-            </>
-          )}
-          <img src={upgradeSampleUrl(gallery.images[gallery.index])} alt="" referrerPolicy="no-referrer"
-            onClick={e => e.stopPropagation()}
-            onError={e => {
-              const orig = gallery.images[gallery.index];
-              if (e.currentTarget.src !== orig) e.currentTarget.src = orig;
-            }}
-            className="w-[94vw] max-w-[960px] max-h-[82dvh] rounded-[12px] object-contain" />
-          <p className="mt-3 text-[12px] text-white/60">左右滑动或点击箭头切换</p>
-        </div>,
-        document.body,
-      )}
+      <AdultLightbox gallery={gallery} setGallery={setGallery} proxyExternal={false} />
     </Sheet>
   );
 }

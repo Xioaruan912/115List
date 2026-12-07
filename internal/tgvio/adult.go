@@ -105,6 +105,8 @@ type AdultItem struct {
 	Actors     []string        `json:"actors,omitempty"`
 	Genres     []string        `json:"genres,omitempty"`
 	FileTags   []string        `json:"file_tags,omitempty"` // 中字, 4K, 无码, 破解, VR
+	Plot       string          `json:"plot,omitempty"`
+	Samples    []string        `json:"samples,omitempty"`
 	CoverFile  string          `json:"cover_file,omitempty"`
 	ThumbFile  string          `json:"thumb_file,omitempty"`
 	CoverURL   string          `json:"cover_url,omitempty"`
@@ -134,6 +136,7 @@ type AdultMeta struct {
 	Series   string   `json:"series,omitempty"`
 	Actors   []string `json:"actors,omitempty"`
 	Genres   []string `json:"genres,omitempty"`
+	Plot     string   `json:"plot,omitempty"`
 	CoverURL string   `json:"cover_url,omitempty"`
 	ThumbURL string   `json:"thumb_url,omitempty"`
 	Samples  []string `json:"samples,omitempty"`
@@ -172,9 +175,10 @@ type AdultStore struct {
 	cfg        AdultConfig
 	items      map[string]*AdultItem
 	saveAt     *time.Timer
-	queue      chan adultJob
-	queued     map[string]bool
-	onScraped  func(AdultItem)
+	queue       chan adultJob
+	queued      map[string]bool
+	enrichTried map[string]time.Time
+	onScraped   func(AdultItem)
 	sessionMu  sync.Mutex
 	sessions   map[string]*adultUnlockSession // token -> session
 }
@@ -263,9 +267,10 @@ func newAdultStore(dir string) *AdultStore {
 		http:      &http.Client{Timeout: 12 * time.Second},
 		limiter:   rate.NewLimiter(2, 2),
 		items:     map[string]*AdultItem{},
-		queue:     make(chan adultJob, 2048),
-		queued:    map[string]bool{},
-		sessions:  map[string]*adultUnlockSession{},
+		queue:       make(chan adultJob, 2048),
+		queued:      map[string]bool{},
+		enrichTried: map[string]time.Time{},
+		sessions:    map[string]*adultUnlockSession{},
 	}
 	if raw, err := os.ReadFile(s.cfgPath); err == nil {
 		_ = json.Unmarshal(raw, &s.cfg)
@@ -716,6 +721,12 @@ func (s *AdultStore) ApplyMeta(ctx context.Context, key string, meta AdultMeta, 
 	it.Series = meta.Series
 	it.Actors = meta.Actors
 	it.Genres = meta.Genres
+	if p := strings.TrimSpace(meta.Plot); p != "" {
+		it.Plot = p
+	}
+	if len(meta.Samples) > 0 {
+		it.Samples = dedupStringsCap(meta.Samples, 10)
+	}
 	it.CoverURL = meta.CoverURL
 	it.ThumbURL = meta.ThumbURL
 	if meta.JavdbID != "" {
@@ -786,6 +797,102 @@ func (s *AdultStore) PruneMissing(rootPaths []string, seen map[string]bool) int 
 		s.scheduleSaveLocked()
 	}
 	return removed
+}
+
+func dedupStringsCap(vals []string, max int) []string {
+	if len(vals) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(vals))
+	out := make([]string, 0, min(len(vals), max))
+	for _, raw := range vals {
+		v := strings.TrimSpace(raw)
+		if v == "" || (!strings.HasPrefix(v, "http://") && !strings.HasPrefix(v, "https://")) {
+			continue
+		}
+		if seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+		if max > 0 && len(out) >= max {
+			break
+		}
+	}
+	return out
+}
+
+// EnrichItem lazily fetches official preview stills / plot / rating for an existing item
+// that lacks Samples (e.g. scraped before Wave 2), rate-limited to once per 30 minutes per key.
+func (s *AdultStore) EnrichItem(ctx context.Context, key string) (*AdultItem, error) {
+	s.mu.Lock()
+	it, ok := s.items[key]
+	if !ok || it == nil {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("item not found")
+	}
+	cp := *it
+	if len(cp.Samples) > 0 || strings.TrimSpace(cp.Code) == "" {
+		s.mu.Unlock()
+		return &cp, nil
+	}
+	if s.enrichTried == nil {
+		s.enrichTried = map[string]time.Time{}
+	}
+	if last, tried := s.enrichTried[key]; tried && time.Since(last) < 30*time.Minute {
+		s.mu.Unlock()
+		return &cp, nil
+	}
+	s.enrichTried[key] = time.Now()
+	code := cp.Code
+	s.mu.Unlock()
+
+	metas, err := s.ScrapeCode(ctx, code)
+	if err != nil || len(metas) == 0 {
+		return &cp, nil
+	}
+	meta := metas[0]
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.items[key]
+	if !ok || cur == nil {
+		return &cp, nil
+	}
+	changed := false
+	if len(cur.Samples) == 0 && len(meta.Samples) > 0 {
+		cur.Samples = dedupStringsCap(meta.Samples, 10)
+		changed = true
+	}
+	if cur.Plot == "" && strings.TrimSpace(meta.Plot) != "" {
+		cur.Plot = strings.TrimSpace(meta.Plot)
+		changed = true
+	}
+	if cur.Rating == 0 && meta.Rating > 0 {
+		cur.Rating = meta.Rating
+		changed = true
+	}
+	if len(cur.Genres) == 0 && len(meta.Genres) > 0 {
+		cur.Genres = meta.Genres
+		changed = true
+	}
+	if cur.Studio == "" && meta.Studio != "" {
+		cur.Studio = meta.Studio
+		changed = true
+	}
+	if cur.Series == "" && meta.Series != "" {
+		cur.Series = meta.Series
+		changed = true
+	}
+	if cur.JavdbID == "" && meta.JavdbID != "" {
+		cur.JavdbID = meta.JavdbID
+		changed = true
+	}
+	if changed {
+		s.scheduleSaveLocked()
+	}
+	res := *cur
+	return &res, nil
 }
 
 // Get returns a copy of a single item by key.
@@ -1357,10 +1464,12 @@ func parseMetaTubeJSON(body []byte) ([]AdultMeta, error) {
 			Runtime     int      `json:"runtime"`
 			Maker       string   `json:"maker"`
 			Series      string   `json:"series"`
-			Actors      []string `json:"actors"`
-			Genres      []string `json:"genres"`
-			CoverURL    string   `json:"cover_url"`
-			ThumbURL    string   `json:"thumb_url"`
+			Actors        []string `json:"actors"`
+			Genres        []string `json:"genres"`
+			Summary       string   `json:"summary"`
+			CoverURL      string   `json:"cover_url"`
+			ThumbURL      string   `json:"thumb_url"`
+			PreviewImages []string `json:"preview_images"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
@@ -1386,8 +1495,10 @@ func parseMetaTubeJSON(body []byte) ([]AdultMeta, error) {
 			Series:   strings.TrimSpace(it.Series),
 			Actors:   it.Actors,
 			Genres:   it.Genres,
+			Plot:     strings.TrimSpace(it.Summary),
 			CoverURL: strings.TrimSpace(it.CoverURL),
 			ThumbURL: strings.TrimSpace(it.ThumbURL),
+			Samples:  dedupStringsCap(it.PreviewImages, 10),
 			Source:   "metatube",
 		})
 	}
@@ -1436,6 +1547,8 @@ func parseR18DevJSON(body []byte) (*AdultMeta, error) {
 		DVDID          string `json:"dvd_id"`
 		TitleJA        string `json:"title_ja"`
 		TitleEN        string `json:"title_en"`
+		CommentEN      string `json:"comment_en"`
+		Description    string `json:"description"`
 		ReleaseDate    string `json:"release_date"`
 		RuntimeMins    int    `json:"runtime_mins"`
 		MakerNameJA    string `json:"maker_name_ja"`
@@ -1444,6 +1557,10 @@ func parseR18DevJSON(body []byte) (*AdultMeta, error) {
 		SeriesNameEN   string `json:"series_name_en"`
 		JacketFullURL  string `json:"jacket_full_url"`
 		JacketThumbURL string `json:"jacket_thumb_url"`
+		Gallery        []struct {
+			ImageFull  string `json:"image_full"`
+			ImageThumb string `json:"image_thumb"`
+		} `json:"gallery"`
 		Actresses      []struct {
 			NameKanji  string `json:"name_kanji"`
 			NameRomaji string `json:"name_romaji"`
@@ -1499,6 +1616,20 @@ func parseR18DevJSON(body []byte) (*AdultMeta, error) {
 			genres = append(genres, n)
 		}
 	}
+	var samples []string
+	for _, g := range d.Gallery {
+		u := strings.TrimSpace(g.ImageFull)
+		if u == "" {
+			u = strings.TrimSpace(g.ImageThumb)
+		}
+		if u != "" {
+			samples = append(samples, u)
+		}
+	}
+	plot := strings.TrimSpace(d.Description)
+	if plot == "" {
+		plot = strings.TrimSpace(d.CommentEN)
+	}
 	return &AdultMeta{
 		Code:     strings.ToUpper(strings.TrimSpace(d.DVDID)),
 		Title:    title,
@@ -1509,8 +1640,10 @@ func parseR18DevJSON(body []byte) (*AdultMeta, error) {
 		Series:   series,
 		Actors:   actors,
 		Genres:   genres,
+		Plot:     plot,
 		CoverURL: strings.TrimSpace(d.JacketFullURL),
 		ThumbURL: strings.TrimSpace(d.JacketThumbURL),
+		Samples:  dedupStringsCap(samples, 10),
 		Source:   "r18dev",
 	}, nil
 }
@@ -1597,6 +1730,19 @@ func parseJavBusHTML(code string, body []byte) (*AdultMeta, error) {
 			genres = append(genres, n)
 		}
 	})
+	var samples []string
+	doc.Find("a.sample-box").Each(func(_ int, a *goquery.Selection) {
+		if len(samples) >= 10 {
+			return
+		}
+		href := strings.TrimSpace(a.AttrOr("href", ""))
+		if strings.HasPrefix(href, "/") {
+			href = "https://www.javbus.com" + href
+		}
+		if href != "" {
+			samples = append(samples, href)
+		}
+	})
 	return &AdultMeta{
 		Code:     upperCode,
 		Title:    title,
@@ -1608,6 +1754,7 @@ func parseJavBusHTML(code string, body []byte) (*AdultMeta, error) {
 		Actors:   actors,
 		Genres:   genres,
 		CoverURL: cover,
+		Samples:  dedupStringsCap(samples, 10),
 		Source:   "javbus",
 	}, nil
 }
@@ -1626,6 +1773,8 @@ func ParseAdultNFO(body []byte) (*AdultMeta, error) {
 		Studio    string `xml:"studio"`
 		Maker     string `xml:"maker"`
 		Set       string `xml:"set"`
+		Plot      string `xml:"plot"`
+		Outline   string `xml:"outline"`
 		Actors    []struct {
 			Name string `xml:"name"`
 		} `xml:"actor"`
@@ -1660,6 +1809,10 @@ func ParseAdultNFO(body []byte) (*AdultMeta, error) {
 	if len(genres) == 0 {
 		genres = append([]string(nil), nfo.Tags...)
 	}
+	plot := strings.TrimSpace(nfo.Plot)
+	if plot == "" {
+		plot = strings.TrimSpace(nfo.Outline)
+	}
 	return &AdultMeta{
 		Code:    strings.ToUpper(strings.TrimSpace(nfo.Num)),
 		Title:   strings.TrimSpace(nfo.Title),
@@ -1670,6 +1823,7 @@ func ParseAdultNFO(body []byte) (*AdultMeta, error) {
 		Series:  strings.TrimSpace(nfo.Set),
 		Actors:  actors,
 		Genres:  genres,
+		Plot:    plot,
 		Source:  "nfo",
 	}, nil
 }

@@ -87,6 +87,7 @@ func (s *AdultStore) scrapePondoFamily(ctx context.Context, code string) (*Adult
 		ActressesEn []string `json:"ActressesEn"`
 		UCNAME      []string `json:"UCNAME"`
 		Series      string   `json:"Series"`
+		Desc        string   `json:"Desc"`
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return nil, err
@@ -124,6 +125,7 @@ func (s *AdultStore) scrapePondoFamily(ctx context.Context, code string) (*Adult
 		Series:   strings.TrimSpace(doc.Series),
 		Actors:   actors,
 		Genres:   doc.UCNAME,
+		Plot:     strings.TrimSpace(doc.Desc),
 		CoverURL: cover,
 		ThumbURL: cover,
 		Source:   source,
@@ -196,6 +198,21 @@ func (s *AdultStore) scrapeCaribbeancom(ctx context.Context, code string) (*Adul
 		yr, _ = strconv.Atoi(date[:4])
 	}
 	cover := "https://www.caribbeancom.com/moviepages/" + siteID + "/images/l_l.jpg"
+	plot := strings.TrimSpace(doc.Find("p[itemprop='description']").First().Text())
+	var samples []string
+	doc.Find(".gallery-image-wrap a.fancy-gallery").Each(func(_ int, a *goquery.Selection) {
+		if len(samples) >= 10 {
+			return
+		}
+		href := strings.TrimSpace(a.AttrOr("href", ""))
+		if href == "" || strings.Contains(href, "/member/") {
+			return
+		}
+		if strings.HasPrefix(href, "/") {
+			href = "https://www.caribbeancom.com" + href
+		}
+		samples = append(samples, href)
+	})
 	return &AdultMeta{
 		Code:     up,
 		Title:    title,
@@ -205,8 +222,10 @@ func (s *AdultStore) scrapeCaribbeancom(ctx context.Context, code string) (*Adul
 		Studio:   "カリビアンコム",
 		Actors:   actors,
 		Genres:   genres,
+		Plot:     plot,
 		CoverURL: cover,
 		ThumbURL: cover,
+		Samples:  dedupStringsCap(samples, 10),
 		Source:   "caribbeancom",
 	}, nil
 }
@@ -501,6 +520,9 @@ func mergeAdultMeta(primary *AdultMeta, extras ...*AdultMeta) *AdultMeta {
 		}
 		if len(out.Genres) == 0 && len(ex.Genres) > 0 {
 			out.Genres = ex.Genres
+		}
+		if out.Plot == "" && ex.Plot != "" {
+			out.Plot = ex.Plot
 		}
 		if out.CoverURL == "" {
 			out.CoverURL = ex.CoverURL
