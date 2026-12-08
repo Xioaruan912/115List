@@ -100,3 +100,17 @@ func RemoveAuthn(u *model.User, id string) error {
 	}
 	return UpdateAuthn(u.ID, string(res))
 }
+
+// UpdateSelfIdentity limits an owner edit to the fields of the self-service
+// form. Never copy an earlier role, root, permission or independent 2FA change.
+func UpdateSelfIdentity(u *model.User, passwordChanged bool) error {
+	fields := []string{"Username", "SsoID"}
+	if passwordChanged {
+		fields = append(fields, "PwdHash", "PwdTS", "Salt")
+	}
+	return errors.WithStack(db.Model(&model.User{ID: u.ID}).Select(fields).Updates(u).Error)
+}
+
+func UpdateSelfOTP(u *model.User) error {
+	return errors.WithStack(db.Model(&model.User{ID: u.ID}).Update("OtpSecret", u.OtpSecret).Error)
+}

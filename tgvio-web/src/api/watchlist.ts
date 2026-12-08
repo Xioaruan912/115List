@@ -83,4 +83,4 @@ export interface ConsolidateItem {
 }
 
 export const consolidateLibrary = (apply = false) =>
-  post<{ apply: boolean; actions: ConsolidateItem[] }>("/tgvio/library/consolidate", { apply });
+  post<{ apply: boolean; actions: ConsolidateItem[]; incomplete?: boolean }>("/tgvio/library/consolidate", { apply });

@@ -60,9 +60,20 @@ func TgvioStats(c *gin.Context) {
 		"started_at":     started.UTC().Format(time.RFC3339),
 		"uptime_seconds": int64(time.Since(started).Seconds()),
 		"counters":       tgvio.Counters(),
-		"state":          tgvio.State(),
+		"state":          withLegacyBreakerFlag(tgvio.State()),
 		"space":          tgvioSpaceInfo(c),
 	})
+}
+
+// Legacy TGVIO Telegram builds read circuit_open at the top level of state.
+// Keep the richer nested state and only advertise a known boolean.
+func withLegacyBreakerFlag(state map[string]any) map[string]any {
+	if breaker, ok := state["115_breaker"].(map[string]any); ok {
+		if open, known := breaker["open"].(bool); known {
+			state["circuit_open"] = open
+		}
+	}
+	return state
 }
 
 func tgvioRecycleBin(c *gin.Context) (driver.RecycleBin, bool) {

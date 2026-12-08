@@ -41,3 +41,17 @@ func TestWatchMerge(t *testing.T) {
 		t.Fatalf("kid profile not cleared")
 	}
 }
+
+func TestMergeForProfileAcceptedOnlyReportsNewUpdates(t *testing.T) {
+	s := &WatchStore{path: t.TempDir() + "/progress.json", users: map[uint]map[string]WatchEntry{}}
+	at := time.Now().UnixMilli() - 1000
+	entry := WatchEntry{Time: 40, Duration: 120, At: at}
+	_, accepted := s.MergeForProfileAccepted(1, "", map[string]WatchEntry{"/movie.mkv": entry})
+	if got := accepted["/movie.mkv"]; len(accepted) != 1 || got != entry {
+		t.Fatalf("new update was not accepted: %+v", accepted)
+	}
+	merged, accepted := s.MergeForProfileAccepted(1, "", map[string]WatchEntry{"/movie.mkv": entry})
+	if len(accepted) != 0 || merged["/movie.mkv"] != entry {
+		t.Fatalf("retransmission should preserve state without reporting another update: %+v", accepted)
+	}
+}

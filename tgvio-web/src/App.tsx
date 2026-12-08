@@ -50,6 +50,8 @@ function Routes() {
   const status = useSession(state => state.status);
   const me = useSession(state => state.me);
   const activeId = useProfiles(state => state.activeId);
+  const activeLocked = useProfiles(state => state.activeLocked);
+  const loadFailed = useProfiles(state => state.loadFailed);
   const profilesLoaded = useProfiles(state => state.loaded);
   const items = useProfiles(state => state.items);
   const activeProf = activeProfileOf({ activeId, items });
@@ -62,6 +64,14 @@ function Routes() {
     return status === "ready" && !isGuest(me) ? <Redirect to="/" replace /> : <Login />;
   }
   if (status !== "ready") return <Redirect to={`/@login?redirect=${encodeURIComponent(location)}`} replace />;
+  if (me && !isGuest(me)) {
+    if (loadFailed) return <main className="grid min-h-dvh place-content-center gap-3 px-6 text-center">
+      <p role="alert">观影档案暂时无法读取，尚未打开私人内容。</p>
+      <button type="button" className="btn btn-line h-11" onClick={() => { void useSession.getState().boot(); }}>重试</button>
+      <button type="button" className="btn btn-ghost h-11" onClick={() => { void useSession.getState().signOut(); }}>退出登录</button>
+    </main>;
+    if (!profilesLoaded || activeLocked) return <main className="min-h-dvh" aria-label="等待验证观影档案" />;
+  }
   if (location === "/@library" || location.startsWith("/@library?")) return <Suspense fallback={<Splash />}><Library /></Suspense>;
   if (location === "/@space" || location.startsWith("/@space?") || location === "/@private" || location.startsWith("/@private?")) {
     if (activeId && !profilesLoaded) return <Splash />;

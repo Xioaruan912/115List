@@ -11,14 +11,14 @@ export class ApiError extends Error {
 }
 
 let unauthorized: () => void = () => undefined;
-let profileLocked: () => void = () => undefined;
+let profileLocked: (scope: "owner" | "active") => void = () => undefined;
 let profileHeaders: { id: string; token: string; ownerToken: string } = { id: "", token: "", ownerToken: "" };
 
 export function onUnauthorized(handler: () => void): void {
   unauthorized = handler;
 }
 
-export function onProfileLocked(handler: () => void): void {
+export function onProfileLocked(handler: (scope: "owner" | "active") => void): void {
   profileLocked = handler;
 }
 
@@ -66,7 +66,7 @@ function url(path: string, query?: Query): string {
   return text ? `${out}?${text}` : out;
 }
 
-async function parse<T>(response: Response, requestToken: string): Promise<T> {
+async function parse<T>(response: Response, headers: Record<string, string>, path: string): Promise<T> {
   let body: ApiResponse<T>;
   try {
     body = await response.json() as ApiResponse<T>;
@@ -74,11 +74,16 @@ async function parse<T>(response: Response, requestToken: string): Promise<T> {
     throw new ApiError(response.status, `服务器返回 ${response.status}`);
   }
   if (body.code === 401) {
-    if (getToken() === requestToken) unauthorized();
+    if (getToken() === (headers.Authorization ?? "")) unauthorized();
     throw new ApiError(401, body.message || "请重新登录");
   }
   if (body.code === 423) {
-    profileLocked();
+    // A late response from a previous account/profile or pre-unlock request
+    // must not invalidate the newly selected profile's proof.
+    if (getToken() === (headers.Authorization ?? "") && profileHeaders.id === (headers["X-Profile-Id"] ?? "") &&
+        profileHeaders.token === (headers["X-Profile-Token"] ?? "") && profileHeaders.ownerToken === (headers["X-Profile-Owner-Token"] ?? "")) {
+      profileLocked(path.startsWith("/tgvio/profiles/") && path !== "/tgvio/profiles/unlock" ? "owner" : "active");
+    }
     throw new ApiError(423, body.message || "需要验证观影档案口令");
   }
   if (body.code !== 200) throw new ApiError(body.code, body.message || `请求失败 (${body.code})`);
@@ -87,7 +92,7 @@ async function parse<T>(response: Response, requestToken: string): Promise<T> {
 
 export async function get<T>(path: string, query?: Query, signal?: AbortSignal): Promise<T> {
   const headers = authHeaders();
-  return parse<T>(await fetch(url(path, query), { headers, signal }), headers.Authorization ?? "");
+  return parse<T>(await fetch(url(path, query), { headers, signal }), headers, path);
 }
 
 export async function post<T>(path: string, body?: unknown, query?: Query, signal?: AbortSignal): Promise<T> {
@@ -97,7 +102,7 @@ export async function post<T>(path: string, body?: unknown, query?: Query, signa
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
-  }), headers.Authorization ?? "");
+  }), headers, path);
 }
 
 export { url as apiUrl };

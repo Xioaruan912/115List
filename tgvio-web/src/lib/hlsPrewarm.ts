@@ -12,6 +12,9 @@ export function preloadHlsModule(): Promise<typeof Hls> {
     hlsPromise = import("hls.js").then(m => {
       cachedHls = m.default;
       return cachedHls;
+    }).catch(error => {
+      hlsPromise = null;
+      throw error;
     });
   }
   return hlsPromise;

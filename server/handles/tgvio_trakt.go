@@ -1,6 +1,7 @@
 package handles
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -358,15 +359,28 @@ func traktTokenNow(ctx context.Context) (string, error) {
 
 // traktCall: POST a JSON body with the stored token (start/stop, sync…).
 func traktCall(ctx context.Context, path string, body any) error {
+	_, err := traktRequest(ctx, http.MethodPost, path, body, nil)
+	return err
+}
+
+// traktRequest also exposes pagination headers and, when requested, the JSON acknowledgment.
+func traktRequest(ctx context.Context, method, path string, body, out any) (http.Header, error) {
 	tok, err := traktTokenNow(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	parts := strings.SplitN(tok, "\x00", 2)
-	raw, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, traktAPI+path, strings.NewReader(string(raw)))
+	var payload io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		payload = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, traktAPI+path, payload)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("trakt-api-version", "2")
@@ -375,14 +389,17 @@ func traktCall(ctx context.Context, path string, body any) error {
 	req.Header.Set("User-Agent", "OpenList-TGVIO/1.0")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-		return fmt.Errorf("Trakt %s: %s", path, strings.TrimSpace(string(data)))
+		return nil, fmt.Errorf("Trakt %s: HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(data)))
 	}
-	return nil
+	if out != nil {
+		err = json.NewDecoder(resp.Body).Decode(out)
+	}
+	return resp.Header, err
 }
 
 // traktIdentity: what a playing file is on Trakt (a film, or a series' episode).
@@ -555,6 +572,9 @@ func autoSyncTrakt() {
 
 func runTraktAutoPull(ctx context.Context, force bool) (traktSyncOut, error) {
 	if !traktSyncRunning.TryLock() {
+		if force {
+			return traktSyncOut{}, fmt.Errorf("已有 Trakt 同步正在进行，请稍后重试")
+		}
 		return traktSyncOut{}, nil
 	}
 	defer traktSyncRunning.Unlock()
@@ -642,57 +662,169 @@ func traktPush(ctx context.Context) (traktSyncOut, error) {
 	if err != nil {
 		return out, err
 	}
-	movies := map[int]bool{}
-	shows := map[int]map[int]map[int]bool{}
-	for path, e := range watching().All(admin.ID) {
+	marks := make(map[traktWatchKey]int64)
+	for shown, e := range watching().All(admin.ID) {
 		if !(e.Done || e.Duration > 0 && e.Time/e.Duration >= 0.8) {
 			continue
 		}
-		movie, series, season, ep := traktIdentity(ctx, path)
-		if movie > 0 {
-			movies[movie] = true
+		real, err := admin.JoinPath(shown)
+		if err != nil || isPrivateOrLockedRealPath(real) {
 			continue
 		}
-		if series > 0 && season > 0 && ep > 0 {
-			if shows[series] == nil {
-				shows[series] = map[int]map[int]bool{}
-			}
-			if shows[series][season] == nil {
-				shows[series][season] = map[int]bool{}
-			}
-			shows[series][season][ep] = true
+		movie, series, season, ep := traktIdentity(ctx, real)
+		if movie <= 0 && (series <= 0 || season <= 0 || ep <= 0) {
+			continue
+		}
+		k := traktWatchKey{movie: movie, show: series, season: season, episode: ep}
+		if prev, ok := marks[k]; !ok || e.At > prev {
+			marks[k] = e.At
 		}
 	}
-	if len(movies) > 0 {
-		list := make([]any, 0, len(movies))
-		for id := range movies {
-			list = append(list, map[string]any{"ids": map[string]int{"tmdb": id}})
+	return pushTraktHistory(ctx, marks)
+}
+
+type traktWatchKey struct {
+	movie, show, season, episode int
+}
+
+// The local store tracks watched *state*, not a play log. Trakt adds a new
+// history event on every POST, even for the same timestamp. Read all the pages
+// first and only submit missing marks. Never post an entire show or season.
+func pushTraktHistory(ctx context.Context, marks map[traktWatchKey]int64) (traktSyncOut, error) {
+	var out traktSyncOut
+	if len(marks) == 0 {
+		return out, nil
+	}
+	if !traktSyncRunning.TryLock() {
+		return out, fmt.Errorf("已有 Trakt 同步正在进行，请稍后重试")
+	}
+	defer traktSyncRunning.Unlock()
+	needMovies, needShows := false, false
+	for k := range marks {
+		if k.movie > 0 {
+			needMovies = true
+		} else {
+			needShows = true
 		}
-		if err := traktCall(ctx, "/sync/history/movies", map[string]any{"movies": list}); err != nil {
+	}
+	if needMovies {
+		movies, err := traktWatchedPages[traktWatchedMovie](ctx, "movies")
+		if err != nil {
 			return out, err
 		}
-		out.Movies = len(movies)
+		for _, m := range movies {
+			delete(marks, traktWatchKey{movie: m.Movie.IDs.TMDb})
+		}
 	}
-	if len(shows) > 0 {
-		list := make([]any, 0, len(shows))
-		for id, seasons := range shows {
-			sl := make([]any, 0, len(seasons))
-			for season, eps := range seasons {
-				el := make([]any, 0, len(eps))
-				for ep := range eps {
-					el = append(el, map[string]int{"number": ep})
-					out.Episodes++
+	if needShows {
+		shows, err := traktWatchedShows(ctx)
+		if err != nil {
+			return out, err
+		}
+		for _, s := range shows {
+			for _, season := range s.Seasons {
+				for _, ep := range season.Episodes {
+					delete(marks, traktWatchKey{show: s.Show.IDs.TMDb, season: season.Number, episode: ep.Number})
 				}
-				sl = append(sl, map[string]any{"number": season, "episodes": el})
 			}
-			out.Shows++
-			list = append(list, map[string]any{"ids": map[string]int{"tmdb": id}, "seasons": sl})
-		}
-		if err := traktCall(ctx, "/sync/history/shows", map[string]any{"shows": list}); err != nil {
-			return out, err
 		}
 	}
+	if len(marks) == 0 {
+		return out, nil
+	}
+
+	var movies []any
+	shows := make(map[int]map[int][]any)
+	for k, at := range marks {
+		watchedAt := "unknown"
+		if at > 0 {
+			watchedAt = time.UnixMilli(at).UTC().Format(time.RFC3339Nano)
+		}
+		if k.movie > 0 {
+			movies = append(movies, map[string]any{"ids": map[string]int{"tmdb": k.movie}, "watched_at": watchedAt})
+		} else {
+			if shows[k.show] == nil {
+				shows[k.show] = make(map[int][]any)
+			}
+			shows[k.show][k.season] = append(shows[k.show][k.season], map[string]any{"number": k.episode, "watched_at": watchedAt})
+		}
+	}
+	payload := map[string]any{}
+	if len(movies) > 0 {
+		payload["movies"] = movies
+	}
+	var showList []any
+	for id, ss := range shows {
+		var seasons []any
+		for n, eps := range ss {
+			seasons = append(seasons, map[string]any{"number": n, "episodes": eps})
+		}
+		showList = append(showList, map[string]any{"ids": map[string]int{"tmdb": id}, "seasons": seasons})
+	}
+	if len(showList) > 0 {
+		payload["shows"] = showList
+	}
+	var ack struct {
+		Added *struct{ Movies, Episodes int }
+	}
+	if _, err := traktRequest(ctx, http.MethodPost, "/sync/history", payload, &ack); err != nil {
+		return out, err
+	}
+	if ack.Added == nil || ack.Added.Movies != len(movies) || ack.Added.Episodes != len(marks)-len(movies) {
+		return out, fmt.Errorf("Trakt 未确认全部观看记录；部分记录可能已写入，下次推送前会重新核对")
+	}
+	out.Movies, out.Episodes, out.Shows = ack.Added.Movies, ack.Added.Episodes, len(showList)
 	return out, nil
+}
+
+func traktWatchedShows(ctx context.Context) ([]traktWatchedShow, error) {
+	shows, err := traktWatchedPages[traktWatchedShow](ctx, "shows")
+	if err != nil {
+		return nil, err
+	}
+	for _, show := range shows {
+		if show.Seasons == nil {
+			return nil, fmt.Errorf("Trakt 未返回分季观看进度")
+		}
+		for _, season := range show.Seasons {
+			if season.Episodes == nil {
+				return nil, fmt.Errorf("Trakt 未返回分集观看进度")
+			}
+		}
+	}
+	return shows, nil
+}
+
+// Trakt caps watched pages (including a lower limit for season progress).
+// Never infer that a short page is the end, or POST against a partial view.
+func traktWatchedPages[T any](ctx context.Context, kind string) ([]T, error) {
+	var all []T
+	expectedPages := -1
+	for page := 1; ; page++ {
+		path := fmt.Sprintf("/sync/watched/%s?page=%d&limit=100", kind, page)
+		if kind == "shows" {
+			path += "&extended=progress"
+		}
+		var part []T
+		h, err := traktRequest(ctx, http.MethodGet, path, nil, &part)
+		if err != nil {
+			return nil, err
+		}
+		n, errN := strconv.Atoi(h.Get("X-Pagination-Page"))
+		count, errCount := strconv.Atoi(h.Get("X-Pagination-Page-Count"))
+		if expectedPages == -1 {
+			expectedPages = count
+		}
+		if part == nil || n != page || count != expectedPages || errN != nil || errCount != nil || count < 0 ||
+			(count == 0 && (page != 1 || len(part) != 0)) ||
+			(count > 0 && (page > count || (page < count && len(part) == 0))) {
+			return nil, fmt.Errorf("Trakt %s: 观看记录分页不完整", kind)
+		}
+		all = append(all, part...)
+		if page >= count {
+			return all, nil
+		}
+	}
 }
 
 type traktWatchedMovie struct {
@@ -765,20 +897,21 @@ func parseTraktTime(raw string, fallback int64) int64 {
 // is merged into local watch history with cached directory listings.
 func traktPull(ctx context.Context) (traktSyncOut, error) {
 	out := traktSyncOut{}
-	admin, err := op.GetAdmin()
+	movies, err := traktWatchedPages[traktWatchedMovie](ctx, "movies")
 	if err != nil {
 		return out, err
 	}
-	var movies []traktWatchedMovie
-	if err := traktGet(ctx, "/sync/watched/movies", &movies); err != nil {
-		return out, err
-	}
-	var shows []traktWatchedShow
-	if err := traktGet(ctx, "/sync/watched/shows", &shows); err != nil {
+	shows, err := traktWatchedShows(ctx)
+	if err != nil {
 		return out, err
 	}
 	var playback []traktPlaybackItem
-	_ = traktGet(ctx, "/sync/playback", &playback)
+	if err := traktGet(ctx, "/sync/playback", &playback); err != nil {
+		return out, err
+	}
+	if playback == nil {
+		return out, fmt.Errorf("Trakt 未返回播放进度")
+	}
 
 	now := time.Now().UnixMilli()
 	wantMovies := map[int]int64{} // tmdb -> watchedAtMs
@@ -837,6 +970,10 @@ func traktPull(ctx context.Context) (traktSyncOut, error) {
 		return out, nil
 	}
 
+	admin, err := op.GetAdmin()
+	if err != nil {
+		return out, err
+	}
 	existing := watching().All(admin.ID)
 	mark := map[string]tgvio.WatchEntry{}
 	dirCache := map[string][]model.Obj{}
@@ -983,27 +1120,6 @@ func traktPull(ctx context.Context) (traktSyncOut, error) {
 
 // traktGet: GET with the stored token.
 func traktGet(ctx context.Context, path string, out any) error {
-	tok, err := traktTokenNow(ctx)
-	if err != nil {
-		return err
-	}
-	parts := strings.SplitN(tok, "\x00", 2)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, traktAPI+path, nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("trakt-api-version", "2")
-	req.Header.Set("trakt-api-key", parts[1])
-	req.Header.Set("Authorization", "Bearer "+parts[0])
-	req.Header.Set("User-Agent", "OpenList-TGVIO/1.0")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		data, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<10))
-		return fmt.Errorf("Trakt %s: %s", path, strings.TrimSpace(string(data)))
-	}
-	return json.NewDecoder(resp.Body).Decode(out)
+	_, err := traktRequest(ctx, http.MethodGet, path, nil, out)
+	return err
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
+	log "github.com/sirupsen/logrus"
 )
 
 // TGVIO: what 整理 changed, run by run, so a run can be put back
@@ -65,29 +66,34 @@ func journalLoadLocked() {
 	}
 }
 
-func journalSaveLocked() {
+func journalSaveLocked() error {
 	if len(journal) > journalKeep {
 		journal = journal[len(journal)-journalKeep:]
 	}
-	if raw, err := json.Marshal(journal); err == nil {
-		_ = os.MkdirAll(filepath.Dir(journalFile()), 0o700)
-		if os.WriteFile(journalFile()+".tmp", raw, 0o600) == nil {
-			_ = os.Rename(journalFile()+".tmp", journalFile())
-		}
+	raw, err := json.Marshal(journal)
+	if err != nil {
+		return err
 	}
+	if err := os.MkdirAll(filepath.Dir(journalFile()), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(journalFile()+".tmp", raw, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(journalFile()+".tmp", journalFile())
 }
 
-// record adds what was done to run id (made on first use); deleted counts ads removed.
-func record(id string, user uint, op *journalOp, deleted int) {
+// record returns true only for a reversible operation saved to the journal.
+func record(id string, user uint, op *journalOp, deleted int) bool {
 	if id == "" {
-		return
+		return false
 	}
 	journalMu.Lock()
 	defer journalMu.Unlock()
 	journalLoadLocked()
 	var b *journalBatch
 	for _, cur := range journal {
-		if cur.ID == id {
+		if cur.ID == id && cur.User == user {
 			b = cur
 		}
 	}
@@ -95,6 +101,10 @@ func record(id string, user uint, op *journalOp, deleted int) {
 		b = &journalBatch{ID: id, User: user, At: time.Now()}
 		journal = append(journal, b)
 	}
+	if b.Undone {
+		return false
+	}
+	before := *b
 	if op != nil {
 		if b.Root == "" {
 			b.Root = op.Dir
@@ -102,7 +112,27 @@ func record(id string, user uint, op *journalOp, deleted int) {
 		b.Ops = append(b.Ops, *op)
 	}
 	b.Deleted += deleted
-	journalSaveLocked()
+	if err := journalSaveLocked(); err != nil {
+		*b = before
+		log.Warnf("tgvio: could not save rename journal: %v", err)
+		return false
+	}
+	return op != nil
+}
+
+func canUndoBatch(user uint, id string) bool {
+	if id == "" {
+		return false
+	}
+	journalMu.Lock()
+	defer journalMu.Unlock()
+	journalLoadLocked()
+	for _, b := range journal {
+		if b.User == user && b.ID == id {
+			return !b.Undone && len(b.Ops) > 0
+		}
+	}
+	return false
 }
 
 // TgvioRenameJournal: GET /api/tgvio/rename/journal — this user's recent 整理 runs, newest first.
@@ -121,7 +151,7 @@ func TgvioRenameJournal(c *gin.Context) {
 	list := []out{}
 	for i := len(journal) - 1; i >= 0; i-- {
 		b := journal[i]
-		if b.User != user.ID && !user.IsAdmin() || len(b.Ops) == 0 {
+		if b.User != user.ID || len(b.Ops) == 0 {
 			continue
 		}
 		root, ok := user.ShowPath(b.Root)
@@ -154,11 +184,11 @@ func TgvioRenameUndo(c *gin.Context) {
 	journalLoadLocked()
 	var b *journalBatch
 	for _, cur := range journal {
-		if cur.ID == req.ID {
+		if cur.ID == req.ID && cur.User == user.ID {
 			b = cur
 		}
 	}
-	if b == nil || b.User != user.ID && !user.IsAdmin() {
+	if b == nil {
 		journalMu.Unlock()
 		common.ErrorStrResp(c, "no such run", 404)
 		return
@@ -169,6 +199,11 @@ func TgvioRenameUndo(c *gin.Context) {
 		return
 	}
 	total := len(b.Ops)
+	if total == 0 {
+		journalMu.Unlock()
+		common.ErrorStrResp(c, "没有已记录的可撤销项目；删除的文件无法通过整理撤销恢复", 409)
+		return
+	}
 	paths := make([]string, 0, total)
 	for _, op := range b.Ops {
 		if !user.Sees(op.Dir) {
@@ -195,8 +230,15 @@ func TgvioRenameUndo(c *gin.Context) {
 		journalMu.Lock()
 		if len(b.Ops) == 0 {
 			b.Undone = true
-			journalSaveLocked()
+			err := journalSaveLocked()
+			if err != nil {
+				b.Undone = false
+			}
 			journalMu.Unlock()
+			if err != nil {
+				common.ErrorResp(c, err, 500)
+				return
+			}
 			break
 		}
 		op := b.Ops[len(b.Ops)-1]
@@ -207,12 +249,23 @@ func TgvioRenameUndo(c *gin.Context) {
 			return
 		}
 		journalMu.Lock()
+		before := b.Ops
 		b.Ops = b.Ops[:len(b.Ops)-1]
-		journalSaveLocked()
+		err := journalSaveLocked()
+		if err != nil {
+			b.Ops = before
+		}
 		journalMu.Unlock()
+		if err != nil {
+			common.ErrorResp(c, err, 500)
+			return
+		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	common.SuccessResp(c, gin.H{"changes": total})
+	journalMu.Lock()
+	deleted := b.Deleted
+	journalMu.Unlock()
+	common.SuccessResp(c, gin.H{"changes": total, "deleted": deleted})
 }
 
 func undoOp(ctx context.Context, op journalOp) error {
@@ -223,7 +276,12 @@ func undoOp(ctx context.Context, op journalOp) error {
 		return undoPlaced(ctx, op.Dir, op.Into, op.New, op.Old, false)
 	case "unwrap":
 		wrapper := stdpath.Join(op.Dir, op.Old)
-		if obj, _ := fs.Get(ctx, wrapper, &fs.GetArgs{NoLog: true}); obj == nil {
+		if err := organizeWritable(ctx, op.Dir, wrapper); err != nil {
+			return err
+		}
+		if obj, err := optionalOrganizeObj(ctx, wrapper); err != nil {
+			return err
+		} else if obj == nil {
 			if err := fs.MakeDir(ctx, wrapper); err != nil {
 				return err
 			}
@@ -243,7 +301,7 @@ func undoOp(ctx context.Context, op journalOp) error {
 		return undoMove(ctx, stdpath.Join(up, op.Old), op.Dir)
 	case "folder":
 		if box, leaf, ok := strings.Cut(op.New, "/"); ok {
-			// Put into its series' folder: out again, its old name back, and the series' folder goes if empty.
+			// Put into its series' folder: out again, its old name back. The wrapper is kept.
 			return undoPlaced(ctx, op.Dir, box, leaf, op.Old, true)
 		}
 		return undoRename(ctx, op.Dir, op.New, op.Old, true)
@@ -263,6 +321,9 @@ func undoExists(ctx context.Context, path string) (bool, error) {
 // An absent source with its destination present is already restored; two
 // existing objects are always a conflict, never an invitation to overwrite.
 func undoMove(ctx context.Context, source, dir string) error {
+	if err := organizeWritable(ctx, stdpath.Dir(source), source, dir, stdpath.Join(dir, stdpath.Base(source))); err != nil {
+		return err
+	}
 	from, err := undoExists(ctx, source)
 	if err != nil {
 		return err
@@ -288,6 +349,9 @@ func undoMove(ctx context.Context, source, dir string) error {
 }
 
 func undoRename(ctx context.Context, dir, current, original string, folder bool) error {
+	if err := organizeWritable(ctx, dir, stdpath.Join(dir, current), stdpath.Join(dir, original)); err != nil {
+		return err
+	}
 	if current == original {
 		return nil
 	}
@@ -339,9 +403,8 @@ func undoPlaced(ctx context.Context, dir, box, current, original string, folder 
 	} else if err := undoMove(ctx, stdpath.Join(wrapper, current), dir); err != nil {
 		return err
 	}
-	if left, err := fs.List(ctx, wrapper, &fs.ListArgs{Refresh: true}); err == nil && len(left) == 0 {
-		_ = fs.Remove(ctx, wrapper)
-	}
+	// Neither a legacy path nor an empty listing proves our run created the
+	// wrapper. Leave it in place, even when it is empty.
 	return nil
 }
 

@@ -12,6 +12,11 @@ import { apiUrl, authHeaders, get, post } from "./api";
 const KEY = "tgvio-web:progress";
 const OWNER_KEY = "tgvio-web:progress-owner";
 const LIMIT = 1000;
+const UPLOAD_LIMIT = 500;
+const FLUSH_INTERVAL_MS = 5000;
+const RETRY_MS = 15000;
+const KEEPALIVE_LIMIT_BYTES = 48 * 1024;
+const OUTBOX_KEY = "tgvio-web:progress-outbox:";
 
 export interface Progress { time: number; duration: number; at: number; done?: boolean }
 
@@ -134,15 +139,68 @@ let activeAccount: string | null = null;
 let accountGeneration = 0;
 let hasSynced = false;
 let pending: Store = {};
-let timer = 0;
+let timer: number | undefined;
+let scheduledRetry = false;
+let inFlight: { generation: number; promise: Promise<void> } | undefined;
+
+function outboxKey(account: string): string {
+  return OUTBOX_KEY + encodeURIComponent(account);
+}
+
+function loadPending(account: string): Store {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(outboxKey(account)) ?? "{}");
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    return Object.fromEntries(Object.entries(value).filter(([path, entry]) =>
+      path.startsWith("/") && !isAdultPath(path) && entry &&
+      Number.isFinite(entry.time) && Number.isFinite(entry.duration) && Number.isFinite(entry.at),
+    ));
+  } catch {
+    return {};
+  }
+}
+
+function savePending(): void {
+  if (!activeAccount) return;
+  try {
+    const key = outboxKey(activeAccount);
+    if (Object.keys(pending).length) localStorage.setItem(key, JSON.stringify(pending));
+    else localStorage.removeItem(key);
+  } catch { /* browser quota or unavailable storage: keep the in-memory queue */ }
+}
+
+export function discardPendingProgress(account: string): void {
+  try { localStorage.removeItem(outboxKey(account)); } catch { /* ignore */ }
+  if (account === activeAccount) {
+    accountGeneration++;
+    pending = {};
+    clearScheduledFlush();
+  }
+}
+
+function clearScheduledFlush(): void {
+  window.clearTimeout(timer);
+  timer = undefined;
+  scheduledRetry = false;
+}
+
+function scheduleFlush(delay = FLUSH_INTERVAL_MS): void {
+  if (timer !== undefined || !syncing || !Object.keys(pending).length) return;
+  scheduledRetry = delay === RETRY_MS;
+  timer = window.setTimeout(() => {
+    timer = undefined;
+    scheduledRetry = false;
+    void flush();
+  }, delay);
+}
 
 function queue(path: string, entry: Progress): void {
-  // A share's videos keep their place in this browser only: a visitor may have
-  // no account, and a signed-in visitor's own progress should stay their own.
-  if (!syncing || path.startsWith("share:")) return;
+  // A share's videos keep their place in this browser only.
+  if (!syncing || !path.startsWith("/") || isAdultPath(path)) return;
   pending[path] = entry;
-  clearTimeout(timer);
-  timer = window.setTimeout(() => void flush(), 5000);
+  savePending();
+  if (scheduledRetry) clearScheduledFlush(); // a new update can retry sooner
+  scheduleFlush();
 }
 
 /** Server entries newer than ours replace ours, while scrubbing private/locked paths. */
@@ -152,9 +210,14 @@ function adopt(items: Store | null | undefined, excludeHashes?: string[]): void 
   }
   let next: Store | null = null;
   // Purge any private/locked keys from both local cache and pending queue.
+  let pendingChanged = false;
   for (const key of Object.keys(pending)) {
-    if (!key.startsWith("share:") && isAdultPath(key)) delete pending[key];
+    if (!key.startsWith("share:") && isAdultPath(key)) {
+      delete pending[key];
+      pendingChanged = true;
+    }
   }
+  if (pendingChanged) savePending();
   for (const key of Object.keys(store)) {
     if (!key.startsWith("share:") && isAdultPath(key)) {
       next ??= { ...store };
@@ -176,31 +239,65 @@ function adopt(items: Store | null | undefined, excludeHashes?: string[]): void 
 
 interface ProgressReply { items: Store; exclude_hashes?: string[] }
 
-async function flush(): Promise<void> {
-  clearTimeout(timer);
-  const items = pending;
-  if (!syncing || !Object.keys(items).length) return;
-  const generation = accountGeneration;
-  pending = {};
-  try {
-    const reply = await post<ProgressReply>("/tgvio/progress", { items });
-    if (generation === accountGeneration) adopt(reply.items, reply.exclude_hashes);
-  } catch {
-    if (generation === accountGeneration) pending = { ...items, ...pending }; // offline: try again with the next change
+function acknowledge(items: Store): void {
+  for (const [path, entry] of Object.entries(items)) {
+    // Do not remove a more recent local update made while this request was in flight.
+    if (pending[path] === entry) delete pending[path];
   }
+  savePending();
 }
 
-/** The page is going away: send what is left without waiting for an answer. */
+function flush(keepalive = false): Promise<void> {
+  clearScheduledFlush();
+  if (inFlight?.generation === accountGeneration) return inFlight.promise;
+  const entries = Object.entries(pending);
+  if (!syncing || !entries.length) return Promise.resolve();
+
+  const generation = accountGeneration;
+  let failure = false;
+  const promise = (async () => {
+    for (let n = 0; n < entries.length; n += UPLOAD_LIMIT) {
+      if (generation !== accountGeneration || !syncing) return;
+      const items = Object.fromEntries(entries.slice(n, n + UPLOAD_LIMIT)
+        .filter(([path, entry]) => pending[path] === entry && !isAdultPath(path)));
+      if (!Object.keys(items).length) continue;
+      try {
+        let reply: ProgressReply;
+        if (keepalive) {
+          const body = JSON.stringify({ items });
+          if (new TextEncoder().encode(body).byteLength > KEEPALIVE_LIMIT_BYTES) return;
+          const response = await fetch(apiUrl("/tgvio/progress"), {
+            method: "POST", keepalive: true,
+            headers: authHeaders({ "Content-Type": "application/json" }),
+            body,
+          });
+          const result = await response.json() as { code: number; data: ProgressReply };
+          if (!response.ok || result.code !== 200 || !result.data) throw new Error("progress was not accepted");
+          reply = result.data;
+        } else {
+          reply = await post<ProgressReply>("/tgvio/progress", { items });
+        }
+        if (generation !== accountGeneration) return;
+        acknowledge(items);
+        adopt(reply.items, reply.exclude_hashes);
+      } catch {
+        failure = true;
+        return;
+      }
+      if (keepalive) return; // Browser keepalive budgets are shared; leave the rest queued.
+    }
+  })().finally(() => {
+    if (inFlight?.generation !== generation) return;
+    inFlight = undefined;
+    if (generation === accountGeneration && !keepalive) scheduleFlush(failure ? RETRY_MS : FLUSH_INTERVAL_MS);
+  });
+  inFlight = { generation, promise };
+  return promise;
+}
+
+/** A background upload is best effort, but the local copy survives until acknowledged. */
 function flushOnExit(): void {
-  if (!syncing || !Object.keys(pending).length) return;
-  try {
-    void fetch(apiUrl("/tgvio/progress"), {
-      method: "POST", keepalive: true,
-      headers: authHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ items: pending }),
-    });
-    pending = {};
-  } catch { /* best effort */ }
+  void flush(true);
 }
 
 async function pull(): Promise<void> {
@@ -226,8 +323,8 @@ export async function flushProgress(): Promise<void> {
 export function syncProgress(account: string | null): void {
   if (account !== activeAccount) {
     accountGeneration++;
-    clearTimeout(timer);
-    pending = {};
+    clearScheduledFlush();
+    pending = account ? loadPending(account) : {};
     if (account && account.includes("@")) {
       commit(load(account), account);
     } else if (activeAccount || hasSynced) {
@@ -242,7 +339,12 @@ export function syncProgress(account: string | null): void {
   if (!isSub) {
     try { owner = localStorage.getItem(OWNER_KEY) ?? ""; localStorage.setItem(OWNER_KEY, account); } catch { /* ignore */ }
     if (owner && owner !== account) commit({}, account);
-    else if (!owner && !hasSynced) Object.assign(pending, store);
+    else if (!owner && !hasSynced) {
+      for (const [path, entry] of Object.entries(store)) {
+        if (path.startsWith("/") && !isAdultPath(path) && !pending[path]) pending[path] = entry;
+      }
+      savePending();
+    }
   }
   hasSynced = true;
   const generation = accountGeneration;
@@ -251,8 +353,9 @@ export function syncProgress(account: string | null): void {
   wired = true;
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") flushOnExit();
-    else if (syncing) void pull();
+    else if (syncing) void pull().then(() => flush());
   });
+  window.addEventListener("online", () => { if (syncing) void pull().then(() => flush()); });
   window.addEventListener("pagehide", flushOnExit);
 }
 

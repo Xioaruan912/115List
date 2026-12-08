@@ -22,6 +22,7 @@ export interface ShortItem {
   width?: number;
   height?: number;
   duration?: number;
+  sha1?: string;
   sha256?: string;
   starred?: boolean;
   tags?: string[];
@@ -82,10 +83,6 @@ export interface ShortsListResp {
   total_dirs: number;
   scan_error?: string;
   pending_thumbs?: number;
-  dedup_running?: boolean;
-  dedup_done?: number;
-  dedup_total?: number;
-  dedup_failed?: number;
   thumb_warming?: boolean;
   thumb_warm_done?: number;
   thumb_warm_total?: number;
@@ -100,6 +97,28 @@ export interface ShortsPlayResp {
   origin_url?: string;
 }
 
+// Share successful ticket lookups across short swipes, not across known
+// replacements, expired sessions, or transient network failures.
+export class ShortPlayCache {
+  private readonly items = new Map<string, { revision: string; at: number; result: Promise<ShortsPlayResp> }>();
+
+  get(item: ShortItem, load: () => Promise<ShortsPlayResp>, originOnly = false): Promise<ShortsPlayResp> {
+    const revision = JSON.stringify([item.size, item.mod_time, item.sha1, item.sha256, originOnly]);
+    const cached = this.items.get(item.key);
+    const now = Date.now();
+    if (cached?.revision === revision && now - cached.at < 5 * 60_000) return cached.result;
+    const result = load().catch(error => {
+      if (this.items.get(item.key)?.result === result) this.delete(item.key);
+      throw error;
+    });
+    if (this.items.size >= 60) this.items.delete(this.items.keys().next().value!);
+    this.items.set(item.key, { revision, at: now, result });
+    return result;
+  }
+
+  delete(key: string): void { this.items.delete(key); }
+}
+
 export const shorts = {
   list: () => get<ShortsListResp>("/tgvio/shorts/list", shortsQuery()),
   scan: (force = false) =>
@@ -108,18 +127,17 @@ export const shorts = {
     post<{ item: ShortItem }>("/tgvio/shorts/star", { key, starred }, shortsQuery()),
   tags: (key: string, tags: string[]) =>
     post<{ item: ShortItem; all_tags: string[] }>("/tgvio/shorts/tags", { key, tags }, shortsQuery()),
-  remove: (key: string) =>
-    post<{ removed: string }>("/tgvio/shorts/delete", { key }, shortsQuery()),
+  remove: (key: string, confirmDelete: boolean) =>
+    post<{ removed: string }>("/tgvio/shorts/delete", { key, confirm_delete: confirmDelete }, shortsQuery()),
   duplicates: () =>
-    get<{ groups: ShortItem[][]; dedup_running?: boolean; dedup_done?: number; dedup_total?: number; dedup_failed?: number }>("/tgvio/shorts/duplicates", shortsQuery()),
-  dedupAll: () =>
-    post<{ started: boolean; running: boolean; done: number; total: number; failed: number }>("/tgvio/shorts/dedup", {}, shortsQuery()),
+    get<{ groups: ShortItem[][]; preview_only?: boolean }>("/tgvio/shorts/duplicates", shortsQuery()),
   markWatched: (key: string, extra?: { meta_only?: boolean; width?: number; height?: number; duration?: number }) =>
     post<{ ok: boolean }>("/tgvio/shorts/watched", { key, ...extra }, shortsQuery()),
   clearWatched: () =>
     post<{ cleared: number }>("/tgvio/shorts/watched", { clear: true }, shortsQuery()),
-  batch: (keys: string[], action: "star" | "unstar" | "tag" | "delete", tags?: string[]) =>
-    post<{ done: number; failed?: number; all_tags?: string[] }>("/tgvio/shorts/batch", { keys, action, tags }, shortsQuery()),
+  batch: (keys: string[], action: "star" | "unstar" | "tag" | "delete", tags?: string[], confirmDelete = false) =>
+    post<{ done: number; failed?: number; unprocessed?: number; deleted_keys?: string[]; all_tags?: string[] }>(
+      "/tgvio/shorts/batch", { keys, action, tags, ...(action === "delete" ? { confirm_delete: confirmDelete } : {}) }, shortsQuery()),
   warmThumbs: (stop = false) =>
     post<{ running: boolean; done: number; total: number }>("/tgvio/shorts/thumbs/warm", { stop }, shortsQuery()),
   play: (key: string, q?: string) =>

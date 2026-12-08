@@ -1,12 +1,20 @@
 import { ArrowDownIcon, CaretRightIcon, CheckIcon, FolderSimpleIcon, LinkIcon } from "@phosphor-icons/react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useLocation } from "wouter";
+import { ApiError, getProfileHeaders } from "../lib/api";
+import { apiBase } from "../lib/config";
+import { isGuest } from "../lib/perm";
+import { encodePath } from "../lib/path";
+import { newReceipt, visibleShareNames, writeReceipt, type ShareReceipt } from "../lib/shareReceipts";
+import { useSession } from "../stores/session";
+import { useProfiles } from "../stores/profiles";
+import { ReceiptDetail, ShareHistory } from "./ShareReceipts";
 import { share115, type ShareItem, type SharePeek } from "../api/share115";
 import * as actions from "../lib/actions";
 import { formatBytes } from "../lib/format";
 import { kindOf } from "../lib/kind";
 import { reason } from "../lib/errors";
 import { useLibraryScope } from "../hooks/useLibraryScope";
-import { toast } from "../stores/toast";
 import { FolderPicker } from "./Dialogs";
 import { ErrorState } from "./ErrorState";
 import { KindIcon } from "./KindIcon";
@@ -20,7 +28,32 @@ import { Sheet } from "./Sheet";
 
 type Crumb = { id: string; name: string };
 
-export function Share115Dialog({ dir, onClose }: { dir: string; onClose: () => void }) {
+type DialogProps = { dir: string; onClose: () => void };
+
+function receiptOwner(me: ReturnType<typeof useSession.getState>["me"], profile: ReturnType<typeof useProfiles.getState>) {
+  if (!me || isGuest(me) || profile.userId !== me.id || !profile.loaded || profile.loadFailed || profile.activeLocked || profile.switcherOpen) return null;
+  const active = profile.items.find(item => item.id === profile.activeId);
+  if (profile.activeId ? (!active || active.scope_unavailable || (active.has_pin && !getProfileHeaders().token)) : !profile.ownerUnlocked) return null;
+  const api = new URL(apiBase || "/", location.origin);
+  return JSON.stringify([api.origin, api.pathname, me.id, me.username, profile.activeId, active?.created_at]);
+}
+
+export function Share115Dialog(props: DialogProps) {
+  const me = useSession(state => state.me);
+  const profile = useProfiles();
+  const owner = receiptOwner(me, profile);
+  const actor = JSON.stringify([me?.id, me?.username, me?.base_path, profile.activeId, owner]);
+  const openedBy = useRef(actor);
+  const changed = actor !== openedBy.current;
+  // Even the caller-supplied default folder belongs to the previous account.
+  useEffect(() => { if (changed) props.onClose(); }, [changed, props.onClose]);
+  return changed ? null : <ShareForm {...props} owner={owner} actor={actor}/>;
+}
+
+function ShareForm({ dir, onClose, owner, actor }: DialogProps & { owner: string | null; actor: string }) {
+  const [, navigate] = useLocation();
+  const [result, setResult] = useState<{ receipt: ShareReceipt; stored: boolean } | null>(null);
+  const openTarget = (path: string) => { onClose(); navigate(encodePath(path)); };
   const [link, setLink] = useState("");
   const [peek, setPeek] = useState<SharePeek | null>(null);
   const [trail, setTrail] = useState<Crumb[]>([]);
@@ -50,15 +83,33 @@ export function Share115Dialog({ dir, onClose }: { dir: string; onClose: () => v
   };
 
   const save = async (): Promise<void> => {
+    if (!peek || saving || loading) return;
     setSaving(true);
+    const receipt = newReceipt(dirTo, picked.size);
+    const chosen = peek.items.filter(item => picked.has(item.id));
+    writeReceipt(owner, receipt, true); // survive a page reload before the response
+    const current = () => {
+      const me = useSession.getState().me, profile = useProfiles.getState();
+      return JSON.stringify([me?.id, me?.username, me?.base_path, profile.activeId, receiptOwner(me, profile)]) === actor;
+    };
+    const show = (next: ShareReceipt) => {
+      const stored = writeReceipt(owner, next);
+      if (current()) setResult({ receipt: next, stored });
+    };
     try {
-      await share115.save(link, dirTo, [...picked]);
-      toast.success("已转存，正在识别", `${picked.size} 项存到了 ${dirTo.split("/").pop() || "/"}`);
-      void actions.reload(dirTo, true);
-      if (dirTo !== dir) void actions.reload(dir, true);
-      onClose();
+      const reply = await share115.save(link, dirTo, [...picked], trail.at(-1)?.id ?? "");
+      const accepted: ShareReceipt = { ...receipt, state: "accepted", wrapped: !!reply?.made };
+      show(accepted);
+      if (current()) {
+        // Use the existing destination refresh, never a second list or subfolder scan.
+        void actions.reload(dirTo, true, false, { current, onRead: list => {
+          if (current()) show({ ...accepted, visible: visibleShareNames(reply, chosen, list) });
+        } });
+        if (dirTo !== dir) void actions.reload(dir, true, false, { current });
+      }
     } catch (err) {
-      toast.error("转存失败", err);
+      const rejected = err instanceof ApiError && [400, 401, 403, 423].includes(err.code);
+      show({ ...receipt, state: rejected ? "rejected" : "unconfirmed" });
     } finally {
       setSaving(false);
     }
@@ -71,6 +122,14 @@ export function Share115Dialog({ dir, onClose }: { dir: string; onClose: () => v
   });
   const items = peek?.items ?? [];
 
+  if (result) return <Sheet open onClose={onClose} width={580} title="转存回执" footer={<>
+    <button type="button" className="btn btn-ghost" onClick={onClose}>关闭</button>
+    <button type="button" className="btn btn-primary" onClick={() => openTarget(result.receipt.target)}>打开目标目录</button>
+  </>}>
+    <div role="status"><ReceiptDetail receipt={result.receipt}/></div>
+    <p className="mt-3 text-[12px] text-muted">{result.stored ? "此回执只保存在本浏览器，可在「转存 115 分享」里重新查看。" : "此回执未保存在本浏览器。"}</p>
+  </Sheet>;
+
   return (
     <Sheet open onClose={onClose} width={580} title="转存 115 分享"
       footer={peek ? (
@@ -81,7 +140,7 @@ export function Share115Dialog({ dir, onClose }: { dir: string; onClose: () => v
             </button>
           )}
           <button className="btn btn-ghost" onClick={onClose}>取消</button>
-          <button className="btn btn-primary" disabled={!picked.size || saving} onClick={() => void save()}>
+          <button className="btn btn-primary" disabled={!picked.size || picked.size > 500 || saving || loading} onClick={() => void save()}>
             <ArrowDownIcon size={15} />{saving ? "转存中…" : `转存 ${picked.size} 项`}
           </button>
         </>
@@ -110,6 +169,7 @@ export function Share115Dialog({ dir, onClose }: { dir: string; onClose: () => v
             </div>
           )}
           <p className="mt-2 text-[12.5px] text-muted">由 115 在网盘里直接复制，不进服务器。</p>
+          {owner && <ShareHistory scope={owner} openTarget={openTarget}/>}
           {!!error && <ErrorState compact className="mt-4" error={error} onRetry={() => void read()} />}
         </>
       )}
@@ -155,6 +215,7 @@ export function Share115Dialog({ dir, onClose }: { dir: string; onClose: () => v
             })}
           </ul>
           {peek.count > items.length && <p className="mt-2 text-[12px] text-faint">只列出了前 {items.length} 项（共 {peek.count} 项），可以进子文件夹分开转存。</p>}
+          {picked.size > 500 && <p className="mt-2 text-[12px] text-danger">每次最多转存 500 项，请减少所选条目。</p>}
           <p className="mt-2 text-[12px] text-faint">将保存到 {dirTo}</p>
         </>
       )}

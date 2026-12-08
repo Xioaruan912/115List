@@ -133,3 +133,29 @@ func DelUserCache(username string) error {
 	Cache.DeleteUser(username)
 	return nil
 }
+
+func clearSelfAccountCache(u *model.User, previousName string) {
+	if u.IsAdmin() {
+		adminUser = nil
+	}
+	Cache.DeleteUser(previousName)
+	if u.Username != previousName {
+		Cache.DeleteUser(u.Username)
+	}
+}
+
+func UpdateSelfIdentity(u *model.User, previousName string, passwordChanged bool) error {
+	if err := db.UpdateSelfIdentity(u, passwordChanged); err != nil {
+		return err
+	}
+	clearSelfAccountCache(u, previousName)
+	return nil
+}
+
+func UpdateSelfOTP(u *model.User) error {
+	if err := db.UpdateSelfOTP(u); err != nil {
+		return err
+	}
+	clearSelfAccountCache(u, u.Username)
+	return nil
+}

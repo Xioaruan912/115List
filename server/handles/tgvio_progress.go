@@ -150,11 +150,14 @@ func TgvioProgressMerge(c *gin.Context) {
 	if len(purgeIncoming) > 0 {
 		watching().DeletePathsForProfile(user.ID, profID, purgeIncoming)
 	}
-	merged := watching().MergeForProfile(user.ID, profID, publicReq)
+	merged, accepted := watching().MergeForProfileAccepted(user.ID, profID, publicReq)
 	cleanMerged, _ := scrubUserProgress(user, profID, merged)
-	if profID == "" && len(publicReq) > 0 {
-		// Only primary-profile non-private playback goes to Trakt.
-		go traktOnProgress(context.WithoutCancel(c.Request.Context()), publicReq)
+	if profID == "" && len(accepted) > 0 && user.IsAdmin() {
+		// Keep automatic and manual Trakt sync scoped to the same local owner.
+		// Family profiles, other accounts and retry batches remain local.
+		if owner, err := op.GetAdmin(); err == nil && owner != nil && owner.ID == user.ID {
+			go traktOnProgress(context.WithoutCancel(c.Request.Context()), accepted)
+		}
 	}
 	common.SuccessResp(c, gin.H{
 		"items":          cleanMerged,

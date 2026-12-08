@@ -1,0 +1,14 @@
+# Use an explicitly selected 115List/PPEE image, not the upstream latest tag.
+services:
+  openlist:
+    image: "${PPEE_IMAGE:?Set PPEE_IMAGE to a verified 115List image with its digest}"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${PPEE_HTTP_PORT:-5244}:5244"
+    environment:
+      UMASK: "027"
+    volumes:
+      - ppee-data:/opt/openlist/data
+
+volumes:
+  ppee-data:

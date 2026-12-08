@@ -34,3 +34,19 @@ func TestRecycleListRejectsAnOversizedPage(t *testing.T) {
 		t.Errorf("want a 400, got %s", w.Body.String())
 	}
 }
+
+func TestTgvioStatsProvidesLegacyBreakerFlag(t *testing.T) {
+	for _, open := range []bool{true, false} {
+		state := map[string]any{"115_breaker": map[string]any{"open": open}}
+		result := withLegacyBreakerFlag(state)
+		if got, ok := result["circuit_open"].(bool); !ok || got != open {
+			t.Fatalf("open=%v: legacy flag = %#v", open, result["circuit_open"])
+		}
+		if got := result["115_breaker"].(map[string]any)["open"]; got != open {
+			t.Fatalf("nested state changed: %#v", got)
+		}
+	}
+	if _, ok := withLegacyBreakerFlag(map[string]any{"115_breaker": map[string]any{"open": "unknown"}})["circuit_open"]; ok {
+		t.Fatal("unknown state must not be published as closed")
+	}
+}

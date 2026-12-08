@@ -29,13 +29,14 @@ type RenameEntry struct {
 
 // RenameItem is one proposed rename.
 type RenameItem struct {
-	Old     string `json:"old"`
-	New     string `json:"new,omitempty"`
-	Kind    string `json:"kind"` // "video", "subtitle", "extra" (.nfo, -thumb.jpg), "folder", "junk", "unwrap", "up"
-	Season  int    `json:"season,omitempty"`
-	Episode int    `json:"episode,omitempty"`
-	Reason  string `json:"reason,omitempty"` // why there is no proposal
-	Size    int64  `json:"size,omitempty"`   // for versions of one episode, to tell them apart
+	Old       string `json:"old"`
+	New       string `json:"new,omitempty"`
+	Kind      string `json:"kind"` // "video", "subtitle", "extra" (.nfo, -thumb.jpg), "folder", "junk", "unwrap", "up"
+	Season    int    `json:"season,omitempty"`
+	Episode   int    `json:"episode,omitempty"`
+	MatchedBy string `json:"matched_by,omitempty"` // selected video: "file" or "folder"
+	Reason    string `json:"reason,omitempty"`     // why there is no proposal
+	Size      int64  `json:"size,omitempty"`       // for versions of one episode, to tell them apart
 	// Action, for rows that are no rename: "delete" (an ad or leftover file,
 	// kind "junk") or "unwrap" (a folder wrapped around the film: its contents
 	// move up here and it goes, kind "unwrap").
@@ -88,12 +89,12 @@ var (
 	epSxxEyy    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,4})(?:[^0-9]|$)`)
 	epSeasonNum = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})(?:[._]|\s+-\s+)(\d{1,3})(?:v\d)?(?:$|[\s._\-\[\]()（）【】])`)
 	epCN        = regexp.MustCompile(`第\s*(\d{1,4}|[一二三四五六七八九十百]{1,4})\s*[集话話]`)
-	epTag     = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:ep?|episode)[ ._-]?(\d{1,4})(?:[^0-9]|$)`)
-	epBracket = regexp.MustCompile(`[\[【(（]\s*(\d{1,4})(?:v\d)?\s*(?:END|完)?\s*[\]】)）]`)
-	epDash    = regexp.MustCompile(`\s-\s(\d{1,4})(?:v\d)?(?:\s|$|[\[(.])`)
-	epBare    = regexp.MustCompile(`^(\d{1,4})$`)
-	epLead    = regexp.MustCompile(`^0*(\d{1,3})(?:[._\-\s]+|$)`)
-	epTail    = regexp.MustCompile(`(?:^|[\s._\-])(\d{1,3})$`)
+	epTag       = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:ep?|episode)[ ._-]?(\d{1,4})(?:[^0-9]|$)`)
+	epBracket   = regexp.MustCompile(`[\[【(（]\s*(\d{1,4})(?:v\d)?\s*(?:END|完)?\s*[\]】)）]`)
+	epDash      = regexp.MustCompile(`\s-\s(\d{1,4})(?:v\d)?(?:\s|$|[\[(.])`)
+	epBare      = regexp.MustCompile(`^(\d{1,4})$`)
+	epLead      = regexp.MustCompile(`^0*(\d{1,3})(?:[._\-\s]+|$)`)
+	epTail      = regexp.MustCompile(`(?:^|[\s._\-])(\d{1,3})$`)
 	// TMDB's stand-in for an episode with no title yet ("第 1 集", "Episode 1"): not worth a file name.
 	placeholderTitle = regexp.MustCompile(`(?i)^(?:第\s*\d+\s*[集话話]|episode\s*\d+|ep\.?\s*\d+)$`)
 	resolutionTag    = regexp.MustCompile(`(?i)\b(?:4320|2160|1440|1080|720|576|480)[pi]\b|\b[48]k\b`)
@@ -1568,30 +1569,36 @@ func placeEpisode(counts map[int]int, last, season, ep int, explicit bool) (int,
 	return season, ep
 }
 
-// markConflicts drops proposals that would collide with each other or with a
-// file that stays as it is.
+// Each row may be selected on its own. Never assume another row has already
+// vacated an existing name. placeFile also stages a rename in the source dir
+// before it moves the file, so that intermediate name must be free.
 func markConflicts(plan *RenamePlan, entries []RenameEntry) {
-	moving := map[string]bool{}
-	for _, item := range plan.Items {
-		if item.New != "" && item.Kind != "folder" {
-			moving[strings.ToLower(item.Old)] = true
-		}
-	}
-	taken := map[string]int{}
+	existing := map[string][]string{}
 	for _, e := range entries {
-		if !moving[strings.ToLower(e.Name)] {
-			taken[strings.ToLower(e.Name)]++
-		}
+		key := strings.ToLower(e.Name)
+		existing[key] = append(existing[key], e.Name)
 	}
+	type target struct{ dir, name string }
+	proposed := map[target]int{}
 	for _, item := range plan.Items {
 		if item.New != "" && item.Kind != "folder" {
-			taken[strings.ToLower(item.New)]++
+			proposed[target{strings.ToLower(item.Into), strings.ToLower(item.New)}]++
 		}
 	}
 	for i, item := range plan.Items {
-		if item.New != "" && item.Kind != "folder" && taken[strings.ToLower(item.New)] > 1 {
-			plan.Items[i].New = ""
-			plan.Items[i].Reason = "conflict"
+		if item.New == "" || item.Kind == "folder" {
+			continue
+		}
+		key := strings.ToLower(item.New)
+		conflict := proposed[target{strings.ToLower(item.Into), key}] > 1
+		for _, name := range existing[key] {
+			if name != item.Old {
+				conflict = true
+				break
+			}
+		}
+		if conflict {
+			plan.Items[i].New, plan.Items[i].Into, plan.Items[i].Reason = "", "", "conflict"
 		}
 	}
 }
@@ -1655,6 +1662,51 @@ func (t *TMDB) Renamed(dir, oldName, newName, newDir string) {
 	}
 }
 
+// selectedFileMatch does not ask the containing folder which series a file
+// belongs to. Directory inheritance is a separate, explicitly labelled fallback.
+func (t *TMDB) selectedFileMatch(ctx context.Context, dir, name string, episode int) (*Poster, bool, error) {
+	t.mu.Lock()
+	cached := t.entries[Key(name)]
+	if cached != nil && cached.Manual && (cached.Dir == dir || cached.Dir == "") {
+		copy := *cached
+		t.mu.Unlock()
+		return &copy, true, nil
+	}
+	t.mu.Unlock()
+	if IsInternalName(name) || adultCode.MatchString(name) || bdMenuTag.MatchString(name) {
+		return nil, true, nil
+	}
+	if episode == 0 {
+		if Skip(name) {
+			return nil, true, nil
+		}
+		fp, err := t.lookupBase(ctx, name)
+		return fp, true, err
+	}
+	// Ask by the release title preceding a clear episode marker. A bare
+	// S02E03 has no independent identity; don't search for the number.
+	for _, re := range []*regexp.Regexp{epSxxEyy, epSeasonNum, epCN, epTag, epDash} {
+		if loc := re.FindStringIndex(name); loc != nil {
+			prefix := strings.Trim(name[:loc[0]], " .-_")
+			query, _, id, imdb := CleanName(prefix)
+			if query == "" && id == 0 && imdb == "" {
+				return nil, false, nil
+			}
+			fp, err := t.lookupBase(ctx, prefix)
+			if err != nil {
+				return nil, true, err
+			}
+			if fp == nil || fp.None || fp.Kind != "tv" {
+				return nil, true, nil
+			}
+			return fp, true, nil
+		}
+	}
+	// Bare numbers are the only other inputs that can safely inherit.
+	base := strings.TrimSuffix(name, stdpath.Ext(name))
+	return nil, !epBare.MatchString(strings.TrimSpace(base)), nil
+}
+
 // PlanFiles proposes names for chosen files of a folder, each by its own match:
 // a folder of different films ("电影/阿凡达.mkv, 盗梦空间.mkv") names every film
 // after itself. Episode files, which name no film, fall back to the folder's plan.
@@ -1679,43 +1731,98 @@ func (t *TMDB) PlanFiles(ctx context.Context, dir string, entries []RenameEntry,
 			}
 			folderPlan = p
 		}
+		// Only an otherwise unidentified, numbered episode may borrow a TV
+		// folder's identity. A random file in a movie folder is not that film.
+		if folderPlan.Subject == nil || folderPlan.Subject.Kind != "tv" {
+			return RenameItem{Old: v, Kind: "video", Reason: "unknown"}, nil
+		}
 		for _, item := range folderPlan.Items {
 			if item.Old == v && item.Kind == "video" {
+				item.MatchedBy = "folder"
 				return item, nil
 			}
 		}
 		return RenameItem{Old: v, Kind: "video", Reason: "unknown"}, nil
 	}
 	newBase := map[string]string{}
+	into := map[string]string{}
+	matchSource := map[string]string{}
+	ambiguousStem := map[string]bool{}
 	asked := 0
 	for _, e := range entries {
-		if e.IsDir || !picked[e.Name] || !mediaExt.MatchString(e.Name) {
+		if e.IsDir || !picked[e.Name] || !mediaExt.MatchString(e.Name) || IsJunk(e) {
 			continue
 		}
 		item := RenameItem{Old: e.Name, Kind: "video"}
-		if !Skip(e.Name) && asked < 60 {
+		seasonTag, ep := ParseEpisode(e.Name)
+		switch {
+		case asked >= 60:
+			item.Reason = "unknown" // do not re-label unexamined files after the bound
+		default:
 			asked++
-			fp, err := t.resolve(ctx, e.Name, dir)
+			fp, ownTitle, err := t.selectedFileMatch(ctx, dir, e.Name, ep)
 			if err != nil {
 				return nil, err
 			}
-			if !fp.None && fp.Kind == "movie" {
-				item.New = titleYear(SafeName(fp.Title), fp.Year) + extOf(e.Name)
+			if fp != nil && !fp.None && fp.ID > 0 && SafeName(fp.Title) != "" {
+				item.MatchedBy = "file"
+				switch fp.Kind {
+				case "movie":
+					item.New = titleYear(SafeName(fp.Title), fp.Year) + extOf(e.Name)
+				case "tv":
+					s := seasonTag
+					if season > 0 {
+						s = season
+					} else if s == 0 {
+						s = fp.Season
+					}
+					switch {
+					case ep <= 0:
+						item.Reason = "no-episode"
+					case s <= 0:
+						item.Reason = "pick-season"
+					default:
+						item.Season, item.Episode = s, ep
+						stem := fmt.Sprintf("%s - S%02dE%02d", SafeName(fp.Title), s, ep)
+						if title := SafeName(t.episodeTitles(ctx, fp.ID, s)[ep]); title != "" && !placeholderTitle.MatchString(title) {
+							stem += " - " + title
+						}
+						item.New = stem + extOf(e.Name)
+					}
+				}
+			}
+			if item.MatchedBy == "" {
+				if ownTitle || ep <= 0 {
+					item.Reason = "unknown"
+				} else {
+					var err error
+					item, err = fromFolder(e.Name)
+					if err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
-		if item.New == "" {
-			var err error
-			if item, err = fromFolder(e.Name); err != nil {
-				return nil, err
-			}
-		}
-		if item.New == item.Old {
+		if item.New == item.Old && item.Into == "" {
 			item.New, item.Reason = "", "same"
 		}
-		if item.New != "" {
-			newBase[strings.TrimSuffix(e.Name, stdpath.Ext(e.Name))] = strings.TrimSuffix(item.New, extOf(e.Name))
-		}
 		plan.Items = append(plan.Items, item)
+	}
+	// A subtitle should not follow a video whose own rename was suppressed.
+	markConflicts(plan, entries)
+	for _, v := range plan.Items {
+		if v.New == "" {
+			continue
+		}
+		oldStem := strings.TrimSuffix(v.Old, stdpath.Ext(v.Old))
+		newStem := strings.TrimSuffix(v.New, stdpath.Ext(v.New))
+		if prior, ok := newBase[oldStem]; ok && (prior != newStem || into[oldStem] != v.Into) {
+			ambiguousStem[oldStem] = true
+		}
+		newBase[oldStem], into[oldStem] = newStem, v.Into
+		if matchSource[oldStem] != "folder" {
+			matchSource[oldStem] = v.MatchedBy
+		}
 	}
 	for _, e := range entries {
 		if e.IsDir || !subtitleExt.MatchString(e.Name) {
@@ -1727,8 +1834,8 @@ func (t *TMDB) PlanFiles(ctx context.Context, dir string, entries []RenameEntry,
 				best = old
 			}
 		}
-		if best != "" {
-			plan.Items = append(plan.Items, RenameItem{Old: e.Name, New: newBase[best] + e.Name[len(best):], Kind: "subtitle"})
+		if best != "" && !ambiguousStem[best] {
+			plan.Items = append(plan.Items, RenameItem{Old: e.Name, New: newBase[best] + e.Name[len(best):], Kind: "subtitle", Into: into[best], MatchedBy: matchSource[best]})
 		}
 	}
 	if folderPlan != nil {
@@ -1741,11 +1848,8 @@ func (t *TMDB) PlanFiles(ctx context.Context, dir string, entries []RenameEntry,
 // sweepFilm: a video this size or larger is a film's or an episode's, never an ad.
 const sweepFilm = 100 << 20
 
-// JunkToSweep picks what of a library folder goes when it is only looked at
-// (no 整理 run): its ads and leftovers, but only beside a film or an episode
-// (a video of 100 MB or more), so a folder of small files is never emptied by
-// guesswork; or the whole folder, when it holds nothing but ads ("Torrent
-// Downloaded From/", "6v电影APP 有他不迷路/").
+// JunkToSweep classifies a listing. It is a pure classifier, not authorization
+// to modify anything, and is not invoked by the folder-browsing path.
 func JunkToSweep(entries []RenameEntry) (names []string, whole bool) {
 	film, others := false, 0
 	for _, e := range entries {

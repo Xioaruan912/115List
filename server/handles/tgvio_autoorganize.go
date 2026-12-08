@@ -335,7 +335,7 @@ func autoOrganizeRound() {
 		setActive(dir, "")
 		delete(autoLanding, dir)
 		delete(autoLandingSince, dir)
-		noteAuto(autoNote{Path: final, At: time.Now(), Done: true, Batch: lastAutoBatch})
+		noteAuto(autoNote{Path: final, At: time.Now(), Done: true, Batch: why.batch})
 		delete(autoTried, dir)
 		_ = organizeStore().Mark(dir, false)
 		if final != dir {
@@ -362,13 +362,13 @@ func mergeIntoSeries(ctx context.Context, dir, final string) {
 	}
 	setActive(parent, "organizing")
 	defer setActive(parent, "")
-	done, merged, _, err := autoOrganize(ctx, parent)
+	done, merged, why, err := autoOrganize(ctx, parent)
 	if err != nil {
 		log.Warnf("tgvio auto organize (series) %s: %v", parent, err)
 		return
 	}
 	if done {
-		noteAuto(autoNote{Path: merged, At: time.Now(), Done: true, Batch: lastAutoBatch})
+		noteAuto(autoNote{Path: merged, At: time.Now(), Done: true, Batch: why.batch})
 		log.Infof("tgvio auto organize: series %s -> %s", parent, merged)
 	}
 }
@@ -551,10 +551,8 @@ type autoFolder struct {
 // when nothing needs a person. done is false (and nothing is changed) when the
 // download has not landed yet, or a person has to look (final is "" then);
 // final is the folder's path afterwards.
-var lastAutoBatch string // the journal run autoOrganize used last (one round at a time)
-
 // autoWhy: what a person has to look at, and in which folder (as the user sees it below root).
-type autoWhy struct{ need, folder string }
+type autoWhy struct{ need, folder, batch string }
 
 func autoOrganize(ctx context.Context, root string) (done bool, final string, why autoWhy, err error) {
 	release, ok := acquireOrganize([]string{root, stdpath.Dir(root)}, "", false)
@@ -600,7 +598,7 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 			return false, root, why, err
 		}
 		if plan.Reason != "" || plan.Need != "" {
-			return false, "", autoWhy{firstOf(plan.Need, plan.Reason), strings.TrimPrefix(f.Path, root)}, nil // a person decides
+			return false, "", autoWhy{need: firstOf(plan.Need, plan.Reason), folder: strings.TrimPrefix(f.Path, root)}, nil // a person decides
 		}
 		for _, item := range plan.Items {
 			if item.Kind != "video" {
@@ -609,7 +607,7 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 			videos++
 			// A video without a name (no episode number, a conflict) or a version to confirm: a person decides.
 			if item.New == "" && item.Reason != "same" || item.Reason == "version" {
-				return false, "", autoWhy{firstOf(item.Reason, "unknown"), strings.TrimPrefix(f.Path, root)}, nil
+				return false, "", autoWhy{need: firstOf(item.Reason, "unknown"), folder: strings.TrimPrefix(f.Path, root)}, nil
 			}
 		}
 		folders = append(folders, &autoFolder{path: f.Path, depth: f.Depth, plan: plan})
@@ -631,7 +629,7 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 	final = root
 	pause := func() { time.Sleep(250 * time.Millisecond) }
 	batch := "auto-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	lastAutoBatch = batch
+	why.batch = batch
 	var admin uint
 	if u, ok := ctx.Value(conf.UserKey).(*model.User); ok {
 		admin = u.ID
@@ -745,6 +743,9 @@ func TgvioOrganizeRecent(c *gin.Context) {
 		}
 		if shown, ok := user.ShowPath(n.Path); ok {
 			n.Path = shown
+			if !canUndoBatch(user.ID, n.Batch) {
+				n.Batch = ""
+			}
 			out = append(out, n)
 		}
 	}

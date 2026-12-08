@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -172,8 +173,9 @@ func TgvioVideo(c *gin.Context) {
 	videoTickets.Lock()
 	videoTickets.m[ticket].storage, videoTickets.m[ticket].obj, videoTickets.m[ticket].qualities = storage, obj, qualities
 	videoTickets.Unlock()
-	if req.Prewarm {
-		go prewarmCloudVideo(real, cloud, obj, qualities, req.Quality, 1, nil)
+	if req.Prewarm && req.Quality != "origin" {
+		ns := hlsSegmentNamespace(hlsObjectRevision(storage.GetStorage().ID, real, obj), ticket)
+		go prewarmCloudVideo(ns, cloud, obj, qualities, req.Quality, 1, nil)
 	}
 	common.SuccessResp(c, gin.H{"qualities": qualities, "ticket": ticket, "private": priv})
 }
@@ -352,22 +354,52 @@ var (
 	prewarmSem  = make(chan struct{}, 3)
 )
 
-func segCacheKey(path, quality string, index int) string {
-	return path + "\x00" + quality + "\x00" + strconv.Itoa(index)
+// A path or an mtime alone can describe a replacement. Without a usable
+// digest, keep bytes isolated to the specific resolved ticket.
+func hlsObjectRevision(storageID uint, path string, obj model.Obj) string {
+	if obj == nil {
+		return ""
+	}
+	digest := func(ht *utils.HashType) string {
+		raw := strings.TrimSpace(obj.GetHash().GetHash(ht))
+		if len(raw) != ht.Width {
+			return ""
+		}
+		if _, err := hex.DecodeString(raw); err != nil {
+			return ""
+		}
+		return strings.ToLower(raw)
+	}
+	h1, h256 := digest(utils.SHA1), digest(utils.SHA256)
+	if h1 == "" && h256 == "" {
+		return ""
+	}
+	return fmt.Sprintf("rev:%d:%q:%q:%d:%d:%s:%s", storageID, path, obj.GetID(), obj.GetSize(), obj.ModTime().UnixNano(), h1, h256)
+}
+
+func hlsSegmentNamespace(revision, ticket string) string {
+	if revision != "" {
+		return revision
+	}
+	return "ticket:" + ticket
+}
+
+func segCacheKey(namespace, quality string, index int) string {
+	return namespace + "\x00" + quality + "\x00" + strconv.Itoa(index)
 }
 
 func getOrFetchStartupSegment(
 	ctx context.Context,
 	cloud tgvio.CloudVideo,
 	obj model.Obj,
-	path, quality string,
+	namespace, quality string,
 	playlist *tgvio.CloudPlaylist,
 	index int,
 ) ([]byte, bool, error) {
 	if index < 0 || playlist == nil || index >= len(playlist.Segments) {
 		return nil, false, nil
 	}
-	key := segCacheKey(path, quality, index)
+	key := segCacheKey(namespace, quality, index)
 	if data, ok := hotSegCache.get(key); ok {
 		return data, true, nil
 	}
@@ -427,10 +459,10 @@ func getOrFetchStartupSegment(
 }
 
 func pickPrewarmQuality(qualities []tgvio.CloudQuality, preferred string) (tgvio.CloudQuality, bool) {
-	if len(qualities) == 0 {
+	if preferred == "origin" || len(qualities) == 0 {
 		return tgvio.CloudQuality{}, false
 	}
-	if preferred != "" && preferred != "auto" && preferred != "origin" {
+	if preferred != "" && preferred != "auto" {
 		for _, q := range qualities {
 			if q.Name == preferred || q.ID == preferred {
 				return q, true
@@ -450,7 +482,7 @@ func pickPrewarmQuality(qualities []tgvio.CloudQuality, preferred string) (tgvio
 }
 
 func prewarmCloudVideo(
-	path string,
+	namespace string,
 	cloud tgvio.CloudVideo,
 	obj model.Obj,
 	qualities []tgvio.CloudQuality,
@@ -488,7 +520,7 @@ func prewarmCloudVideo(
 		}
 	}
 	for segIdx := 0; segIdx < maxSegs && segIdx < len(pl.Segments); segIdx++ {
-		data, cached, err := getOrFetchStartupSegment(bgCtx, cloud, obj, path, pick.ID, pl, segIdx)
+		data, cached, err := getOrFetchStartupSegment(bgCtx, cloud, obj, namespace, pick.ID, pl, segIdx)
 		if segIdx == 0 && (!cached || err != nil || len(data) > 3500<<10) {
 			break
 		}
@@ -544,7 +576,8 @@ func TgvioHLS(c *gin.Context) {
 		return
 	}
 
-	if data, hit := hotSegCache.get(segCacheKey(ticketPath, quality, index)); hit {
+	namespace := hlsSegmentNamespace(hlsObjectRevision(storage.GetStorage().ID, ticketPath, obj), c.Param("ticket"))
+	if data, hit := hotSegCache.get(segCacheKey(namespace, quality, index)); hit {
 		c.Header("Content-Type", "video/mp2t")
 		c.Header("Cache-Control", "private, max-age=3600")
 		http.ServeContent(c.Writer, c.Request, file, time.Time{}, bytes.NewReader(data))
@@ -562,7 +595,7 @@ func TgvioHLS(c *gin.Context) {
 	}
 
 	if index <= 2 && c.GetHeader("Range") == "" {
-		if data, cached, err := getOrFetchStartupSegment(ctx, cloud, obj, ticketPath, quality, playlist, index); err == nil && cached {
+		if data, cached, err := getOrFetchStartupSegment(ctx, cloud, obj, namespace, quality, playlist, index); err == nil && cached {
 			c.Header("Content-Type", "video/mp2t")
 			c.Header("Cache-Control", "private, max-age=3600")
 			http.ServeContent(c.Writer, c.Request, file, time.Time{}, bytes.NewReader(data))

@@ -12,6 +12,7 @@ export interface RenameItem {
   into?: string;
   season?: number;
   episode?: number;
+  matched_by?: "file" | "folder";
   /** Size of a version of an episode. */
   size?: number;
   reason?: "same" | "no-episode" | "several" | "conflict" | "unknown" | "pick-season" | "inner" | "version" | "spill";
@@ -39,7 +40,7 @@ export interface RenamePlan {
 /** What the folder above a subfolder was planned as. */
 export interface RenameInherit { kind: string; id: number; season?: number; film?: boolean }
 
-export interface RenameResult { old: string; new: string; error?: string }
+export interface RenameResult { old: string; new: string; error?: string; undoable?: boolean }
 
 /** Whether a row proposes something: a new name, a deletion or an unwrap. */
 export const doable = (item: RenameItem): boolean => !!item.new || !!item.action;
@@ -58,5 +59,5 @@ export const tmdbRename = {
   /** Recent 整理 runs, newest first; `undone` once put back. */
   journal: () => get<{ items: { id: string; at: string; root: string; changes: number; deleted: number; undone: boolean }[] }>("/tgvio/rename/journal"),
   /** Puts a 整理 run back, last change first (deleted ads stay deleted). */
-  undo: (id: string) => post<{ changes: number }>("/tgvio/rename/undo", { id }),
+  undo: (id: string) => post<{ changes: number; deleted?: number }>("/tgvio/rename/undo", { id }),
 };

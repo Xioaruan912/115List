@@ -85,9 +85,10 @@ function PaletteBody({ path }: { path: string }) {
   const debounced = useDebounced(query.trim(), 320);
   const indexed = !!settings.search_index && settings.search_index !== "none";
 
+  const profileId = useProfiles(state => state.activeId);
   const cinemaLib = useQuery({
-    queryKey: ["library"],
-    queryFn: fetchLibrary,
+    queryKey: ["library", me?.id, profileId],
+    queryFn: ({signal}) => fetchLibrary(signal),
     enabled: !isGuest(me),
     staleTime: 5 * 60_000,
     retry: false,

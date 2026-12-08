@@ -44,12 +44,6 @@ var (
 	shortsTotalDirs   int
 	shortsLastError   string
 
-	shortsDedupMu      sync.Mutex
-	shortsDedupRunning bool
-	shortsDedupDone    int
-	shortsDedupTotal   int
-	shortsDedupFailed  int
-
 	shortsWarmMu      sync.Mutex
 	shortsWarmRunning bool
 	shortsWarmDone    int
@@ -63,12 +57,6 @@ func shortsWarmStatus() (running bool, done, total int) {
 	shortsWarmMu.Lock()
 	defer shortsWarmMu.Unlock()
 	return shortsWarmRunning, shortsWarmDone, shortsWarmTotal
-}
-
-func shortsDedupStatus() (running bool, done, total, failed int) {
-	shortsDedupMu.Lock()
-	defer shortsDedupMu.Unlock()
-	return shortsDedupRunning, shortsDedupDone, shortsDedupTotal, shortsDedupFailed
 }
 
 func shortsScanStatus() (running bool, scanned, total int, lastErr string) {
@@ -86,7 +74,6 @@ type tgvioManifest struct {
 		Path            string  `json:"path"`
 		OriginalName    string  `json:"original_name"`
 		SizeBytes       int64   `json:"size_bytes"`
-		Sha256          string  `json:"sha256"`
 		Width           int     `json:"width"`
 		Height          int     `json:"height"`
 		DurationSeconds float64 `json:"duration_seconds"`
@@ -291,7 +278,8 @@ func indexLooseShort(store *tgvio.ShortsStore, dir string, o model.Obj, dateHint
 		Date:    date,
 		Size:    o.GetSize(),
 		ModTime: o.ModTime().Unix(),
-		Sha1:    strings.ToLower(strings.TrimSpace(o.GetHash().GetHash(utils.SHA1))),
+		Sha1:    o.GetHash().GetHash(utils.SHA1),
+		Sha256:  o.GetHash().GetHash(utils.SHA256),
 		Starred: starred,
 		Tags:    tags,
 	})
@@ -302,7 +290,6 @@ type shortManifestMedia struct {
 	duration     float64
 	width        int
 	height       int
-	sha256       string
 	index        int
 }
 
@@ -369,7 +356,6 @@ func crawlShortsSubtree(ctx context.Context, store *tgvio.ShortsStore, dir, date
 					duration:     item.DurationSeconds,
 					width:        item.Width,
 					height:       item.Height,
-					sha256:       item.Sha256,
 					index:        item.Index,
 				}
 			}
@@ -437,7 +423,7 @@ func crawlShortsSubtree(ctx context.Context, store *tgvio.ShortsStore, dir, date
 				Height:     meta.height,
 				Duration:   meta.duration,
 				Sha1:       strings.ToLower(strings.TrimSpace(v.GetHash().GetHash(utils.SHA1))),
-				Sha256:     meta.sha256,
+				Sha256:     v.GetHash().GetHash(utils.SHA256),
 				Starred:    starred,
 				Tags:       tags,
 			})
@@ -820,7 +806,6 @@ func TgvioShortsList(c *gin.Context) {
 		}
 	}
 
-	dedupRunning, dedupDone, dedupTotal, dedupFailed := shortsDedupStatus()
 	warmRunning, warmDone, warmTotal := shortsWarmStatus()
 	common.SuccessResp(c, gin.H{
 		"paths":            shownPaths,
@@ -832,10 +817,6 @@ func TgvioShortsList(c *gin.Context) {
 		"total_dirs":       total,
 		"scan_error":       lastErr,
 		"pending_thumbs":   0,
-		"dedup_running":    dedupRunning,
-		"dedup_done":       dedupDone,
-		"dedup_total":      dedupTotal,
-		"dedup_failed":     dedupFailed,
 		"thumb_warming":    warmRunning,
 		"thumb_warm_done":  warmDone,
 		"thumb_warm_total": warmTotal,
@@ -904,33 +885,29 @@ func TgvioShortsTags(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"item": it, "all_tags": shortsStore().AllTags()})
 }
 
-// TgvioShortsDelete: POST /api/tgvio/shorts/delete {key}
+// TgvioShortsDelete: POST /api/tgvio/shorts/delete {key, confirm_delete}
 func TgvioShortsDelete(c *gin.Context) {
-	if _, ok := requireAdultUnlocked(c); !ok {
+	user, ok := requireAdultUnlocked(c)
+	if !ok {
+		return
+	}
+	if !user.CanRemove() {
+		common.ErrorStrResp(c, "没有删除权限", http.StatusForbidden)
 		return
 	}
 	var req struct {
-		Key string `json:"key"`
+		Key           string `json:"key"`
+		ConfirmDelete bool   `json:"confirm_delete"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.Key == "" {
-		common.ErrorStrResp(c, "key is required", 400)
+	if err := c.ShouldBindJSON(&req); err != nil || req.Key == "" || !req.ConfirmDelete {
+		common.ErrorStrResp(c, "请确认删除所选文件", http.StatusBadRequest)
 		return
 	}
-	it, ok := shortsStore().Get(req.Key)
-	if !ok {
-		common.ErrorStrResp(c, "short video not found", 404)
+	if code, err := removeIndexedShort(c.Request.Context(), shortsStore(), user, req.Key); err != nil {
+		common.ErrorResp(c, err, code)
 		return
 	}
-	if !shortsStore().IsUnderShortsPath(it.Key) {
-		common.ErrorStrResp(c, "path outside shorts roots", 403)
-		return
-	}
-	if err := fs.Remove(c.Request.Context(), it.Key); err != nil {
-		common.ErrorResp(c, err, 500)
-		return
-	}
-	shortsStore().Delete(it.Key)
-	common.SuccessResp(c, gin.H{"removed": it.Key})
+	common.SuccessResp(c, gin.H{"removed": req.Key})
 }
 
 // TgvioShortsDuplicates: GET /api/tgvio/shorts/duplicates
@@ -944,90 +921,24 @@ func TgvioShortsDuplicates(c *gin.Context) {
 	for _, g := range groups {
 		row := make([]shortItemView, 0, len(g))
 		for _, it := range g {
+			if !user.Sees(it.Key) || !shortsStore().Covers(it.Key) {
+				continue
+			}
 			row = append(row, toShortView(user, it))
 		}
-		out = append(out, row)
+		if len(row) > 1 {
+			out = append(out, row)
+		}
 	}
-	dedupRunning, dedupDone, dedupTotal, dedupFailed := shortsDedupStatus()
-	common.SuccessResp(c, gin.H{
-		"groups":        out,
-		"dedup_running": dedupRunning,
-		"dedup_done":    dedupDone,
-		"dedup_total":   dedupTotal,
-		"dedup_failed":  dedupFailed,
-	})
+	common.SuccessResp(c, gin.H{"groups": out, "preview_only": true})
 }
 
-// TgvioShortsDedup: POST /api/tgvio/shorts/dedup
-// Launches a background server-side deduplication job keeping the 1st item of every duplicate group.
+// Refuse writes from old clients as well as the new read-only preview UI.
 func TgvioShortsDedup(c *gin.Context) {
 	if _, ok := requireAdultUnlocked(c); !ok {
 		return
 	}
-	shortsDedupMu.Lock()
-	if shortsDedupRunning {
-		done, total, failed := shortsDedupDone, shortsDedupTotal, shortsDedupFailed
-		shortsDedupMu.Unlock()
-		common.SuccessResp(c, gin.H{"started": false, "running": true, "done": done, "total": total, "failed": failed})
-		return
-	}
-	store := shortsStore()
-	groups := store.Duplicates()
-	var targets []tgvio.ShortItem
-	for _, g := range groups {
-		if len(g) > 1 {
-			targets = append(targets, g[1:]...)
-		}
-	}
-	if len(targets) == 0 {
-		shortsDedupMu.Unlock()
-		common.SuccessResp(c, gin.H{"started": false, "running": false, "done": 0, "total": 0, "failed": 0})
-		return
-	}
-	shortsDedupRunning = true
-	shortsDedupDone = 0
-	shortsDedupTotal = len(targets)
-	shortsDedupFailed = 0
-	shortsDedupMu.Unlock()
-
-	go func(list []tgvio.ShortItem) {
-		defer func() {
-			store.SaveNow()
-			shortsDedupMu.Lock()
-			shortsDedupRunning = false
-			shortsDedupMu.Unlock()
-		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-		defer cancel()
-		for i, it := range list {
-			if ctx.Err() != nil {
-				return
-			}
-			if i > 0 && !pace115(ctx, 250*time.Millisecond) {
-				return
-			}
-			if !store.IsUnderShortsPath(it.Key) {
-				shortsDedupMu.Lock()
-				shortsDedupFailed++
-				shortsDedupDone++
-				shortsDedupMu.Unlock()
-				continue
-			}
-			if err := fs.Remove(ctx, it.Key); err != nil {
-				shortsDedupMu.Lock()
-				shortsDedupFailed++
-				shortsDedupDone++
-				shortsDedupMu.Unlock()
-				continue
-			}
-			store.Delete(it.Key)
-			shortsDedupMu.Lock()
-			shortsDedupDone++
-			shortsDedupMu.Unlock()
-		}
-	}(targets)
-
-	common.SuccessResp(c, gin.H{"started": true, "running": true, "done": 0, "total": len(targets), "failed": 0})
+	common.ErrorStrResp(c, "重复视频仅支持预览，未删除任何文件", http.StatusConflict)
 }
 
 // TgvioShortsWatched: POST /api/tgvio/shorts/watched {key?: string, clear?: bool, meta_only?: bool, width?: int, height?: int, duration?: float64}
@@ -1069,13 +980,15 @@ func TgvioShortsWatched(c *gin.Context) {
 
 // TgvioShortsBatch: POST /api/tgvio/shorts/batch {keys, action: "star"|"unstar"|"tag"|"delete", tags?}
 func TgvioShortsBatch(c *gin.Context) {
-	if _, ok := requireAdultUnlocked(c); !ok {
+	user, ok := requireAdultUnlocked(c)
+	if !ok {
 		return
 	}
 	var req struct {
-		Keys   []string `json:"keys"`
-		Action string   `json:"action"`
-		Tags   []string `json:"tags"`
+		Keys          []string `json:"keys"`
+		Action        string   `json:"action"`
+		Tags          []string `json:"tags"`
+		ConfirmDelete bool     `json:"confirm_delete"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || len(req.Keys) == 0 {
 		common.ErrorStrResp(c, "keys and action are required", 400)
@@ -1093,29 +1006,81 @@ func TgvioShortsBatch(c *gin.Context) {
 		n := store.BatchAddTags(req.Keys, req.Tags)
 		common.SuccessResp(c, gin.H{"done": n, "all_tags": store.AllTags()})
 	case "delete":
+		if !user.CanRemove() {
+			common.ErrorStrResp(c, "没有删除权限", http.StatusForbidden)
+			return
+		}
+		if !req.ConfirmDelete {
+			common.ErrorStrResp(c, "请确认删除所选文件", http.StatusBadRequest)
+			return
+		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 3*time.Minute)
 		defer cancel()
-		done, failed := 0, 0
-		for i, k := range req.Keys {
-			if i > 0 && !pace115(ctx, 200*time.Millisecond) {
-				break
-			}
-			it, ok := store.Get(k)
-			if !ok || !store.IsUnderShortsPath(it.Key) {
-				failed++
-				continue
-			}
-			if err := fs.Remove(ctx, it.Key); err != nil {
-				failed++
-				continue
-			}
-			store.Delete(it.Key)
-			done++
-		}
-		common.SuccessResp(c, gin.H{"done": done, "failed": failed})
+		result := deleteShortBatch(ctx, req.Keys, func(ctx context.Context, k string) error {
+			_, err := removeIndexedShort(ctx, store, user, k)
+			return err
+		}, 200*time.Millisecond)
+		common.SuccessResp(c, result)
 	default:
 		common.ErrorStrResp(c, "unsupported batch action", 400)
 	}
+}
+
+// Manual deletes target an explicitly selected file. Do not remove an entry
+// that is no longer visible, is now a directory, or disagrees with the index.
+func removeIndexedShort(ctx context.Context, store *tgvio.ShortsStore, user *model.User, k string) (int, error) {
+	it, ok := store.Get(k)
+	if !ok || !user.Sees(k) || !store.Covers(k) || it.Key != k {
+		return http.StatusNotFound, fmt.Errorf("not an accessible indexed short")
+	}
+	obj, err := fs.Get(ctx, k, &fs.GetArgs{})
+	if err != nil || obj == nil || obj.IsDir() || obj.GetSize() != it.Size || obj.ModTime().Unix() != it.ModTime {
+		return http.StatusConflict, fmt.Errorf("short changed or unavailable")
+	}
+	for ht, want := range map[*utils.HashType]string{utils.SHA1: it.Sha1, utils.SHA256: it.Sha256} {
+		if want != "" && !strings.EqualFold(want, obj.GetHash().GetHash(ht)) {
+			return http.StatusConflict, fmt.Errorf("short digest changed or unavailable")
+		}
+	}
+	if err := fs.Remove(ctx, k); err != nil {
+		return http.StatusInternalServerError, err
+	}
+	store.Delete(k)
+	return http.StatusOK, nil
+}
+
+type shortDeleteResult struct {
+	Done        int      `json:"done"`
+	Failed      int      `json:"failed"`
+	Unprocessed int      `json:"unprocessed"`
+	DeletedKeys []string `json:"deleted_keys"`
+}
+
+// Count an attempted but unconfirmed delete as failed. Leave untouched items
+// unprocessed so a timeout can never look like a successful batch.
+func deleteShortBatch(ctx context.Context, keys []string, remove func(context.Context, string) error, delay time.Duration) shortDeleteResult {
+	seen := make(map[string]bool, len(keys))
+	unique := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if !seen[k] {
+			unique = append(unique, k)
+			seen[k] = true
+		}
+	}
+	r := shortDeleteResult{DeletedKeys: []string{}}
+	for i, k := range unique {
+		if (i > 0 && delay > 0 && !pace115(ctx, delay)) || ctx.Err() != nil {
+			r.Unprocessed = len(unique) - i
+			break
+		}
+		if err := remove(ctx, k); err != nil {
+			r.Failed++
+			continue
+		}
+		r.Done++
+		r.DeletedKeys = append(r.DeletedKeys, k)
+	}
+	return r
 }
 
 func warmCaptureOneShort(ctx context.Context, it tgvio.ShortItem, dir string) bool {
@@ -1364,6 +1329,7 @@ func TgvioShortsThumbWarm(c *gin.Context) {
 }
 
 type shortsPlayEntry struct {
+	revision  string
 	ticket    string
 	qualities []tgvio.CloudQuality
 	expires   time.Time
@@ -1404,71 +1370,74 @@ func TgvioShortsPlay(c *gin.Context) {
 	var qualities []tgvio.CloudQuality
 	ticket := ""
 	preferredQ := strings.TrimSpace(c.Query("q"))
-	now := time.Now()
-	shortsPlayCache.Lock()
-	if cached, hit := shortsPlayCache.m[it.Key]; hit && now.Before(cached.expires) {
-		if tObj, valid := lookupTicket(cached.ticket); valid {
-			ticket = cached.ticket
-			qualities = cached.qualities
-			if cl, ok := tObj.storage.(tgvio.CloudVideo); ok && tObj.obj != nil {
-				go prewarmCloudVideo(it.Key, cl, tObj.obj, qualities, preferredQ, 2, func(d float64) {
-					if it.Duration <= 0 {
-						shortsStore().SetDuration(it.Key, d)
-					}
-				})
-			}
-		}
+	originURL := "/d" + utils.EncodePath(it.Key, true) + "?sign=" + sign.Sign(it.Key)
+	info := gin.H{
+		"dir":        shownDir,
+		"name":       it.Name,
+		"password":   folderPwd,
+		"ticket":     "",
+		"qualities":  []tgvio.CloudQuality{},
+		"origin_url": originURL,
 	}
-	shortsPlayCache.Unlock()
-
-	if ticket == "" {
-		if storage, actual, err := op.GetStorageAndActualPath(it.Key); err == nil {
-			if cloud, ok := storage.(tgvio.CloudVideo); ok {
-				ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
-				defer cancel()
-				if obj, err := op.Get(ctx, storage, actual); err == nil && obj != nil {
+	// Direct playback does not need any 115 HLS quality or segment requests.
+	if preferredQ == "origin" {
+		common.SuccessResp(c, info)
+		return
+	}
+	// Re-resolve the object before consulting the playback cache. If the driver
+	// cannot supply a content digest, tickets stay isolated rather than guessing.
+	storage, actual, err := op.GetStorageAndActualPath(it.Key)
+	if err == nil {
+		if cloud, ok := storage.(tgvio.CloudVideo); ok {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 8*time.Second)
+			defer cancel()
+			if obj, err := op.Get(ctx, storage, actual); err == nil && obj != nil && !obj.IsDir() {
+				revision := hlsObjectRevision(storage.GetStorage().ID, it.Key, obj)
+				now := time.Now()
+				if revision != "" {
+					shortsPlayCache.Lock()
+					cached, hit := shortsPlayCache.m[it.Key]
+					shortsPlayCache.Unlock()
+					if hit && cached.revision == revision && now.Before(cached.expires) {
+						if _, valid := lookupTicket(cached.ticket); valid {
+							ticket, qualities = cached.ticket, cached.qualities
+						}
+					}
+				}
+				if ticket == "" {
 					if qs, err := cloud.CloudQualities(ctx, obj); err == nil && len(qs) > 0 {
 						qualities = qs
 						ticket = issueTicket(it.Key)
 						videoTickets.Lock()
 						videoTickets.m[ticket].storage, videoTickets.m[ticket].obj, videoTickets.m[ticket].qualities = storage, obj, qs
 						videoTickets.Unlock()
-
-						shortsPlayCache.Lock()
-						if len(shortsPlayCache.m) > 1000 {
-							for k, v := range shortsPlayCache.m {
-								if now.After(v.expires) {
-									delete(shortsPlayCache.m, k)
+						if revision != "" {
+							shortsPlayCache.Lock()
+							if len(shortsPlayCache.m) > 1000 {
+								for k, v := range shortsPlayCache.m {
+									if !now.Before(v.expires) {
+										delete(shortsPlayCache.m, k)
+									}
 								}
 							}
+							shortsPlayCache.m[it.Key] = shortsPlayEntry{revision: revision, ticket: ticket, qualities: qs, expires: now.Add(25 * time.Minute)}
+							shortsPlayCache.Unlock()
 						}
-						shortsPlayCache.m[it.Key] = shortsPlayEntry{
-							ticket:    ticket,
-							qualities: qs,
-							expires:   now.Add(25 * time.Minute),
-						}
-						shortsPlayCache.Unlock()
-
-						go prewarmCloudVideo(it.Key, cloud, obj, qs, preferredQ, 2, func(d float64) {
-							if it.Duration <= 0 {
-								shortsStore().SetDuration(it.Key, d)
-							}
-						})
 					}
+				}
+				if ticket != "" {
+					go prewarmCloudVideo(hlsSegmentNamespace(revision, ticket), cloud, obj, qualities, preferredQ, 2, func(d float64) {
+						if it.Duration <= 0 {
+							shortsStore().SetDuration(it.Key, d)
+						}
+					})
 				}
 			}
 		}
 	}
 
-	originURL := "/d" + utils.EncodePath(it.Key, true) + "?sign=" + sign.Sign(it.Key)
-	common.SuccessResp(c, gin.H{
-		"dir":        shownDir,
-		"name":       it.Name,
-		"password":   folderPwd,
-		"ticket":     ticket,
-		"qualities":  qualities,
-		"origin_url": originURL,
-	})
+	info["ticket"], info["qualities"] = ticket, qualities
+	common.SuccessResp(c, info)
 }
 
 // TgvioShortsAdmin: GET/POST /api/admin/tgvio/shorts

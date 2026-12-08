@@ -237,7 +237,7 @@ function AutoOrganized() {
       </ul>
       {removed.length > 0 && (
         <details className="mt-1 px-2">
-          <summary className="cursor-pointer py-1.5 text-[12.5px] text-muted hover:text-ink">已自动删除的广告和残留文件 {removed.length} 个（在网盘回收站里能找回）</summary>
+          <summary className="cursor-pointer py-1.5 text-[12.5px] text-muted hover:text-ink">历史自动清理记录 {removed.length} 个（能否恢复取决于存储的回收站或备份）</summary>
           <ul className="pb-2">
             {removed.map(file => (
               <li key={file.path + file.at} className="flex items-center gap-2 py-1 text-[12px]">

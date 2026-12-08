@@ -47,8 +47,8 @@ type cacheStatusResp struct {
 }
 
 var (
-	cachePolicyMu     sync.Mutex
-	lastAutoCacheRun  time.Time
+	cachePolicyMu    sync.Mutex
+	lastAutoCacheRun time.Time
 )
 
 func cachePolicyFile(dataDir string) string {
@@ -90,7 +90,7 @@ var cacheBucketSpecs = []cacheBucketSpec{
 	{ID: "shorts_thumbs", Label: "短视频封面", Subdir: "shorts_thumbs", Rebuildable: true},
 	{ID: "adult_posters", Label: "扩展元数据图", Subdir: "adult_posters", Rebuildable: false},
 	{ID: "adult_storyboards", Label: "视频预览分镜", Subdir: "adult_storyboards", Rebuildable: true},
-	{ID: "staged", Label: "大文件续传暂存", Subdir: "staged", Rebuildable: true},
+	{ID: "staged", Label: "大文件续传暂存", Subdir: "staged", Rebuildable: false},
 }
 
 func measureDir(dir string) (files int, bytes int64) {
@@ -300,22 +300,8 @@ func pruneCacheOrphans(dataDir string, now time.Time) cachePruneResult {
 	})
 	removeEmptySubdirs(sbDir)
 
-	// 6. staged/: remove expired upload staging files older than 72h.
-	stagedRoot := filepath.Join(root, "staged")
-	_ = filepath.WalkDir(stagedRoot, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		info, ierr := d.Info()
-		if ierr != nil {
-			return nil
-		}
-		if now.Sub(info.ModTime()) > stagedTTL {
-			removeFileCounting(p, info.Size(), &res)
-		}
-		return nil
-	})
-	removeEmptySubdirs(stagedRoot)
+	// Only the staged-session manager knows whether an upload is still running.
+	// Its own GC handles expiry; single-file mtimes are not session lifetimes.
 
 	return res
 }

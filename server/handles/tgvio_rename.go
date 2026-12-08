@@ -219,9 +219,10 @@ type renameApplyReq struct {
 }
 
 type renameResult struct {
-	Old   string `json:"old"`
-	New   string `json:"new"`
-	Error string `json:"error,omitempty"`
+	Old      string `json:"old"`
+	New      string `json:"new"`
+	Error    string `json:"error,omitempty"`
+	Undoable bool   `json:"undoable,omitempty"`
 }
 
 // TgvioRenameApply: POST /api/tgvio/rename/apply {path, items, folder} renames
@@ -244,6 +245,10 @@ func TgvioRenameApply(c *gin.Context) {
 	}
 	paths := []string{reqPath}
 	if req.Folder != "" || len(req.Up) > 0 {
+		if isLibraryRoot(reqPath) || !posters().InLibrary(stdpath.Dir(reqPath)) || !user.Sees(stdpath.Dir(reqPath)) {
+			common.ErrorResp(c, errs.PermissionDenied, 403)
+			return
+		}
 		paths = append(paths, stdpath.Dir(reqPath))
 	}
 	release, ok := acquireOrganize(paths, manualOwner(user.ID, req.Batch), req.Batch != "")
@@ -254,7 +259,7 @@ func TgvioRenameApply(c *gin.Context) {
 	defer release()
 	// Once started, a run goes to its end: a page closed or a connection
 	// dropped halfway must not leave half a release moved up.
-	ctx := context.WithoutCancel(c.Request.Context())
+	ctx := context.WithValue(context.WithoutCancel(c.Request.Context()), organizePasswordKey{}, req.Password)
 	results := make([]renameResult, 0, len(req.Items)+len(req.Remove)+len(req.Unwrap)+1)
 	for _, name := range req.Remove {
 		result := renameResult{Old: name}
@@ -271,7 +276,7 @@ func TgvioRenameApply(c *gin.Context) {
 		if err := moveUp(ctx, reqPath, name); err != nil {
 			result.Error = err.Error()
 		} else {
-			record(req.Batch, user.ID, &journalOp{Op: "up", Dir: reqPath, Old: name}, 0)
+			result.Undoable = record(req.Batch, user.ID, &journalOp{Op: "up", Dir: reqPath, Old: name}, 0)
 		}
 		results = append(results, result)
 		time.Sleep(time.Second)
@@ -283,7 +288,7 @@ func TgvioRenameApply(c *gin.Context) {
 			result.Error = err.Error()
 		}
 		if len(moved) > 0 {
-			record(req.Batch, user.ID, &journalOp{Op: "unwrap", Dir: reqPath, Old: name, Moved: moved}, 0)
+			result.Undoable = record(req.Batch, user.ID, &journalOp{Op: "unwrap", Dir: reqPath, Old: name, Moved: moved}, 0)
 		}
 		results = append(results, result)
 	}
@@ -297,7 +302,7 @@ func TgvioRenameApply(c *gin.Context) {
 		} else if err := placeFile(ctx, reqPath, item.Old, item.New, item.Into); err != nil {
 			result.Error = err.Error()
 		} else {
-			record(req.Batch, user.ID, placedOp(reqPath, item.Old, item.New, item.Into), 0)
+			result.Undoable = record(req.Batch, user.ID, placedOp(reqPath, item.Old, item.New, item.Into), 0)
 		}
 		results = append(results, result)
 	}
@@ -306,13 +311,11 @@ func TgvioRenameApply(c *gin.Context) {
 		result := renameResult{Old: stdpath.Base(reqPath), New: folder}
 		if strings.Contains(folder, "/") && !user.CanMove() { // into the series' folder: a move
 			result.Error = errs.PermissionDenied.Error()
-		} else if moved, merged, err := renameOrMergeFolderTo(ctx, reqPath, folder, req.Subject, true); err != nil {
+		} else if moved, err := renameFolderTo(ctx, reqPath, folder, req.Subject); err != nil {
 			result.Error = err.Error()
 		} else {
 			finalPath = moved
-			if !merged {
-				record(req.Batch, user.ID, &journalOp{Op: "folder", Dir: stdpath.Dir(reqPath), Old: stdpath.Base(reqPath), New: folder}, 0)
-			}
+			result.Undoable = record(req.Batch, user.ID, &journalOp{Op: "folder", Dir: stdpath.Dir(reqPath), Old: stdpath.Base(reqPath), New: folder}, 0)
 		}
 		results = append(results, result)
 	}
@@ -325,6 +328,13 @@ func TgvioRenameApply(c *gin.Context) {
 func removeJunk(ctx context.Context, dir, name string) error {
 	if err := checkRelativePath(name); err != nil || strings.Contains(name, "/") {
 		return fmt.Errorf("not a name here")
+	}
+	user, _ := ctx.Value(conf.UserKey).(*model.User)
+	if user == nil || !user.CanRemove() {
+		return errs.PermissionDenied
+	}
+	if err := organizeWritable(ctx, dir, stdpath.Join(dir, name)); err != nil {
+		return err
 	}
 	obj, err := fs.Get(ctx, stdpath.Join(dir, name), &fs.GetArgs{NoLog: true})
 	if err != nil {
@@ -344,31 +354,30 @@ func unwrapFolder(ctx context.Context, dir, name string) (moved []string, err er
 		return nil, fmt.Errorf("not a name here")
 	}
 	inner := stdpath.Join(dir, name)
+	user, _ := ctx.Value(conf.UserKey).(*model.User)
+	if user == nil || !user.CanMove() || !user.CanRemove() {
+		return nil, errs.PermissionDenied
+	}
+	if err := organizeWritable(ctx, dir, inner); err != nil {
+		return nil, err
+	}
 	objs, err := fs.List(ctx, inner, &fs.ListArgs{Refresh: true})
 	if err != nil {
 		return nil, err
 	}
-	// A site's ads inside go, not up: "更多电视剧集下载请访问 …（www.DDHDTV.com）.png".
-	var junk []string
-	keep := objs[:0:0]
-	for _, obj := range objs {
-		if tgvio.IsJunk(tgvio.RenameEntry{Name: obj.GetName(), IsDir: obj.IsDir(), Size: obj.GetSize()}) {
-			junk = append(junk, obj.GetName())
-			continue
-		}
-		keep = append(keep, obj)
+	// An unwrap moves the listed contents, including sidecars. Removing an
+	// advertisement is a separate explicit operation, not part of this move.
+	if len(objs) == 0 {
+		return nil, fmt.Errorf("nothing to unwrap")
 	}
-	objs = keep
 	for _, obj := range objs {
+		if err := organizeWritable(ctx, stdpath.Join(inner, obj.GetName()), stdpath.Join(dir, obj.GetName())); err != nil {
+			return nil, err
+		}
 		if obj.GetName() == name {
 			return nil, fmt.Errorf("[%s] holds a folder of its own name", name)
 		}
-		if res, _ := fs.Get(ctx, stdpath.Join(dir, obj.GetName()), &fs.GetArgs{NoLog: true}); res != nil {
-			return nil, fmt.Errorf("file [%s] exists", obj.GetName())
-		}
-	}
-	for _, j := range junk {
-		if err := fs.Remove(ctx, stdpath.Join(inner, j)); err != nil {
+		if err := requireVacant(ctx, stdpath.Join(dir, obj.GetName())); err != nil {
 			return nil, err
 		}
 	}
@@ -382,14 +391,7 @@ func unwrapFolder(ctx context.Context, dir, name string) (moved []string, err er
 		posters().Moved(inner, dir, obj.GetName())
 		moved = append(moved, obj.GetName())
 	}
-	left, err := fs.List(ctx, inner, &fs.ListArgs{Refresh: true})
-	if err != nil {
-		return moved, err
-	}
-	if len(left) > 0 {
-		return moved, fmt.Errorf("[%s] is not empty after moving", name)
-	}
-	return moved, fs.Remove(ctx, inner)
+	return moved, removeEmptyOrganizeDir(ctx, inner)
 }
 
 // renameIn renames dir/oldName to newName (never over another object) and
@@ -404,10 +406,11 @@ func renameIn(ctx context.Context, dir, oldName, newName string) error {
 	if strings.TrimSpace(newName) == "" || oldName == newName {
 		return fmt.Errorf("nothing to rename")
 	}
-	if !strings.EqualFold(oldName, newName) {
-		if res, _ := fs.Get(ctx, stdpath.Join(dir, newName), &fs.GetArgs{NoLog: true}); res != nil {
-			return fmt.Errorf("file [%s] exists", newName)
-		}
+	if err := organizeWritable(ctx, dir, stdpath.Join(dir, oldName), stdpath.Join(dir, newName)); err != nil {
+		return err
+	}
+	if err := requireVacant(ctx, stdpath.Join(dir, newName)); err != nil {
+		return err
 	}
 	if err := fs.Rename(ctx, stdpath.Join(dir, oldName), newName); err != nil {
 		return err
@@ -416,48 +419,77 @@ func renameIn(ctx context.Context, dir, oldName, newName string) error {
 	return nil
 }
 
-// renameFolderTo renames the folder at path without implicitly merging into an
-// existing destination folder (returning "exists" so unattended organizers and
-// undo never silently merge directories).
-func renameFolderTo(ctx context.Context, path, name string, subject *tgvio.RenameInherit) (string, error) {
-	moved, _, err := renameOrMergeFolderTo(ctx, path, name, subject, false)
-	return moved, err
+// optionalOrganizeObj fails closed on drive errors. Only a confirmed missing
+// object means a name is available; never infer that from a nil result alone.
+func optionalOrganizeObj(ctx context.Context, path string) (model.Obj, error) {
+	obj, err := fs.Get(ctx, path, &fs.GetArgs{NoLog: true})
+	if errs.IsObjectNotFound(err) {
+		return nil, nil
+	}
+	if err == nil && obj == nil {
+		return nil, fmt.Errorf("could not verify [%s]", path)
+	}
+	return obj, err
 }
 
-func renameOrMergeFolderTo(ctx context.Context, path, name string, subject *tgvio.RenameInherit, allowMerge bool) (string, bool, error) {
+// Use a driver listing, not the user's filtered view, to establish emptiness.
+// A hidden or unreadable child must not make a recursive Remove look safe.
+func removeEmptyOrganizeDir(ctx context.Context, path string) error {
+	if len(op.GetStorageVirtualFilesByPath(path)) != 0 {
+		return fmt.Errorf("folder is not empty")
+	}
+	storage, actual, err := op.GetStorageAndActualPath(path)
+	if err != nil {
+		return err
+	}
+	if storage == nil || actual == "/" {
+		return fmt.Errorf("cannot remove a storage root")
+	}
+	children, err := op.List(ctx, storage, actual, model.ListArgs{Refresh: true, SkipHook: true})
+	if err != nil {
+		return err
+	}
+	if len(children) != 0 {
+		return fmt.Errorf("folder is not empty")
+	}
+	return fs.Remove(ctx, path)
+}
+
+func requireVacant(ctx context.Context, path string) error {
+	obj, err := optionalOrganizeObj(ctx, path)
+	if err != nil {
+		return err
+	}
+	if obj != nil {
+		return fmt.Errorf("file [%s] exists", path)
+	}
+	return nil
+}
+
+// Renaming, including manual and undo operations, never implicitly merges
+// directories. Merging contents requires a separate explicit workflow.
+func renameFolderTo(ctx context.Context, path, name string, subject *tgvio.RenameInherit) (string, error) {
 	// "剧名 (年份)/剧名 第二季 (年份)": a season's folder lying in the library
 	// goes into its series' folder (made when missing), as a tree.
 	if box, leaf, ok := strings.Cut(name, "/"); ok {
-		return nestOrMergeFolder(ctx, path, box, leaf, subject, allowMerge)
+		return nestFolder(ctx, path, box, leaf, subject)
 	}
 	parent, old := stdpath.Dir(path), stdpath.Base(path)
 	if err := checkRelativePath(name); err != nil {
-		return "", false, err
+		return "", err
 	}
 	if strings.TrimSpace(name) == "" || name == old {
-		return "", false, fmt.Errorf("nothing to rename")
+		return "", fmt.Errorf("nothing to rename")
 	}
 	moved := stdpath.Join(parent, name)
-	if !strings.EqualFold(old, name) {
-		if res, _ := fs.Get(ctx, moved, &fs.GetArgs{NoLog: true}); res != nil {
-			if !res.IsDir() || !allowMerge {
-				return "", false, fmt.Errorf("file [%s] exists", name)
-			}
-			if err := mergeDirIntoExisting(ctx, path, moved); err != nil {
-				return "", false, err
-			}
-			store := posters()
-			if subject != nil && subject.ID > 0 && (subject.Kind == "tv" || subject.Kind == "movie") {
-				store.RenamedAs(ctx, parent, old, name, parent, *subject)
-			} else {
-				store.Renamed(parent, old, name, parent)
-			}
-			store.RenamedDir(path, moved)
-			return moved, true, nil
-		}
+	if err := organizeWritable(ctx, parent, path, moved); err != nil {
+		return "", err
+	}
+	if err := requireVacant(ctx, moved); err != nil {
+		return "", err
 	}
 	if err := fs.Rename(ctx, path, name); err != nil {
-		return "", false, err
+		return "", err
 	}
 	store := posters()
 	if subject != nil && subject.ID > 0 && (subject.Kind == "tv" || subject.Kind == "movie") {
@@ -466,7 +498,7 @@ func renameOrMergeFolderTo(ctx context.Context, path, name string, subject *tgvi
 		store.Renamed(parent, old, name, parent)
 	}
 	store.RenamedDir(path, moved)
-	return moved, false, nil
+	return moved, nil
 }
 
 // moveUp moves dir/name into the folder above dir (another season's folder
@@ -476,8 +508,11 @@ func moveUp(ctx context.Context, dir, name string) error {
 		return fmt.Errorf("not a name here")
 	}
 	up := stdpath.Dir(dir)
-	if res, _ := fs.Get(ctx, stdpath.Join(up, name), &fs.GetArgs{NoLog: true}); res != nil {
-		return fmt.Errorf("file [%s] exists", name)
+	if err := organizeWritable(ctx, dir, up, stdpath.Join(dir, name), stdpath.Join(up, name)); err != nil {
+		return err
+	}
+	if err := requireVacant(ctx, stdpath.Join(up, name)); err != nil {
+		return err
 	}
 	if err := moveRetrying(ctx, stdpath.Join(dir, name), up); err != nil {
 		return err
@@ -490,60 +525,46 @@ func moveUp(ctx context.Context, dir, name string) error {
 // nestFolder renames path to leaf and moves it into the folder box beside it
 // without implicitly merging into an existing destination folder.
 func nestFolder(ctx context.Context, path, box, leaf string, subject *tgvio.RenameInherit) (string, error) {
-	moved, _, err := nestOrMergeFolder(ctx, path, box, leaf, subject, false)
-	return moved, err
-}
-
-func nestOrMergeFolder(ctx context.Context, path, box, leaf string, subject *tgvio.RenameInherit, allowMerge bool) (string, bool, error) {
 	parent, old := stdpath.Dir(path), stdpath.Base(path)
 	for _, n := range []string{box, leaf} {
 		if err := checkRelativePath(n); err != nil || strings.Contains(n, "/") || strings.TrimSpace(n) == "" {
-			return "", false, fmt.Errorf("not a name here")
+			return "", fmt.Errorf("not a name here")
 		}
 	}
-	if box == old {
-		return "", false, fmt.Errorf("a folder cannot go into itself")
+	if strings.EqualFold(box, old) {
+		return "", fmt.Errorf("a folder cannot go into itself")
 	}
 	folder := stdpath.Join(parent, box)
-	if obj, _ := fs.Get(ctx, folder, &fs.GetArgs{NoLog: true}); obj == nil {
+	if err := organizeWritable(ctx, path, parent, folder, stdpath.Join(folder, leaf)); err != nil {
+		return "", err
+	}
+	if obj, err := optionalOrganizeObj(ctx, folder); err != nil {
+		return "", err
+	} else if obj == nil {
 		if err := fs.MakeDir(ctx, folder); err != nil {
-			return "", false, err
+			return "", err
 		}
 	} else if !obj.IsDir() {
-		return "", false, fmt.Errorf("file [%s] exists", box)
+		return "", fmt.Errorf("file [%s] exists", box)
 	}
-	if res, _ := fs.Get(ctx, stdpath.Join(folder, leaf), &fs.GetArgs{NoLog: true}); res != nil {
-		if !res.IsDir() || !allowMerge {
-			return "", false, fmt.Errorf("file [%s/%s] exists", box, leaf)
-		}
-		final := stdpath.Join(folder, leaf)
-		if err := mergeDirIntoExisting(ctx, path, final); err != nil {
-			return "", false, err
-		}
-		store := posters()
-		if subject != nil && subject.ID > 0 && (subject.Kind == "tv" || subject.Kind == "movie") {
-			store.RenamedAs(ctx, parent, old, leaf, folder, *subject)
-		} else {
-			store.Renamed(parent, old, leaf, folder)
-		}
-		store.RenamedDir(path, final)
-		return final, true, nil
+	if err := requireVacant(ctx, stdpath.Join(folder, leaf)); err != nil {
+		return "", err
 	}
 	at := path
 	if leaf != old {
-		moved, _, err := renameOrMergeFolderTo(ctx, path, leaf, subject, false)
+		moved, err := renameFolderTo(ctx, path, leaf, subject)
 		if err != nil {
-			return "", false, err
+			return "", err
 		}
 		at = moved
 	}
 	if err := moveRetrying(ctx, at, folder); err != nil {
-		return "", false, err
+		return "", err
 	}
 	posters().Moved(parent, folder, leaf)
 	final := stdpath.Join(folder, leaf)
 	posters().RenamedDir(at, final)
-	return final, false, nil
+	return final, nil
 }
 
 // placeFile renames dir/oldName to newName and, with into, moves it into the
@@ -558,15 +579,20 @@ func placeFile(ctx context.Context, dir, oldName, newName, into string) error {
 		}
 	}
 	folder := stdpath.Join(dir, into)
-	if obj, _ := fs.Get(ctx, folder, &fs.GetArgs{NoLog: true}); obj == nil {
+	if err := organizeWritable(ctx, dir, stdpath.Join(dir, oldName), folder, stdpath.Join(folder, newName)); err != nil {
+		return err
+	}
+	if obj, err := optionalOrganizeObj(ctx, folder); err != nil {
+		return err
+	} else if obj == nil {
 		if err := fs.MakeDir(ctx, folder); err != nil {
 			return err
 		}
 	} else if !obj.IsDir() {
 		return fmt.Errorf("file [%s] exists", into)
 	}
-	if res, _ := fs.Get(ctx, stdpath.Join(folder, newName), &fs.GetArgs{NoLog: true}); res != nil {
-		return fmt.Errorf("file [%s/%s] exists", into, newName)
+	if err := requireVacant(ctx, stdpath.Join(folder, newName)); err != nil {
+		return err
 	}
 	if oldName != newName {
 		if err := renameIn(ctx, dir, oldName, newName); err != nil {
@@ -585,6 +611,9 @@ func placeFile(ctx context.Context, dir, oldName, newName, into string) error {
 // ("移动[…]操作尚未执行完成，请稍后再试", errno 990009) it waits and tries again.
 func moveRetrying(ctx context.Context, src, dst string) error {
 	for wait := 3 * time.Second; ; wait *= 2 {
+		if err := requireVacant(ctx, stdpath.Join(dst, stdpath.Base(src))); err != nil {
+			return err
+		}
 		_, err := fs.Move(ctx, src, dst)
 		if err == nil || wait > 48*time.Second || !(strings.Contains(err.Error(), "990009") || strings.Contains(err.Error(), "尚未执行完成")) {
 			return err
@@ -599,9 +628,29 @@ func moveRetrying(ctx context.Context, src, dst string) error {
 
 const maxLocalByteCompareSize = 32 << 20 // 32 MiB
 
-func canRemoveInContext(ctx context.Context) bool {
+type organizePasswordKey struct{}
+
+// Folder-wide operations can cross into a different metadata policy. Recheck
+// the actual paths, not just the initially opened folder.
+func organizeWritable(ctx context.Context, paths ...string) error {
 	user, _ := ctx.Value(conf.UserKey).(*model.User)
-	return user != nil && user.CanRemove()
+	if user == nil {
+		return errs.PermissionDenied
+	}
+	password, _ := ctx.Value(organizePasswordKey{}).(string)
+	for _, p := range paths {
+		if !user.Sees(p) {
+			return errs.PermissionDenied
+		}
+		meta, err := op.GetNearestMeta(p)
+		if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
+			return err
+		}
+		if !webCanAccess(user, meta, p, password) || !common.CanWrite(user, meta, p) {
+			return errs.PermissionDenied
+		}
+	}
+	return nil
 }
 
 func validHexDigest(raw string, width int) (string, bool) {
@@ -702,17 +751,25 @@ func objsHaveVerifiedSameContent(srcDir, dstDir string, a, b model.Obj) bool {
 }
 
 // mergeDirIntoExisting safely merges contents of srcDir into an already-existing dstDir:
-// sweeps junk (when caller has remove permission), moves non-conflicting entries, recursively
+// preserves unique files, moves non-conflicting entries, recursively
 // merges subdirectories, removes verified identical duplicates (only when content hashes or
 // local bytes match and caller has remove permission), and renames unverified/differing collisions
 // so zero unique media is lost. Removes srcDir once empty if caller has remove permission.
 func mergeDirIntoExisting(ctx context.Context, srcDir, dstDir string) error {
 	srcDir = stdpath.Clean(srcDir)
 	dstDir = stdpath.Clean(dstDir)
-	if srcDir == dstDir || strings.HasPrefix(dstDir, srcDir+"/") {
+	srcKey, dstKey := strings.ToLower(srcDir), strings.ToLower(dstDir)
+	if srcKey == dstKey || strings.HasPrefix(dstKey, srcKey+"/") || strings.HasPrefix(srcKey, dstKey+"/") {
 		return fmt.Errorf("cannot merge folder into itself")
 	}
-	canRemove := canRemoveInContext(ctx)
+	user, _ := ctx.Value(conf.UserKey).(*model.User)
+	if user == nil || !user.CanMove() || !user.CanRename() || !user.Sees(srcDir) || !user.Sees(dstDir) {
+		return errs.PermissionDenied
+	}
+	if err := organizeWritable(ctx, srcDir, dstDir, stdpath.Dir(srcDir)); err != nil {
+		return err
+	}
+	canRemove := user.CanRemove()
 	srcObjs, err := fs.List(ctx, srcDir, &fs.ListArgs{Refresh: true})
 	if err != nil {
 		return err
@@ -723,20 +780,26 @@ func mergeDirIntoExisting(ctx context.Context, srcDir, dstDir string) error {
 	}
 	dstByLower := make(map[string]model.Obj, len(dstObjs))
 	for _, o := range dstObjs {
-		dstByLower[strings.ToLower(o.GetName())] = o
+		key := strings.ToLower(o.GetName())
+		if _, duplicate := dstByLower[key]; duplicate {
+			return fmt.Errorf("ambiguous destination name [%s]", o.GetName())
+		}
+		dstByLower[key] = o
 	}
 	for _, obj := range srcObjs {
 		name := obj.GetName()
 		srcChild := stdpath.Join(srcDir, name)
-		if canRemove && tgvio.IsJunk(tgvio.RenameEntry{Name: name, IsDir: obj.IsDir(), Size: obj.GetSize()}) {
-			_ = fs.Remove(ctx, srcChild)
-			continue
+		if err := organizeWritable(ctx, srcChild, stdpath.Join(dstDir, name)); err != nil {
+			return err
 		}
+		// A merge is not a cleanup request. Preserve unique files, including
+		// notes or advertisements the caller never chose to delete.
 		existing, conflict := dstByLower[strings.ToLower(name)]
 		if !conflict {
 			if err := moveRetrying(ctx, srcChild, dstDir); err != nil {
 				return err
 			}
+			dstByLower[strings.ToLower(name)] = obj
 			posters().Moved(srcDir, dstDir, name)
 			if obj.IsDir() {
 				posters().RenamedDir(srcChild, stdpath.Join(dstDir, name))
@@ -767,11 +830,17 @@ func mergeDirIntoExisting(ctx context.Context, srcDir, dstDir string) error {
 					cand = fmt.Sprintf("%s - 保留版%d%s", stem, n, ext)
 				}
 				if _, taken := dstByLower[strings.ToLower(cand)]; !taken {
-					if resSrc, _ := fs.Get(ctx, stdpath.Join(srcDir, cand), &fs.GetArgs{NoLog: true}); resSrc == nil {
-						if resDst, _ := fs.Get(ctx, stdpath.Join(dstDir, cand), &fs.GetArgs{NoLog: true}); resDst == nil {
-							alt = cand
-							break
-						}
+					resSrc, err := optionalOrganizeObj(ctx, stdpath.Join(srcDir, cand))
+					if err != nil {
+						return err
+					}
+					resDst, err := optionalOrganizeObj(ctx, stdpath.Join(dstDir, cand))
+					if err != nil {
+						return err
+					}
+					if resSrc == nil && resDst == nil {
+						alt = cand
+						break
 					}
 				}
 			}
@@ -791,12 +860,8 @@ func mergeDirIntoExisting(ctx context.Context, srcDir, dstDir string) error {
 		}
 		return fmt.Errorf("file/folder type mismatch for [%s]", name)
 	}
-	left, err := fs.List(ctx, srcDir, &fs.ListArgs{Refresh: true})
-	if err != nil {
-		return err
-	}
-	if len(left) == 0 && canRemove {
-		if err := fs.Remove(ctx, srcDir); err != nil {
+	if canRemove {
+		if err := removeEmptyOrganizeDir(ctx, srcDir); err != nil {
 			return err
 		}
 		posters().RenamedDir(srcDir, dstDir)

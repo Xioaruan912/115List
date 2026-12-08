@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -12,7 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/driver"
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
+	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
+	"github.com/gin-gonic/gin"
 )
 
 func TestMediaPlaylist(t *testing.T) {
@@ -128,4 +133,66 @@ func TestSegLRUEvictionAndSingleflight(t *testing.T) {
 	if got := cv.fetches.Load(); got != 1 {
 		t.Fatalf("expected singleflight to perform 1 fetch, got %d", got)
 	}
+}
+
+func TestPrewarmOriginNeverFetchesPlaylist(t *testing.T) {
+	q := []tgvio.CloudQuality{{ID: "HD", Name: "720P", Width: 1280, Height: 720}}
+	if _, ok := pickPrewarmQuality(q, "origin"); ok {
+		t.Fatal("origin prefetch selected HLS")
+	}
+}
+
+func TestHLSCacheRequiresStableRevision(t *testing.T) {
+	obj := &model.Object{ID: "id", Size: 23, Modified: time.Unix(3, 42), HashInfo: utils.NewHashInfo(utils.SHA1, strings.Repeat("1", 40))}
+	a := hlsObjectRevision(1, "/clip", obj)
+	if a == "" || a != hlsObjectRevision(1, "/clip", obj) {
+		t.Fatal("expected stable revision")
+	}
+	replaced := *obj
+	replaced.HashInfo = utils.NewHashInfo(utils.SHA1, strings.Repeat("2", 40))
+	if a == hlsObjectRevision(1, "/clip", &replaced) || a == hlsObjectRevision(2, "/clip", obj) {
+		t.Fatal("revision collision")
+	}
+	replaced.HashInfo = utils.HashInfo{}
+	if hlsObjectRevision(1, "/clip", &replaced) != "" {
+		t.Fatal("reused a revision without a content digest")
+	}
+}
+
+// A synthetic HLS origin; the embedded driver supplies the unused interface
+// methods. No network is involved.
+type fakeSegmentStorage struct {
+	driver.Driver
+	testCloudVideo
+	metadata model.Storage
+}
+
+func (s *fakeSegmentStorage) GetStorage() *model.Storage { return &s.metadata }
+func (s *fakeSegmentStorage) CloudPlaylist(context.Context, any, string) (*tgvio.CloudPlaylist, error) {
+	return &tgvio.CloudPlaylist{Segments: []tgvio.CloudSegment{{URL: "synthetic/segment", Duration: 3}}}, nil
+}
+
+func TestHLSServesBytesFromTicketObjectNotPriorPath(t *testing.T) {
+	r := gin.New()
+	r.GET("/hls/:ticket/:quality/:file", TgvioHLS)
+	serve := func(hash, payload string) {
+		t.Helper()
+		path := "/demo/" + t.Name()
+		store := &fakeSegmentStorage{metadata: model.Storage{ID: 129}, testCloudVideo: testCloudVideo{payload: []byte(payload)}}
+		tk := issueTicket(path)
+		videoTickets.Lock()
+		ticket := videoTickets.m[tk]
+		ticket.storage = store
+		ticket.obj = &model.Object{ID: "same-id", Size: 10, Modified: time.Unix(12, 15), HashInfo: utils.NewHashInfo(utils.SHA1, hash)}
+		videoTickets.Unlock()
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/hls/"+tk+"/HD/0.ts", nil))
+		if res.Code != 200 || res.Body.String() != payload {
+			t.Fatalf("expected %q, received %d %q", payload, res.Code, res.Body.String())
+		}
+	}
+	serve(strings.Repeat("1", 40), "revision-A")
+	serve(strings.Repeat("2", 40), "revision-B")
+	serve("", "no-hash-C")
+	serve("", "no-hash-D")
 }

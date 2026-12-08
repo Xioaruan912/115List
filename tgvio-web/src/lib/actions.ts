@@ -10,13 +10,16 @@ import { queryClient } from "./query";
 import type { FsList, Obj } from "./types";
 
 /** Re-read a directory from the drive (not the server cache) and update every view of it. */
-export async function reload(dir: string, hard = true, announce = false): Promise<void> {
+export async function reload(dir: string, hard = true, announce = false, observer?: { current: () => boolean; onRead?: (list: FsList) => void }): Promise<void> {
   try {
     const data = await fetchDir(dir, hard);
+    if (observer && !observer.current()) return;
     queryClient.setQueryData(dirKey(dir), data);
     refreshCover(dir, data);
+    observer?.onRead?.(data);
     if (announce) toast.success("已重新读取", `${(data.content ?? []).length} 项，和网盘一致`);
   } catch (error) {
+    if (observer && !observer.current()) return;
     if (announce) toast.error("没有读到最新内容", error);
     await queryClient.invalidateQueries({ queryKey: dirKey(dir) });
   }

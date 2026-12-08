@@ -13,6 +13,7 @@ export interface FamilyProfile {
   can_write?: boolean;
   paths?: string[];
   has_pin?: boolean;
+  scope_unavailable?: boolean;
   created_at: number;
 }
 
@@ -21,6 +22,7 @@ export interface ProfilesSnapshot {
   owner_color: ProfileColor;
   owner_has_pin: boolean;
   owner_unlocked: boolean;
+  active_unlocked?: boolean;
   prompt_on_open: boolean;
   items: FamilyProfile[];
   owner_token?: string;
@@ -35,7 +37,7 @@ export interface SaveProfileReq {
   kids: boolean;
   only_kids_cat: boolean;
   can_write: boolean;
-  paths: string[];
+  paths?: string[];
   new_pin?: string;
   clear_pin?: boolean;
 }

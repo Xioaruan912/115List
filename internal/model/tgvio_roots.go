@@ -125,3 +125,37 @@ func (u *User) Sees(real string) bool {
 	_, ok := u.ShowPath(real)
 	return ok
 }
+
+// ProfileBasePath intersects saved member folders with the current account grant.
+// An empty assignment explicitly inherits the account; a nonempty assignment
+// that no longer intersects it fails closed (CleanBasePath("") would mean "/").
+func (u *User) ProfileBasePath(assigned []string) (string, error) {
+	if err := ValidateBasePath(u.BasePath); err != nil {
+		return "", err
+	}
+	if len(assigned) == 0 {
+		return CleanBasePath(u.BasePath), nil
+	}
+	var roots []string
+	for _, profileRoot := range assigned {
+		if !strings.HasPrefix(profileRoot, "/") || strings.ContainsAny(profileRoot, "\r\n") || utils.FixAndCleanPath(profileRoot) != profileRoot {
+			return "", errs.PermissionDenied
+		}
+		for _, accountRoot := range u.Roots() {
+			switch {
+			case utils.IsSubPath(accountRoot, profileRoot):
+				roots = append(roots, profileRoot)
+			case utils.IsSubPath(profileRoot, accountRoot):
+				roots = append(roots, accountRoot)
+			}
+		}
+	}
+	if len(roots) == 0 {
+		return "", errs.PermissionDenied
+	}
+	base := CleanBasePath(strings.Join(roots, "\n"))
+	if err := ValidateBasePath(base); err != nil {
+		return "", err
+	}
+	return base, nil
+}

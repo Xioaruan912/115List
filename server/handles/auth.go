@@ -103,15 +103,34 @@ func CurrentUser(c *gin.Context) {
 	common.SuccessResp(c, userResp)
 }
 
+// Account mutations must never persist the request-only member view or mutate
+// the shared authentication cache before the database confirms a save.
+func accountForSelfUpdate(c *gin.Context, guestError string) *model.User {
+	if isSubProfileRequest(c) {
+		common.ErrorStrResp(c, "请切换至主档案后管理账号", 403)
+		return nil
+	}
+	owner := realUserFrom(c)
+	if owner == nil || owner.IsGuest() {
+		common.ErrorStrResp(c, guestError, 403)
+		return nil
+	}
+	persisted, err := op.GetUserById(owner.ID)
+	if err != nil {
+		common.ErrorResp(c, err, 500)
+		return nil
+	}
+	return persisted
+}
+
 func UpdateCurrent(c *gin.Context) {
 	var req model.User
 	if err := c.ShouldBind(&req); err != nil {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	user := c.Request.Context().Value(conf.UserKey).(*model.User)
-	if user.IsGuest() {
-		common.ErrorStrResp(c, model.GuestCannotUpdateProfile, 403)
+	user := accountForSelfUpdate(c, model.GuestCannotUpdateProfile)
+	if user == nil {
 		return
 	}
 	ssoID := req.SsoID
@@ -132,12 +151,13 @@ func UpdateCurrent(c *gin.Context) {
 		}
 		ssoID = claims.SsoID
 	}
+	previousName := user.Username
 	user.Username = req.Username
 	if req.Password != "" {
 		user.SetPassword(req.Password)
 	}
 	user.SsoID = ssoID
-	if err := op.UpdateUser(user); err != nil {
+	if err := op.UpdateSelfIdentity(user, previousName, req.Password != ""); err != nil {
 		common.ErrorResp(c, err, 500)
 	} else {
 		common.SuccessResp(c)
@@ -184,9 +204,8 @@ func Verify2FA(c *gin.Context) {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	user := c.Request.Context().Value(conf.UserKey).(*model.User)
-	if user.IsGuest() {
-		common.ErrorStrResp(c, model.GuestCannotGenerate2FA, 403)
+	user := accountForSelfUpdate(c, model.GuestCannotGenerate2FA)
+	if user == nil {
 		return
 	}
 	if !totp.Validate(req.Code, req.Secret) {
@@ -194,7 +213,7 @@ func Verify2FA(c *gin.Context) {
 		return
 	}
 	user.OtpSecret = req.Secret
-	if err := op.UpdateUser(user); err != nil {
+	if err := op.UpdateSelfOTP(user); err != nil {
 		common.ErrorResp(c, err, 500)
 	} else {
 		common.SuccessResp(c)

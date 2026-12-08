@@ -15,7 +15,7 @@ import { formatBytes } from "../lib/format";
 import { preloadHlsModule } from "../lib/hlsPrewarm";
 import { QUALITY_KEY, loadShortsCardAspect, saveShortsCardAspect, type ShortsCardAspect } from "../lib/playerPrefs";
 import { formatClock } from "../lib/progress";
-import { toast } from "../stores/toast";
+import { toast, useToasts } from "../stores/toast";
 import { ErrorState } from "./ErrorState";
 import { Menu } from "./Menu";
 import { Sheet } from "./Sheet";
@@ -73,7 +73,7 @@ function ShortCardMedia({
     if (typeof window === "undefined" || !window.matchMedia("(pointer: fine)").matches) return;
     let cancelled = false;
     timerRef.current = window.setTimeout(() => {
-      void shorts.play(item.key).then(res => {
+      void shorts.play(item.key, "origin").then(res => {
         if (cancelled) return;
         if (res.origin_url && (item.size ?? 0) < 60 * 1024 * 1024) {
           setPreviewUrl(`${apiBase}${res.origin_url}`);
@@ -158,8 +158,7 @@ export function ShortsSection() {
   const [feedState, setFeedState] = useState<{ items: ShortItem[]; start: number } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [dupOpen, setDupOpen] = useState(false);
-  const [deleting, setDeleting] = useState("");
-  const [confirmDedupAll, setConfirmDedupAll] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Array<{ key: string; path: string }> | null>(null);
   const [manageMenu, setManageMenu] = useState<{ x: number; y: number } | null>(null);
   const [showTop, setShowTop] = useState(false);
   const [flashKey, setFlashKey] = useState("");
@@ -170,7 +169,8 @@ export function ShortsSection() {
   const hoverWarmTimerRef = useRef(0);
 
   useEffect(() => {
-    void preloadHlsModule();
+    try { if (localStorage.getItem(QUALITY_KEY) === "origin") return; } catch { /* default: cloud */ }
+    void preloadHlsModule().catch(() => undefined);
   }, []);
 
   const warmCard = useCallback((item?: ShortItem) => {
@@ -179,7 +179,7 @@ export function ShortsSection() {
     warmedCardKeysRef.current.add(item.key);
     let qPref = "";
     try { qPref = localStorage.getItem(QUALITY_KEY) ?? ""; } catch { /* ignore */ }
-    void shorts.play(item.key, qPref).catch(() => undefined);
+    if (qPref !== "origin") void shorts.play(item.key, qPref).catch(() => undefined);
   }, []);
 
   const listQuery = useQuery({
@@ -190,7 +190,7 @@ export function ShortsSection() {
     refetchInterval: query => {
       const d = query.state.data;
       if (!d) return false;
-      if (d.scanning || d.dedup_running || d.thumb_warming) return 3000;
+      if (d.scanning || d.thumb_warming) return 3000;
       return false;
     },
   });
@@ -413,63 +413,46 @@ export function ShortsSection() {
   };
 
   const runBatch = async (action: "star" | "unstar" | "tag" | "delete", tags?: string[]): Promise<void> => {
-    const keys = [...selected];
-    if (!keys.length || batchBusy) return;
+    // Use the exact keys displayed by the confirmation, not a later selection.
+    const keys = action === "delete" ? pendingDelete?.map(it => it.key) : [...selected];
+    if (!keys?.length || batchBusy) return;
+    setPendingDelete(null);
     setBatchBusy(true);
     try {
-      const r = await shorts.batch(keys, action, tags);
-      setSelected(new Set());
-      setBatchTagOpen(false);
-      setBatchTagDraft("");
-      if (action === "delete") setSelectMode(false);
-      void client.invalidateQueries({ queryKey: ["shorts-list"] });
-      const label = action === "star" ? "批量收藏" : action === "tag" ? "批量打标签" : action === "delete" ? "批量删除" : "批量操作";
-      toast.success(`${label}完成`, `已处理 ${r.done} 条`);
+      const r = await shorts.batch(keys, action, tags, action === "delete");
+      if (action === "delete") {
+        void client.invalidateQueries({ queryKey: ["shorts-duplicates"] });
+        if (!Array.isArray(r.deleted_keys)) {
+          setSelected(new Set());
+          toast.info("请刷新核对删除结果", "服务端未返回逐项删除明细，请核对后重新选择。");
+          return;
+        }
+        const deleted = new Set(r.deleted_keys);
+        const remaining = keys.filter(k => !deleted.has(k));
+        setSelected(new Set(remaining));
+        if (remaining.length === 0) setSelectMode(false);
+        const detail = `已删除 ${r.done} 条，失败 ${r.failed ?? 0} 条，未处理 ${r.unprocessed ?? 0} 条`;
+        if (remaining.length || r.failed || r.unprocessed) useToasts.getState().push({ tone: "error", title: "部分文件未确认删除", detail });
+        else toast.success("已删除所选文件", detail);
+      } else {
+        setSelected(new Set());
+        setBatchTagOpen(false);
+        setBatchTagDraft("");
+        toast.success("批量操作完成", `已处理 ${r.done} 条`);
+      }
     } catch (e) {
-      toast.error("批量操作失败", e);
+      if (action === "delete") toast.error("删除结果未确认，请刷新核对后再操作", e);
+      else toast.error("批量操作失败", e);
     } finally {
+      void client.invalidateQueries({ queryKey: ["shorts-list"] });
       setBatchBusy(false);
     }
   };
 
-  const removeDup = async (it: ShortItem): Promise<void> => {
-    setDeleting(it.key);
-    try {
-      await shorts.remove(it.key);
-      toast.success("已删除重复短视频");
-      void client.invalidateQueries({ queryKey: ["shorts-duplicates"] });
-      void client.invalidateQueries({ queryKey: ["shorts-list"] });
-    } catch (e) {
-      toast.error("删除失败", e);
-    } finally {
-      setDeleting("");
-    }
-  };
-
-  const dupGroups = dupQuery.data?.groups ?? [];
-  const dupToRemove = useMemo(() => dupGroups.flatMap(g => g.slice(1)), [dupGroups]);
-  const dedupRunning = !!(data?.dedup_running || dupQuery.data?.dedup_running);
-  const dedupDone = data?.dedup_done ?? dupQuery.data?.dedup_done ?? 0;
-  const dedupTotal = data?.dedup_total ?? dupQuery.data?.dedup_total ?? 0;
   const warmRunning = !!data?.thumb_warming;
   const warmDone = data?.thumb_warm_done ?? 0;
   const warmTotal = data?.thumb_warm_total ?? 0;
   const effectiveAspect: ShortsCardAspect = filter === "landscape" ? "landscape" : cardAspect;
-
-  const dedupAll = async (): Promise<void> => {
-    if (!dupToRemove.length || dedupRunning) return;
-    if (!confirmDedupAll) { setConfirmDedupAll(true); return; }
-    setConfirmDedupAll(false);
-    try {
-      const r = await shorts.dedupAll();
-      setDupOpen(false);
-      void client.invalidateQueries({ queryKey: ["shorts-list"] });
-      void client.invalidateQueries({ queryKey: ["shorts-duplicates"] });
-      toast.success("已转入后台自动去重", `共 ${r.total || dupToRemove.length} 份，关掉页面或锁屏也会继续清理`);
-    } catch (e) {
-      toast.error("启动后台去重失败", e);
-    }
-  };
 
   return (
     <div>
@@ -512,13 +495,6 @@ export function ShortsSection() {
               <FireIcon size={14} className="animate-pulse text-accent-text" />
               补封 {warmDone}/{warmTotal}
             </span>
-          )}
-          {dedupRunning && (
-            <button type="button" onClick={() => setDupOpen(true)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-accent-soft px-3 text-[12.5px] font-medium text-accent-text tabular">
-              <BroomIcon size={14} className="animate-pulse" />
-              去重 {dedupDone}/{dedupTotal}
-            </button>
           )}
           <button type="button" onClick={toggleGroupBatch}
             className={`btn h-9 px-3 text-[13px] ${groupByBatch ? "bg-accent-soft font-medium text-accent-text" : "btn-line"}`}>
@@ -805,7 +781,7 @@ export function ShortsSection() {
           "divider",
           { label: data?.scanning ? "正在扫描目录…" : "增量扫描新内容", icon: <ArrowsClockwiseIcon size={16} />, disabled: !!data?.scanning, run: () => void startScan(false) },
           { label: "全量重新扫描", icon: <ArrowsClockwiseIcon size={16} />, disabled: !!data?.scanning, run: () => void startScan(true) },
-          { label: dedupRunning ? `后台去重中 (${dedupDone}/${dedupTotal})` : "清理重复视频", icon: <BroomIcon size={16} />, run: () => setDupOpen(true) },
+          { label: "查看疑似重复视频", icon: <BroomIcon size={16} />, run: () => setDupOpen(true) },
         ]}
       />
 
@@ -833,7 +809,7 @@ export function ShortsSection() {
               <TagIcon size={14} />打标签
             </button>
             <button type="button" className="btn btn-ghost h-9 px-3 text-[13px] text-danger hover:bg-danger/10" disabled={selected.size === 0 || batchBusy}
-              onClick={() => void runBatch("delete")}>
+              onClick={() => setPendingDelete(items.filter(it => selected.has(it.key)).map(({ key, path }) => ({ key, path })))}>
               <TrashIcon size={14} />删除
             </button>
             <button type="button" className="icon-btn size-9" onClick={() => { setSelectMode(false); setSelected(new Set()); }} aria-label="关闭多选">
@@ -841,6 +817,18 @@ export function ShortsSection() {
             </button>
           </div>
         </div>
+      )}
+
+      {pendingDelete && (
+        <Sheet open onClose={() => setPendingDelete(null)} width={440} title={`删除所选的 ${pendingDelete.length} 个文件？`}
+          footer={<>
+            <button type="button" className="btn btn-line" onClick={() => setPendingDelete(null)}>取消</button>
+            <button type="button" className="btn bg-danger text-white" onClick={() => void runBatch("delete")}>确认删除</button>
+          </>}>
+          <p className="mb-2 text-sm">将从网盘删除以下文件，不只是移出短视频列表。</p>
+          <ul className="space-y-1 break-all text-xs text-muted">{pendingDelete.map(it =>
+            <li key={it.key}>{it.path}</li>)}</ul>
+        </Sheet>
       )}
 
       {/* Batch Tag Picker Sheet */}
@@ -928,47 +916,29 @@ export function ShortsSection() {
 
       {/* Duplicate Short Videos Cleanup Sheet */}
       {dupOpen && (
-        <Sheet open onClose={() => { setConfirmDedupAll(false); setDupOpen(false); }} width={600} title="短视频去重清理"
-          footer={(dupToRemove.length > 0 || dedupRunning) ? (
-            <>
-              <button type="button" className="btn btn-ghost text-[13.5px]" onClick={() => { setConfirmDedupAll(false); setDupOpen(false); }}>关闭</button>
-              <button type="button" disabled={dedupRunning} onClick={() => void dedupAll()}
-                className={`btn ml-auto text-[13.5px] ${confirmDedupAll ? "bg-danger text-white hover:opacity-90" : "btn-primary"}`}>
-                <TrashIcon size={15} />
-                {dedupRunning
-                  ? `后台正在去重 ${dedupDone} / ${dedupTotal}（可关闭）`
-                  : confirmDedupAll
-                    ? `确认后台删除 ${dupToRemove.length} 份重复文件`
-                    : `后台一键去重（删 ${dupToRemove.length} 份，各留第 1 份）`}
-              </button>
-            </>
-          ) : undefined}>
+        <Sheet open onClose={() => setDupOpen(false)} width={600} title="疑似重复视频">
+          <p className="mb-3 text-sm text-muted">仅按索引中的文件大小和摘要列出候选，不会删除文件。旧索引可通过全量扫描更新。</p>
           {dupQuery.isPending && <div className="skeleton h-32 rounded-[12px]" />}
           {dupQuery.isError && <ErrorState compact error={dupQuery.error} onRetry={() => dupQuery.refetch()} />}
           {!dupQuery.isPending && !dupQuery.isError && (dupQuery.data?.groups ?? []).length === 0 && (
-            <p className="py-8 text-center text-[14px] text-muted">没有检测到重复的短视频。</p>
+            <p className="py-8 text-center text-[14px] text-muted">当前索引没有可确认的候选组。</p>
           )}
           {(dupQuery.data?.groups ?? []).length > 0 && (
             <div className="max-h-[55dvh] space-y-3 overflow-y-auto pr-0.5">
               {(dupQuery.data?.groups ?? []).map((group, gi) => (
                 <div key={gi} className="rounded-[12px] p-3.5 hairline">
                   <p className="text-[13px] font-medium text-muted tabular">
-                    重复组 #{gi + 1} · {group.length} 份 · {group[0].size ? formatBytes(group[0].size) : ""}
+                    候选组 #{gi + 1} · {group.length} 份 · {group[0].size ? formatBytes(group[0].size) : ""}
                   </p>
                   <ul className="mt-2.5 space-y-2">
-                    {group.map((it, idx) => (
+                    {group.map(it => (
                       <li key={it.key} className="flex items-center justify-between gap-2 rounded-[10px] bg-surface/60 px-3 py-2.5">
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
-                            {idx === 0 && <span className="rounded-[6px] bg-accent px-2 py-0.5 text-[12px] font-medium text-accent-ink">建议保留</span>}
                             <span className="truncate text-[13.5px] font-medium text-ink">{formatShortTitle(it)}</span>
                           </div>
                           <p className="mt-0.5 truncate font-mono text-[12px] text-faint">{it.path}</p>
                         </div>
-                        <button type="button" disabled={deleting === it.key} onClick={() => void removeDup(it)}
-                          className="btn btn-ghost h-9 shrink-0 px-3 text-[13px] text-danger hover:bg-danger/10">
-                          <TrashIcon size={14} />{deleting === it.key ? "删除中…" : "删除"}
-                        </button>
                       </li>
                     ))}
                   </ul>

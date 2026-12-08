@@ -114,10 +114,17 @@ func (s *WatchStore) Merge(user uint, items map[string]WatchEntry) map[string]Wa
 
 // MergeForProfile merges entries for a specific profile (newer wins).
 func (s *WatchStore) MergeForProfile(user uint, profileID string, items map[string]WatchEntry) map[string]WatchEntry {
+	merged, _ := s.MergeForProfileAccepted(user, profileID, items)
+	return merged
+}
+
+// MergeForProfileAccepted also reports updates admitted under the same lock as
+// the merge. Retried or stale client updates must not repeat external side effects.
+func (s *WatchStore) MergeForProfileAccepted(user uint, profileID string, items map[string]WatchEntry) (map[string]WatchEntry, map[string]WatchEntry) {
 	now := time.Now().UnixMilli()
 	s.mu.Lock()
 	mine := s.bucketLocked(user, profileID, true)
-	changed := false
+	accepted := make(map[string]WatchEntry)
 	for path, entry := range items {
 		if path == "" || len(path) > 2048 || entry.Duration <= 0 || entry.Time < 0 {
 			continue
@@ -129,8 +136,9 @@ func (s *WatchStore) MergeForProfile(user uint, profileID string, items map[stri
 			continue
 		}
 		mine[path] = entry
-		changed = true
+		accepted[path] = entry
 	}
+	changed := len(accepted) != 0
 	if len(mine) > watchPerUser {
 		paths := make([]string, 0, len(mine))
 		for path := range mine {
@@ -139,6 +147,7 @@ func (s *WatchStore) MergeForProfile(user uint, profileID string, items map[stri
 		sort.Slice(paths, func(i, j int) bool { return mine[paths[i]].At < mine[paths[j]].At })
 		for _, path := range paths[:len(mine)-watchPerUser] {
 			delete(mine, path)
+			delete(accepted, path)
 		}
 	}
 	out := make(map[string]WatchEntry, len(mine))
@@ -149,7 +158,7 @@ func (s *WatchStore) MergeForProfile(user uint, profileID string, items map[stri
 	if changed {
 		s.save()
 	}
-	return out
+	return out, accepted
 }
 
 // DeletePaths removes entries for the given shown paths from the primary profile.

@@ -9,7 +9,7 @@ import { forgetPasswords } from "../hooks/useDir";
 import { setProfileHeaders } from "../lib/api";
 import { syncProgress } from "../lib/progress";
 import { isGuest } from "../lib/perm";
-import { useProfiles } from "./profiles";
+import { progressAccountKey, useProfiles } from "./profiles";
 
 type Status = "loading" | "ready" | "login" | "error";
 
@@ -27,6 +27,28 @@ interface SessionState {
 
 let sessionGeneration = 0;
 
+// Account authentication is enough to display the picker, not enough to
+// select a profile's media. Establish the server's current policy before any
+// sync using the selected identity (including the legacy browser migration).
+async function resolveSessionProfile(me: Me, generation: number): Promise<Me> {
+  if (isGuest(me)) {
+    useProfiles.getState().reset();
+    syncProgress(null);
+    return me;
+  }
+  await useProfiles.getState().boot(me.id, me.username);
+  if (generation !== sessionGeneration) return me;
+  const profile = useProfiles.getState();
+  if (profile.activeLocked || profile.loadFailed) return me;
+  let resolved = me;
+  if (profile.activeId || profile.ownerHasPin) {
+    resolved = await auth.me();
+    if (generation !== sessionGeneration || useProfiles.getState().activeId !== profile.activeId) return me;
+  }
+  syncProgress(progressAccountKey(me.id, me.username, profile.activeId));
+  return resolved;
+}
+
 export const useSession = create<SessionState>((set, getState) => ({
   status: "loading",
   me: null,
@@ -42,22 +64,8 @@ export const useSession = create<SessionState>((set, getState) => ({
       void applyTouchIcon(settings);
       const me = await auth.me();
       if (generation !== sessionGeneration) return;
-      if (!isGuest(me)) {
-        const savedProf = useProfiles.getState().prepare(me.id);
-        syncProgress(savedProf ? `${me.id}:${me.username}@${savedProf}` : `${me.id}:${me.username}`);
-        void useProfiles.getState().boot(me.id, me.username).then(async () => {
-          if (generation !== sessionGeneration) return;
-          if (useProfiles.getState().activeId) {
-            const refreshed = await auth.me().catch(() => null);
-            if (refreshed && generation === sessionGeneration) set({ me: refreshed });
-          }
-        });
-        set({ me, status: "ready", error: "" });
-      } else {
-        useProfiles.getState().reset();
-        syncProgress(null);
-        set({ me, status: "ready", error: "" });
-      }
+      const resolved = await resolveSessionProfile(me, generation);
+      if (generation === sessionGeneration) set({ me: resolved, status: "ready", error: "" });
     } catch (error) {
       if (generation !== sessionGeneration) return;
       const message = error instanceof Error ? error.message : String(error);
@@ -70,27 +78,14 @@ export const useSession = create<SessionState>((set, getState) => ({
     const token = await auth.login(username, password, otp);
     if (generation !== sessionGeneration) return;
     syncProgress(null);
+    useProfiles.getState().reset();
     setToken(token);
     // A guest's "/" is the guest's base folder: nothing seen before may be reused.
     queryClient.clear();
     const me = await auth.me();
     if (generation !== sessionGeneration) return;
-    if (!isGuest(me)) {
-      const savedProf = useProfiles.getState().prepare(me.id);
-      syncProgress(savedProf ? `${me.id}:${me.username}@${savedProf}` : `${me.id}:${me.username}`);
-      void useProfiles.getState().boot(me.id, me.username).then(async () => {
-        if (generation !== sessionGeneration) return;
-        if (useProfiles.getState().activeId) {
-          const refreshed = await auth.me().catch(() => null);
-          if (refreshed && generation === sessionGeneration) set({ me: refreshed });
-        }
-      });
-      set({ me, status: "ready", error: "" });
-    } else {
-      useProfiles.getState().reset();
-      syncProgress(null);
-      set({ me, status: "ready", error: "" });
-    }
+    const resolved = await resolveSessionProfile(me, generation);
+    if (generation === sessionGeneration) set({ me: resolved, status: "ready", error: "" });
   },
   async browseAsGuest() {
     const generation = ++sessionGeneration;

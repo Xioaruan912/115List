@@ -11,7 +11,7 @@ import { createPortal } from "react-dom";
 import { adultImageSrc } from "../api/adult";
 import type { CloudQuality } from "../api/fs";
 import {
-  formatShortTitle, prettyShortTag, shorts, sortShortTags, type ShortItem, type ShortsListResp, type ShortsPlayResp,
+  formatShortTitle, prettyShortTag, ShortPlayCache, shorts, sortShortTags, type ShortItem, type ShortsListResp, type ShortsPlayResp,
 } from "../api/shorts";
 import { useWakeLock } from "../hooks/useWakeLock";
 import { apiBase } from "../lib/config";
@@ -103,6 +103,7 @@ export function ShortsFeed({
   const [fitMode, setFitMode] = useState<VideoFit>(() => loadFit("short"));
   const [{ volume, muted }, setSound] = useState(loadSound);
   const [qualityPref, setQualityPref] = useState(preferredQuality);
+  const originOnly = qualityPref === "origin";
   const [abrHeight, setAbrHeight] = useState(0);
   const [landscape, setLandscape] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -137,7 +138,7 @@ export function ShortsFeed({
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
-  const preloadCache = useRef<Map<string, Promise<ShortsPlayResp>>>(new Map());
+  const preloadCache = useRef(new ShortPlayCache());
   const watchedSentRef = useRef<Set<string>>(new Set());
   const gestureRef = useRef<{
     x: number;
@@ -158,8 +159,8 @@ export function ShortsFeed({
   scrubValRef.current = scrubTime;
 
   useEffect(() => {
-    void preloadHlsModule();
-  }, []);
+    if (!originOnly) void preloadHlsModule().catch(() => undefined);
+  }, [originOnly]);
 
   useEffect(() => {
     if (current?.key) onActiveKeyChange?.(current.key);
@@ -180,14 +181,8 @@ export function ShortsFeed({
     return () => clearTimeout(t);
   }, [notice]);
 
-  const getPlay = useCallback((key: string): Promise<ShortsPlayResp> => {
-    let p = preloadCache.current.get(key);
-    if (!p) {
-      p = shorts.play(key, qualityPref);
-      preloadCache.current.set(key, p);
-    }
-    return p;
-  }, [qualityPref]);
+  const getPlay = useCallback((item: ShortItem) =>
+    preloadCache.current.get(item, () => shorts.play(item.key, qualityPref), originOnly), [qualityPref, originOnly]);
 
   const go = useCallback((delta: number) => {
     setConfirmDel(false);
@@ -269,6 +264,7 @@ export function ShortsFeed({
     const v = videoRef.current;
     if (v && v.currentTime > 0.5) pendingSeekRef.current = v.currentTime;
     setAbrHeight(0);
+    if ((pref === "origin") !== originOnly) setPlayInfo(null);
     setQualityPref(pref);
     setSettingsDrawer(false);
     try { localStorage.setItem(QUALITY_KEY, pref); } catch { /* ignore */ }
@@ -299,17 +295,17 @@ export function ShortsFeed({
     setScrubTime(null);
     setScrubBaseTime(null);
     setDuration(current.duration || 0);
-    getPlay(current.key)
+    getPlay(current)
       .then(info => { if (alive) setPlayInfo(info); })
       .catch(() => { if (alive) { setFailed(true); setWaiting(false); } });
 
     return () => { alive = false; };
-  }, [current?.key, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [current?.key, reloadKey, originOnly]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Priority-gated neighbor byte prewarm: runs only while current stream is healthy.
   const streamHealthy = hasFrame && (!waiting || bufferedEnd - time >= 2.5);
   useEffect(() => {
-    if (!current || !streamHealthy || items.length <= 1) return;
+    if (!current || !streamHealthy || qualityPref === "origin" || items.length <= 1) return;
     const ctrl = new AbortController();
     const run = async () => {
       const plan: Array<[number, number]> = [[1, 2], [2, 1], [-1, 1]];
@@ -322,7 +318,7 @@ export function ShortsFeed({
           img.src = adultImageSrc(near.thumb);
         }
         try {
-          const info = await getPlay(near.key);
+          const info = await getPlay(near);
           if (ctrl.signal.aborted) return;
           await prefetchHlsSegments(info.ticket, info.qualities, qualityPref, segs, ctrl.signal);
         } catch {
@@ -441,6 +437,7 @@ export function ShortsFeed({
         void preloadHlsModule()
           .then(attachHls)
           .catch(() => {
+            if (cancelled) return;
             if (!startOrigin()) { setFailed(true); setWaiting(false); }
           });
       }
@@ -542,7 +539,7 @@ export function ShortsFeed({
     if (!confirmDel) { setConfirmDel(true); return; }
     const removedKey = current.key;
     try {
-      await shorts.remove(removedKey);
+      await shorts.remove(removedKey, true);
       preloadCache.current.delete(removedKey);
       toast.success("已删除短视频");
       setSettingsDrawer(false);
@@ -682,7 +679,7 @@ export function ShortsFeed({
     : isAutoQuality
       ? `自动${abrHeight ? ` · ${abrHeight}P` : ""}`
       : (activeQuality?.name ?? "");
-  const canSwitchQuality = !!playInfo && ((playInfo.qualities?.length ?? 0) > 1 || ((playInfo.qualities?.length ?? 0) >= 1 && !!playInfo.origin_url));
+  const canSwitchQuality = !!playInfo && (originOnly || (playInfo.qualities?.length ?? 0) > 1 || ((playInfo.qualities?.length ?? 0) >= 1 && !!playInfo.origin_url));
   const thumbUrl = current.thumb ? adultImageSrc(current.thumb) : "";
   const shownTime = scrubTime ?? time;
   const pct = duration > 0 ? Math.min(1, Math.max(0, shownTime / duration)) : 0;
@@ -1274,7 +1271,7 @@ export function ShortsFeed({
                   <div>
                     <p className="mb-2 text-[13px] text-white/65">视频清晰度{qualityLabel ? `（当前 ${qualityLabel}）` : ""}</p>
                     <div className="flex flex-wrap gap-1.5">
-                      {(playInfo.qualities?.filter(q => qualityShortSide(q) <= 1080).length ?? 0) > 1 && (
+                      {(originOnly || (playInfo.qualities?.filter(q => qualityShortSide(q) <= 1080).length ?? 0) > 1) && (
                         <button type="button" onClick={() => chooseQuality("")}
                           className={`inline-flex h-9 items-center gap-1 rounded-full px-3.5 text-[13px] transition-transform duration-100 active:scale-95 ${isAutoQuality ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white hover:bg-white/18"}`}>
                           {isAutoQuality && <CheckIcon size={13} weight="bold" />}自动

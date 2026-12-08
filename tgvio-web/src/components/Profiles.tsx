@@ -219,7 +219,8 @@ export function ProfilePickerModal() {
   const items = useProfiles(s => s.items);
   const activeId = useProfiles(s => s.activeId);
   const switchProfile = useProfiles(s => s.switchProfile);
-  const canDismiss = activeId === "" ? ownerUnlocked : true;
+  const activeLocked = useProfiles(s => s.activeLocked);
+  const canDismiss = !activeLocked && (activeId !== "" || ownerUnlocked);
 
   const [pinTarget, setPinTarget] = useState<{ id: string; name: string } | null>(null);
   const [pinError, setPinError] = useState("");
@@ -392,7 +393,7 @@ export function ProfilePickerModal() {
                       <button
                         key={prof.id}
                         type="button"
-                        disabled={busy}
+                        disabled={busy || prof.scope_unavailable}
                         onClick={() => void handleSelect(prof.id, prof.name)}
                         className={`group relative flex min-h-[126px] flex-col items-center justify-center gap-2.5 rounded-[14px] p-4 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                           isActive ? "bg-raised hairline" : "bg-surface/75 hairline hover:bg-[var(--hover)]"
@@ -402,7 +403,7 @@ export function ProfilePickerModal() {
                         <div className="min-w-0 max-w-full">
                           <p className="truncate text-[14.5px] font-medium text-ink">{prof.name}</p>
                           <p className="mt-0.5 flex items-center justify-center gap-1 text-[12px] text-muted">
-                            <span>{prof.kids ? "儿童模式" : prof.can_write ? "可整理" : "只读观看"}</span>
+                            <span>{prof.scope_unavailable ? "目录范围已变更" : prof.kids ? "儿童模式" : prof.can_write ? "可整理" : "只读观看"}</span>
                             {prof.has_pin && <LockSimpleIcon size={12} aria-label="已设口令" />}
                           </p>
                         </div>
@@ -416,7 +417,7 @@ export function ProfilePickerModal() {
                   })}
 
                   {/* Quick add tile when under limit */}
-                  {items.length < 8 && (
+                  {items.length < 8 && canDismiss && (!activeId || ownerHasPin) && (
                     <button
                       type="button"
                       disabled={busy}
@@ -583,6 +584,7 @@ export function ProfileManagerSheet() {
     }
     setBusy(true);
     try {
+      const originalPaths = items.find(p => p.id === editId)?.paths ?? [];
       await saveProfile({
         id: editId || undefined,
         name: mName.trim(),
@@ -591,7 +593,7 @@ export function ProfileManagerSheet() {
         kids: mKids,
         only_kids_cat: mKids && mOnlyKidsCat,
         can_write: !mKids && mCanWrite,
-        paths: mPaths,
+        paths: editId && JSON.stringify(originalPaths) === JSON.stringify(mPaths) ? undefined : mPaths,
         new_pin: mPin,
         clear_pin: mClearPin,
       });
@@ -730,7 +732,7 @@ export function ProfileManagerSheet() {
                           {prof.has_pin && <LockSimpleIcon size={14} className="text-muted" aria-label="已设口令" />}
                         </div>
                         <p className="mt-0.5 truncate text-[12.5px] text-muted">
-                          {prof.paths?.length ? `限 ${prof.paths.length} 个目录` : "继承主账号公开目录"}
+                          {prof.scope_unavailable ? "原目录已不可用，请重新分配" : prof.paths?.length ? `限 ${prof.paths.length} 个目录` : "继承主账号公开目录"}
                           {prof.only_kids_cat ? " · 仅动画与纪录片" : ""}
                           {prof.can_write ? " · 允许上传整理" : " · 只读"}
                         </p>

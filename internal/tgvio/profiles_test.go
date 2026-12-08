@@ -1,6 +1,7 @@
 package tgvio
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -78,5 +79,57 @@ func TestProfileStoreLifecycleAndPinRateLimit(t *testing.T) {
 	}
 	if _, ok := reloaded.Get(1, kid.ID); ok {
 		t.Fatal("deleted profile still present")
+	}
+}
+
+// A failed disk replacement must never be reported as a successful PIN change.
+func TestProfileStoreFailedCommitKeepsLastSavedState(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "profiles.json")
+	store := NewProfileStore(path)
+	token, err := store.UpdateOwner(7, OwnerPatch{OwnerName: "before", NewPin: "2468"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member, err := store.Save(7, ProfileInput{Name: "first", NewPin: "1357"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory is not a valid target for atomic file replacement, even under root.
+	store.path = dir
+	if changed, err := store.UpdateOwner(7, OwnerPatch{OwnerName: "after", ClearPin: true}); err == nil || changed != "" {
+		t.Fatal("uncommitted owner change reported success")
+	}
+	if _, err := store.Save(7, ProfileInput{ID: member.ID, Name: "next", ClearPin: true}); err == nil {
+		t.Fatal("uncommitted edit reported success")
+	}
+	if err := store.Delete(7, member.ID); err == nil {
+		t.Fatal("uncommitted delete reported success")
+	}
+	for _, got := range []*ProfileStore{store, NewProfileStore(path)} {
+		snap, locked := got.Snapshot(7)
+		if !locked || snap.OwnerName != "before" || len(snap.Items) != 1 || snap.Items[0].Name != "first" || !snap.Items[0].HasPin() {
+			t.Fatal("last committed policy was not preserved")
+		}
+	}
+	if !store.VerifyToken(7, "", token) {
+		t.Fatal("failed edit changed the existing session")
+	}
+}
+
+func TestProfileStoreUnreadableStateIsPreserved(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profiles.json")
+	for _, original := range []string{"{", "null", `{"7":null}`, `{"7":{"owner_pin_salt":"incomplete"}}`} {
+		if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+			t.Fatal(err)
+		}
+		store := NewProfileStore(path)
+		if _, err := store.UpdateOwner(7, OwnerPatch{OwnerName: "new"}); err == nil {
+			t.Fatal("expected load failure to prevent updates")
+		}
+		b, err := os.ReadFile(path)
+		if err != nil || string(b) != original {
+			t.Fatal("original data was not preserved")
+		}
 	}
 }

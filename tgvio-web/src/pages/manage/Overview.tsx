@@ -257,7 +257,7 @@ function LocalCacheCard() {
                 <div className="min-w-0 flex-1">
                   <p className="text-[13.5px] font-medium text-ink">{b.label}</p>
                   <p className="text-[11.5px] text-faint tabular">
-                    {b.files.toLocaleString()} 个文件 · {b.rebuildable ? "可随时重建" : "仅清理孤立残留"}
+                    {b.files.toLocaleString()} 个文件 · {b.id === "staged" ? "由上传任务管理，不参与缓存清理" : b.rebuildable ? "可随时重建" : "仅清理孤立残留"}
                   </p>
                 </div>
                 <span className="w-20 shrink-0 text-right font-mono text-[13px] font-medium text-ink tabular">{formatBytes(b.bytes)}</span>

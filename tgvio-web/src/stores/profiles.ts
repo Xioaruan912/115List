@@ -11,7 +11,7 @@ import {
 } from "../api/profiles";
 import { forgetPasswords } from "../hooks/useDir";
 import { onProfileLocked, setProfileHeaders } from "../lib/api";
-import { flushProgress, syncProgress } from "../lib/progress";
+import { discardPendingProgress, flushProgress, syncProgress } from "../lib/progress";
 import { queryClient } from "../lib/query";
 import { scopePins } from "./pins";
 import { useSession } from "./session";
@@ -72,6 +72,7 @@ export function progressAccountKey(userId: number, username: string, profileId: 
 interface ProfilesState {
   userId: number | null;
   loaded: boolean;
+  loadFailed: boolean;
   ownerName: string;
   ownerColor: ProfileColor;
   ownerHasPin: boolean;
@@ -79,6 +80,7 @@ interface ProfilesState {
   promptOnOpen: boolean;
   items: FamilyProfile[];
   activeId: string;
+  activeLocked: boolean;
   switcherOpen: boolean;
   managerOpen: boolean;
   boot: (userId: number, username: string) => Promise<void>;
@@ -99,6 +101,7 @@ interface ProfilesState {
 export const useProfiles = create<ProfilesState>((set, getState) => ({
   userId: null,
   loaded: false,
+  loadFailed: false,
   ownerName: "",
   ownerColor: "lime",
   ownerHasPin: false,
@@ -106,6 +109,7 @@ export const useProfiles = create<ProfilesState>((set, getState) => ({
   promptOnOpen: false,
   items: [],
   activeId: "",
+  activeLocked: false,
   switcherOpen: false,
   managerOpen: false,
 
@@ -115,6 +119,7 @@ export const useProfiles = create<ProfilesState>((set, getState) => ({
     set({
       userId: null,
       loaded: false,
+      loadFailed: false,
       ownerName: "",
       ownerColor: "lime",
       ownerHasPin: false,
@@ -122,6 +127,7 @@ export const useProfiles = create<ProfilesState>((set, getState) => ({
       promptOnOpen: false,
       items: [],
       activeId: "",
+      activeLocked: false,
       switcherOpen: false,
       managerOpen: false,
     });
@@ -129,25 +135,39 @@ export const useProfiles = create<ProfilesState>((set, getState) => ({
 
   applySnapshot(snap, explicitOwnerToken) {
     const uid = getState().userId;
-    const ownerTok = explicitOwnerToken ?? snap.owner_token ?? (uid ? readToken(uid, "") : "");
-    if (uid && (explicitOwnerToken || snap.owner_token)) {
-      writeToken(uid, "", explicitOwnerToken ?? snap.owner_token ?? "");
-    }
     const curActive = getState().activeId;
-    const stillValid = curActive === "" || snap.items.some(p => p.id === curActive);
-    const nextActive = stillValid ? curActive : "";
-    if (uid && !stillValid) writeStoredActive(uid, "");
-    const activeTok = uid ? readToken(uid, nextActive) : "";
-    setProfileHeaders({ id: nextActive, token: activeTok, ownerToken: ownerTok });
+    const ownerUnlocked = !snap.owner_has_pin || snap.owner_unlocked;
+    const ownerTok = ownerUnlocked && snap.owner_has_pin
+      ? explicitOwnerToken ?? snap.owner_token ?? (uid ? readToken(uid, "") : "") : "";
+    if (uid) writeToken(uid, "", ownerTok);
+    const target = curActive ? snap.items.find(p => p.id === curActive) : null;
+    const retired = !!curActive && !target;
+    const activeLocked = curActive
+      ? retired || snap.active_unlocked === false || (!!target?.has_pin && (!uid || !readToken(uid, curActive)))
+      : !ownerUnlocked;
+    if (activeLocked && uid && curActive) writeToken(uid, curActive, "");
+    if (activeLocked) {
+      const me = useSession.getState().me;
+      if (retired && me && me.id === uid) discardPendingProgress(progressAccountKey(me.id, me.username, curActive));
+      clearAdultSession();
+      forgetPasswords();
+      syncProgress(null);
+      queryClient.clear();
+    }
+    const activeTok = curActive ? (uid ? readToken(uid, curActive) : "") : ownerTok;
+    setProfileHeaders({ id: curActive, token: activeTok, ownerToken: ownerTok });
     set({
       loaded: true,
+      loadFailed: false,
       ownerName: snap.owner_name,
       ownerColor: snap.owner_color || "lime",
       ownerHasPin: snap.owner_has_pin,
-      ownerUnlocked: snap.owner_unlocked || !!ownerTok || !snap.owner_has_pin,
+      ownerUnlocked,
+      activeLocked,
+      ...(activeLocked ? { switcherOpen: true, managerOpen: false } : {}),
       promptOnOpen: snap.prompt_on_open,
       items: snap.items ?? [],
-      activeId: nextActive,
+      activeId: curActive,
     });
   },
 
@@ -157,26 +177,18 @@ export const useProfiles = create<ProfilesState>((set, getState) => ({
     const ownerTok = readToken(userId, "");
     setProfileHeaders({ id: savedId, token: savedTok, ownerToken: ownerTok });
     scopePins(savedId);
-    set({ userId, activeId: savedId });
+    set({ userId, activeId: savedId, loaded: false, loadFailed: false });
     return savedId;
   },
 
-  async boot(userId, username) {
+  async boot(userId, _username) {
     getState().prepare(userId);
+    const selected = getState().activeId;
     try {
       const snap = await profilesApi.list();
-      if (getState().userId !== userId) return;
-      const prevActive = getState().activeId;
+      if (getState().userId !== userId || getState().activeId !== selected) return;
       getState().applySnapshot(snap);
-      const validId = getState().activeId;
-      if (validId !== prevActive) {
-        scopePins(validId);
-        syncProgress(progressAccountKey(userId, username, validId));
-      }
-      const activeProf = snap.items.find(p => p.id === validId);
-      const needsPin = validId === ""
-        ? snap.owner_has_pin && !readToken(userId, "")
-        : !!activeProf?.has_pin && !readToken(userId, validId);
+      const needsPin = getState().activeLocked;
       const shouldPrompt =
         needsPin ||
         (snap.prompt_on_open && snap.items.length > 0 && !hasPromptedThisTab(userId));
@@ -185,8 +197,9 @@ export const useProfiles = create<ProfilesState>((set, getState) => ({
       }
       markPromptedThisTab(userId);
     } catch {
-      if (getState().userId === userId) {
-        set({ loaded: true });
+      if (getState().userId === userId && getState().activeId === selected) {
+        syncProgress(null);
+        set({ loaded: true, loadFailed: true, activeLocked: true, switcherOpen: false, managerOpen: false });
       }
     }
   },
@@ -196,10 +209,16 @@ export const useProfiles = create<ProfilesState>((set, getState) => ({
   },
 
   closeSwitcher() {
+    if (getState().activeLocked) return;
     set({ switcherOpen: false });
   },
 
   openManager() {
+    const st = getState();
+    if (st.activeLocked || (st.activeId && !st.ownerHasPin)) {
+      set({ switcherOpen: true, managerOpen: false });
+      return;
+    }
     set({ managerOpen: true, switcherOpen: false });
   },
 
@@ -211,6 +230,7 @@ export const useProfiles = create<ProfilesState>((set, getState) => ({
     const uid = getState().userId;
     if (!uid) return;
     const res = await profilesApi.unlock("", pin);
+    if (getState().userId !== uid) return;
     writeToken(uid, "", res.token);
     const activeId = getState().activeId;
     setProfileHeaders({
@@ -218,37 +238,40 @@ export const useProfiles = create<ProfilesState>((set, getState) => ({
       token: activeId === "" ? res.token : readToken(uid, activeId),
       ownerToken: res.token,
     });
-    set({ ownerUnlocked: true });
+    // A locked selector snapshot omits private assignments. Fetch the
+    // owner's management view before enabling edits.
+    const snap = await profilesApi.list();
+    if (getState().userId !== uid || getState().activeId !== activeId) return;
+    getState().applySnapshot(snap);
   },
 
   async switchProfile(profileId, pin, navigate) {
-    const { userId, items, ownerHasPin } = getState();
+    const { userId, items, ownerHasPin, activeId, activeLocked } = getState();
     if (!userId) return "ok";
     const target = profileId ? items.find(p => p.id === profileId) : undefined;
-    if (profileId && !target) return "ok";
+    if (target?.scope_unavailable) throw new Error("档案的目录范围已变更，请由主档案重新设置");
+    if (profileId && !target) throw new Error("档案已变更，请重新选择");
 
     const needsPin = profileId === "" ? ownerHasPin : !!target?.has_pin;
     let token = readToken(userId, profileId);
 
-    if (needsPin && !token) {
+    // Only reuse proof for the *current* unlocked profile. Another profile's
+    // stored token may have expired or been revoked while it was inactive.
+    if (needsPin && (pin || !token || activeLocked || profileId !== activeId)) {
       if (!pin) return "need_pin";
       const res = await profilesApi.unlock(profileId, pin);
+      if (getState().userId !== userId || getState().activeId !== activeId) throw new Error("账号或档案已变更");
       token = res.token;
       writeToken(userId, profileId, token);
-    } else if (needsPin && pin) {
-      const res = await profilesApi.unlock(profileId, pin);
-      token = res.token;
-      writeToken(userId, profileId, token);
-    }
-
-    // Switching away from owner revokes cached owner PIN token so kids cannot switch back without PIN.
-    if (profileId !== "") {
-      writeToken(userId, "", "");
     }
 
     await flushProgress();
+    if (getState().userId !== userId || getState().activeId !== activeId) throw new Error("账号或档案已变更");
+
+    if (profileId !== "") writeToken(userId, "", "");
     clearAdultSession();
     forgetPasswords();
+    queryClient.clear();
     writeStoredActive(userId, profileId);
 
     const ownerTok = profileId === "" ? token : "";
@@ -257,6 +280,7 @@ export const useProfiles = create<ProfilesState>((set, getState) => ({
 
     set({
       activeId: profileId,
+      activeLocked: false,
       ownerUnlocked: profileId === "" ? true : !ownerHasPin,
       switcherOpen: false,
     });
@@ -267,15 +291,11 @@ export const useProfiles = create<ProfilesState>((set, getState) => ({
     }
 
     const updatedMe = await auth.me().catch(() => null);
+    if (getState().userId !== userId || getState().activeId !== profileId) return "ok";
     if (updatedMe) {
       useSession.setState({ me: updatedMe });
     }
 
-    queryClient.removeQueries({ queryKey: ["dir"] });
-    queryClient.removeQueries({ queryKey: ["library"] });
-    queryClient.removeQueries({ queryKey: ["library-scope"] });
-    queryClient.removeQueries({ queryKey: ["watchlist"] });
-    queryClient.removeQueries({ queryKey: ["adult-status"] });
     void queryClient.invalidateQueries();
 
     if (navigate) {
@@ -289,7 +309,9 @@ export const useProfiles = create<ProfilesState>((set, getState) => ({
   },
 
   async saveOwner(req) {
+    const { userId: requestUID, activeId } = getState();
     const snap = await profilesApi.saveOwner(req);
+    if (getState().userId !== requestUID || getState().activeId !== activeId) return;
     const uid = getState().userId;
     if (uid && req.clear_pin) {
       writeToken(uid, "", "");
@@ -298,26 +320,51 @@ export const useProfiles = create<ProfilesState>((set, getState) => ({
   },
 
   async saveProfile(req) {
+    const { userId: requestUID, activeId } = getState();
     const snap = await profilesApi.saveProfile(req);
+    if (getState().userId !== requestUID || getState().activeId !== activeId) return;
     getState().applySnapshot(snap);
   },
 
   async deleteProfile(id) {
+    const { userId: requestUID, activeId } = getState();
     const snap = await profilesApi.deleteProfile(id);
+    if (getState().userId !== requestUID || getState().activeId !== activeId) return;
     const uid = getState().userId;
     if (uid) writeToken(uid, id, "");
-    const wasActive = getState().activeId === id;
+    const me = useSession.getState().me;
+    if (me && me.id === uid) discardPendingProgress(progressAccountKey(me.id, me.username, id));
+    // Keep the retired ID until the user explicitly picks a valid replacement.
+    // Never flush member progress after changing headers to primary.
     getState().applySnapshot(snap);
-    if (wasActive) {
-      await getState().switchProfile("");
-    }
   },
 }));
 
-onProfileLocked(() => {
+onProfileLocked(scope => {
   const st = useProfiles.getState();
-  if (st.userId) {
-    st.openSwitcher();
+  const uid = st.userId;
+  if (!uid) return;
+  const owner = scope === "owner" || !st.activeId;
+  writeToken(uid, owner ? "" : st.activeId, "");
+  setProfileHeaders({ id: st.activeId, token: readToken(uid, st.activeId), ownerToken: readToken(uid, "") });
+  const activeLocked = scope === "active" || !st.activeId;
+  if (activeLocked) {
+    clearAdultSession();
+    forgetPasswords();
+    syncProgress(null);
+    queryClient.clear();
+  }
+  useProfiles.setState({
+    ...(owner ? { ownerUnlocked: false } : {}),
+    ...(activeLocked ? { activeLocked: true, switcherOpen: true, managerOpen: false } : {}),
+  });
+  if (activeLocked && st.activeId) {
+    // Refresh names/availability when another device removed or reconfigured
+    // this member. Ignore a response arriving after another selection/unlock.
+    void profilesApi.list().then(snap => {
+      const now = useProfiles.getState();
+      if (now.userId === uid && now.activeId === st.activeId && now.activeLocked) now.applySnapshot(snap);
+    }).catch(() => undefined);
   }
 });
 

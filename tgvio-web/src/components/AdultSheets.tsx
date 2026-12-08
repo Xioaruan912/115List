@@ -162,6 +162,8 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", initialPlayl
   const [gallery, setGallery] = useState<{ images: string[]; index: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [reverseBusy, setReverseBusy] = useState(false);
+  const uploadInFlight = useRef(false);
+  const [pendingImage, setPendingImage] = useState<File | null>(null);
   const [reversePreview, setReversePreview] = useState<string | null>(null);
   const [reverseResults, setReverseResults] = useState<AdultReverseCandidate[] | null>(null);
   const [playlistInput, setPlaylistInput] = useState(initialPlaylistId);
@@ -182,10 +184,25 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", initialPlayl
     };
   }, [reversePreview]);
 
-  const runReverseSearch = async (blob: Blob, filename = "capture.jpg"): Promise<void> => {
-    if (reverseBusy) return;
-    const objUrl = URL.createObjectURL(blob);
-    setReversePreview(prev => { if (prev) URL.revokeObjectURL(prev); return objUrl; });
+  // File selection and paste are local preview only. No bytes leave the device
+  // until the user confirms this particular image and its external recipient.
+  const stageImage = (file: File): void => {
+    if (uploadInFlight.current) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > 8 * 1024 * 1024) {
+      toast.info("请选择不超过 8 MiB 的 JPEG、PNG 或 WebP 图片");
+      return;
+    }
+    setPendingImage(file);
+    setReversePreview(URL.createObjectURL(file));
+    setReverseResults(null);
+  };
+  const discardImage = (): void => { setPendingImage(null); setReversePreview(null); };
+  const sendImage = async (): Promise<void> => {
+    if (!pendingImage || uploadInFlight.current) return;
+    uploadInFlight.current = true;
+    const blob = pendingImage;
+    const filename = "capture." + (blob.type === "image/jpeg" ? "jpg" : blob.type.split("/")[1]);
+    setPendingImage(null);
     setReverseBusy(true);
     setSearched("");
     try {
@@ -196,6 +213,7 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", initialPlayl
       toast.error("以图搜番失败", e);
       setReverseResults([]);
     } finally {
+      uploadInFlight.current = false;
       setReverseBusy(false);
     }
   };
@@ -203,7 +221,7 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", initialPlayl
   const playlistQuery = useQuery({
     queryKey: ["adult-playlist", playlistTarget, playlistPage],
     queryFn: () => adult.playlist(playlistTarget, playlistPage),
-    enabled: discCat === "list" && !!playlistTarget && !searched && reverseResults === null,
+    enabled: discCat === "list" && !!playlistTarget && !searched && !reverseBusy && !pendingImage && reverseResults === null,
     staleTime: 10 * 60_000,
     retry: false,
   });
@@ -235,7 +253,7 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", initialPlayl
       saveSeenDisc(merged);
       return res;
     },
-    enabled: !searched && discCat !== "list" && reverseResults === null,
+    enabled: !searched && !reverseBusy && !pendingImage && discCat !== "list" && reverseResults === null,
     staleTime: Infinity,
     gcTime: 5 * 60_000,
     retry: false,
@@ -288,6 +306,7 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", initialPlayl
     e.preventDefault();
     const raw = query.trim();
     if (!raw) return;
+    discardImage();
     if (/javdb[^/]*\/lists\/[A-Za-z0-9]+/i.test(raw)) {
       setReverseResults(null);
       setSearched("");
@@ -312,7 +331,7 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", initialPlayl
             const file = it.getAsFile();
             if (file) {
               e.preventDefault();
-              void runReverseSearch(file, file.name || "paste.png");
+              stageImage(file);
             }
             break;
           }
@@ -329,7 +348,7 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", initialPlayl
           onChange={e => {
             const f = e.target.files?.[0];
             e.target.value = "";
-            if (f) void runReverseSearch(f, f.name);
+            if (f) stageImage(f);
           }} />
         <button type="button" className="btn btn-line h-11 shrink-0 px-3 text-[13px]" disabled={reverseBusy}
           onClick={() => fileInputRef.current?.click()} aria-label="以图搜番" title="上传或直接 Ctrl+V 粘贴截图以图搜番">
@@ -340,6 +359,19 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", initialPlayl
         </button>
       </form>
 
+      {pendingImage && (
+        <section aria-label="确认发送图片" className="mt-3 rounded-[12px] bg-surface p-3 hairline">
+          <div className="flex items-start gap-3">
+            {reversePreview && <img src={reversePreview} alt="待发送截图的本地预览" className="h-14 w-20 rounded-md object-contain" />}
+            <div className="text-[13px]"><p className="font-medium">此图还未发送</p>
+              <p className="mt-1 text-muted">同意后，完整图片会交给本站服务器，并可能转发给第三方 AVScan（avscan.cc）识别。请先检查图片中是否有个人信息。</p></div>
+          </div>
+          <div className="mt-2 flex justify-end gap-2">
+            <button type="button" className="btn btn-line" onClick={discardImage}>取消发送</button>
+            <button type="button" className="btn btn-primary" onClick={() => void sendImage()}>同意并发送此图</button>
+          </div>
+        </section>
+      )}
       {/* Reverse Image Search Results Panel */}
       {(reverseBusy || reverseResults !== null) && !searched && (
         <div className="mt-4 rounded-[12px] p-3 hairline">
@@ -429,7 +461,7 @@ export function AdultResourceSheet({ defaultDir, initialQuery = "", initialPlayl
       )}
 
       {/* Random Discover / Rankings / Playlist Inspector when search box is empty */}
-      {!searched && reverseResults === null && !reverseBusy && (
+      {!searched && !pendingImage && reverseResults === null && !reverseBusy && (
         <div className="mt-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">

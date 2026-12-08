@@ -224,3 +224,54 @@ describe("account-owned progress", () => {
     expect(progress.getProgress("/115/Yello/长视频/another.mp4")).toBeUndefined();
   });
 });
+
+describe("durable progress delivery", () => {
+  it("resends unacknowledged progress after a reload for the same account", async () => {
+    await signIn("1:A");
+    progress.saveProgress("/resume.mkv", 120, 3600);
+    // A new page starts before the timer delivers the queued update.
+    progress.syncProgress(null);
+    vi.resetModules();
+    progress = await import("./progress");
+    await signIn("2:B");
+    expect(api.post).not.toHaveBeenCalled();
+    await signIn("1:A");
+    expect(api.post.mock.calls.at(-1)?.[1]).toEqual({ items: {
+      "/resume.mkv": { time: 120, duration: 3600, at: expect.any(Number) },
+    } });
+  });
+
+  it("flushes after five seconds even if playback keeps updating", async () => {
+    await signIn();
+    progress.saveProgress("/playing.mkv", 100, 3600);
+    await vi.advanceTimersByTimeAsync(4000);
+    progress.saveProgress("/playing.mkv", 104, 3600);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(api.post.mock.calls.at(-1)?.[1]).toEqual({ items: {
+      "/playing.mkv": { time: 104, duration: 3600, at: expect.any(Number) },
+    } });
+  });
+
+  it("sends no more than 500 entries per upload and drains the remainder", async () => {
+    await signIn();
+    for (let n = 0; n < 501; n++) progress.saveProgress(`/movie-${n}.mkv`, 120, 3600);
+    await progress.flushProgress();
+    expect(api.post.mock.calls.map(([, body]) => Object.keys(body.items).length)).toEqual([500, 1]);
+  });
+
+  it("does not lose a newer position when an older batch is acknowledged", async () => {
+    await signIn();
+    const old = deferred();
+    api.post.mockReturnValueOnce(old.promise);
+    progress.saveProgress("/playing.mkv", 100, 3600);
+    const flushing = progress.flushProgress();
+    vi.setSystemTime(Date.now() + 4000);
+    progress.saveProgress("/playing.mkv", 104, 3600);
+    old.resolve(empty);
+    await flushing;
+    await progress.flushProgress();
+    expect(api.post.mock.calls.at(-1)?.[1]).toEqual({ items: {
+      "/playing.mkv": { time: 104, duration: 3600, at: expect.any(Number) },
+    } });
+  });
+});

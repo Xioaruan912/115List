@@ -23,3 +23,15 @@ describe("shorts helpers", () => {
     expect(formatShortTitle({ title: "abcdef1234567890", name: "abcdef1234567890.mp4" })).toBe("收录短片");
   });
 });
+
+it("retries transient play-info failures on revisit and does not reuse replaced items", async () => {
+  const { ShortPlayCache } = await import("./shorts");
+  const cache=new ShortPlayCache();
+  const item={key:"/demo/clip",name:"clip",dir:"/demo",path:"/demo/clip",size:123,mod_time:1,sha1:"a"};
+  let calls=0;
+  const load=()=>++calls===1?Promise.reject(new Error("temporary")):Promise.resolve({dir:"/demo",name:"clip",ticket:String(calls)});
+  await expect(cache.get(item,load)).rejects.toThrow("temporary");
+  expect((await cache.get(item,load)).ticket).toBe("2");
+  expect((await cache.get(item,load)).ticket).toBe("2");
+  expect((await cache.get({...item,sha1:"b"},load)).ticket).toBe("3");
+});

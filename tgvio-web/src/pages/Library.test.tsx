@@ -1,0 +1,123 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { library, type LibraryItem } from "../api/posters";
+import { consolidateLibrary, libraryDuplicates } from "../api/watchlist";
+import Library from "./Library";
+import { useSession } from "../stores/session";
+
+vi.mock("../api/posters", async importOriginal => ({
+  ...await importOriginal<typeof import("../api/posters")>(),
+  library: vi.fn(), libraryNews: async () => ({ items: [] }),
+}));
+vi.mock("../api/watchlist", () => ({
+  libraryDuplicates: vi.fn(), consolidateLibrary: vi.fn(), relocateLibraryItem: vi.fn(), watchlist: { list: async () => ({items: []}) },
+}));
+vi.mock("../api/adult", () => ({ adult: { status: async () => ({enabled:false}) }, isAdultPath: () => false }));
+vi.mock("../hooks/useLibraryScope", () => ({ useLibraryScope: () => ({ paths: ["/media"], enabled: true, known: true }) }));
+vi.mock("../hooks/useResourceRoot", () => ({ useResourceRoot: () => ({ folder: "/media", enabled: true }) }));
+vi.mock("../components/Profiles", () => ({ ProfileChip: () => null }));
+vi.mock("../components/CinemaDetailSheet", () => ({ CinemaDetailSheet: () => null }));
+vi.mock("../components/Dialogs", () => ({ Dialogs: () => null }));
+vi.mock("../components/SeriesPanel", () => ({ cnNumeral: String, Strip: "div" }));
+vi.mock("../components/Sheet", () => ({ Sheet: ({open,children}: {open: boolean; children: React.ReactNode}) => open ? <section>{children}</section> : null }));
+vi.mock("motion/react", () => ({
+  motion: new Proxy({}, { get: (_target, tag) => tag }), useReducedMotion: () => true, AnimatePresence: "div",
+}));
+
+const film = (id: number, extra: Partial<LibraryItem> = {}): LibraryItem => ({
+  kind:"movie", id, title: "影片" + id, at: 10000-id, path: "/media/影片" + id, ...extra,
+});
+function start() {
+  const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
+  return { client, mounted: render(<QueryClientProvider client={client}><Library /></QueryClientProvider>) };
+}
+beforeEach(() => {
+  sessionStorage.clear(); localStorage.clear();
+  useSession.setState({me:{id:1,username:"test",base_path:"/",role:2,disabled:false,permission:65535,otp:false}});
+  vi.mocked(library).mockReset().mockResolvedValue({items:[film(1)], blur:false});
+  vi.mocked(libraryDuplicates).mockReset().mockResolvedValue({groups:[]});
+  vi.mocked(consolidateLibrary).mockReset().mockResolvedValue({actions:[], apply:false});
+});
+afterEach(cleanup);
+
+it.each(["山海", "山海系列"])("counts collection-only search hits for %s", async query => {
+  vi.mocked(library).mockResolvedValue({items:[film(1,{collection:3,collection_name:"山海系列"}),film(2,{collection:3,collection_name:"山海系列"})],blur:false});
+  start();
+  fireEvent.change(screen.getByRole("textbox",{name:"搜索片库"}),{target:{value:query}});
+  await screen.findByText("山海",{exact:true});
+  expect(screen.queryByText(`片库里没有「${query}」`)).toBeNull();
+  expect(screen.getByText("2 / 2 部")).toBeTruthy();
+  expect((screen.getByRole("button",{name:"随便看一部"}) as HTMLButtonElement).disabled).toBe(false);
+});
+it("never calls an incomplete audit clean, and retries a failed source", async () => {
+  vi.mocked(consolidateLibrary).mockRejectedValueOnce(new Error("network offline"));
+  start(); fireEvent.click(screen.getByRole("button",{name:"片库体检"}));
+  await screen.findByText(/目录规整.*失败/);
+  expect(screen.queryByText("片库结构整洁")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"重试目录规整"}));
+  await screen.findByText("片库结构整洁");
+});
+it("does not certify cached empty data after an audit refresh fails", async () => {
+  const { client } = start(); fireEvent.click(screen.getByRole("button",{name:"片库体检"}));
+  await screen.findByText("片库结构整洁");
+  vi.mocked(libraryDuplicates).mockRejectedValueOnce(new Error("offline"));
+  await act(() => client.invalidateQueries({queryKey:["library-duplicates"]}));
+  await screen.findByText(/重复与缺集.*刷新失败/);
+  expect(screen.queryByText("片库结构整洁")).toBeNull();
+});
+it("lets the reader reach card 601 and retains the expanded grid on return", async () => {
+  localStorage.setItem("tgvio-web:library-group","0");
+  vi.mocked(library).mockResolvedValue({items:Array.from({length:601},(_,i)=>film(i+1)),blur:false});
+  const {mounted} = start();
+  await screen.findByText("601 部");
+  expect(screen.queryByText("影片601")).toBeNull();
+  for (let i=0;i<10 && !screen.queryByText("影片601");i++)
+    fireEvent.click(screen.getByRole("button",{name:/显示更多/}));
+  expect(screen.getByText("影片601")).toBeTruthy();
+  const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
+  Object.defineProperty(window, "scrollY", { configurable: true, value: 18500 });
+  fireEvent.scroll(window);
+  mounted.unmount(); start();
+  expect(await screen.findByText("影片601")).toBeTruthy();
+  expect(scrollTo).toHaveBeenCalledWith(0, 18500);
+  scrollTo.mockRestore();
+  Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
+}, 15000);
+it("offers an actual folder as a starting point for an empty library", async () => {
+  vi.mocked(library).mockResolvedValue({items:[],blur:false});
+  start();
+  await waitFor(()=>expect(screen.getByRole("button",{name:/打开片库目录/})).toBeTruthy());
+});
+
+it("keeps partial findings visible, blocks a bulk action on an incomplete preview", async () => {
+  vi.mocked(consolidateLibrary).mockResolvedValueOnce({actions:[{kind:"merge",path:"/a",target:"/b",name:"目录 A"}],apply:false,incomplete:true});
+  start(); fireEvent.click(screen.getByRole("button",{name:"片库体检"}));
+  await screen.findByText("目录 A");
+  expect(screen.getByText(/部分目录未能检查/)).toBeTruthy();
+  expect((screen.getByRole("button",{name:"一键合并规整"}) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByText("片库结构整洁")).toBeNull();
+});
+it("does not request global consolidation for a scoped user, or call it a full clean audit", async () => {
+  useSession.setState({me:{id:7,username:"member",base_path:"/media",role:0,disabled:false,permission:65535,otp:false}});
+  start(); fireEvent.click(screen.getByRole("button",{name:"片库体检"}));
+  await screen.findByText("当前检查范围未发现重复、错放或缺集");
+  expect(consolidateLibrary).not.toHaveBeenCalled();
+  expect(screen.queryByText("片库结构整洁")).toBeNull();
+});
+it("requires a separate confirmation for a bulk directory operation", async () => {
+  vi.mocked(consolidateLibrary).mockResolvedValue({actions:[{kind:"merge",path:"/a",target:"/b",name:"目录 A"}],apply:false});
+  start(); fireEvent.click(screen.getByRole("button",{name:"片库体检"}));
+  fireEvent.click(await screen.findByRole("button",{name:"一键合并规整"}));
+  expect(consolidateLibrary).not.toHaveBeenCalledWith(true);
+  fireEvent.click(screen.getByRole("button",{name:"取消"}));
+  expect(consolidateLibrary).not.toHaveBeenCalledWith(true);
+  expect(screen.queryByRole("button",{name:"确认执行规整"})).toBeNull();
+});
+it("a hit on a single title keeps its whole collection card, but counts only that title", async () => {
+  vi.mocked(library).mockResolvedValue({items:[film(1,{collection:3,collection_name:"山海系列"}),film(2,{collection:3,collection_name:"山海系列"})],blur:false});
+  start();
+  fireEvent.change(screen.getByRole("textbox",{name:"搜索片库"}),{target:{value:"影片2"}});
+  await screen.findByText("山海",{exact:true});
+  expect(screen.getByText("1 / 2 部")).toBeTruthy();
+});

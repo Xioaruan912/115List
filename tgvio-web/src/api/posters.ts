@@ -57,7 +57,22 @@ export interface LibraryItem extends Poster {
   places?: string[];
 }
 
-export const library = () => get<{ items: LibraryItem[]; blur: boolean }>("/tgvio/library");
+interface LibraryPage { items: LibraryItem[]; blur: boolean; next_cursor?: string }
+
+// The API pages by stable title identity. Keep search, sorting and collection
+// membership global: publish a new snapshot only after every page succeeds.
+export async function library(signal?: AbortSignal): Promise<{ items: LibraryItem[]; blur: boolean; maybeTruncated?: boolean }> {
+  let page = await get<LibraryPage>("/tgvio/library", undefined, signal);
+  const items = [...page.items];
+  const cursors = new Set<string>();
+  while (page.next_cursor) {
+    if (cursors.has(page.next_cursor)) throw new Error("片库分页未前进，请刷新重试");
+    cursors.add(page.next_cursor);
+    page = await get<LibraryPage>("/tgvio/library", { cursor: page.next_cursor }, signal);
+    for (const item of page.items) items.push(item);
+  }
+  return { items, blur: page.blur, maybeTruncated: page.next_cursor === undefined && items.length >= 5000 };
+}
 
 /**
  * The same library, of what a share holds: paths relative to the share, no

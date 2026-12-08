@@ -78,3 +78,25 @@ func TestUniqueRootsRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileBasePathUsesCurrentAccountGrant(t *testing.T) {
+	u := User{BasePath: "/disk/shows\n/new/music"}
+	for _, test := range []struct {
+		paths []string
+		want  string
+	}{
+		{nil, "/disk/shows\n/new/music"},
+		{[]string{"/disk", "/new/music/jazz"}, "/disk/shows\n/new/music/jazz"},
+		{[]string{"/disk/shows/kids", "/retired"}, "/disk/shows/kids"},
+	} {
+		base, err := u.ProfileBasePath(test.paths)
+		if err != nil || base != test.want {
+			t.Fatalf("base=%q err=%v, want %q", base, err, test.want)
+		}
+	}
+	for _, paths := range [][]string{{"/retired"}, {"/diskette"}, {""}, {"/disk/shows\n/other"}} {
+		if _, err := u.ProfileBasePath(paths); err == nil {
+			t.Fatal("ambiguous/obsolete profile assignment must require owner review")
+		}
+	}
+}

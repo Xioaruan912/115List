@@ -1,6 +1,9 @@
 package tgvio
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -81,5 +84,70 @@ func TestShortsDuplicatesRequiresStrongHash(t *testing.T) {
 	groups := store.Duplicates()
 	if len(groups) != 1 || len(groups[0]) != 2 {
 		t.Fatalf("expected 1 duplicate group of 2 items, got %+v", groups)
+	}
+}
+
+func TestRescanNeverInheritsHashesByPath(t *testing.T) {
+	store := newShortsStore(t.TempDir())
+	first := ShortItem{Key: "/shorts/a", Size: 123, ModTime: 4, Sha1: strings.Repeat("1", 40), Sha256: strings.Repeat("2", 64), Starred: true}
+	store.Upsert(first)
+	first.Sha1, first.Sha256, first.Starred = "", "", false
+	store.Upsert(first)
+	item, _ := store.Get(first.Key)
+	if item.Sha1 != "" || item.Sha256 != "" || !item.Starred {
+		t.Fatalf("stale digest or lost favorite: %+v", item)
+	}
+}
+
+func TestConflictingHashOrSizeNeverJoinsPreview(t *testing.T) {
+	store := newShortsStore(t.TempDir())
+	hash := strings.Repeat("1", 40)
+	h256 := strings.Repeat("a", 64)
+	for _, it := range []ShortItem{
+		{Key: "/a", Size: 23, Sha1: hash, Sha256: h256},
+		{Key: "/copy", Size: 23, Sha1: hash, Sha256: h256},
+		{Key: "/other-size", Size: 77, Sha1: hash, Sha256: h256},
+		{Key: "/bridge", Size: 23, Sha1: hash},
+		{Key: "/conflict", Size: 23, Sha1: hash, Sha256: strings.Repeat("b", 64)},
+	} {
+		store.Upsert(it)
+	}
+	g := store.Duplicates()
+	if len(g) != 1 || len(g[0]) != 2 {
+		t.Fatalf("ambiguous group: %+v", g)
+	}
+	for _, it := range g[0] {
+		if it.Key != "/a" && it.Key != "/copy" {
+			t.Fatalf("unexpected candidate: %+v", it)
+		}
+	}
+}
+
+func TestLegacyHashesIgnoredUntilRescannedAndSaved(t *testing.T) {
+	dir := t.TempDir()
+	store := newShortsStore(dir)
+	key := "/demo/x"
+	legacy := shortsDisk{Items: map[string]*ShortItem{key: {Key: key, Size: 9, Starred: true, Sha1: strings.Repeat("a", 40)}}}
+	raw, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.MkdirAll(filepath.Dir(store.indexPath()), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(store.indexPath(), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	store = newShortsStore(dir)
+	it, ok := store.Get(key)
+	if !ok || it.Sha1 != "" || !it.Starred {
+		t.Fatalf("legacy: %+v", it)
+	}
+	it.Sha1 = strings.Repeat("b", 40)
+	store.Upsert(it)
+	store.SaveNow()
+	it, ok = newShortsStore(dir).Get(key)
+	if !ok || it.Sha1 != strings.Repeat("b", 40) || !it.Starred {
+		t.Fatalf("rescanned: %+v", it)
 	}
 }

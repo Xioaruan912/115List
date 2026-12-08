@@ -11,6 +11,7 @@ const users: Record<string, Me> = {
 };
 let progress: ProgressModule;
 let session: SessionModule;
+let delayedProfiles: Promise<Response> | undefined;
 let delayedMe: Promise<Response> | undefined;
 let delayedLogout: Promise<Response> | undefined;
 let sends: { token: string; items: Record<string, unknown> }[];
@@ -30,6 +31,7 @@ beforeEach(async () => {
   localStorage.clear();
   localStorage.setItem("token", "A");
   delayedMe = undefined;
+  delayedProfiles = undefined;
   delayedLogout = undefined;
   sends = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
@@ -37,6 +39,10 @@ beforeEach(async () => {
     if (url.endsWith("/public/settings")) return reply({ logo: "https://example.test/logo.png" });
     if (url.endsWith("/auth/login/hash")) return reply({ token: "B" });
     if (url.endsWith("/auth/logout")) return delayedLogout ?? reply(null);
+    if (url.endsWith("/tgvio/profiles")) return delayedProfiles ?? reply({
+      owner_name: users[token]?.username, owner_color: "lime", owner_has_pin: false,
+      owner_unlocked: true, active_unlocked: true, prompt_on_open: false, items: [],
+    });
     if (url.endsWith("/me")) return delayedMe ?? reply(users[token]);
     if (url.endsWith("/expired")) return reply(null, 401);
     if (url.endsWith("/tgvio/progress")) {
@@ -78,6 +84,19 @@ describe("session progress boundary", () => {
     expect(sends).toEqual([{ token: "B", items: { "/B.mkv": {
       time: 300, duration: 3600, at: expect.any(Number),
     } } }]);
+  });
+
+  it("waits for profile selection before loading any progress for a returning member", async () => {
+    const policy = deferred();
+    delayedProfiles = policy.promise;
+    localStorage.setItem("tgvio-web:profile:1", "retired");
+    const boot = session.useSession.getState().boot();
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/tgvio/profiles", expect.anything()));
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/tgvio/progress"))).toBe(false);
+    policy.resolve(reply({ owner_name: "A", owner_color: "lime", owner_has_pin: true,
+      owner_unlocked: false, active_unlocked: false, prompt_on_open: false, items: [] }));
+    await boot;
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).endsWith("/tgvio/progress"))).toBe(false);
   });
 
   it("stops progress synchronously when sign-out starts", async () => {

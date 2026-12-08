@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ const (
 )
 
 var (
+	ErrProfileStorage     = errors.New("profile settings unavailable")
 	ErrProfileLimit       = errors.New("profile limit reached")
 	ErrProfileNotFound    = errors.New("profile not found")
 	ErrInvalidProfileName = errors.New("profile name is required")
@@ -84,6 +86,7 @@ type pinThrottle struct {
 
 type ProfileStore struct {
 	path     string
+	loadErr  error
 	mu       sync.Mutex
 	accounts map[uint]*AccountProfiles
 	tokens   map[string]*profileSession
@@ -111,25 +114,84 @@ func NewProfileStore(path string) *ProfileStore {
 		tokens:   map[string]*profileSession{},
 		attempts: map[string]*pinThrottle{},
 	}
-	if raw, err := os.ReadFile(path); err == nil {
-		var parsed map[uint]*AccountProfiles
-		if json.Unmarshal(raw, &parsed) == nil && parsed != nil {
-			s.accounts = parsed
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return s
+	}
+	var parsed map[uint]*AccountProfiles
+	if err != nil || json.Unmarshal(raw, &parsed) != nil || parsed == nil {
+		s.loadErr = ErrProfileStorage
+		return s
+	}
+	for _, acc := range parsed {
+		if acc == nil || (acc.OwnerPinSalt == "") != (acc.OwnerPinHash == "") {
+			s.loadErr = ErrProfileStorage
+			return s
+		}
+		ids := make(map[string]bool, len(acc.Items))
+		for _, p := range acc.Items {
+			if p.ID == "" || ids[p.ID] || (p.PinSalt == "") != (p.PinHash == "") {
+				s.loadErr = ErrProfileStorage
+				return s
+			}
+			ids[p.ID] = true
 		}
 	}
+	s.accounts = parsed
 	return s
 }
 
-func (s *ProfileStore) saveLocked() {
-	_ = os.MkdirAll(filepath.Dir(s.path), 0o700)
-	raw, err := json.Marshal(s.accounts)
+// Ready distinguishes a first run (file absent) from an unreadable policy.
+func (s *ProfileStore) Ready() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadErr
+}
+
+// Publish a detached account only after the replacement has committed. A failed
+// pre-rename operation leaves the previous file, sessions and in-memory policy intact.
+func (s *ProfileStore) commitLocked(userID uint, acc *AccountProfiles) error {
+	if s.loadErr != nil {
+		return s.loadErr
+	}
+	next := make(map[uint]*AccountProfiles, len(s.accounts)+1)
+	for k, v := range s.accounts {
+		next[k] = v
+	}
+	next[userID] = acc
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return errors.Join(ErrProfileStorage, err)
+	}
+	file, err := os.CreateTemp(dir, ".profiles-*")
 	if err != nil {
-		return
+		return errors.Join(ErrProfileStorage, err)
 	}
-	tmp := s.path + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) == nil {
-		_ = os.Rename(tmp, s.path)
+	defer os.Remove(file.Name())
+	if err = json.NewEncoder(file).Encode(next); err == nil {
+		err = file.Sync()
 	}
+	closeErr := file.Close()
+	if err = errors.Join(err, closeErr); err != nil {
+		return errors.Join(ErrProfileStorage, err)
+	}
+	if err = os.Rename(file.Name(), s.path); err != nil {
+		return errors.Join(ErrProfileStorage, err)
+	}
+	// Windows doesn't expose directory fsync through os.File. On Unix a failed
+	// post-rename sync leaves durability uncertain; stop serving the policy.
+	if runtime.GOOS != "windows" {
+		d, err := os.Open(dir)
+		if err == nil {
+			err = errors.Join(d.Sync(), d.Close())
+		}
+		if err != nil {
+			s.loadErr = errors.Join(ErrProfileStorage, err)
+			return s.loadErr
+		}
+	}
+	s.accounts = next
+	return nil
 }
 
 func sanitizeColor(c string) string {
@@ -160,7 +222,9 @@ func setPinPair(pin string) (salt, hash string, err error) {
 		return "", "", ErrInvalidPin
 	}
 	b := make([]byte, 8)
-	_, _ = rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		return "", "", err
+	}
 	salt = hex.EncodeToString(b)
 	return salt, hashPin(pin, salt), nil
 }
@@ -179,19 +243,16 @@ func randomID(bytesLen int) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-func (s *ProfileStore) accountLocked(userID uint) *AccountProfiles {
-	acc := s.accounts[userID]
-	if acc == nil {
-		acc = &AccountProfiles{OwnerColor: "lime"}
-		s.accounts[userID] = acc
+func (s *ProfileStore) draftLocked(userID uint) *AccountProfiles {
+	if acc := s.accounts[userID]; acc != nil {
+		draft := cloneAccount(acc)
+		return &draft
 	}
-	return acc
+	return &AccountProfiles{OwnerColor: "lime"}
 }
 
 func cloneAccount(acc *AccountProfiles) AccountProfiles {
 	out := *acc
-	out.OwnerPinHash = ""
-	out.OwnerPinSalt = ""
 	items := make([]Profile, len(acc.Items))
 	for i, it := range acc.Items {
 		c := it
@@ -213,7 +274,9 @@ func (s *ProfileStore) Snapshot(userID uint) (AccountProfiles, bool) {
 	if acc == nil {
 		return AccountProfiles{OwnerColor: "lime"}, false
 	}
-	return cloneAccount(acc), acc.OwnerHasPin()
+	out := cloneAccount(acc)
+	out.OwnerPinHash, out.OwnerPinSalt = "", ""
+	return out, acc.OwnerHasPin()
 }
 
 // OwnerHasPin reports whether the primary profile requires a 4-digit PIN.
@@ -313,6 +376,9 @@ func (s *ProfileStore) UnlockWithPin(userID uint, profileID, pin string) (string
 	pin = strings.TrimSpace(pin)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return "", s.loadErr
+	}
 	acc := s.accounts[userID]
 	var salt, hash string
 	if profileID == "" {
@@ -374,7 +440,10 @@ type OwnerPatch struct {
 func (s *ProfileStore) UpdateOwner(userID uint, patch OwnerPatch) (ownerToken string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	acc := s.accountLocked(userID)
+	if s.loadErr != nil {
+		return "", s.loadErr
+	}
+	acc := s.draftLocked(userID)
 	name := strings.TrimSpace(patch.OwnerName)
 	if len([]rune(name)) > 24 {
 		name = string([]rune(name)[:24])
@@ -386,7 +455,6 @@ func (s *ProfileStore) UpdateOwner(userID uint, patch OwnerPatch) (ownerToken st
 	if patch.ClearPin {
 		acc.OwnerPinSalt = ""
 		acc.OwnerPinHash = ""
-		s.revokeProfileTokensLocked(userID, "")
 	} else if pin := strings.TrimSpace(patch.NewPin); pin != "" {
 		salt, hash, perr := setPinPair(pin)
 		if perr != nil {
@@ -394,10 +462,16 @@ func (s *ProfileStore) UpdateOwner(userID uint, patch OwnerPatch) (ownerToken st
 		}
 		acc.OwnerPinSalt = salt
 		acc.OwnerPinHash = hash
-		s.revokeProfileTokensLocked(userID, "")
-		ownerToken = s.issueTokenLocked(userID, "")
 	}
-	s.saveLocked()
+	if err := s.commitLocked(userID, acc); err != nil {
+		return "", err
+	}
+	if patch.ClearPin || strings.TrimSpace(patch.NewPin) != "" {
+		s.revokeProfileTokensLocked(userID, "")
+		if acc.OwnerHasPin() {
+			ownerToken = s.issueTokenLocked(userID, "")
+		}
+	}
 	return ownerToken, nil
 }
 
@@ -409,7 +483,7 @@ type ProfileInput struct {
 	Kids        bool
 	OnlyKidsCat bool
 	CanWrite    bool
-	Paths       []string // already resolved to real paths
+	Paths       []string // already resolved to real paths; nil preserves existing assignment
 	NewPin      string
 	ClearPin    bool
 }
@@ -426,7 +500,10 @@ func (s *ProfileStore) Save(userID uint, in ProfileInput) (Profile, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	acc := s.accountLocked(userID)
+	if s.loadErr != nil {
+		return Profile{}, s.loadErr
+	}
+	acc := s.draftLocked(userID)
 
 	var target *Profile
 	if in.ID != "" {
@@ -451,17 +528,11 @@ func (s *ProfileStore) Save(userID uint, in ProfileInput) (Profile, error) {
 	}
 	if in.ClearPin {
 		salt, hash = "", ""
-		if target != nil {
-			s.revokeProfileTokensLocked(userID, target.ID)
-		}
 	} else if pin := strings.TrimSpace(in.NewPin); pin != "" {
 		var err error
 		salt, hash, err = setPinPair(pin)
 		if err != nil {
 			return Profile{}, err
-		}
-		if target != nil {
-			s.revokeProfileTokensLocked(userID, target.ID)
 		}
 	}
 
@@ -474,6 +545,12 @@ func (s *ProfileStore) Save(userID uint, in ProfileInput) (Profile, error) {
 		}
 		seen[p] = true
 		cleanPaths = append(cleanPaths, p)
+	}
+
+	// Editing a name or PIN must not expand the member to the entire account
+	// when some previously assigned roots no longer appear in the picker.
+	if target != nil && in.Paths == nil {
+		cleanPaths = append([]string(nil), target.Paths...)
 	}
 
 	// Kids profiles are always read-only.
@@ -494,7 +571,9 @@ func (s *ProfileStore) Save(userID uint, in ProfileInput) (Profile, error) {
 			CreatedAt:   time.Now().Unix(),
 		}
 		acc.Items = append(acc.Items, prof)
-		s.saveLocked()
+		if err := s.commitLocked(userID, acc); err != nil {
+			return Profile{}, err
+		}
 		return prof, nil
 	}
 
@@ -507,7 +586,12 @@ func (s *ProfileStore) Save(userID uint, in ProfileInput) (Profile, error) {
 	target.Paths = cleanPaths
 	target.PinSalt = salt
 	target.PinHash = hash
-	s.saveLocked()
+	if err := s.commitLocked(userID, acc); err != nil {
+		return Profile{}, err
+	}
+	if in.ClearPin || strings.TrimSpace(in.NewPin) != "" {
+		s.revokeProfileTokensLocked(userID, target.ID)
+	}
 	return *target, nil
 }
 
@@ -518,10 +602,10 @@ func (s *ProfileStore) Delete(userID uint, profileID string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	acc := s.accounts[userID]
-	if acc == nil {
-		return ErrProfileNotFound
+	if s.loadErr != nil {
+		return s.loadErr
 	}
+	acc := s.draftLocked(userID)
 	idx := -1
 	for i := range acc.Items {
 		if acc.Items[i].ID == profileID {
@@ -533,7 +617,9 @@ func (s *ProfileStore) Delete(userID uint, profileID string) error {
 		return ErrProfileNotFound
 	}
 	acc.Items = append(acc.Items[:idx], acc.Items[idx+1:]...)
+	if err := s.commitLocked(userID, acc); err != nil {
+		return err
+	}
 	s.revokeProfileTokensLocked(userID, profileID)
-	s.saveLocked()
 	return nil
 }

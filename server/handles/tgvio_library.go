@@ -41,8 +41,6 @@ func hasExplicitYearSuffix(path string) bool {
 	return explicitYearRe.MatchString(stdpath.Base(path))
 }
 
-const libraryLimit = 5000
-
 // Folders of extras, never a title of their own ("Subs" once matched a film called Subs).
 var libraryExtras = regexp.MustCompile(`(?i)^(subs?|subtitles?|字幕|花絮|特典|幕后花絮|extras?|featurettes?|behind the scenes|bonus|samples?|预告片?|trailers?|sp|ova|oad|pv|pvs|ncop|nced|ncop[&+ ]?nced|scans?|cds?|cd\d*|disc\s*\d*|fonts?|artwork|booklet|menus?|covers?|proof|liner|posters?|screens?|storyboards?)$`)
 
@@ -156,6 +154,11 @@ func TgvioLibrary(c *gin.Context) {
 	share, err := shareOf(c)
 	if err != nil {
 		shareErrorResp(c, err)
+		return
+	}
+	cursor, ok := parseLibraryCursor(c.Query("cursor"))
+	if !ok {
+		common.ErrorStrResp(c, "invalid library cursor", 400)
 		return
 	}
 	type pick struct {
@@ -367,12 +370,11 @@ func TgvioLibrary(c *gin.Context) {
 		}
 		items = append(items, libraryItem{posterOut: toPosterOut(&entry), Path: p.path, File: p.file, ISO: isIso, Seasons: len(p.seasons), At: p.first, Places: p.places})
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].At > items[j].At })
-	if len(items) > libraryLimit {
-		items = items[:libraryLimit]
-	}
+	key := func(i int) libraryOrder { return libraryOrder{items[i].At, items[i].Kind, items[i].ID} }
+	sort.Slice(items, func(i, j int) bool { return key(i).compare(key(j)) < 0 })
+	start, end, next := libraryPageBounds(len(items), key, cursor)
 	cfg := posters().Config()
-	common.SuccessResp(c, gin.H{"items": items, "blur": cfg.Blur})
+	common.SuccessResp(c, gin.H{"items": items[start:end], "blur": cfg.Blur, "next_cursor": next})
 }
 
 // TgvioLibraryScope: GET /api/tgvio/library/scope tells the browser where the

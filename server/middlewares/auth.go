@@ -15,12 +15,80 @@ import (
 	log "github.com/sirupsen/logrus"
 )
 
+// Use the registered path, relative to the configured site mount.
+func profileRoute(c *gin.Context) string {
+	route := c.FullPath()
+	if route == "" {
+		route = c.Request.URL.Path
+	}
+	if conf.URL != nil {
+		route = strings.TrimPrefix(route, strings.TrimRight(conf.URL.Path, "/"))
+	}
+	return route
+}
+
+func isProfileBootstrap(path string) bool {
+	switch path {
+	case "/api/me", "/api/auth/logout", "/api/tgvio/profiles", "/api/tgvio/profiles/unlock":
+		return true
+	}
+	return false
+}
+
+func isAccountManagementRoute(path string) bool {
+	return strings.HasPrefix(path, "/api/me/") || strings.HasPrefix(path, "/api/auth/2fa/") || strings.HasPrefix(path, "/api/authn/")
+}
+
+// The owner management endpoints authenticate the owner token themselves. Do
+// not classify arbitrary future routes as exempt from profile proof.
 func isProfileExemptPath(reqPath string) bool {
-	return reqPath == "/api/me" ||
-		reqPath == "/api/auth/logout" ||
-		reqPath == "/api/tgvio/profiles" ||
-		strings.HasPrefix(reqPath, "/api/tgvio/profiles/") ||
-		strings.HasPrefix(reqPath, "/api/public/")
+	switch reqPath {
+	case "/api/tgvio/profiles/owner", "/api/tgvio/profiles/save", "/api/tgvio/profiles/delete", "/api/tgvio/profiles/dirs":
+		return true
+	}
+	return isProfileBootstrap(reqPath)
+}
+
+// Do not silently change the authentication contract of ordinary native
+// OpenList or 115 integration clients. Scope proof to family media/security.
+func familyProofRoute(path string) bool {
+	if isAccountManagementRoute(path) {
+		return true
+	}
+	for _, root := range []string{"/api/tgvio/profiles", "/api/tgvio/progress", "/api/tgvio/watchlist", "/api/tgvio/library", "/api/tgvio/adult", "/api/tgvio/shorts"} {
+		if path == root || strings.HasPrefix(path, root+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// Members can browse media and update only their own viewing records. Routes
+// that manage account-wide jobs, shares, integrations or upload sessions do not
+// acquire member isolation simply because both profiles share one user ID.
+func memberRouteAllowed(route string, writable bool) bool {
+	if isProfileExemptPath(route) {
+		return true
+	}
+	if strings.HasPrefix(route, "/api/tgvio/share/") {
+		return true
+	} // independent share capability
+	switch route {
+	case "/api/fs/list", "/api/fs/get", "/api/fs/dirs",
+		"/api/tgvio/library", "/api/tgvio/library/scope", "/api/tgvio/library/news",
+		"/api/tgvio/video", "/api/tgvio/series", "/api/tgvio/search", "/api/tgvio/posters",
+		"/api/tgvio/posters/seasons", "/api/tgvio/thumbs", "/api/tgvio/subtitles/status",
+		"/api/tgvio/subtitles/search", "/api/tgvio/subtitles/files",
+		"/api/tgvio/progress", "/api/tgvio/watchlist":
+		return true
+	case "/api/fs/mkdir", "/api/fs/rename", "/api/fs/move", "/api/fs/copy", "/api/fs/remove",
+		"/api/fs/form", "/api/fs/put":
+		// Underlying handlers still enforce the account's per-operation bits,
+		// real path and folder metadata. A meta may never override read-only.
+		return writable
+	default:
+		return false
+	}
 }
 
 // Auth is a middleware that checks if the user is logged in.
@@ -28,7 +96,7 @@ func isProfileExemptPath(reqPath string) bool {
 func Auth(allowDisabledGuest bool) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		token := c.GetHeader("Authorization")
-		if subtle.ConstantTimeCompare([]byte(token), []byte(setting.GetStr(conf.Token))) == 1 {
+		if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(setting.GetStr(conf.Token))) == 1 {
 			admin, err := op.GetAdmin()
 			if err != nil {
 				common.ErrorResp(c, err, 500)
@@ -36,7 +104,7 @@ func Auth(allowDisabledGuest bool) func(c *gin.Context) {
 				return
 			}
 			common.GinAppendValues(c, conf.UserKey, admin)
-			log.Debugf("use admin token: %+v", admin)
+			log.Debugf("admin token: user_id=%d", admin.ID)
 			c.Next()
 			return
 		}
@@ -53,7 +121,7 @@ func Auth(allowDisabledGuest bool) func(c *gin.Context) {
 				return
 			}
 			common.GinAppendValues(c, conf.UserKey, guest)
-			log.Debugf("use empty token: %+v", guest)
+			log.Debugf("guest request: user_id=%d", guest.ID)
 			c.Next()
 			return
 		}
@@ -86,99 +154,80 @@ func Auth(allowDisabledGuest bool) func(c *gin.Context) {
 			return
 		}
 		common.GinAppendValues(c, conf.RealUserKey, user)
-		reqPath := c.Request.URL.Path
+		reqPath := profileRoute(c)
 		exempt := isProfileExemptPath(reqPath)
 		profileID := strings.TrimSpace(c.GetHeader("X-Profile-Id"))
 		profTok := strings.TrimSpace(c.GetHeader("X-Profile-Token"))
 		isWebClient := c.GetHeader("X-Profile-Client") == "1"
 		pStore := tgvio.Profiles(flags.DataDir)
-		if profileID != "" {
-			prof, ok := pStore.Get(user.ID, profileID)
-			if !ok {
-				common.ErrorStrResp(c, "观影档案不存在", 403)
-				c.Abort()
+		// Native account clients keep their existing policy for ordinary OpenList
+		// APIs. Family media and account-security APIs enforce primary proof
+		// independently of a caller declaring itself to be the web frontend.
+		profileAware := isWebClient || profileID != "" || familyProofRoute(reqPath)
+		if profileAware && pStore.Ready() != nil && reqPath != "/api/auth/logout" {
+			if reqPath == "/api/me" {
+				common.GinAppendValues(c, conf.UserKey, &model.User{ID: user.ID, Username: user.Username, Role: model.GENERAL})
+				c.Next()
 				return
 			}
-			if !exempt && prof.HasPin() && !pStore.VerifyToken(user.ID, prof.ID, profTok) {
-				common.ErrorStrResp(c, "请输入档案口令", 423)
-				c.Abort()
-				return
-			}
-			sandboxed := *user
-			sandboxed.Role = model.GENERAL
-			sandboxed.Permission &^= (1 | 2)
-			if !prof.CanWrite {
-				sandboxed.Permission = 0
-			}
-			if len(prof.Paths) > 0 {
-				sandboxed.BasePath = model.CleanBasePath(strings.Join(prof.Paths, "\n"))
-			}
-			user = &sandboxed
-			profCopy := prof
-			common.GinAppendValues(c, conf.ProfileKey, &profCopy)
-		} else if isWebClient && !exempt && pStore.OwnerHasPin(user.ID) && !pStore.VerifyToken(user.ID, "", profTok) {
-			common.ErrorStrResp(c, "请选择观影档案或输入主档案口令", 423)
+			common.ErrorStrResp(c, "观影档案设置暂时无法读取", 503)
 			c.Abort()
 			return
 		}
+		if profileID != "" {
+			prof, exists := pStore.Get(user.ID, profileID)
+			member := model.User{ID: user.ID, Username: user.Username, Role: model.GENERAL}
+			base, scopeErr := user.ProfileBasePath(prof.Paths)
+			if !exists || scopeErr != nil {
+				if !isProfileBootstrap(reqPath) {
+					common.ErrorStrResp(c, "观影档案或目录范围已变更，请重新选择", 423)
+					c.Abort()
+					return
+				}
+				// Bootstrap may show the selector, never promote a retired member
+				// to primary or pass their account roots to content handlers.
+				prof = tgvio.Profile{ID: profileID}
+			} else {
+				unlocked := !prof.HasPin() || pStore.VerifyToken(user.ID, prof.ID, profTok)
+				if !exempt && !unlocked {
+					common.ErrorStrResp(c, "请输入档案口令", 423)
+					c.Abort()
+					return
+				}
+				if unlocked {
+					member.BasePath = base
+					if prof.CanWrite && !prof.Kids {
+						member.Permission = user.Permission &^ (1 | 2)
+					}
+				}
+			}
+			if !memberRouteAllowed(reqPath, prof.CanWrite && !prof.Kids) {
+				common.ErrorStrResp(c, "当前观影档案不支持此操作", 403)
+				c.Abort()
+				return
+			}
+			user = &member
+			common.GinAppendValues(c, conf.ProfileKey, &prof)
+		} else if profileAware && pStore.OwnerHasPin(user.ID) && !pStore.VerifyToken(user.ID, "", profTok) {
+			if !exempt {
+				common.ErrorStrResp(c, "请选择观影档案或输入主档案口令", 423)
+				c.Abort()
+				return
+			}
+			if reqPath == "/api/me" {
+				user = &model.User{ID: user.ID, Username: user.Username, Role: model.GENERAL}
+			}
+		}
 		common.GinAppendValues(c, conf.UserKey, user)
-		log.Debugf("use login token: %+v", user)
+		log.Debugf("signed-in request: user_id=%d", user.ID)
 		c.Next()
 	}
 }
 
+// The registration and credential-management endpoints use the same account,
+// device-session and family-profile policy as the other security settings.
 func Authn(c *gin.Context) {
-	token := c.GetHeader("Authorization")
-	if subtle.ConstantTimeCompare([]byte(token), []byte(setting.GetStr(conf.Token))) == 1 {
-		admin, err := op.GetAdmin()
-		if err != nil {
-			common.ErrorResp(c, err, 500)
-			c.Abort()
-			return
-		}
-		common.GinAppendValues(c, conf.UserKey, admin)
-		log.Debugf("use admin token: %+v", admin)
-		c.Next()
-		return
-	}
-	if token == "" {
-		guest, err := op.GetGuest()
-		if err != nil {
-			common.ErrorResp(c, err, 500)
-			c.Abort()
-			return
-		}
-		common.GinAppendValues(c, conf.UserKey, guest)
-		log.Debugf("use empty token: %+v", guest)
-		c.Next()
-		return
-	}
-	userClaims, err := common.ParseToken(token)
-	if err != nil {
-		common.ErrorResp(c, err, 401)
-		c.Abort()
-		return
-	}
-	user, err := op.GetUserByName(userClaims.Username)
-	if err != nil {
-		common.ErrorResp(c, err, 401)
-		c.Abort()
-		return
-	}
-	// validate password timestamp
-	if userClaims.PwdTS != user.PwdTS {
-		common.ErrorStrResp(c, "Password has been changed, login please", 401)
-		c.Abort()
-		return
-	}
-	if user.Disabled {
-		common.ErrorStrResp(c, "Current user is disabled, replace please", 401)
-		c.Abort()
-		return
-	}
-	common.GinAppendValues(c, conf.UserKey, user)
-	log.Debugf("use login token: %+v", user)
-	c.Next()
+	Auth(false)(c)
 }
 
 func AuthNotGuest(c *gin.Context) {

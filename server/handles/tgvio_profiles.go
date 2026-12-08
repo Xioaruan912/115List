@@ -62,16 +62,17 @@ func isSubProfileBlockedRealPath(realPath string) bool {
 }
 
 type profileView struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Color       string   `json:"color"`
-	Icon        string   `json:"icon"`
-	Kids        bool     `json:"kids,omitempty"`
-	OnlyKidsCat bool     `json:"only_kids_cat,omitempty"`
-	CanWrite    bool     `json:"can_write,omitempty"`
-	Paths       []string `json:"paths,omitempty"`
-	HasPin      bool     `json:"has_pin,omitempty"`
-	CreatedAt   int64    `json:"created_at"`
+	ScopeUnavailable bool     `json:"scope_unavailable,omitempty"`
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	Color            string   `json:"color"`
+	Icon             string   `json:"icon"`
+	Kids             bool     `json:"kids,omitempty"`
+	OnlyKidsCat      bool     `json:"only_kids_cat,omitempty"`
+	CanWrite         bool     `json:"can_write,omitempty"`
+	Paths            []string `json:"paths,omitempty"`
+	HasPin           bool     `json:"has_pin,omitempty"`
+	CreatedAt        int64    `json:"created_at"`
 }
 
 func buildProfilesPayload(c *gin.Context, realUser *model.User) gin.H {
@@ -82,25 +83,37 @@ func buildProfilesPayload(c *gin.Context, realUser *model.User) gin.H {
 	}
 	ownerUnlocked := !ownerHasPin || profilesStore().VerifyToken(realUser.ID, "", ownerTok)
 
+	activeID := strings.TrimSpace(c.GetHeader("X-Profile-Id"))
+	activeUnlocked := ownerUnlocked
+	if activeID != "" {
+		p, exists := profilesStore().Get(realUser.ID, activeID)
+		_, scopeErr := realUser.ProfileBasePath(p.Paths)
+		activeUnlocked = exists && scopeErr == nil && (!p.HasPin() || profilesStore().VerifyToken(realUser.ID, activeID, strings.TrimSpace(c.GetHeader("X-Profile-Token"))))
+	}
+
 	views := make([]profileView, 0, len(snap.Items))
 	for _, it := range snap.Items {
 		shownPaths := make([]string, 0, len(it.Paths))
-		for _, rp := range it.Paths {
-			if shown, ok := realUser.ShowPath(rp); ok {
-				shownPaths = append(shownPaths, shown)
+		if ownerUnlocked && (activeID == "" || ownerHasPin) {
+			for _, rp := range it.Paths {
+				if shown, ok := realUser.ShowPath(rp); ok {
+					shownPaths = append(shownPaths, shown)
+				}
 			}
 		}
+		_, scopeErr := realUser.ProfileBasePath(it.Paths)
 		views = append(views, profileView{
-			ID:          it.ID,
-			Name:        it.Name,
-			Color:       it.Color,
-			Icon:        it.Icon,
-			Kids:        it.Kids,
-			OnlyKidsCat: it.OnlyKidsCat,
-			CanWrite:    it.CanWrite,
-			Paths:       shownPaths,
-			HasPin:      it.HasPin(),
-			CreatedAt:   it.CreatedAt,
+			ScopeUnavailable: scopeErr != nil,
+			ID:               it.ID,
+			Name:             it.Name,
+			Color:            it.Color,
+			Icon:             it.Icon,
+			Kids:             it.Kids,
+			OnlyKidsCat:      it.OnlyKidsCat,
+			CanWrite:         it.CanWrite,
+			Paths:            shownPaths,
+			HasPin:           it.HasPin(),
+			CreatedAt:        it.CreatedAt,
 		})
 	}
 	ownerName := snap.OwnerName
@@ -112,17 +125,26 @@ func buildProfilesPayload(c *gin.Context, realUser *model.User) gin.H {
 		ownerColor = "lime"
 	}
 	return gin.H{
-		"owner_name":     ownerName,
-		"owner_color":    ownerColor,
-		"owner_has_pin":  ownerHasPin,
-		"owner_unlocked": ownerUnlocked,
-		"prompt_on_open": snap.PromptOnOpen,
-		"items":          views,
+		"owner_name":      ownerName,
+		"owner_color":     ownerColor,
+		"owner_has_pin":   ownerHasPin,
+		"owner_unlocked":  ownerUnlocked,
+		"active_unlocked": activeUnlocked,
+		"prompt_on_open":  snap.PromptOnOpen,
+		"items":           views,
 	}
 }
 
 func requireOwnerAccess(c *gin.Context, realUser *model.User) bool {
+	if err := profilesStore().Ready(); err != nil {
+		respondProfileErr(c, err)
+		return false
+	}
 	if !profilesStore().OwnerHasPin(realUser.ID) {
+		if isSubProfileRequest(c) {
+			common.ErrorStrResp(c, "请先切换至主档案后管理观影档案", 403)
+			return false
+		}
 		return true
 	}
 	tok := strings.TrimSpace(c.GetHeader("X-Profile-Owner-Token"))
@@ -138,6 +160,8 @@ func requireOwnerAccess(c *gin.Context, realUser *model.User) bool {
 
 func respondProfileErr(c *gin.Context, err error) {
 	switch {
+	case errors.Is(err, tgvio.ErrProfileStorage):
+		common.ErrorStrResp(c, "无法读取或保存观影档案设置", 503)
 	case errors.Is(err, tgvio.ErrInvalidPin):
 		common.ErrorStrResp(c, "档案口令必须为 4 位数字", 400)
 	case errors.Is(err, tgvio.ErrWrongPin):
@@ -160,6 +184,10 @@ func TgvioProfilesGet(c *gin.Context) {
 	realUser := realUserFrom(c)
 	if realUser == nil || realUser.IsGuest() {
 		common.ErrorStrResp(c, "unauthorized", 401)
+		return
+	}
+	if err := profilesStore().Ready(); err != nil {
+		respondProfileErr(c, err)
 		return
 	}
 	common.SuccessResp(c, buildProfilesPayload(c, realUser))
@@ -254,11 +282,19 @@ func TgvioProfilesSave(c *gin.Context) {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	realPaths := make([]string, 0, len(req.Paths))
+	var realPaths []string
+	if req.Paths != nil {
+		realPaths = make([]string, 0, len(req.Paths))
+	}
 	for _, p := range req.Paths {
+		if strings.ContainsAny(p, "\r\n") {
+			common.ErrorStrResp(c, "档案目录不能包含换行符", 400)
+			return
+		}
 		p = strings.TrimSpace(p)
 		if p == "" {
-			continue
+			common.ErrorStrResp(c, "所选目录不能为空", 400)
+			return
 		}
 		rp, err := realUser.JoinPath(p)
 		if err != nil {
@@ -271,8 +307,20 @@ func TgvioProfilesSave(c *gin.Context) {
 		}
 		realPaths = append(realPaths, rp)
 	}
-	if len(realPaths) > 1 {
-		if err := model.ValidateBasePath(strings.Join(realPaths, "\n")); err != nil {
+	// Older clients send [] when they cannot display an obsolete assignment.
+	// Require an actual replacement instead of silently converting it to inherit.
+	if realPaths != nil && len(realPaths) == 0 && req.ID != "" {
+		if old, ok := profilesStore().Get(realUser.ID, strings.TrimSpace(req.ID)); ok {
+			for _, root := range old.Paths {
+				if !realUser.Sees(root) {
+					common.ErrorStrResp(c, "原目录范围已经变更，请选择新的可见目录", 400)
+					return
+				}
+			}
+		}
+	}
+	if len(realPaths) > 0 {
+		if _, err := realUser.ProfileBasePath(realPaths); err != nil {
 			common.ErrorStrResp(c, err.Error(), 400)
 			return
 		}
@@ -345,7 +393,10 @@ func TgvioProfilesDirs(c *gin.Context) {
 	if virtualRoot(realUser, req.Path) {
 		out := []DirResp{}
 		for _, root := range rootObjs(realUser) {
-			out = append(out, DirResp{Name: root.Name, Modified: root.Modified})
+			rp, err := realUser.JoinPath("/" + root.Name)
+			if err == nil && !isPrivateOrLockedRealPath(rp) && !isSubProfileBlockedRealPath(rp) {
+				out = append(out, DirResp{Name: root.Name, Modified: root.Modified})
+			}
 		}
 		common.SuccessResp(c, out)
 		return
@@ -353,6 +404,10 @@ func TgvioProfilesDirs(c *gin.Context) {
 	reqPath, err := realUser.JoinPath(req.Path)
 	if err != nil {
 		common.ErrorResp(c, err, 403)
+		return
+	}
+	if isPrivateOrLockedRealPath(reqPath) || isSubProfileBlockedRealPath(reqPath) {
+		common.ErrorStrResp(c, "私密或加密保护目录不能分配给成员档案", 403)
 		return
 	}
 	meta, err := op.GetNearestMeta(reqPath)

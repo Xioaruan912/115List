@@ -102,7 +102,7 @@ export function TmdbRename({ targets, onClose }: { targets: RenameTarget[]; onCl
           <button className="btn btn-line" onClick={() => setUnlocked(true)}>仍要重新整理</button>
           <button className="btn btn-primary" onClick={onClose}>不用了</button>
         </div>}>
-        <p className="text-[14px] leading-relaxed text-muted">「{basename(one)}」已经整理过了（自动整理或手动）。再整理一次通常没有必要；如果名字或位置确实不对，可以重新整理，做完也能撤销。</p>
+        <p className="text-[14px] leading-relaxed text-muted">「{basename(one)}」已经整理过了（自动整理或手动）。再整理一次通常没有必要；如果名字或位置确实不对，可以重新整理。只能撤销已记录的改名和移动，删除的文件不会还原。</p>
       </Sheet>
     );
   }
@@ -144,8 +144,8 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
         const plan = await tmdbRename.plan(target.path, passwordFor(target.path), target.only, season, inherit);
         if (alive()) {
           setLoaded(prev => ({ ...prev, [target.path]: { status: "ok", plan } }));
-          // Versions of one episode wait for the person: they come unticked.
-          const versions = plan.items.filter(item => (item.reason === "version" && item.new) || item.action === "spill").map(item => rowKey(target.path, item.old));
+          // Risky rows, especially deletions, require an explicit selection.
+          const versions = plan.items.filter(item => (item.reason === "version" && item.new) || item.action === "spill" || item.action === "delete" || item.matched_by === "folder").map(item => rowKey(target.path, item.old));
           if (versions.length) setOff(prev => new Set([...prev, ...versions]));
           const folderNew = plan.items.some(item => item.kind === "folder" && item.new);
           if (!target.only && !plan.reason && plan.subject && plan.need !== "season" && !folderNew && !filesOf(plan, undefined).some(doable)) tidy.push(target.path);
@@ -208,6 +208,7 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
     const batch = crypto.randomUUID(); // this run, to put it back (撤销)
     let done = 0;
     let failed = 0;
+    let reversible = 0;
     let here = decodeURIComponent(location);
     const touched = new Set<string>();
     // Deepest folders first: renaming a folder moves everything below it.
@@ -231,7 +232,9 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
             : item.action === "spill" ? await tmdbRename.apply(parent(target.path), passwordFor(parent(target.path)), [], "", undefined, { unwrap: [basename(target.path)], batch })
             : await tmdbRename.apply(target.path, password, [{ old: item.old, new: item.new ?? item.old, into: item.into }], "", undefined, { batch });
           if (item.action === "spill") touched.add(parent(target.path));
-          if (results[0]?.error) throw new Error(results[0].error);
+          if (!results[0]) throw new Error("服务器未确认此项操作");
+          if (results[0].undoable) reversible++;
+          if (results[0].error) throw new Error(results[0].error);
           done++;
           touched.add(target.path);
           setRows(prev => ({ ...prev, [key]: { status: "done" } }));
@@ -247,7 +250,9 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
           const subject = plan?.series_first ? { kind: "movie", id: plan.series_first }
             : plan?.subject ? { kind: plan.subject.kind, id: plan.subject.id, season: plan.season || undefined } : undefined;
           const out = await tmdbRename.apply(target.path, password, [], folder.new, subject, { batch });
-          if (out.results[0]?.error) throw new Error(out.results[0].error);
+          if (!out.results[0]) throw new Error("服务器未确认此项操作");
+          if (out.results[0].undoable) reversible++;
+          if (out.results[0].error) throw new Error(out.results[0].error);
           done++;
           const moved = out.path || join(parent(target.path), folder.new);
           finalPath = moved;
@@ -274,8 +279,12 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
     setFinished(true);
     for (const path of touched) void actions.reload(path, false);
     void client.invalidateQueries({ queryKey: ["posters"] });
-    if (failed === 0 && done > 0) useToasts.getState().push({ tone: "success", title: "整理好了", detail: `完成 ${done} 项`, action: { label: "撤销", run: () => void undoRun(batch) } }, 8000);
-    else if (failed === 0) toast.success("整理好了", `完成 ${done} 项`);
+    if (reversible > 0) useToasts.getState().push({
+      tone: failed ? "error" : "success", title: failed ? "部分整理未完成" : "整理好了",
+      detail: `完成 ${done} 项${failed ? `，失败 ${failed} 项` : ""}；可撤销 ${reversible} 项已记录的改名或移动`,
+      action: { label: "撤销已记录项", run: () => void undoRun(batch) },
+    }, 8000);
+    else if (failed === 0) toast.success("整理好了", `完成 ${done} 项，没有可撤销记录`);
     else toast.error(`有 ${failed} 个没改成`, new Error(`${done} renamed, ${failed} failed`));
   };
 
@@ -497,7 +506,7 @@ function Row({ item, on, state, index, locked, onToggle }: { item: RenameItem; o
           {item.action ? (
             <>
               <span className={`block truncate text-[14px] font-medium ${done ? "text-faint line-through" : ""}`}>
-                {item.action === "delete" ? "删除" : item.action === "spill" ? "拆开这个合集" : item.action === "up" ? "移回剧名文件夹" : "拆开这一层"}
+                {item.action === "delete" ? "删除（整理撤销无法恢复）" : item.action === "spill" ? "拆开这个合集" : item.action === "up" ? "移回剧名文件夹" : "拆开这一层"}
               </span>
               <span className="mt-0.5 block truncate text-[12.5px] text-faint">
                 {item.action === "delete" ? item.old : item.action === "spill" ? `里面的系列和电影移到上一层，和其他片并列` : item.action === "up" ? `「${item.old}」是另一季，移回剧名文件夹，和这一季并列` : `「${item.old}」里的内容移到上一层`}
@@ -516,6 +525,7 @@ function Row({ item, on, state, index, locked, onToggle }: { item: RenameItem; o
           {item.new && (
             <span className={`mt-0.5 block truncate text-[12.5px] text-faint transition-opacity ${done ? "line-through opacity-60" : ""}`}>{item.old}</span>
           )}
+          {item.matched_by && <span className="mt-0.5 block text-[12px] text-faint">{item.matched_by === "file" ? "按文件自身匹配" : "按所在剧集文件夹匹配，请核对"}</span>}
           {item.reason && (!item.new || item.reason === "version") && (
             <span className={`mt-0.5 block text-[12.5px] ${item.reason === "version" ? "text-muted" : "text-faint"}`}>
               {item.reason === "version" && item.size ? <span className="tabular font-medium text-ink">{formatBytes(item.size)} · </span> : null}{WHY[item.reason]}

@@ -35,17 +35,17 @@ type collectionGroup struct {
 
 // folderHoldsFilm: the folder has a video of its own, so it is a film's folder
 // (not a series' folder of folders).
-func folderHoldsFilm(ctx context.Context, dir string) bool {
+func folderHoldsFilm(ctx context.Context, dir string) (bool, error) {
 	objs, err := fs.List(ctx, dir, &fs.ListArgs{})
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, obj := range objs {
 		if !obj.IsDir() && tgvio.IsMediaFile(obj.GetName()) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // groupCollectionsIn finds the films at a library root that share a TMDB
@@ -63,7 +63,7 @@ func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool
 	}
 	names := make([]string, 0, len(objs))
 	for _, obj := range objs {
-		if obj.IsDir() {
+		if obj.IsDir() && !isPrivateOrLockedRealPath(stdpath.Join(root, obj.GetName())) {
 			names = append(names, obj.GetName())
 		}
 	}
@@ -94,7 +94,15 @@ func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool
 	for id, films := range groups {
 		single := make([]film, 0, len(films))
 		for _, f := range films {
-			if folderHoldsFilm(ctx, stdpath.Join(root, f.name)) {
+			path := stdpath.Join(root, f.name)
+			if isPrivateOrLockedRealPath(path) {
+				continue
+			}
+			holds, err := folderHoldsFilm(ctx, path)
+			if err != nil {
+				return out, err
+			}
+			if holds {
 				single = append(single, f)
 			}
 		}
@@ -114,6 +122,9 @@ func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool
 			continue
 		}
 		targetPath := stdpath.Join(root, g.Target)
+		if isPrivateOrLockedRealPath(targetPath) {
+			continue
+		}
 		targetExists := dirSet[g.Target]
 		if !targetExists && len(single) < 2 {
 			continue
@@ -125,7 +136,9 @@ func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool
 					continue
 				}
 				if !allowMerge {
-					if existing, _ := fs.Get(ctx, stdpath.Join(targetPath, m), &fs.GetArgs{NoLog: true}); existing != nil {
+					if existing, err := optionalOrganizeObj(ctx, stdpath.Join(targetPath, m)); err != nil {
+						return out, err
+					} else if existing != nil {
 						continue
 					}
 				}
@@ -137,7 +150,9 @@ func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool
 		if len(members) == 0 {
 			continue
 		}
-		if obj, _ := fs.Get(ctx, targetPath, &fs.GetArgs{NoLog: true}); obj != nil && !obj.IsDir() {
+		if obj, err := optionalOrganizeObj(ctx, targetPath); err != nil {
+			return out, err
+		} else if obj != nil && !obj.IsDir() {
 			g.Error = "there is a file by that name"
 			out = append(out, g)
 			continue
@@ -158,7 +173,12 @@ func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool
 		}
 		err := func() error {
 			defer release()
-			if obj, _ := fs.Get(ctx, targetPath, &fs.GetArgs{NoLog: true}); obj == nil {
+			if err := organizeWritable(ctx, root, targetPath); err != nil {
+				return err
+			}
+			if obj, err := optionalOrganizeObj(ctx, targetPath); err != nil {
+				return err
+			} else if obj == nil {
 				if err := fs.MakeDir(ctx, targetPath); err != nil {
 					return err
 				}
@@ -166,7 +186,12 @@ func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool
 			for _, m := range members {
 				srcMember := stdpath.Join(root, m)
 				dstMember := stdpath.Join(targetPath, m)
-				if existing, _ := fs.Get(ctx, dstMember, &fs.GetArgs{NoLog: true}); existing != nil {
+				if err := organizeWritable(ctx, srcMember, dstMember); err != nil {
+					return err
+				}
+				if existing, err := optionalOrganizeObj(ctx, dstMember); err != nil {
+					return err
+				} else if existing != nil {
 					if !allowMerge || !existing.IsDir() {
 						return fmt.Errorf("file [%s] exists", dstMember)
 					}
@@ -196,10 +221,18 @@ func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool
 // TgvioCollectionsGroup: POST /api/admin/tgvio/collections/group {apply}
 // (apply false shows what would go where).
 func TgvioCollectionsGroup(c *gin.Context) {
+	user, _ := c.Request.Context().Value(conf.UserKey).(*model.User)
+	if !canConsolidateLibrary(user) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return
+	}
 	var req struct {
 		Apply bool `json:"apply"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
 	groups := []collectionGroup{}
 	for _, root := range posters().Config().Paths {
 		found, err := groupCollectionsIn(c.Request.Context(), root, req.Apply, true)
@@ -228,21 +261,31 @@ type ConsolidateAction struct {
 	Error  string `json:"error,omitempty"`
 }
 
+// Consolidation inspects every configured root and may perform multiple kinds
+// of writes. A folder-scoped account must use the scoped organize endpoints.
+func canConsolidateLibrary(user *model.User) bool {
+	return user != nil && user.IsAdmin() && user.Sees("/") && user.CanRename() && user.CanMove() && user.CanRemove()
+}
+
 // TgvioLibraryConsolidate: POST /api/tgvio/library/consolidate {apply}
 // Finds and optionally consolidates messy root release wrappers, duplicate bare
 // series folders alongside "(YYYY)" folders, and loose collection movie folders.
 func TgvioLibraryConsolidate(c *gin.Context) {
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
-	if !user.CanMove() && !user.CanRename() {
+	if !canConsolidateLibrary(user) {
 		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}
 	var req struct {
 		Apply bool `json:"apply"`
 	}
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
 	ctx := context.WithoutCancel(c.Request.Context())
 	actions := []ConsolidateAction{}
+	incomplete := false
 
 	for _, root := range posters().Config().Paths {
 		if root == "/" || !posters().InLibrary(root) || isPrivateOrLockedRealPath(root) {
@@ -250,15 +293,22 @@ func TgvioLibraryConsolidate(c *gin.Context) {
 		}
 		objs, err := fs.List(ctx, root, &fs.ListArgs{Refresh: req.Apply})
 		if err != nil {
+			incomplete = true
 			continue
 		}
 		var dirNames []string
 		for _, o := range objs {
-			if o.IsDir() && !tgvio.Skip(o.GetName()) {
+			if o.IsDir() && !tgvio.Skip(o.GetName()) && !isPrivateOrLockedRealPath(stdpath.Join(root, o.GetName())) {
 				dirNames = append(dirNames, o.GetName())
 			}
 		}
-		found, _ := posters().Lookup(root, dirNames)
+		found, pending := posters().Lookup(root, dirNames)
+		if pending > 0 {
+			incomplete = true
+			if req.Apply {
+				continue
+			}
+		}
 
 		// 1. Bare TV series folders sitting beside their canonical "Title (YYYY)" folder
 		yearedTV := map[int]string{}
@@ -296,7 +346,7 @@ func TgvioLibraryConsolidate(c *gin.Context) {
 						mergedBare[n] = true
 						forgetNotes(srcPath)
 						_ = organizeStore().Mark(srcPath, false)
-						_, _, _, _ = autoOrganize(ctx, dstPath)
+						// The preview approved a merge, not a second organize run on its target.
 					}
 				}
 			}
@@ -329,39 +379,41 @@ func TgvioLibraryConsolidate(c *gin.Context) {
 					forgetNotes(full)
 					_ = organizeStore().Mark(full, false)
 					_ = organizeStore().Mark(final, false)
-					mergeIntoSeries(ctx, full, final)
+					// Other series folders are separate preview actions.
 				}
 			}
 			actions = append(actions, act)
 		}
 
 		// 3. Loose collection movies at root -> existing or new collection folder
-		if groups, err := groupCollectionsIn(ctx, root, req.Apply, true); err == nil {
-			for _, g := range groups {
-				dstShown, _ := user.ShowPath(stdpath.Join(root, g.Target))
-				for _, m := range g.Members {
-					srcShown, _ := user.ShowPath(stdpath.Join(root, m))
-					actions = append(actions, ConsolidateAction{
-						Kind:   "collection",
-						Path:   srcShown,
-						Name:   m,
-						Target: dstShown,
-						Done:   g.Moved,
-						Error:  g.Error,
-					})
-				}
+		groups, groupErr := groupCollectionsIn(ctx, root, req.Apply, true)
+		if groupErr != nil {
+			incomplete = true
+		}
+		for _, g := range groups {
+			dstShown, _ := user.ShowPath(stdpath.Join(root, g.Target))
+			for _, m := range g.Members {
+				srcShown, _ := user.ShowPath(stdpath.Join(root, m))
+				actions = append(actions, ConsolidateAction{
+					Kind:   "collection",
+					Path:   srcShown,
+					Name:   m,
+					Target: dstShown,
+					Done:   g.Moved,
+					Error:  g.Error,
+				})
 			}
 		}
 	}
 
-	common.SuccessResp(c, gin.H{"apply": req.Apply, "actions": actions})
+	common.SuccessResp(c, gin.H{"apply": req.Apply, "actions": actions, "incomplete": incomplete})
 }
 
 // autoGroupCollections: a film that lands beside others of its series joins
 // them by itself. Only when the organizer is idle, so no folder moves under a
 // round that is working on it.
 func autoGroupCollections(ctx context.Context) {
-	if !posters().Enabled() || time.Since(lastCollectionScan) < autoCollectionEvery {
+	if resourceSites().Config().ManualOrganize || !posters().Config().Enabled || !posters().Enabled() || time.Since(lastCollectionScan) < autoCollectionEvery {
 		return
 	}
 	autoMu.Lock()

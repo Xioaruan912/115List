@@ -1,0 +1,189 @@
+package handles
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+)
+
+type traktFixtureTransport func(*http.Request) (*http.Response, error)
+
+func (f traktFixtureTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func installTraktFixture(t *testing.T, f traktFixtureTransport) *traktStore {
+	t.Helper()
+	old := http.DefaultClient
+	http.DefaultClient = &http.Client{Transport: f}
+	s := trakt()
+	s.mu.Lock()
+	before, oldPath := s.cfg, s.path
+	s.cfg = traktConfig{ClientID: "fixture", AccessToken: "fixture", LastActivity: "old"}
+	s.path = filepath.Join(t.TempDir(), "trakt.json")
+	s.mu.Unlock()
+	t.Cleanup(func() {
+		http.DefaultClient = old
+		s.mu.Lock()
+		s.cfg, s.path = before, oldPath
+		s.mu.Unlock()
+	})
+	return s
+}
+
+func traktFixtureResponse(body string, page, count int) (*http.Response, error) {
+	h := make(http.Header)
+	if page > 0 {
+		h.Set("X-Pagination-Page", fmt.Sprint(page))
+		h.Set("X-Pagination-Page-Count", fmt.Sprint(count))
+	}
+	return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(strings.NewReader(body))}, nil
+}
+
+func TestTraktPushOnlyMissingWatchedMarks(t *testing.T) {
+	posts := 0
+	installTraktFixture(t, func(r *http.Request) (*http.Response, error) {
+		q := r.URL.Query()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /sync/watched/movies":
+			if q.Get("limit") == "" {
+				t.Fatal("must explicitly request pagination")
+			}
+			switch q.Get("page") {
+			case "1":
+				return traktFixtureResponse(`[{"movie":{"ids":{"tmdb":99}}}]`, 1, 2)
+			case "2":
+				return traktFixtureResponse(`[{"movie":{"ids":{"tmdb":1}}}]`, 2, 2)
+			}
+		case "GET /sync/watched/shows":
+			if q.Get("extended") != "progress" {
+				t.Fatal("season/episode progress is not included by default")
+			}
+			return traktFixtureResponse(`[{"show":{"ids":{"tmdb":8}},"seasons":[{"number":1,"episodes":[{"number":1}]}]}]`, 1, 1)
+		case "POST /sync/history":
+			posts++
+			var body struct {
+				Movies []struct {
+					IDs       map[string]int
+					WatchedAt string `json:"watched_at"`
+				}
+				Shows []struct {
+					IDs     map[string]int
+					Seasons []struct {
+						Number   int
+						Episodes []struct {
+							Number    int
+							WatchedAt string `json:"watched_at"`
+						}
+					}
+				}
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if len(body.Movies) != 1 || body.Movies[0].IDs["tmdb"] != 2 || body.Movies[0].WatchedAt != "2024-01-01T00:00:00Z" {
+				t.Fatalf("unexpected movies: %+v", body.Movies)
+			}
+			if len(body.Shows) != 1 || body.Shows[0].IDs["tmdb"] != 8 || len(body.Shows[0].Seasons) != 1 || body.Shows[0].Seasons[0].Number != 1 || len(body.Shows[0].Seasons[0].Episodes) != 1 || body.Shows[0].Seasons[0].Episodes[0].Number != 2 || body.Shows[0].Seasons[0].Episodes[0].WatchedAt == "" {
+				t.Fatalf("unexpected shows: %+v", body.Shows)
+			}
+			return traktFixtureResponse(`{"added":{"movies":1,"episodes":1},"not_found":{"movies":[],"shows":[],"episodes":[]}}`, 0, 0)
+		}
+		t.Fatalf("unexpected fixture call: %s %s", r.Method, r.URL)
+		return nil, nil
+	})
+	at := int64(1704067200000)
+	out, err := pushTraktHistory(context.Background(), map[traktWatchKey]int64{
+		{movie: 1}: at, {movie: 2}: at, {show: 8, season: 1, episode: 1}: at, {show: 8, season: 1, episode: 2}: at,
+	})
+	if err != nil || posts != 1 || out.Movies != 1 || out.Episodes != 1 || out.Shows != 1 {
+		t.Fatalf("posts=%d result=%+v err=%v", posts, out, err)
+	}
+	out, err = pushTraktHistory(context.Background(), map[traktWatchKey]int64{{movie: 1}: at, {show: 8, season: 1, episode: 1}: at})
+	if err != nil || posts != 1 || out != (traktSyncOut{}) {
+		t.Fatalf("already watched: posts=%d result=%+v err=%v", posts, out, err)
+	}
+}
+
+func TestTraktPushRefusesIncompleteWatchedHistory(t *testing.T) {
+	installTraktFixture(t, func(r *http.Request) (*http.Response, error) {
+		if r.Method != "GET" {
+			t.Fatal("must not post on incomplete preflight")
+		}
+		if r.URL.Query().Get("page") == "2" {
+			return nil, errors.New("fixture failure")
+		}
+		return traktFixtureResponse(`[{"movie":{"ids":{"tmdb":99}}}]`, 1, 2)
+	})
+	if _, err := pushTraktHistory(context.Background(), map[traktWatchKey]int64{{movie: 1}: 1}); err == nil {
+		t.Fatal("incomplete history reported success")
+	}
+}
+
+func TestTraktPlaybackFailureKeepsWatermarkForRetry(t *testing.T) {
+	playbackCalls := 0
+	s := installTraktFixture(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/sync/last_activities":
+			return traktFixtureResponse(`{"movies":{"paused_at":"changed"}}`, 0, 0)
+		case "/sync/watched/movies", "/sync/watched/shows":
+			return traktFixtureResponse("[]", 1, 0)
+		case "/sync/playback":
+			playbackCalls++
+			if playbackCalls == 1 {
+				return nil, errors.New("fixture playback unavailable")
+			}
+			return traktFixtureResponse("[]", 0, 0)
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+			return nil, nil
+		}
+	})
+	// Exercise the settings page's manual-sync handler, then the background retry.
+	r := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(r)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/admin/tgvio/trakt/sync", strings.NewReader(`{"direction":"pull"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	TgvioTraktSync(c)
+	var response struct{ Code int }
+	if err := json.Unmarshal(r.Body.Bytes(), &response); err != nil || response.Code != 502 || s.cfg.LastActivity != "old" || s.cfg.LastSyncAt != 0 {
+		t.Fatalf("failure must not be saved as success: body=%s activity=%q", r.Body, s.cfg.LastActivity)
+	}
+	if _, err := runTraktAutoPull(context.Background(), false); err != nil || playbackCalls != 2 || s.cfg.LastActivity == "old" || s.cfg.LastSyncAt == 0 {
+		t.Fatalf("same activity must be retried: err=%v calls=%d activity=%q", err, playbackCalls, s.cfg.LastActivity)
+	}
+}
+
+func TestTraktPushRejectsPartialAcknowledgment(t *testing.T) {
+	posts := 0
+	installTraktFixture(t, func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodGet {
+			return traktFixtureResponse("[]", 1, 0)
+		}
+		posts++
+		return traktFixtureResponse(`{"added":{"movies":0,"episodes":0},"not_found":{"movies":[{"ids":{"tmdb":1}}]}}`, 0, 0)
+	})
+	out, err := pushTraktHistory(context.Background(), map[traktWatchKey]int64{{movie: 1}: 1})
+	if err == nil || posts != 1 || out.Movies != 0 {
+		t.Fatalf("a partially applied batch must not be reported as complete: %+v err=%v", out, err)
+	}
+}
+
+func TestTraktPushRefusesMissingEpisodeDetail(t *testing.T) {
+	installTraktFixture(t, func(r *http.Request) (*http.Response, error) {
+		if r.Method != http.MethodGet {
+			t.Fatal("no POST unless episode state is known")
+		}
+		return traktFixtureResponse(`[{"show":{"ids":{"tmdb":8}}}]`, 1, 1)
+	})
+	if _, err := pushTraktHistory(context.Background(), map[traktWatchKey]int64{{show: 8, season: 1, episode: 1}: 1}); err == nil {
+		t.Fatal("absence of season data cannot be interpreted as unseen")
+	}
+}

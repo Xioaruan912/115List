@@ -18,6 +18,7 @@ import { useLibraryScope } from "../hooks/useLibraryScope";
 import { useResourceRoot } from "../hooks/useResourceRoot";
 import { useStealthTrigger } from "../hooks/useStealthTrigger";
 import { formatBytes } from "../lib/format";
+import { hasBit, isAdmin, Perm } from "../lib/perm";
 import { spring } from "../lib/motion";
 import { basename, encodePath, parent } from "../lib/path";
 import { clearProgress, formatClock, recentProgress, subscribeProgress, watched } from "../lib/progress";
@@ -100,6 +101,12 @@ const Card = memo(function Card({ item, index, onOpen }: { item: LibraryItem; in
 
 /** A series' folder or TMDB collection folded into one card (哈利·波特, 潜伏). */
 interface Shelf { key: string; name: string; dir?: string; members: LibraryItem[] }
+
+function matchesShelfName(shelf: Shelf, query: string): boolean {
+  if (shelf.name.toLowerCase().includes(query)) return true;
+  return shelf.key.startsWith("col:") &&
+    shelf.members.some(item => item.collection_name?.toLowerCase().includes(query));
+}
 
 /** Where a film sits: the folder holding its folder (or its file). */
 function ownerOf(item: LibraryItem): string {
@@ -226,10 +233,11 @@ const GROUP_KEY = "tgvio-web:library-group";
 // What the library page was showing (filter, sort, search, an open series,
 // where it was scrolled to), kept for this tab: back from a folder or a film,
 // it shows the same again.
+const GRID_STEP = 96;
 const VIEW_KEY = "tgvio-web:library-view";
-interface LibraryView { search: string; sort: LibrarySort; cat: Category | "all"; shelfDir: string | null; scroll: number }
-function savedView(): Partial<LibraryView> {
-  try { return JSON.parse(sessionStorage.getItem(VIEW_KEY) ?? "{}") as Partial<LibraryView>; } catch { return {}; }
+interface LibraryView { search: string; sort: LibrarySort; cat: Category | "all"; shelfDir: string | null; scroll: number; visible: number }
+function savedView(key: string): Partial<LibraryView> {
+  try { return JSON.parse(sessionStorage.getItem(key) ?? "{}") as Partial<LibraryView>; } catch { return {}; }
 }
 
 // A video opened from the library plays over it (the page stays as it was).
@@ -424,14 +432,17 @@ function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
 }
 
 /** 片库体检与目录规整弹窗 */
-function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, consolidateItems, canFind, loading, onClose, onOpenDir, onDeleted }: {
+interface AuditSource {
+  name: string; skipped?: boolean; paused: boolean; pending: boolean; refreshing: boolean; failed: boolean; hasData: boolean; incomplete?: boolean; retry: () => void;
+}
+function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, consolidateItems, canFind, checks, onClose, onOpenDir, onDeleted }: {
   open: boolean;
   groups: LibraryDupGroup[];
   misplaced: MisplacedItem[];
   missingGaps: MissingEpisodeGap[];
   consolidateItems: ConsolidateItem[];
   canFind: boolean;
-  loading: boolean;
+  checks: [AuditSource, AuditSource];
   onClose: () => void;
   onOpenDir: (dir: string) => void;
   onDeleted: () => void;
@@ -440,12 +451,14 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, consolid
   const [busyPath, setBusyPath] = useState("");
   const [movingPath, setMovingPath] = useState("");
   const [consolidating, setConsolidating] = useState(false);
+  const [confirmConsolidate, setConfirmConsolidate] = useState(false);
+  useEffect(() => { if (!open) { setConfirmConsolidate(false); setConfirmPath(""); } }, [open]);
 
   const removeCopy = async (copy: LibraryDupCopy): Promise<void> => {
     setBusyPath(copy.path);
     try {
       await fs.remove(copy.dir, [copy.name]);
-      toast.success("已移入 115 回收站", copy.name);
+      toast.success("已删除此版本", copy.name);
       setConfirmPath("");
       onDeleted();
     } catch (e) {
@@ -474,32 +487,43 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, consolid
       const res = await consolidateLibrary(true);
       const okCount = res.actions.filter(a => a.done).length;
       const errCount = res.actions.filter(a => a.error).length;
-      if (errCount > 0) toast.info(`已完成 ${okCount} 项，${errCount} 项需手动查看`);
+      if (res.incomplete) toast.info(`已完成 ${okCount} 项，部分目录未能检查，请重新体检`);
+      else if (errCount > 0) toast.info(`已完成 ${okCount} 项，${errCount} 项需手动查看`);
       else toast.success(`已完成 ${okCount} 项目录规整`);
       onDeleted();
     } catch (e) {
       toast.error("目录规整失败", e);
     } finally {
       setConsolidating(false);
+      setConfirmConsolidate(false);
     }
   };
 
-  const empty = !loading && groups.length === 0 && misplaced.length === 0 && missingGaps.length === 0 && consolidateItems.length === 0;
+  const fresh = (c: AuditSource) => c.hasData && !c.pending && !c.paused && !c.failed && !c.incomplete && !c.refreshing;
+  const findings = groups.length + misplaced.length + missingGaps.length + consolidateItems.length;
+  const empty = !findings && checks.every(c => c.skipped || fresh(c));
 
   return (
     <Sheet open={open} onClose={onClose} width={740} title="片库体检与目录规整">
-      {loading && (
-        <div className="mt-2 space-y-2.5">
-          {[0, 1, 2].map(i => <div key={i} className="skeleton h-20 rounded-[12px]" />)}
+      {checks.map(c => c.skipped ? (
+        <p key={c.name} className="my-2 text-[13px] text-muted">目录规整未检查，仅限具备全盘整理权限的主档案管理员。</p>
+      ) : c.failed || c.incomplete ? (
+        <div key={c.name} role="alert" className="my-2 flex items-center justify-between gap-3 rounded-[12px] bg-surface p-3 hairline">
+          <span className="text-[13px]">{c.name}{c.incomplete && !c.failed ? "：部分目录未能检查" : c.hasData ? "刷新失败，保留上次结果" : "检查失败"}。尚不能确认片库整洁。</span>
+          <button type="button" className="btn btn-line shrink-0" disabled={c.refreshing} onClick={c.retry} aria-label={`重试${c.name}`}>重试</button>
         </div>
-      )}
+      ) : c.paused ? (
+        <p key={c.name} role="status" className="my-2 text-[13px] text-muted">{c.name}：等待网络连接，尚未核实当前状态。</p>
+      ) : c.pending || c.refreshing ? (
+        <p key={c.name} role="status" className="my-2 text-[13px] text-muted">{c.name}：{c.hasData ? "正在刷新…" : "正在检查…"}</p>
+      ) : null)}
       {empty && (
         <div className="py-12 text-center">
           <CheckCircleIcon size={36} weight="fill" className="mx-auto text-accent-text" />
-          <p className="mt-3 text-[15px] font-medium">片库结构整洁</p>
+          <p className="mt-3 text-[15px] font-medium">{checks[1].skipped ? "当前检查范围未发现重复、错放或缺集" : "片库结构整洁"}</p>
         </div>
       )}
-      {!loading && !empty && (
+      {findings > 0 && (
         <div className="mt-1 max-h-[68dvh] space-y-5 overflow-y-auto pr-0.5">
           {consolidateItems.length > 0 && (
             <div className="space-y-2.5">
@@ -508,11 +532,16 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, consolid
                   <WarningCircleIcon size={16} weight="fill" className="text-accent-text" />
                   目录结构规整 ({consolidateItems.length})
                 </span>
-                <button type="button" disabled={consolidating} onClick={() => void runConsolidate()}
-                  className="btn btn-primary h-9 px-3.5 text-[13.5px]">
-                  {consolidating ? "正在合并…" : "一键合并规整"}
-                </button>
+                <button type="button" disabled={consolidating || !fresh(checks[1])} onClick={() => setConfirmConsolidate(true)}
+                  className="btn btn-primary h-9 px-3.5 text-[13.5px]">一键合并规整</button>
               </div>
+              {confirmConsolidate && <div className="space-y-2 rounded-lg bg-surface p-3 hairline">
+                <p className="text-[13px]">当前预览有 {consolidateItems.length} 项。执行时将重新检查并移动或合并目录，结果可能与预览不同，无法保证一键撤销。</p>
+                <div className="flex gap-2">
+                  <button type="button" disabled={consolidating || !fresh(checks[1])} className="btn btn-primary" onClick={() => void runConsolidate()}>{consolidating ? "正在规整…" : "确认执行规整"}</button>
+                  <button type="button" disabled={consolidating} className="btn btn-ghost" onClick={() => setConfirmConsolidate(false)}>取消</button>
+                </div>
+              </div>}
               {consolidateItems.map(act => (
                 <div key={act.path} className="flex items-center justify-between gap-3 rounded-[14px] bg-surface p-3.5 hairline">
                   <div className="min-w-0 flex-1">
@@ -596,7 +625,7 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, consolid
                         onClick={() => { onClose(); onOpenDir(m.dir); }}>
                         <FolderOpenIcon size={15} />打开
                       </button>
-                      <button type="button" disabled={moving} className="btn btn-line h-9 px-3 text-[13.5px] text-accent-text"
+                      <button type="button" disabled={moving || !fresh(checks[0])} className="btn btn-line h-9 px-3 text-[13.5px] text-accent-text"
                         onClick={() => void relocate(m)}>
                         <ArrowUpRightIcon size={15} />{moving ? "归位中…" : "一键归位"}
                       </button>
@@ -652,8 +681,9 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, consolid
                             </button>
                             {asking ? (
                               <>
-                                <button type="button" disabled={busy} className="btn btn-danger h-9 px-3 text-[13px]" onClick={() => void removeCopy(copy)}>
-                                  {busy ? "删除中…" : "确认移入回收站"}
+                                <span className="text-[12px] text-muted">能否恢复取决于存储</span>
+                                <button type="button" disabled={busy || !fresh(checks[0])} className="btn btn-danger h-9 px-3 text-[13px]" onClick={() => void removeCopy(copy)}>
+                                  {busy ? "删除中…" : "确认删除"}
                                 </button>
                                 <button type="button" className="btn btn-ghost h-9 px-2.5 text-[13px]" onClick={() => setConfirmPath("")}>取消</button>
                               </>
@@ -678,27 +708,38 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, consolid
 }
 
 export default function Library() {
+  const userId = useSession(state => state.me?.id);
+  const profileId = useProfiles(state => state.activeId);
+  return <LibraryContent key={JSON.stringify([userId, profileId])} />;
+}
+
+function LibraryContent() {
   const [, navigate] = useLocation();
   const client = useQueryClient();
   const blur = usePrefs(state => state.blur);
   const title = useSession(state => state.settings.site_title) || "OpenList";
-  const query = useQuery({ queryKey: ["library"], queryFn: library, staleTime: 60_000 });
   const activeProfileId = useProfiles(state => state.activeId);
+  const me = useSession(state => state.me);
+  const userId = me?.id;
+  const mayConsolidate = !!me && !activeProfileId && isAdmin(me) && (me.base_path.trim() || "/") === "/" &&
+    [Perm.Rename, Perm.Move, Perm.Remove].every(bit => hasBit(me.permission, bit));
+  const viewKey = `${VIEW_KEY}:${userId ?? "guest"}:${activeProfileId ?? ""}`;
+  const query = useQuery({ queryKey: ["library", userId, activeProfileId], queryFn: ({signal}) => library(signal), staleTime: 60_000 });
   const profileItems = useProfiles(state => state.items);
   const activeProf = activeProfileOf({ activeId: activeProfileId, items: profileItems });
   const isKids = !!activeProf?.kids;
-  const dupQuery = useQuery({ queryKey: ["library-duplicates"], queryFn: libraryDuplicates, enabled: !isKids, staleTime: 120_000, retry: false });
+  const dupQuery = useQuery({ queryKey: ["library-duplicates", userId, activeProfileId], queryFn: libraryDuplicates, enabled: !isKids, staleTime: 120_000, retry: false });
   const [dupOpen, setDupOpen] = useState(false);
-  const consolidateQuery = useQuery({ queryKey: ["library-consolidate"], queryFn: () => consolidateLibrary(false), enabled: dupOpen && !isKids, staleTime: 30_000, retry: false });
+  const consolidateQuery = useQuery({ queryKey: ["library-consolidate", userId, activeProfileId], queryFn: () => consolidateLibrary(false), enabled: dupOpen && !isKids && mayConsolidate, staleTime: 30_000, retry: false });
   const adultStatus = useQuery({ queryKey: ["adult-status"], queryFn: adult.status, enabled: !activeProfileId, staleTime: 5 * 60_000, retry: false });
   const libStealth = useStealthTrigger(!activeProfileId && !!adultStatus.data?.enabled, () => navigate("/@space"), { allowTriple: true });
   const [cinemaTarget, setCinemaTarget] = useState<CinemaTarget | null>(null);
   const dupGroups = dupQuery.data?.groups ?? [];
   const dupMisplaced = dupQuery.data?.misplaced ?? [];
   const dupMissing = dupQuery.data?.missing_episodes ?? [];
-  const consolidateItems = consolidateQuery.data?.actions ?? [];
+  const consolidateItems = mayConsolidate ? consolidateQuery.data?.actions ?? [] : [];
   const auditCount = dupGroups.length + dupMisplaced.length + dupMissing.length + consolidateItems.length;
-  const saved = useMemo(savedView, []);
+  const saved = useMemo(() => savedView(viewKey), [viewKey]);
   const [search, setSearch] = useState(saved.search ?? "");
   // Not in the library: look it up on the resource sites, from the folder downloads go to.
   const resourceRoot = useResourceRoot();
@@ -709,20 +750,23 @@ export default function Library() {
   const scope = useLibraryScope();
   const [grouped, setGrouped] = useState(() => localStorage.getItem(GROUP_KEY) !== "0");
   const [shelfDir, setShelfDir] = useState<string | null>(saved.shelfDir ?? null);
+  const [visible, setVisible] = useState(() => Number.isSafeInteger(saved.visible) && saved.visible! >= GRID_STEP ? saved.visible! : GRID_STEP);
   // Kept as it changes; the scroll position as the page is left.
   const scrollAt = useRef(saved.scroll ?? 0);
   useEffect(() => {
-    sessionStorage.setItem(VIEW_KEY, JSON.stringify({ search, sort, cat, shelfDir, scroll: scrollAt.current } satisfies LibraryView));
-  }, [search, sort, cat, shelfDir]);
+    sessionStorage.setItem(viewKey, JSON.stringify({ search, sort, cat, shelfDir, visible, scroll: scrollAt.current } satisfies LibraryView));
+  }, [viewKey, search, sort, cat, shelfDir, visible]);
   useEffect(() => {
     const onScroll = (): void => { scrollAt.current = window.scrollY; };
+    const saveScroll = () => sessionStorage.setItem(viewKey, JSON.stringify({ ...savedView(viewKey), scroll: scrollAt.current }));
     window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("pagehide", saveScroll);
     return () => {
       window.removeEventListener("scroll", onScroll);
-      const view = savedView();
-      sessionStorage.setItem(VIEW_KEY, JSON.stringify({ ...view, scroll: scrollAt.current }));
+      window.removeEventListener("pagehide", saveScroll);
+      saveScroll();
     };
-  }, []);
+  }, [viewKey]);
   const viewerOpen = useUi(state => !!state.viewer);
   const [viewerWanted, setViewerWanted] = useState(viewerOpen);
   if (viewerOpen && !viewerWanted) setViewerWanted(true);
@@ -734,7 +778,7 @@ export default function Library() {
     () => sortItems(all.filter(item => chosen === "all" || categoryOf(item) === chosen), sort),
     [all, chosen, sort],
   );
-  const items = useMemo(
+  const individualHits = useMemo(
     () => categoryFiltered.filter(item => matches(item, deferred)),
     [categoryFiltered, deferred],
   );
@@ -742,8 +786,8 @@ export default function Library() {
   // Logical collection grouping (by TMDB collection first, then shared non-root folder).
   // Kept active during search so searching "潜伏" shows the unified collection card rather than scattered parts.
   const view = useMemo((): (LibraryItem | Shelf)[] => {
-    if (shelfDir) return items.filter(item => ownerOf(item) === shelfDir);
-    if (!grouped) return items;
+    if (shelfDir) return individualHits.filter(item => ownerOf(item) === shelfDir);
+    if (!grouped) return individualHits;
     const roots = new Set(scope.paths);
     const colGroups = new Map<number, LibraryItem[]>();
     for (const item of categoryFiltered) {
@@ -795,11 +839,21 @@ export default function Library() {
     const q = deferred.toLowerCase();
     return out.filter(entry => {
       if ("members" in entry) {
-        return entry.name.toLowerCase().includes(q) || entry.members.some(m => matches(m, deferred));
+        return matchesShelfName(entry, q) || entry.members.some(m => matches(m, deferred));
       }
       return matches(entry, deferred);
     });
-  }, [categoryFiltered, items, grouped, deferred, shelfDir, scope.paths]);
+  }, [categoryFiltered, individualHits, grouped, deferred, shelfDir, scope.paths]);
+
+  // The displayed cards are the source of truth for both the count and random
+  // playback, including a hit on a collection's name but none of its titles.
+  const items = useMemo(() => {
+    const q = deferred.toLowerCase();
+    return view.flatMap(entry => {
+      if (!("members" in entry)) return [entry];
+      return !q || matchesShelfName(entry, q) ? entry.members : entry.members.filter(member => matches(member, deferred));
+    });
+  }, [view, deferred]);
 
   useEffect(() => { document.title = `片库 - ${title}`; }, [title]);
 
@@ -867,9 +921,9 @@ export default function Library() {
           )}
           <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-[11px] bg-surface px-2.5 text-muted hairline focus-within:text-ink sm:w-72 sm:flex-none sm:px-3">
             <MagnifyingGlassIcon size={16} className="shrink-0" />
-            <input value={search} onChange={event => setSearch(event.target.value)} placeholder="搜片名、原名" aria-label="搜索片库"
+            <input value={search} onChange={event => { setVisible(GRID_STEP); setSearch(event.target.value); }} placeholder="搜片名、原名" aria-label="搜索片库"
               className="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink outline-none placeholder:text-faint" />
-            {search && <button aria-label="清空" onClick={() => setSearch("")} className="text-faint hover:text-ink"><XIcon size={14} /></button>}
+            {search && <button aria-label="清空" onClick={() => { setVisible(GRID_STEP); setSearch(""); }} className="text-faint hover:text-ink"><XIcon size={14} /></button>}
           </label>
           <ProfileChip />
         </div>
@@ -886,15 +940,15 @@ export default function Library() {
             {query.data ? (deferred || chosen !== "all" ? `${items.length} / ${all.length} 部` : `${all.length} 部`) : " "}
           </p>
           <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
-            {counts.length > 1 && <CategoryFilter path="library" counts={counts} total={all.length} value={chosen} onChange={setCat} />}
-            <button aria-pressed={grouped} onClick={() => { localStorage.setItem(GROUP_KEY, grouped ? "0" : "1"); setGrouped(!grouped); setShelfDir(null); }}
+            {counts.length > 1 && <CategoryFilter path="library" counts={counts} total={all.length} value={chosen} onChange={value => { setVisible(GRID_STEP); setCat(value); }} />}
+            <button aria-pressed={grouped} onClick={() => { localStorage.setItem(GROUP_KEY, grouped ? "0" : "1"); setVisible(GRID_STEP); setGrouped(!grouped); setShelfDir(null); }}
               className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] transition-colors touch:h-10 ${grouped ? "bg-accent text-accent-ink" : "text-muted hairline hover:text-ink"}`}
               title="系列的电影合成一张卡片">
               <StackIcon size={14} />按系列
             </button>
             <div className="flex items-center gap-1 text-[13px]" role="group" aria-label="排序">
               {SORTS.map(([key, label]) => (
-                <button key={key} aria-pressed={sort === key} onClick={() => setSort(key)}
+                <button key={key} aria-pressed={sort === key} onClick={() => { setVisible(GRID_STEP); setSort(key); }}
                   className={`relative h-8 rounded-lg px-2.5 transition-colors ${sort === key ? "text-ink" : "text-muted hover:text-ink"}`}>
                   {sort === key && <motion.span layoutId="library-sort" className="absolute inset-0 rounded-lg bg-[var(--hover)]" transition={spring.snappy} />}
                   <span className="relative">{label}</span>
@@ -919,18 +973,23 @@ export default function Library() {
             {Array.from({ length: 12 }, (_, i) => <div key={i} className="skeleton aspect-[2/3] rounded-[12px]" style={{ opacity: 1 - i * 0.06 }} />)}
           </div>
         )}
-        {query.isError && <ErrorState className="mt-10" error={query.error} onRetry={() => query.refetch()} />}
-        {query.data && !all.length && (
+        {query.isError && <ErrorState className="mt-10" compact={!!query.data} title={query.data ? "片库刷新失败，当前是上次的结果" : "片库未能加载"} error={query.error} onRetry={() => query.refetch()} />}
+        {query.data?.maybeTruncated && <p role="status" className="mt-3 text-[13px] text-muted">服务器仅返回前 5000 部，当前搜索和分类仅覆盖已加载内容。升级服务器以查看完整片库。</p>}
+        {query.isSuccess && !all.length && (
           <div className="grid place-items-center py-24 text-center">
             <FilmSlateIcon size={40} className="text-faint" />
             <p className="mt-3 text-[15px] font-medium">片库还是空的</p>
-            <p className="mt-1 max-w-[36ch] text-[13px] text-muted">打开放着电影、剧集的文件夹，配上 TMDB 海报后，它们就会出现在这里。</p>
+            <p className="mt-1 max-w-[36ch] text-[13px] text-muted">{scope.paths.length ? "打开下面的目录，再进入存放电影或剧集的文件夹。匹配到 TMDB 海报后，回到这里刷新即可。" : "请先确认管理员已在「管理 → 设置 → 影视库」开启 TMDB 并添加生效目录，再打开存放影片的文件夹。"}</p>
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              <button className="btn btn-line" onClick={() => navigate(encodePath(scope.paths[0] || "/"))}><FolderOpenIcon size={16} />{scope.paths.length ? "打开片库目录" : "浏览文件"}</button>
+              <button className="btn btn-ghost" disabled={query.isFetching} onClick={() => void query.refetch()}>{query.isFetching ? "刷新中…" : "刷新片库"}</button>
+            </div>
           </div>
         )}
-        {query.data && all.length > 0 && !items.length && (
+        {query.isSuccess && all.length > 0 && !view.length && (
           <div className="py-20 text-center">
-            <p className="text-[13.5px] text-muted">片库里没有「{deferred}」</p>
-            {resourceRoot.enabled && (
+            <p className="text-[13.5px] text-muted">{deferred ? `${query.data?.maybeTruncated ? "已加载内容" : "片库"}里没有「${deferred}」` : "当前分类或目录里没有影片"}</p>
+            {deferred && !isKids && resourceRoot.enabled && (
               <button className="btn btn-primary mt-4 h-10 px-4" onClick={() => {
                 navigate(encodePath(resourceRoot.folder));
                 useUi.getState().openDialog({ kind: "resources", query: deferred });
@@ -949,21 +1008,26 @@ export default function Library() {
         )}
         {view.length > 0 && (
           <div className={`${shelfDir ? "mt-5" : "mt-8"} grid grid-cols-3 gap-x-2.5 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-x-5 sm:gap-y-7`}>
-            {view.slice(0, 600).map((entry, index) => "members" in entry
+            {view.slice(0, visible).map((entry, index) => "members" in entry
               ? <ShelfCard key={entry.key} shelf={entry} index={index} onOpen={openShelf} />
               : <Card key={entry.path} item={entry} index={index} onOpen={open} />)}
           </div>
         )}
-        {items.length > 600 && <p className="mt-8 text-center text-[13px] text-muted">只显示前 600 部，用搜索或分类缩小范围</p>}
+        {view.length > visible && <div className="mt-8 text-center">
+          <button type="button" className="btn btn-line" onClick={() => setVisible(n => Math.min(n + GRID_STEP, view.length))}>显示更多（已显示 {visible} / {view.length} 张卡片）</button>
+        </div>}
       </main>
       <LibraryDuplicatesSheet
-        open={dupOpen}
+        open={dupOpen && !isKids}
         groups={dupGroups}
         misplaced={dupMisplaced}
         missingGaps={dupMissing}
         consolidateItems={consolidateItems}
         canFind={resourceRoot.enabled}
-        loading={dupQuery.isPending || consolidateQuery.isPending}
+        checks={[
+          { name: "重复与缺集", paused: dupQuery.isPaused, pending: dupQuery.isPending, refreshing: dupQuery.isFetching, hasData: !!dupQuery.data, failed: dupQuery.isError, retry: () => void dupQuery.refetch() },
+          { name: "目录规整", skipped: !mayConsolidate, paused: consolidateQuery.isPaused, pending: consolidateQuery.isPending, refreshing: consolidateQuery.isFetching, hasData: !!consolidateQuery.data, failed: consolidateQuery.isError, incomplete: consolidateQuery.data?.incomplete, retry: () => void consolidateQuery.refetch() },
+        ]}
         onClose={() => setDupOpen(false)}
         onOpenDir={dir => navigate(encodePath(dir))}
         onDeleted={() => {

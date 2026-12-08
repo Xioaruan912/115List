@@ -1,4 +1,4 @@
-//go:build unix
+//go:build linux || darwin || freebsd || dragonfly || aix
 
 package handles
 
@@ -10,17 +10,27 @@ type diskUsageInfo struct {
 	FreeBytes  uint64 `json:"free_bytes"`
 }
 
+// Filesystems with reserved blocks may report a negative Bavail on FreeBSD.
+// Clamp before the unsigned conversion; Linux exposes the same field as uint64.
+func availableBlockBytes[T int64 | uint64](blocks T, size uint64) uint64 {
+	if blocks <= 0 {
+		return 0
+	}
+	return uint64(blocks) * size
+}
+
 func readHostDiskUsage(path string) *diskUsageInfo {
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(path, &st); err != nil {
 		return nil
 	}
 	bsize := uint64(st.Bsize)
-	total := st.Blocks * bsize
-	free := st.Bavail * bsize
+	total := availableBlockBytes(st.Blocks, bsize)
+	free := availableBlockBytes(st.Bavail, bsize)
+	rawFree := availableBlockBytes(st.Bfree, bsize)
 	var used uint64
-	if total >= st.Bfree*bsize {
-		used = total - st.Bfree*bsize
+	if total >= rawFree {
+		used = total - rawFree
 	}
 	return &diskUsageInfo{
 		TotalBytes: total,

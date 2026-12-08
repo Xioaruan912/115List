@@ -89,6 +89,8 @@ OPENLIST_UI=official bash tgvio/build.sh    # 改嵌官方前端 v4.2.6
 
 ## 升级（只换二进制）
 
+先看[发布前核对清单](../docs/ppee-release-checklist.md)。旧二进制备份不等于数据库或片库状态备份；下方既有脚本会执行读写删除探针，未配置隔离测试目标前不要在真实媒体目录运行。
+
 ```sh
 bash tgvio/upgrade.sh /root/build/openlist-tgvio/openlist-<commit>
 ```
