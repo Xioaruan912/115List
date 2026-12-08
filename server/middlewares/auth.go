@@ -52,10 +52,10 @@ func isProfileExemptPath(reqPath string) bool {
 // Do not silently change the authentication contract of ordinary native
 // OpenList or 115 integration clients. Scope proof to family media/security.
 func familyProofRoute(path string) bool {
-	if isAccountManagementRoute(path) {
+	if isAccountManagementRoute(path) || path == "/api/admin/tgvio/inbox" {
 		return true
 	}
-	for _, root := range []string{"/api/tgvio/profiles", "/api/tgvio/progress", "/api/tgvio/watchlist", "/api/tgvio/library", "/api/tgvio/adult", "/api/tgvio/shorts"} {
+	for _, root := range []string{"/api/tgvio/profiles", "/api/tgvio/progress", "/api/tgvio/watchlist", "/api/tgvio/library", "/api/tgvio/adult", "/api/tgvio/shorts", "/api/tgvio/rename/recovery"} {
 		if path == root || strings.HasPrefix(path, root+"/") {
 			return true
 		}

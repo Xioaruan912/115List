@@ -13,6 +13,7 @@ beforeEach(() => {
     { kind: "junk", old: "Thumbs.db", action: "delete" },
     { kind: "video", old: "title.mkv", new: "Show.mkv", matched_by: "file" },
   ] });
+  vi.spyOn(tmdbRename, "recovery").mockResolvedValue({items:[]});
   vi.spyOn(tmdbRename, "finish").mockResolvedValue(undefined);
   vi.spyOn(actions, "reload").mockResolvedValue(undefined);
   useToasts.setState({ toasts: [] });
@@ -30,4 +31,27 @@ it.each([false, true])("starts with delete off and reflects server undoability (
   expect(apply).toHaveBeenCalledTimes(1);
   expect(apply.mock.calls[0][2]).toEqual([{ old: "title.mkv", new: "Show.mkv", into: undefined }]);
   expect(Boolean(useToasts.getState().toasts[0].action)).toBe(undoable);
+});
+
+it("applies only rows authorized by the persisted plan and resumes the intermediate state", async () => {
+  vi.mocked(tmdbRename.plan).mockResolvedValue({ subject: null, recovery: { id: "plan-id", rows: ["title.mkv"] }, items: [
+    { kind: "junk", old: "Thumbs.db", action: "delete" },
+    { kind: "video", old: "title.mkv", new: "Show.mkv", into:"existing" },
+  ] });
+  const initial = { id: "plan-id", path: "/demo", updated:"2026-01-01T00:00:00Z",
+    rows:[{old:"title.mkv",new:"Show.mkv",into:"existing",state:"intermediate" as const}] };
+  const start = vi.spyOn(tmdbRename, "applyRecovery").mockResolvedValue(initial);
+  const legacy = vi.spyOn(tmdbRename, "apply");
+  const next = vi.spyOn(tmdbRename, "continueRecovery").mockResolvedValue({...initial, rows:[{...initial.rows[0],state:"done"}]});
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><TmdbRename targets={targets} onClose={() => {}} /></QueryClientProvider>);
+  const deletion = await screen.findByRole("button", { name: /删除（整理撤销无法恢复）/ });
+  expect((deletion as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", {name:"整理 1 项"}));
+  const resume = await screen.findByRole("button", {name:"复核并继续"});
+  expect(start).toHaveBeenCalledWith("plan-id",["title.mkv"],"");
+  expect(legacy).not.toHaveBeenCalled();
+  fireEvent.click(resume);
+  await waitFor(() => expect(screen.getByText("title.mkv：整理已完成")).toBeDefined());
+  expect(next).toHaveBeenCalledWith("plan-id","resume","");
 });

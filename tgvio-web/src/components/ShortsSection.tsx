@@ -15,6 +15,7 @@ import { formatBytes } from "../lib/format";
 import { preloadHlsModule } from "../lib/hlsPrewarm";
 import { QUALITY_KEY, loadShortsCardAspect, saveShortsCardAspect, type ShortsCardAspect } from "../lib/playerPrefs";
 import { formatClock } from "../lib/progress";
+import { loadShortsSaver, saveShortsSaver, shortIdentity } from "../lib/shortsPlayback";
 import { toast, useToasts } from "../stores/toast";
 import { ErrorState } from "./ErrorState";
 import { Menu } from "./Menu";
@@ -72,8 +73,9 @@ function ShortCardMedia({
     }
     if (typeof window === "undefined" || !window.matchMedia("(pointer: fine)").matches) return;
     let cancelled = false;
+    const ctrl = new AbortController();
     timerRef.current = window.setTimeout(() => {
-      void shorts.play(item.key, "origin").then(res => {
+      void shorts.play(item.key, "origin", { signal: ctrl.signal }).then(res => {
         if (cancelled) return;
         if (res.origin_url && (item.size ?? 0) < 60 * 1024 * 1024) {
           setPreviewUrl(`${apiBase}${res.origin_url}`);
@@ -82,6 +84,7 @@ function ShortCardMedia({
     }, 480);
     return () => {
       cancelled = true;
+      ctrl.abort();
       clearTimeout(timerRef.current);
       setPreviewUrl("");
     };
@@ -155,7 +158,11 @@ export function ShortsSection() {
   const [batchTagDraft, setBatchTagDraft] = useState("");
   const [batchBusy, setBatchBusy] = useState(false);
   const [hoveredKey, setHoveredKey] = useState("");
-  const [feedState, setFeedState] = useState<{ items: ShortItem[]; start: number } | null>(null);
+  const [dataSaver, setDataSaver] = useState(loadShortsSaver);
+  const [feedState, setFeedState] = useState<{ items: ShortItem[]; start: number; seconds?: number } | null>(null);
+  type Resume = { identity: string; key: string; seconds: number };
+  const pointInFeed = useRef<Resume | null>(null);
+  const [resume, setResume] = useState<Resume | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [dupOpen, setDupOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<Array<{ key: string; path: string }> | null>(null);
@@ -167,6 +174,35 @@ export function ShortsSection() {
   const lastActiveKeyRef = useRef("");
   const warmedCardKeysRef = useRef<Set<string>>(new Set());
   const hoverWarmTimerRef = useRef(0);
+  const cardWarmCtrl = useRef<AbortController | null>(null);
+  const setSaver = (enabled: boolean): void => {
+    if (enabled) {
+      cardWarmCtrl.current?.abort();
+      clearTimeout(hoverWarmTimerRef.current);
+    }
+    saveShortsSaver(enabled);
+    setDataSaver(enabled);
+  };
+  useEffect(() => {
+    const clearPrivateResume = () => {
+      pointInFeed.current = null;
+      setResume(null);
+      setFeedState(null);
+    };
+    window.addEventListener("pagehide", clearPrivateResume);
+    return () => {
+      window.removeEventListener("pagehide", clearPrivateResume);
+      clearTimeout(hoverWarmTimerRef.current);
+      cardWarmCtrl.current?.abort();
+    };
+  }, []);
+  const recordResume = useCallback((item: ShortItem, seconds: number) => {
+    if (!Number.isFinite(seconds) || seconds < 0) return;
+    pointInFeed.current = { key: item.key, identity: shortIdentity(item), seconds };
+  }, []);
+  const updateActiveKey = useCallback((key: string) => {
+    lastActiveKeyRef.current = key;
+  }, []);
 
   useEffect(() => {
     try { if (localStorage.getItem(QUALITY_KEY) === "origin") return; } catch { /* default: cloud */ }
@@ -174,13 +210,16 @@ export function ShortsSection() {
   }, []);
 
   const warmCard = useCallback((item?: ShortItem) => {
-    if (!item || warmedCardKeysRef.current.has(item.key)) return;
+    if (dataSaver || !item || warmedCardKeysRef.current.has(item.key)) return;
     if (warmedCardKeysRef.current.size > 100) warmedCardKeysRef.current.clear();
     warmedCardKeysRef.current.add(item.key);
     let qPref = "";
     try { qPref = localStorage.getItem(QUALITY_KEY) ?? ""; } catch { /* ignore */ }
-    if (qPref !== "origin") void shorts.play(item.key, qPref).catch(() => undefined);
-  }, []);
+    if (qPref !== "origin") {
+      if (!cardWarmCtrl.current || cardWarmCtrl.current.signal.aborted) cardWarmCtrl.current = new AbortController();
+      void shorts.play(item.key, qPref, { signal: cardWarmCtrl.current.signal }).catch(() => { warmedCardKeysRef.current.delete(item.key); });
+    }
+  }, [dataSaver]);
 
   const listQuery = useQuery({
     queryKey: ["shorts-list"],
@@ -275,10 +314,10 @@ export function ShortsSection() {
 
   // Prewarm the lead card once the list settles so "顺序播" or card #1 starts instantly.
   useEffect(() => {
-    if (displayCards.length === 0 || feedState) return;
+    if (dataSaver || displayCards.length === 0 || feedState) return;
     const t = window.setTimeout(() => warmCard(displayCards[0]?.lead), 320);
     return () => clearTimeout(t);
-  }, [displayCards, feedState, warmCard]);
+  }, [dataSaver, displayCards, feedState, warmCard]);
 
   // Infinite scroll sentinel for 5,000+ clips
   useEffect(() => {
@@ -375,18 +414,24 @@ export function ShortsSection() {
     const unwatched = filtered.filter(i => !(i.watched_at ?? 0));
     const watched = filtered.filter(i => (i.watched_at ?? 0) > 0);
     const ordered = [...shuffle(unwatched), ...shuffle(watched)];
+    pointInFeed.current = null;
     lastActiveKeyRef.current = ordered[0]?.key ?? "";
     setFeedState({ items: ordered, start: 0 });
   };
 
-  const openSequentialFeed = (start = 0, list = filtered): void => {
-    if (!list.length) return;
-    lastActiveKeyRef.current = list[start]?.key ?? "";
-    setFeedState({ items: list, start });
+  const openSequentialFeed = (start = 0, list = filtered, seconds = 0): void => {
+    const clip = list[start];
+    if (!clip) return;
+    pointInFeed.current = { key: clip.key, identity: shortIdentity(clip), seconds };
+    lastActiveKeyRef.current = clip.key;
+    setFeedState({ items: list, start, seconds });
   };
+  const resumeIndex = resume && listQuery.isSuccess ? items.findIndex(it => shortIdentity(it) === resume.identity) : -1;
 
   const handleCloseFeed = (): void => {
     const activeKey = lastActiveKeyRef.current;
+    const point = pointInFeed.current;
+    if (point && point.key === activeKey) setResume(point);
     setFeedState(null);
     if (!activeKey) return;
     const idx = displayCards.findIndex(c => c.lead.key === activeKey || c.batchItems?.some(b => b.key === activeKey));
@@ -396,7 +441,7 @@ export function ShortsSection() {
     requestAnimationFrame(() => {
       const cardEl = document.querySelector<HTMLElement>(`[data-short-key="${CSS.escape(activeKey)}"]`);
       if (cardEl) {
-        cardEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        cardEl.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
         setFlashKey(activeKey);
         window.setTimeout(() => setFlashKey(cur => (cur === activeKey ? "" : cur)), 1600);
       }
@@ -465,6 +510,8 @@ export function ShortsSection() {
           <button type="button" className="btn btn-line h-10 px-3.5 text-[13.5px]" disabled={filtered.length === 0} onClick={() => openSequentialFeed(0)}>
             <PlayIcon size={15} weight="fill" />顺序播
           </button>
+          {resume && resumeIndex >= 0 && <button type="button" className="btn btn-line h-10 px-3.5 text-[13.5px]"
+            title="仅在本次打开的私密短视频页面内保留" onClick={() => openSequentialFeed(resumeIndex, items, resume.seconds)}>继续上次短视频</button>}
           <div className="relative min-w-[200px] flex-1 sm:w-[260px] sm:flex-none">
             <MagnifyingGlassIcon size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
             <input
@@ -496,6 +543,8 @@ export function ShortsSection() {
               补封 {warmDone}/{warmTotal}
             </span>
           )}
+          <button type="button" aria-pressed={dataSaver} onClick={() => setSaver(!dataSaver)} className="btn btn-line h-9 px-3 text-[13px]"
+            title="只加载当前视频，不预热邻近视频，不自动回退原画">省流模式</button>
           <button type="button" onClick={toggleGroupBatch}
             className={`btn h-9 px-3 text-[13px] ${groupByBatch ? "bg-accent-soft font-medium text-accent-text" : "btn-line"}`}>
             <StackIcon size={15} />{groupByBatch ? "合集已折叠" : "合集折叠"}
@@ -654,7 +703,7 @@ export function ShortsSection() {
                   role="button"
                   tabIndex={0}
                   onPointerEnter={e => {
-                    if (selectMode) return;
+                    if (selectMode || dataSaver) return;
                     if (e.pointerType === "mouse") {
                       setHoveredKey(item.key);
                       clearTimeout(hoverWarmTimerRef.current);
@@ -692,7 +741,7 @@ export function ShortsSection() {
                     <ShortCardMedia
                       item={item}
                       thumb={thumb}
-                      hoverPreview={!selectMode && hoveredKey === item.key}
+                      hoverPreview={!dataSaver && !selectMode && hoveredKey === item.key}
                       cardAspect={effectiveAspect}
                     />
                     <span className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
@@ -861,7 +910,11 @@ export function ShortsSection() {
           allTags={allTags}
           startIndex={feedState.start}
           onClose={handleCloseFeed}
-          onActiveKeyChange={k => { lastActiveKeyRef.current = k; }}
+          onActiveKeyChange={updateActiveKey}
+          dataSaver={dataSaver}
+          onDataSaverChange={setSaver}
+          initialTime={feedState.seconds}
+          onResumePoint={recordResume}
           onMutate={() => void client.invalidateQueries({ queryKey: ["shorts-list"] })}
         />
       )}

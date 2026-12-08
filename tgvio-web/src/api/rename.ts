@@ -20,6 +20,7 @@ export interface RenameItem {
 
 export interface RenamePlan {
   subject: Poster | null;
+  recovery?: { id: string; rows: string[] } | null;
   /** The season episodes were named under (series only). */
   season?: number;
   items: RenameItem[];
@@ -45,7 +46,19 @@ export interface RenameResult { old: string; new: string; error?: string; undoab
 /** Whether a row proposes something: a new name, a deletion or an unwrap. */
 export const doable = (item: RenameItem): boolean => !!item.new || !!item.action;
 
+export interface RenameRecoveryRun {
+  id: string;
+  path: string;
+  updated: string;
+  rows: { old: string; new: string; into?: string; state: "ready" | "intermediate" | "blocked" | "uncertain" | "done" | "restored"; issue?: string }[];
+}
+
 export const tmdbRename = {
+  recovery: () => get<{ items: RenameRecoveryRun[] }>("/tgvio/rename/recovery"),
+  applyRecovery: (id: string, only: string[], password: string) =>
+    post<RenameRecoveryRun>("/tgvio/rename/recovery/apply", { id, only, password }),
+  continueRecovery: (id: string, action: "resume" | "restore", password: string) =>
+    post<RenameRecoveryRun>("/tgvio/rename/recovery/continue", { id, action, password }),
   /** `only`: just these files of the folder, each named by its own match. */
   plan: (path: string, password: string, only?: string[], season?: number, inherit?: RenameInherit) =>
     post<RenamePlan>("/tgvio/rename/plan", { path, password, only, season, inherit }),

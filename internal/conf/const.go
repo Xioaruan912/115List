@@ -202,4 +202,5 @@ const (
 	DirectUploadContentTypeKey
 	RealUserKey
 	ProfileKey
+	RecoveryNoReplaceKey
 )

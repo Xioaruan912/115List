@@ -19,3 +19,10 @@ func TestFamilyViewingPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestInboxRequiresPrimaryProfileProof(t *testing.T) {
+	const route = "/api/admin/tgvio/inbox"
+	if !familyProofRoute(route) || isProfileExemptPath(route) || memberRouteAllowed(route, true) {
+		t.Fatal("the admin inbox must require primary-profile proof")
+	}
+}

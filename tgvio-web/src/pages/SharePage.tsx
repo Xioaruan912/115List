@@ -139,7 +139,7 @@ function ShareVideo({ obj, url, share, online, onSearchSubtitles }: {
   return (
     <VideoPlayer path={`share:${share.sid}${share.path}`} src={url} fallback={url} thumb={obj.thumb}
       subtitles={subtitles} onSearchSubtitles={onSearchSubtitles}
-      cloud={() => cloudVideoInShare(share.sid, share.code, share.path)}
+      cloud={signal => cloudVideoInShare(share.sid, share.code, share.path, signal)}
       onDownload={() => { location.href = url; }} onCopy={() => void copyText(new URL(url, location.href).href)} />
   );
 }

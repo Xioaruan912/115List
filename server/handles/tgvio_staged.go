@@ -86,8 +86,9 @@ type stagedSnapshot struct {
 
 var staged = struct {
 	sync.Mutex
-	byID   map[string]*stagedSession
-	loaded bool
+	byID       map[string]*stagedSession
+	loaded     bool
+	readFailed bool // incomplete initial snapshot; surfaced by the read-only inbox
 }{byID: map[string]*stagedSession{}}
 
 // Not the temp dir: OpenList empties that on every start.
@@ -155,7 +156,8 @@ func loadStaged() {
 	}
 	staged.loaded = true
 	_ = os.MkdirAll(stagedDir(), 0o700)
-	entries, _ := os.ReadDir(stagedDir())
+	entries, err := os.ReadDir(stagedDir())
+	staged.readFailed = err != nil
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".json") {
 			continue
@@ -163,9 +165,11 @@ func loadStaged() {
 		raw, err := os.ReadFile(filepath.Join(stagedDir(), entry.Name()))
 		var s stagedSession
 		if err != nil || json.Unmarshal(raw, &s) != nil || s.ID == "" {
+			staged.readFailed = true
 			continue
 		}
 		if entry.Name() != s.ID+".json" || filepath.Base(s.ID) != s.ID || s.Size <= 0 || s.ChunkSize <= 0 || s.ChunkSize > stagedChunk || len(s.Have) != s.total() {
+			staged.readFailed = true
 			continue
 		}
 		if s.Done || (!s.HandedOff && time.Since(s.Updated) > stagedTTL) {
@@ -174,6 +178,7 @@ func loadStaged() {
 		}
 		info, err := os.Stat(s.partPath())
 		if err != nil || !info.Mode().IsRegular() || info.Size() != s.Size {
+			staged.readFailed = true
 			continue
 		}
 		staged.byID[s.ID] = &s

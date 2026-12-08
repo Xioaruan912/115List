@@ -25,6 +25,7 @@ import {
   saveFit, saveShortsLoop, saveSound, saveSpeed, swipeSeekSeconds, type VideoFit,
 } from "../lib/playerPrefs";
 import { formatClock } from "../lib/progress";
+import { cheapestShortQuality, loadShortsSaver, mayRefreshShortTicket, saveShortsSaver, shortIdentity } from "../lib/shortsPlayback";
 import { toast } from "../stores/toast";
 
 function pickQuality(qs?: CloudQuality[], preferred = ""): CloudQuality | null {
@@ -77,6 +78,10 @@ export function ShortsFeed({
   onClose,
   onMutate,
   onActiveKeyChange,
+  dataSaver: configuredSaver,
+  onDataSaverChange,
+  initialTime = 0,
+  onResumePoint,
 }: {
   items: ShortItem[];
   allItems: ShortItem[];
@@ -85,6 +90,10 @@ export function ShortsFeed({
   onClose: () => void;
   onMutate: () => void;
   onActiveKeyChange?: (key: string) => void;
+  dataSaver?: boolean;
+  onDataSaverChange?: (enabled: boolean) => void;
+  initialTime?: number;
+  onResumePoint?: (item: ShortItem, time: number) => void;
 }) {
   const client = useQueryClient();
   const reducedMotion = useReducedMotion();
@@ -103,7 +112,11 @@ export function ShortsFeed({
   const [fitMode, setFitMode] = useState<VideoFit>(() => loadFit("short"));
   const [{ volume, muted }, setSound] = useState(loadSound);
   const [qualityPref, setQualityPref] = useState(preferredQuality);
-  const originOnly = qualityPref === "origin";
+  const [localSaver, setLocalSaver] = useState(loadShortsSaver);
+  const dataSaver = configuredSaver ?? localSaver;
+  const originOnly = !dataSaver && qualityPref === "origin";
+  const identity = current ? shortIdentity(current) : "";
+  const attempt = useMemo(() => ({ usedFresh: false, pendingFresh: false }), [identity, dataSaver, originOnly]);
   const [abrHeight, setAbrHeight] = useState(0);
   const [landscape, setLandscape] = useState(false);
   const [playing, setPlaying] = useState(false);
@@ -128,8 +141,13 @@ export function ShortsFeed({
   const [confirmDel, setConfirmDel] = useState(false);
   const [localStar, setLocalStar] = useState<Record<string, boolean>>({});
   const [localTags, setLocalTags] = useState<Record<string, string[]>>({});
-  const [playInfo, setPlayInfo] = useState<ShortsPlayResp | null>(null);
-  const [reloadKey, setReloadKey] = useState(0);
+  const [playState, setPlayState] = useState<{ attempt: typeof attempt; info: ShortsPlayResp } | null>(null);
+  const playInfo = playState?.attempt === attempt ? playState.info : null;
+  const [reload, setReload] = useState<{ attempt: typeof attempt; token: number } | null>(null);
+  const fresh = reload?.attempt === attempt;
+  const [failureHint, setFailureHint] = useState("");
+  const lowQuality = dataSaver ? cheapestShortQuality(playInfo?.qualities) : undefined;
+  const sourcePref = dataSaver ? lowQuality?.name || "" : qualityPref;
   const [notice, setNotice] = useState("");
   useWakeLock(playing);
 
@@ -154,7 +172,14 @@ export function ShortsFeed({
   const holdRef = useRef<{ timer: number; active: boolean }>({ timer: 0, active: false });
   const trackRef = useRef<HTMLDivElement>(null);
   const wheelRef = useRef({ sum: 0, last: 0, lockUntil: 0 });
-  const pendingSeekRef = useRef<number | null>(null);
+  const pendingSeekRef = useRef<{ identity: string; seconds: number } | null>(
+    current && initialTime > 0 ? { identity, seconds: initialTime } : null);
+  const nativeErrorRef = useRef<(() => void) | null>(null);
+  const readTime = (v: HTMLVideoElement | null): void => {
+    if (v && Number.isFinite(v.currentTime) && v.currentTime > 0.5) {
+      pendingSeekRef.current = { identity, seconds: v.currentTime };
+    }
+  };
   const scrubValRef = useRef<number | null>(null);
   scrubValRef.current = scrubTime;
 
@@ -181,8 +206,41 @@ export function ShortsFeed({
     return () => clearTimeout(t);
   }, [notice]);
 
-  const getPlay = useCallback((item: ShortItem) =>
-    preloadCache.current.get(item, () => shorts.play(item.key, qualityPref), originOnly), [qualityPref, originOnly]);
+  const getPlay = useCallback((item: ShortItem, signal?: AbortSignal) =>
+    preloadCache.current.get(item, () => signal ? shorts.play(item.key, qualityPref, { signal }) : shorts.play(item.key, qualityPref), originOnly, signal), [qualityPref, originOnly]);
+
+  const requestFresh = (manual = false): boolean => {
+    if (!current || attempt.pendingFresh || (!manual && (attempt.usedFresh || originOnly))) return false;
+    attempt.usedFresh = true;
+    attempt.pendingFresh = true;
+    if (playInfo) readTime(videoRef.current);
+    preloadCache.current.delete(current.key);
+    setPlayState(null);
+    setWaiting(true);
+    setFailed(false);
+    setReload(prev => ({ attempt, token: (prev?.token ?? 0) + 1 }));
+    return true;
+  };
+  const terminal = (hint = ""): void => {
+    nativeErrorRef.current = null;
+    hlsRef.current?.destroy();
+    hlsRef.current = null;
+    const v = videoRef.current;
+    if (v?.getAttribute("src")) { v.pause(); v.removeAttribute("src"); v.load(); }
+    setFailureHint(hint);
+    setFailed(true);
+    setWaiting(false);
+    setBlocked(false);
+  };
+
+  const toggleDataSaver = (): void => {
+    readTime(videoRef.current);
+    const next = !dataSaver;
+    saveShortsSaver(next);
+    setLocalSaver(next);
+    onDataSaverChange?.(next);
+    setNotice(next ? "已开启省流模式" : "已关闭省流模式");
+  };
 
   const go = useCallback((delta: number) => {
     setConfirmDel(false);
@@ -261,10 +319,9 @@ export function ShortsFeed({
   }, []);
 
   const chooseQuality = (pref: string): void => {
-    const v = videoRef.current;
-    if (v && v.currentTime > 0.5) pendingSeekRef.current = v.currentTime;
+    readTime(videoRef.current);
     setAbrHeight(0);
-    if ((pref === "origin") !== originOnly) setPlayInfo(null);
+    if ((pref === "origin") !== originOnly) setPlayState(null);
     setQualityPref(pref);
     setSettingsDrawer(false);
     try { localStorage.setItem(QUALITY_KEY, pref); } catch { /* ignore */ }
@@ -275,13 +332,15 @@ export function ShortsFeed({
   useEffect(() => {
     if (!current) return;
     let alive = true;
+    const ctrl = new AbortController();
     const v = videoRef.current;
     if (v) {
       v.pause();
       v.removeAttribute("src");
       v.load();
     }
-    setPlayInfo(null);
+    setPlayState(null);
+    setFailureHint("");
     setWaiting(true);
     setShowSpinner(false);
     setHasFrame(false);
@@ -295,17 +354,30 @@ export function ShortsFeed({
     setScrubTime(null);
     setScrubBaseTime(null);
     setDuration(current.duration || 0);
-    getPlay(current)
-      .then(info => { if (alive) setPlayInfo(info); })
-      .catch(() => { if (alive) { setFailed(true); setWaiting(false); } });
+    const opening = fresh || dataSaver
+      ? shorts.play(current.key, dataSaver ? undefined : qualityPref, {
+        signal: ctrl.signal, saver: dataSaver || undefined, fresh: fresh || undefined,
+      })
+      : getPlay(current, ctrl.signal);
+    opening
+      .then(info => {
+        if (!alive) return;
+        attempt.pendingFresh = false;
+        setPlayState({ attempt, info });
+      })
+      .catch(error => {
+        if (!alive) return;
+        attempt.pendingFresh = false;
+        if (!(mayRefreshShortTicket(error) && requestFresh())) terminal();
+      });
 
-    return () => { alive = false; };
-  }, [current?.key, reloadKey, originOnly]); // eslint-disable-line react-hooks/exhaustive-deps
+    return () => { alive = false; ctrl.abort(); };
+  }, [attempt, reload]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Priority-gated neighbor byte prewarm: runs only while current stream is healthy.
   const streamHealthy = hasFrame && (!waiting || bufferedEnd - time >= 2.5);
   useEffect(() => {
-    if (!current || !streamHealthy || qualityPref === "origin" || items.length <= 1) return;
+    if (dataSaver || !current || !streamHealthy || qualityPref === "origin" || items.length <= 1) return;
     const ctrl = new AbortController();
     const run = async () => {
       const plan: Array<[number, number]> = [[1, 2], [2, 1], [-1, 1]];
@@ -318,7 +390,7 @@ export function ShortsFeed({
           img.src = adultImageSrc(near.thumb);
         }
         try {
-          const info = await getPlay(near);
+          const info = await getPlay(near, ctrl.signal);
           if (ctrl.signal.aborted) return;
           await prefetchHlsSegments(info.ticket, info.qualities, qualityPref, segs, ctrl.signal);
         } catch {
@@ -328,38 +400,36 @@ export function ShortsFeed({
     };
     void run();
     return () => ctrl.abort();
-  }, [streamHealthy, current?.key, index, items, qualityPref, getPlay]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dataSaver, streamHealthy, current?.key, index, items, qualityPref, getPlay]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Mid-clip stall rescue: downgrade fixed high bitrate to ABR auto if buffering stalls.
   useEffect(() => {
-    if (!hasFrame || !waiting || failed || blocked) return;
+    if (dataSaver || !hasFrame || !waiting || failed || blocked) return;
     if (!qualityPref || qualityPref === "origin" || (playInfo?.qualities?.length ?? 0) <= 1) return;
     const timer = window.setTimeout(() => {
-      const v = videoRef.current;
-      if (v && v.currentTime > 0.5) pendingSeekRef.current = v.currentTime;
+      readTime(videoRef.current);
       setAbrHeight(0);
       setQualityPref("");
       try { localStorage.setItem(QUALITY_KEY, ""); } catch { /* ignore */ }
       setNotice("缓存跟不上，已切至智能流畅模式");
     }, 3800);
     return () => clearTimeout(timer);
-  }, [hasFrame, waiting, failed, blocked, qualityPref, playInfo]);
+  }, [dataSaver, hasFrame, waiting, failed, blocked, qualityPref, playInfo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Attach HLS stream (with synchronous module attach, ABR master playlist, and origin fallback).
   useEffect(() => {
     const v = videoRef.current;
-    if (!v || !playInfo) return;
+    if (!v || !playInfo || !current) return;
     hlsRef.current?.destroy();
     hlsRef.current = null;
     let cancelled = false;
-    let retryTimer = 0;
 
     const start = () => {
       v.volume = volume;
       v.muted = muted;
       v.playbackRate = speed;
       v.play().catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === "NotAllowedError") {
+        if (!cancelled && err instanceof DOMException && err.name === "NotAllowedError") {
           setBlocked(true);
           setWaiting(false);
         }
@@ -367,10 +437,12 @@ export function ShortsFeed({
     };
 
     const startOrigin = (fallbackNotice?: string): boolean => {
-      if (!playInfo.origin_url) return false;
+      if (dataSaver || !playInfo.origin_url || cancelled) return false;
+      readTime(v);
       hlsRef.current?.destroy();
       hlsRef.current = null;
       setUsingOrigin(true);
+      nativeErrorRef.current = () => terminal();
       if (fallbackNotice) setNotice(fallbackNotice);
       v.src = `${apiBase}${playInfo.origin_url}`;
       v.load();
@@ -378,16 +450,35 @@ export function ShortsFeed({
       return true;
     };
 
-    const stream = resolveCloudStream(playInfo.ticket, playInfo.qualities, qualityPref);
-    if (stream.mode === "none") {
-      if (!startOrigin()) {
-        setFailed(true);
-        setWaiting(false);
+    const finish = (mayUseOrigin = true): void => {
+      if (!mayUseOrigin || !startOrigin("转码不可用，已切至原画直连")) {
+        terminal(dataSaver ? "省流模式不会回退原画，可重试或跳到下一条。" : "");
       }
-      return;
+    };
+    const recover = (status?: number): void => {
+      if (cancelled || attempt.pendingFresh) return;
+      // Do not automatically retry access denial or throttling. A missing,
+      // expired, or interrupted stream gets one new authorised ticket.
+      if (status === 401 || status === 403 || status === 423 || status === 429) { finish(false); return; }
+      if (!requestFresh()) finish();
+    };
+    const stream = resolveCloudStream(playInfo.ticket, dataSaver ? (lowQuality ? [lowQuality] : []) : playInfo.qualities, sourcePref);
+    const cleanup = () => {
+      cancelled = true;
+      nativeErrorRef.current = null;
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+      v.pause();
+      v.removeAttribute("src");
+      v.load();
+    };
+    if (stream.mode === "none") {
+      if (!startOrigin()) terminal(dataSaver ? "没有可用的 720p 或更低转码，省流模式不会播放原画。" : "");
+      return cleanup;
     }
 
     setUsingOrigin(false);
+    nativeErrorRef.current = () => recover();
     const playlist = stream.playlistUrl;
     const native = v.canPlayType("application/vnd.apple.mpegurl") !== "" && /Apple/.test(navigator.vendor);
     if (native) {
@@ -399,12 +490,13 @@ export function ShortsFeed({
         if (cancelled) return;
         if (!Hls.isSupported()) {
           if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = playlist; v.load(); start(); }
-          else if (!startOrigin("已切至原画直连")) { setFailed(true); setWaiting(false); }
+          else finish();
           return;
         }
-        const hls = createOptimizedHls(Hls, "short");
+        const hls = dataSaver
+          ? new Hls({ startFragPrefetch: false, maxBufferLength: 12, maxMaxBufferLength: 20, backBufferLength: 4 })
+          : createOptimizedHls(Hls, "short");
         hlsRef.current = hls;
-        let netRetries = 0;
         let mediaRetries = 0;
         hls.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
           const lv = hls.levels?.[data.level];
@@ -412,18 +504,13 @@ export function ShortsFeed({
           if (ss > 0) setAbrHeight(ss);
         });
         hls.on(Hls.Events.ERROR, (_e, data) => {
-          if (!data.fatal) return;
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+          if (cancelled || !data.fatal) return;
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 1) {
             mediaRetries++;
             hls.recoverMediaError();
-          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 2) {
-            netRetries++;
-            clearTimeout(retryTimer);
-            retryTimer = window.setTimeout(() => { if (!cancelled) hls.startLoad(); }, 700 * netRetries);
-          } else if (!startOrigin("转码波动，已切原画直连")) {
-            setFailed(true);
-            setWaiting(false);
-          }
+          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            recover(data.response?.code);
+          } else finish();
         });
         hls.loadSource(playlist);
         hls.attachMedia(v);
@@ -438,17 +525,31 @@ export function ShortsFeed({
           .then(attachHls)
           .catch(() => {
             if (cancelled) return;
-            if (!startOrigin()) { setFailed(true); setWaiting(false); }
+            finish();
           });
       }
     }
-    return () => {
-      cancelled = true;
-      clearTimeout(retryTimer);
-      hlsRef.current?.destroy();
-      hlsRef.current = null;
+    return cleanup;
+  }, [playInfo, sourcePref, dataSaver]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!waiting || blocked || failed || !playInfo || usingOrigin) return;
+    let timer = 0;
+    const schedule = () => {
+      window.clearTimeout(timer);
+      if (document.visibilityState === "hidden") return;
+      timer = window.setTimeout(() => {
+        if (hasFrame && videoRef.current?.paused) return;
+        if (!requestFresh()) terminal(dataSaver ? "加载时间过长，省流模式不会回退原画。" : "加载时间过长，请重试。");
+      }, 16_000);
     };
-  }, [playInfo, qualityPref]); // eslint-disable-line react-hooks/exhaustive-deps
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
+    };
+  }, [waiting, blocked, failed, playInfo, usingOrigin, attempt, hasFrame]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const batchClips = useMemo(() => {
     if (!current?.batch_id) return [];
@@ -672,14 +773,14 @@ export function ShortsFeed({
     return Math.min(1, Math.max(0, ratio));
   };
 
-  const activeQuality = usingOrigin ? null : pickQuality(playInfo?.qualities, qualityPref);
-  const isAutoQuality = !usingOrigin && (!qualityPref || qualityPref === "auto") && ((playInfo?.qualities?.filter(q => qualityShortSide(q) <= 1080).length ?? 0) > 1);
+  const activeQuality = usingOrigin ? null : dataSaver ? lowQuality ?? null : pickQuality(playInfo?.qualities, qualityPref);
+  const isAutoQuality = !dataSaver && !usingOrigin && (!qualityPref || qualityPref === "auto") && ((playInfo?.qualities?.filter(q => qualityShortSide(q) <= 1080).length ?? 0) > 1);
   const qualityLabel = usingOrigin
     ? "原画"
     : isAutoQuality
       ? `自动${abrHeight ? ` · ${abrHeight}P` : ""}`
       : (activeQuality?.name ?? "");
-  const canSwitchQuality = !!playInfo && (originOnly || (playInfo.qualities?.length ?? 0) > 1 || ((playInfo.qualities?.length ?? 0) >= 1 && !!playInfo.origin_url));
+  const canSwitchQuality = !dataSaver && !!playInfo && (originOnly || (playInfo.qualities?.length ?? 0) > 1 || ((playInfo.qualities?.length ?? 0) >= 1 && !!playInfo.origin_url));
   const thumbUrl = current.thumb ? adultImageSrc(current.thumb) : "";
   const shownTime = scrubTime ?? time;
   const pct = duration > 0 ? Math.min(1, Math.max(0, shownTime / duration)) : 0;
@@ -803,7 +904,7 @@ export function ShortsFeed({
         <motion.div className="absolute inset-0" style={{ y: dragY }}>
           {items.length > 1 && (
             <div className="pointer-events-none absolute inset-x-0 -top-full h-full">
-              <NeighborSlide item={prevItem} fitMode={fitMode} />
+              {!dataSaver && <NeighborSlide item={prevItem} fitMode={fitMode} />}
             </div>
           )}
 
@@ -817,7 +918,7 @@ export function ShortsFeed({
               ref={videoRef}
               playsInline
               loop={loop}
-              preload="auto"
+              preload={dataSaver ? "metadata" : "auto"}
               className={`relative size-full ${fitMode === "cover" ? "object-cover" : "object-contain"}`}
               onLoadedMetadata={e => {
                 const v = e.currentTarget;
@@ -846,8 +947,9 @@ export function ShortsFeed({
                     }).catch(() => undefined);
                   }
                 }
-                if (pendingSeekRef.current !== null && v.duration > 0) {
-                  v.currentTime = Math.min(v.duration - 0.5, pendingSeekRef.current);
+                const seek = pendingSeekRef.current;
+                if (seek?.identity === identity && Number.isFinite(v.duration) && v.duration > 0.5) {
+                  v.currentTime = Math.min(v.duration - 0.5, seek.seconds);
                   pendingSeekRef.current = null;
                 }
               }}
@@ -864,22 +966,15 @@ export function ShortsFeed({
               onTimeUpdate={e => {
                 const t = e.currentTarget.currentTime;
                 setTime(t);
-                if (t >= 5 && current) markWatchedOnce(current.key);
+                if (playInfo) onResumePoint?.(current, t);
+                if (t >= 5 && playInfo) markWatchedOnce(current.key);
               }}
               onEnded={() => {
-                if (current) markWatchedOnce(current.key);
+                if (playInfo) { markWatchedOnce(current.key); onResumePoint?.(current, 0); }
                 if (!loop) go(1);
               }}
               onError={() => {
-                if (hlsRef.current) return;
-                if (!usingOrigin && playInfo?.origin_url) {
-                  setUsingOrigin(true);
-                  const v = videoRef.current;
-                  if (v) { v.src = `${apiBase}${playInfo.origin_url}`; v.load(); void v.play().catch(() => setBlocked(true)); }
-                  return;
-                }
-                setFailed(true);
-                setWaiting(false);
+                if (playInfo && !hlsRef.current && videoRef.current?.getAttribute("src")) nativeErrorRef.current?.();
               }}
             />
 
@@ -905,7 +1000,7 @@ export function ShortsFeed({
 
           {items.length > 1 && (
             <div className="pointer-events-none absolute inset-x-0 top-full h-full">
-              <NeighborSlide item={nextItem} fitMode={fitMode} />
+              {!dataSaver && <NeighborSlide item={nextItem} fitMode={fitMode} />}
             </div>
           )}
         </motion.div>
@@ -1106,8 +1201,9 @@ export function ShortsFeed({
           <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center p-6">
             <div className="pointer-events-auto w-full max-w-xs rounded-[16px] bg-black/80 p-5 text-center backdrop-blur-xl" style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)" }}>
               <p className="text-[15px] font-medium">这条短视频暂时无法播放</p>
+              {failureHint && <p className="mt-2 text-[13px] text-white/70">{failureHint}</p>}
               <div className="mt-4 flex justify-center gap-2">
-                <button type="button" className="btn btn-line h-10 px-4 text-[13.5px] text-white" onClick={() => { preloadCache.current.delete(current.key); setReloadKey(k => k + 1); }}>
+                <button type="button" className="btn btn-line h-10 px-4 text-[13.5px] text-white" onClick={() => requestFresh(true)}>
                   <ArrowsClockwiseIcon size={15} />重试
                 </button>
                 {items.length > 1 && (
@@ -1251,6 +1347,11 @@ export function ShortsFeed({
               </div>
 
               <div className="mt-4 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-[13px] text-white/65">只加载当前视频，限 ≤720p，不自动播放原画</p>
+                  <button type="button" aria-pressed={dataSaver} className="h-9 shrink-0 rounded-full bg-white/10 px-3.5 text-[13px]"
+                    onClick={toggleDataSaver}>省流模式</button>
+                </div>
                 <div>
                   <p className="mb-2 text-[13px] text-white/65">播放倍速</p>
                   <div className="flex flex-wrap gap-1.5">

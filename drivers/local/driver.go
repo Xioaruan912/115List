@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
@@ -287,13 +288,20 @@ func (d *Local) MakeDir(ctx context.Context, parentDir model.Obj, dirName string
 	return nil
 }
 
+func renameLocalPath(ctx context.Context, oldPath, newPath string) error {
+	if ctx.Value(conf.RecoveryNoReplaceKey) != nil {
+		return renameNoReplace(oldPath, newPath)
+	}
+	return os.Rename(oldPath, newPath)
+}
+
 func (d *Local) Move(ctx context.Context, srcObj, dstDir model.Obj) error {
 	srcPath := srcObj.GetPath()
 	dstPath := filepath.Join(dstDir.GetPath(), srcObj.GetName())
 	if utils.IsSubPath(srcPath, dstPath) {
 		return fmt.Errorf("the destination folder is a subfolder of the source folder")
 	}
-	err := os.Rename(srcPath, dstPath)
+	err := renameLocalPath(ctx, srcPath, dstPath)
 	if isCrossDeviceError(err) {
 		// 跨设备移动，变更为移动任务
 		return errs.NotImplement
@@ -316,7 +324,7 @@ func (d *Local) Move(ctx context.Context, srcObj, dstDir model.Obj) error {
 func (d *Local) Rename(ctx context.Context, srcObj model.Obj, newName string) error {
 	srcPath := srcObj.GetPath()
 	dstPath := filepath.Join(filepath.Dir(srcPath), newName)
-	err := os.Rename(srcPath, dstPath)
+	err := renameLocalPath(ctx, srcPath, dstPath)
 	if err != nil {
 		return err
 	}

@@ -41,3 +41,12 @@ jobs:
 
       - name: Go tests
         run: go test ./...
+
+      - name: Build and smoke-test PPEE in isolated SQLite
+        shell: bash
+        run: |
+          binary="$RUNNER_TEMP/openlist-ppee-smoke"
+          commit="$(git rev-parse --short HEAD)"
+          pkg=github.com/OpenListTeam/OpenList/v4/internal/conf
+          go build -tags=jsoniter -ldflags="-X $pkg.GitCommit=$commit -X $pkg.WebVersion=ppee-web-$commit" -o "$binary" .
+          python3 tgvio/smoke_candidate.py "$binary" "$commit"

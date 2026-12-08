@@ -35,3 +35,15 @@ it("retries transient play-info failures on revisit and does not reuse replaced 
   expect((await cache.get(item,load)).ticket).toBe("2");
   expect((await cache.get({...item,sha1:"b"},load)).ticket).toBe("3");
 });
+
+it("does not hand an aborted speculative ticket request to the active clip", async () => {
+  const { ShortPlayCache } = await import("./shorts");
+  const cache = new ShortPlayCache();
+  const item = {key:"sample",path:"/test/sample",dir:"/test",name:"sample",size:1};
+  const controller = new AbortController();
+  const first = cache.get(item, () => new Promise(() => {}), false, controller.signal);
+  controller.abort();
+  const second = cache.get(item, async () => ({dir:item.dir,name:item.name,ticket:"current"}));
+  expect(second).not.toBe(first);
+  expect((await second).ticket).toBe("current");
+});

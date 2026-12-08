@@ -100,19 +100,21 @@ export interface ShortsPlayResp {
 // Share successful ticket lookups across short swipes, not across known
 // replacements, expired sessions, or transient network failures.
 export class ShortPlayCache {
-  private readonly items = new Map<string, { revision: string; at: number; result: Promise<ShortsPlayResp> }>();
+  private readonly items = new Map<string, { revision: string; at: number; signal?: AbortSignal; result: Promise<ShortsPlayResp> }>();
 
-  get(item: ShortItem, load: () => Promise<ShortsPlayResp>, originOnly = false): Promise<ShortsPlayResp> {
+  get(item: ShortItem, load: () => Promise<ShortsPlayResp>, originOnly = false, signal?: AbortSignal): Promise<ShortsPlayResp> {
     const revision = JSON.stringify([item.size, item.mod_time, item.sha1, item.sha256, originOnly]);
     const cached = this.items.get(item.key);
     const now = Date.now();
-    if (cached?.revision === revision && now - cached.at < 5 * 60_000) return cached.result;
+    if (cached?.revision === revision && !cached.signal?.aborted && now - cached.at < 5 * 60_000) return cached.result;
     const result = load().catch(error => {
       if (this.items.get(item.key)?.result === result) this.delete(item.key);
       throw error;
     });
     if (this.items.size >= 60) this.items.delete(this.items.keys().next().value!);
-    this.items.set(item.key, { revision, at: now, result });
+    const record = { revision, at: now, result, signal };
+    this.items.set(item.key, record);
+    void result.then(() => { record.signal = undefined; }, () => undefined);
     return result;
   }
 
@@ -140,8 +142,12 @@ export const shorts = {
       "/tgvio/shorts/batch", { keys, action, tags, ...(action === "delete" ? { confirm_delete: confirmDelete } : {}) }, shortsQuery()),
   warmThumbs: (stop = false) =>
     post<{ running: boolean; done: number; total: number }>("/tgvio/shorts/thumbs/warm", { stop }, shortsQuery()),
-  play: (key: string, q?: string) =>
-    get<ShortsPlayResp>("/tgvio/shorts/play", { ...shortsQuery(), key, ...(q ? { q } : {}) }),
+  play: (key: string, q?: string, options?: { signal?: AbortSignal; fresh?: boolean; saver?: boolean }) =>
+    get<ShortsPlayResp>("/tgvio/shorts/play", {
+      ...shortsQuery(), key, q: q || undefined,
+      fresh: options?.fresh ? 1 : undefined,
+      saver: options?.saver ? 1 : undefined,
+    }, options?.signal),
 };
 
 export interface ShortsAdminResp {

@@ -64,6 +64,20 @@ export function externalPlayers(url: string): { label: string; href: string }[] 
 
 type Phase = "loading" | "ready" | "blocked" | "failed";
 type SleepMode = "off" | "episode" | 15 | 30 | 60;
+type PlaybackCheckpoint = { time: number; paused: boolean };
+type PlaybackRecovery = {
+  checkpoint: PlaybackCheckpoint | null;
+  request: AbortController | null;
+  queued: boolean;
+  restoring: boolean;
+  attempted: boolean;
+  waitForNetwork: boolean;
+};
+function cancelRefresh(recovery: PlaybackRecovery): void {
+  const request = recovery.request;
+  recovery.request = null;
+  request?.abort();
+}
 type Source = { kind: "origin" } | { kind: "abr"; seed: CloudQuality } | { kind: "cloud"; quality: CloudQuality };
 
 /** The cloud version that plays everywhere without eating bandwidth: 1080P or the nearest below. */
@@ -233,7 +247,7 @@ function Scrubber({ video, time, duration, buffered, bookmarks, previewFrames = 
 // Moving on to the next episode replaces the player; a fullscreen one asks the next to go fullscreen too.
 let carryFullscreen = false;
 
-export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitles, next, onSearchSubtitles, onUploadSubtitle, meta, onAspect, onDownload, onCopy, onLandscapeChange, onLockedChange, onToggleChrome }: {
+type VideoPlayerProps = {
   path: string;
   onLandscapeChange?: (on: boolean) => void;
   onLockedChange?: (locked: boolean) => void;
@@ -249,7 +263,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   /** Upload a locally picked subtitle beside the video on 115; absent on read-only folders. */
   onUploadSubtitle?: (filename: string, content: string) => Promise<string>;
   /** Asks for the drive's own transcodes (115); absent for other storages. */
-  cloud?: () => Promise<CloudVideo>;
+  cloud?: (signal?: AbortSignal) => Promise<CloudVideo>;
   src: string;
   fallback: string;
   thumb: string;
@@ -258,7 +272,13 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   onAspect?: (aspect: number) => void;
   onDownload: () => void;
   onCopy: () => void;
-}) {
+};
+
+export function VideoPlayer(props: VideoPlayerProps) {
+  return <VideoSession key={props.path} {...props} />;
+}
+
+function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, next, onSearchSubtitles, onUploadSubtitle, meta, onAspect, onDownload, onCopy, onLandscapeChange, onLockedChange, onToggleChrome }: VideoPlayerProps) {
   const root = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLVideoElement>(null);
   const isMobile = useIsMobile();
@@ -310,6 +330,17 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   const [qualityMenu, setQualityMenu] = useState(false);
   const [notice, setNotice] = useState("");
   const pendingSeek = useRef<{ time: number } | null>(null);
+  const recovery = useRef<PlaybackRecovery>({
+    checkpoint: null, request: null, queued: false, restoring: false, attempted: false, waitForNetwork: false,
+  });
+  const cloudRef = useRef(cloud);
+  cloudRef.current = cloud;
+  const shouldPlay = useRef(true);
+  const lastPosition = useRef(0);
+  const mediaVersion = useRef(0);
+  const recoveryBaseline = useRef(0);
+  useEffect(() => () => cancelRefresh(recovery.current), []);
+
   const tracks = subtitles?.tracks ?? [];
   const [trackName, setTrackName] = useState<string | null>(() => (subtitlesOff() ? null : tracks[0]?.name ?? null));
   const [localSub, setLocalSub] = useState<{ track: SubtitleTrack; content: string } | null>(null);
@@ -459,11 +490,11 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   // otherwise start downloading only to be thrown away.
   useEffect(() => {
     if (!cloud) return;
-    let live = true;
-    cloud()
-      .then(info => { if (live) setCloudInfo(info.qualities.length && info.ticket ? info : null); })
-      .catch(() => { if (live) setCloudInfo(null); });
-    return () => { live = false; };
+    const load = new AbortController();
+    cloud(load.signal)
+      .then(info => { if (!load.signal.aborted) setCloudInfo(info.qualities.length && info.ticket ? info : null); })
+      .catch(() => { if (!load.signal.aborted) setCloudInfo(null); });
+    return () => load.abort();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!source && cloudInfo !== undefined) setSource(firstSource(cloudInfo));
@@ -493,9 +524,81 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     });
   }, []);
 
+  const showFailure = useCallback(() => {
+    recovery.current.restoring = false;
+    setPhase("failed");
+    setWaiting(false);
+    setStuck(false);
+  }, []);
+
+  const reloadCloud = useCallback((manual = false) => {
+    if (!source || source.kind === "origin") return;
+    const r = recovery.current;
+    if (r.request || r.queued) return;
+    const requestEntry = cloudRef.current;
+    if (!requestEntry || (!manual && r.attempted)) {
+      showFailure();
+      return;
+    }
+    const v = ref.current;
+    r.checkpoint ??= { time: v && Number.isFinite(v.currentTime) && v.currentTime > 0 ? v.currentTime : lastPosition.current, paused: !shouldPlay.current };
+    recoveryBaseline.current = r.checkpoint.time;
+    if (navigator.onLine === false) {
+      r.waitForNetwork = true;
+      showFailure();
+      return;
+    }
+    r.waitForNetwork = false;
+    r.attempted = true;
+    const request = new AbortController();
+    r.request = request;
+    const timeout = window.setTimeout(() => {
+      if (r.request !== request) return;
+      cancelRefresh(r);
+      showFailure();
+    }, 12_000);
+    request.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
+    setPhase("loading");
+    setWaiting(true);
+    setStuck(false);
+    progressAt.current = performance.now();
+    void (async () => {
+      try {
+        const info = await requestEntry(request.signal);
+        if (r.request !== request) return;
+        if (!info.ticket || !info.qualities.length) { showFailure(); return; }
+        const seed = bestCloud(info.qualities);
+        const refreshed: Source = source.kind === "abr" ? { kind: "abr", seed } : {
+          kind: "cloud", quality: info.qualities.find(q => q.id === source.quality.id) ?? seed,
+        };
+        r.queued = true;
+        setCloudInfo(info);
+        setSource(refreshed);
+      } catch {
+        if (r.request === request) showFailure();
+      } finally {
+        clearTimeout(timeout);
+        if (r.request === request) r.request = null;
+      }
+    })();
+  }, [source, showFailure]);
+
+  useEffect(() => {
+    const onOnline = () => { if (recovery.current.waitForNetwork) reloadCloud(); };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [reloadCloud]);
+
   const switchTo = useCallback((nextSource: Source, message = "") => {
     const v = video();
-    pendingSeek.current = v && v.currentTime > 1 ? { time: v.currentTime } : null;
+    const r = recovery.current;
+    const checkpoint = r.checkpoint;
+    cancelRefresh(r);
+    r.waitForNetwork = false;
+    r.restoring = false;
+    r.attempted = false;
+    if (checkpoint) r.queued = true;
+    else pendingSeek.current = v && v.currentTime > 1 ? { time: v.currentTime } : null;
     setAbrHeight(0);
     setPhase("loading"); setWaiting(true); setStuck(false); setQualityMenu(false);
     setSource(nextSource);
@@ -514,8 +617,8 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     else setPhase("failed");
   }, [cloudInfo, switchTo]);
 
-  // Load the chosen source. Start inside the tap that opened the viewer, so
-  // mobile browsers count playback as user initiated.
+  // Attach the chosen source. A replacement seeks on metadata before playback
+  // starts, so it cannot begin at zero or autoplay a paused video.
   useEffect(() => {
     const v = video();
     if (!v || !source) return;
@@ -523,13 +626,18 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
     hlsRef.current = null;
     let cancelled = false;
     let retryTimer = 0;
+    const r = recovery.current;
+    mediaVersion.current++;
+    r.restoring = r.queued;
+    r.queued = false;
     const start = (): void => {
       v.volume = volume;
       v.muted = muted;
       v.playbackRate = speed;
       progressAt.current = performance.now();
+      if (r.restoring) return; // Loaded metadata restores the seek before play().
       v.play().catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === "NotAllowedError") setPhase(state => state === "failed" ? state : "blocked");
+        if (!cancelled && error instanceof DOMException && error.name === "NotAllowedError") setPhase(state => state === "failed" ? state : "blocked");
       });
     };
     if (source.kind === "origin") {
@@ -537,9 +645,10 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
       start();
       return () => { cancelled = true; };
     }
+    if (!cloudInfo?.ticket) { showFailure(); return; }
     const playlist = source.kind === "abr"
-      ? `${apiBase}/tgvio/hls/${cloudInfo!.ticket}/auto/index.m3u8`
-      : `${apiBase}/tgvio/hls/${cloudInfo!.ticket}/${encodeURIComponent(source.quality.id)}/index.m3u8`;
+      ? `${apiBase}/tgvio/hls/${cloudInfo.ticket}/auto/index.m3u8`
+      : `${apiBase}/tgvio/hls/${cloudInfo.ticket}/${encodeURIComponent(source.quality.id)}/index.m3u8`;
     const native = v.canPlayType("application/vnd.apple.mpegurl") !== "" && /Apple/.test(navigator.vendor);
     if (native) {
       v.src = playlist; // Safari and iPhone play HLS themselves
@@ -575,16 +684,21 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         let netRetries = 0;
         let mediaRetries = 0;
         hls.on(Hls.Events.ERROR, (_event, data) => {
-          if (!data.fatal) return;
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+          if (cancelled || !data.fatal) return;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && (data.response?.code === 410 || navigator.onLine === false)) {
+            clearTimeout(retryTimer);
+            reloadCloud();
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
             mediaRetries++;
             hls.recoverMediaError();
           } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 2) {
             netRetries++;
             clearTimeout(retryTimer);
             retryTimer = window.setTimeout(() => { if (!cancelled) hls.startLoad(); }, 800 * netRetries);
+          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            reloadCloud();
           } else {
-            setPhase("failed");
+            showFailure();
           }
         });
         hls.loadSource(playlist);
@@ -595,7 +709,7 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
       if (syncHls) {
         attachHls(syncHls);
       } else {
-        void preloadHlsModule().then(attachHls).catch(() => setPhase("failed"));
+        void preloadHlsModule().then(attachHls).catch(() => { if (!cancelled) showFailure(); });
       }
     }
     return () => { cancelled = true; clearTimeout(retryTimer); };
@@ -616,10 +730,17 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
       const v = video();
       if (!v) return;
       const quiet = performance.now() - progressAt.current;
-      setStuck(waiting && quiet > (duration ? 20_000 : 14_000));
+      const stalled = waiting && quiet > (duration ? 20_000 : 14_000);
+      const r = recovery.current;
+      if (stalled && r.request) return;
+      if (stalled && source && source.kind !== "origin" && !r.attempted && !r.waitForNetwork && shouldPlay.current) {
+        reloadCloud();
+        return;
+      }
+      setStuck(stalled);
     }, 1000);
     return () => clearInterval(timer);
-  }, [waiting, duration, phase]);
+  }, [waiting, duration, phase, source, reloadCloud]);
 
   useEffect(() => () => {
     const v = video();
@@ -644,11 +765,20 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
   const toggle = useCallback(() => {
     const v = video();
     if (!v || phase === "failed") return;
+    const r = recovery.current;
+    if (r.checkpoint && (r.request || r.queued || r.restoring)) {
+      r.checkpoint.paused = !r.checkpoint.paused;
+      shouldPlay.current = !r.checkpoint.paused;
+      if (r.checkpoint.paused && !v.paused) v.pause();
+      return;
+    }
     if (v.paused) {
+      shouldPlay.current = true;
       if (phase === "blocked") { setPhase("loading"); setWaiting(true); progressAt.current = performance.now(); }
       void v.play().catch(() => setPhase("blocked"));
       setFlash({ id: Date.now(), kind: "play" });
     } else {
+      shouldPlay.current = false;
       v.pause();
       setFlash({ id: Date.now(), kind: "pause" });
     }
@@ -1027,7 +1157,28 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
             }
             setAudioTracks(list);
           }
-          if (pendingSeek.current) { v.currentTime = pendingSeek.current.time; pendingSeek.current = null; }
+          const r = recovery.current;
+          if (r.restoring && r.checkpoint) {
+            const { time: seek, paused } = r.checkpoint;
+            const target = Math.max(0, Math.min(seek, Number.isFinite(v.duration) ? v.duration - 0.1 : Infinity));
+            v.currentTime = target;
+            lastPosition.current = target;
+            recoveryBaseline.current = target;
+            setTime(target);
+            r.restoring = false;
+            r.checkpoint = null;
+            if (paused) {
+              setWaiting(false);
+              setPhase("ready");
+            } else {
+              const version = mediaVersion.current;
+              void v.play().catch((error: unknown) => {
+                if (ref.current === v && mediaVersion.current === version && error instanceof DOMException && error.name === "NotAllowedError") {
+                  setPhase(state => state === "failed" ? state : "blocked");
+                }
+              });
+            }
+          } else if (pendingSeek.current) { v.currentTime = pendingSeek.current.time; pendingSeek.current = null; }
           else {
             const jumpTo = consumeSeekTarget(path);
             if (jumpTo !== null && jumpTo > 0) {
@@ -1041,8 +1192,24 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
           progressAt.current = performance.now();
         }}
         onDurationChange={event => setDuration(event.currentTarget.duration || 0)}
-        onPlay={event => { event.currentTarget.playbackRate = holdRef.current.active ? Math.max(2, speed) : speed; setPlaying(true); setEnded(false); }}
-        onPause={event => { setPlaying(false); persistProgress(event.currentTarget.currentTime, event.currentTarget.duration); }}
+        onSeeked={event => {
+          if (recovery.current.attempted) recoveryBaseline.current = event.currentTarget.currentTime;
+        }}
+        onPlay={event => {
+          shouldPlay.current = true;
+          if (recovery.current.checkpoint) recovery.current.checkpoint.paused = false;
+          event.currentTarget.playbackRate = holdRef.current.active ? Math.max(2, speed) : speed;
+          setPlaying(true);
+          setEnded(false);
+        }}
+        onPause={event => {
+          setPlaying(false);
+          const r = recovery.current;
+          if (r.request || r.queued || r.restoring || event.currentTarget.error) return;
+          shouldPlay.current = false;
+          if (r.checkpoint) r.checkpoint.paused = true;
+          persistProgress(event.currentTarget.currentTime, event.currentTarget.duration);
+        }}
         onPlaying={event => {
           setWaiting(false); setStuck(false);
           if (event.currentTarget.videoWidth === 0) { event.currentTarget.pause(); if (source?.kind === "origin") originFailed(); else setPhase("failed"); }
@@ -1057,6 +1224,20 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
         }}
         onTimeUpdate={event => {
           const v = event.currentTarget;
+          const r = recovery.current;
+          if (r.queued || r.restoring) return;
+          if ((r.attempted || r.waitForNetwork) && !v.paused && !v.seeking && v.currentTime - recoveryBaseline.current >= 0.25) {
+            // The old stream can recover on its own while a replacement is
+            // being looked up. Its next real playback tick wins that race.
+            cancelRefresh(r);
+            r.attempted = false;
+            r.checkpoint = null;
+            r.waitForNetwork = false;
+            setPhase("ready");
+            setWaiting(false);
+            setStuck(false);
+          }
+          lastPosition.current = v.currentTime;
           if (loopRange.a !== null && loopRange.b !== null && loopRange.b > loopRange.a + 0.5 && v.currentTime >= loopRange.b) {
             v.currentTime = loopRange.a;
             setTime(loopRange.a);
@@ -1095,8 +1276,11 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
           }
           setEnded(true);
         }}
-        onError={() => {
-          if (source?.kind !== "origin") { if (!hlsRef.current) setPhase("failed"); return; }
+        onError={event => {
+          if (source?.kind !== "origin") {
+            if (!hlsRef.current && event.currentTarget.error?.code !== 1) reloadCloud();
+            return;
+          }
           if (cloudInfo) { originFailed(); return; }
           if (url !== fallback) { setUrl(fallback); setPhase("loading"); setWaiting(true); progressAt.current = performance.now(); }
           else setPhase("failed");
@@ -1220,18 +1404,18 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
           <motion.div key="help" className="absolute inset-0 grid place-items-center p-4"
             initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring.soft}>
             <div className="w-full max-w-sm rounded-[18px] bg-black/60 p-5 text-center text-white backdrop-blur-xl" style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}>
-              <p className="font-semibold">{phase === "failed" ? "浏览器放不了这个视频" : "视频迟迟没有开始"}</p>
+              <p className="font-semibold">{phase === "failed" ? "暂时无法播放" : "视频缓冲时间较长"}</p>
               <p className="mt-1.5 text-[13px] leading-relaxed text-white/65">
                 {phase === "failed"
-                  ? "多半是 H.265 这类浏览器解不了的编码。换个播放器打开，画质也更好。"
-                  : "网盘传得慢，或者浏览器解不了这个编码（4K、H.265 常见）。可以继续等，也可以换个播放器。"}
+                  ? recovery.current.waitForNetwork ? "网络已断开，恢复连接后会自动重试。" : source && source.kind !== "origin" ? "可以重新获取播放地址，也可以切换原画或外部播放器。" : "可以重试，或者用外部播放器打开。"
+                  : "可以继续等，也可以重试或换个播放器。"}
               </p>
               {cloudInfo && source?.kind === "origin" && (
                 <button className="btn btn-primary mt-4 w-full" onClick={() => switchTo({ kind: "cloud", quality: bestCloud(cloudInfo.qualities) })}>
                   <PlayIcon size={15} weight="fill" />用网盘云端 {bestCloud(cloudInfo.qualities).name} 播放
                 </button>
               )}
-              {source?.kind === "cloud" && (
+              {source && source.kind !== "origin" && (
                 <button className="btn btn-line mt-3 w-full text-white" onClick={() => switchTo({ kind: "origin" }, "已尝试切换原画直连")}>
                   切回原画试试
                 </button>
@@ -1244,14 +1428,19 @@ export function VideoPlayer({ path, src, fallback, thumb, chrome, cloud, subtitl
               <div className="mt-3 flex justify-center gap-1 text-[13px] text-white/75">
                 <button className="rounded-full px-3 py-1.5 hover:bg-white/10" onClick={onDownload}>下载</button>
                 <button className="rounded-full px-3 py-1.5 hover:bg-white/10" onClick={onCopy}>复制链接</button>
-                {stuck && phase !== "failed"
-                  ? <button className="rounded-full px-3 py-1.5 hover:bg-white/10" onClick={() => { setStuck(false); progressAt.current = performance.now(); }}>继续等</button>
-                  : <button className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 hover:bg-white/10" onClick={() => {
-                    if (source?.kind === "origin") setUrl(`${src}${src.includes("?") ? "&" : "?"}_=${Date.now()}`);
-                    setReloadKey(k => k + 1);
-                    setPhase("loading"); setWaiting(true); setStuck(false);
-                    progressAt.current = performance.now();
-                  }}><ArrowClockwiseIcon size={13} />重试</button>}
+                {stuck && phase !== "failed" && (
+                  <button className="rounded-full px-3 py-1.5 hover:bg-white/10" onClick={() => { setStuck(false); progressAt.current = performance.now(); }}>继续等</button>
+                )}
+                <button className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 hover:bg-white/10" onClick={() => {
+                  if (source && source.kind !== "origin") { reloadCloud(true); return; }
+                  const r = recovery.current;
+                  r.checkpoint ??= { time: ref.current?.currentTime ?? lastPosition.current, paused: !shouldPlay.current };
+                  r.queued = true;
+                  setUrl(`${src}${src.includes("?") ? "&" : "?"}_=${Date.now()}`);
+                  setReloadKey(k => k + 1);
+                  setPhase("loading"); setWaiting(true); setStuck(false);
+                  progressAt.current = performance.now();
+                }}><ArrowClockwiseIcon size={13} />重试</button>
               </div>
             </div>
           </motion.div>

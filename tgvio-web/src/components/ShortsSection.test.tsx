@@ -17,7 +17,7 @@ beforeEach(() => {
 afterEach(() => {cleanup();vi.restoreAllMocks();vi.unstubAllGlobals();});
 function openLibrary() {
   const client = new QueryClient({defaultOptions:{queries:{retry:false}}});
-  render(<QueryClientProvider client={client}><ShortsSection/></QueryClientProvider>);
+  return render(<QueryClientProvider client={client}><ShortsSection/></QueryClientProvider>);
 }
 it("previews duplicates without offering any deletion", async () => {
   openLibrary();
@@ -47,4 +47,41 @@ it("requires explicit confirmation and keeps the failed selection", async () => 
   expect(batch.mock.calls[0][0].sort()).toEqual(["/demo/A","/demo/B"]);
   expect(useToasts.getState().toasts.at(-1)?.tone).toBe("error");
   expect(useToasts.getState().toasts.at(-1)?.detail).toContain("失败 1");
+});
+
+it("does not request any playback before opening a clip in saver mode", async () => {
+  localStorage.setItem("tgvio-web:shorts-data-saver", "1");
+  try {
+    const play = vi.spyOn(shorts, "play").mockResolvedValue({dir:"/fixture",name:"sample"});
+    openLibrary();
+    await screen.findByText("A");
+    await new Promise(r=>setTimeout(r,380));
+    expect(play).not.toHaveBeenCalled();
+  } finally {localStorage.removeItem("tgvio-web:shorts-data-saver");}
+});
+
+it("resumes the clip after closing the viewer, but forgets it when the unlocked section unmounts", async () => {
+  vi.spyOn(shorts,"play").mockResolvedValue({dir:"/demo",name:"A",origin_url:"/synthetic-resume"});
+  vi.spyOn(HTMLMediaElement.prototype,"load").mockImplementation(()=>{});
+  vi.spyOn(HTMLMediaElement.prototype,"pause").mockImplementation(()=>{});
+  vi.spyOn(HTMLMediaElement.prototype,"play").mockResolvedValue(undefined);
+  const mounted=openLibrary();
+  await screen.findByText("A");
+  fireEvent.click(await screen.findByRole("button",{name:"顺序播"}));
+  const video=document.querySelector("video")!;
+  await waitFor(()=>expect(video.src).toContain("/synthetic-resume"));
+  video.currentTime=4;
+  fireEvent.timeUpdate(video);
+  fireEvent.click(screen.getByRole("button",{name:"关闭"}));
+  fireEvent.click(await screen.findByRole("button",{name:"继续上次短视频"}));
+  const second=document.querySelector("video")!;
+  Object.defineProperty(second,"duration",{configurable:true,value:10});
+  await waitFor(()=>expect(second.src).toContain("/synthetic-resume"));
+  fireEvent.loadedMetadata(second);
+  expect(second.currentTime).toBe(4);
+  expect(Object.keys(localStorage).some(key => (localStorage.getItem(key) ?? "").includes("/demo/A"))).toBe(false);
+  mounted.unmount();
+  openLibrary();
+  await screen.findByText("A");
+  expect(screen.queryByRole("button",{name:"继续上次短视频"})).toBeNull();
 });

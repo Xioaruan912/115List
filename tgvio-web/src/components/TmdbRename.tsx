@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { posters, posterSrc } from "../api/posters";
-import { doable, tmdbRename, type RenameInherit, type RenameItem, type RenamePlan } from "../api/rename";
+import { doable, tmdbRename, type RenameInherit, type RenameItem, type RenamePlan, type RenameRecoveryRun } from "../api/rename";
 import { passwordFor } from "../hooks/useDir";
 import * as actions from "../lib/actions";
 import { undoRun } from "../lib/undo";
@@ -14,6 +14,8 @@ import { spring } from "../lib/motion";
 import { basename, encodePath, join, parent } from "../lib/path";
 import { toast, useToasts } from "../stores/toast";
 import { useUi } from "../stores/ui";
+import { useSession } from "../stores/session";
+import { useProfiles } from "../stores/profiles";
 import { ErrorState } from "./ErrorState";
 import { Sheet } from "./Sheet";
 import { organize } from "../api/organize";
@@ -85,6 +87,9 @@ export function TmdbRename({ targets, onClose }: { targets: RenameTarget[]; onCl
   const state = useQuery({ queryKey: ["organize", one], queryFn: () => organize.pending(one), enabled: !!one, retry: false, staleTime: 5_000 });
   const recent = useQuery({ queryKey: ["organize-recent"], queryFn: organize.recent, enabled: !!one, retry: false, staleTime: 3_000 });
   const [unlocked, setUnlocked] = useState(false);
+  const accountKey = useSession(state => state.me?.id ?? 0);
+  const profileKey = useProfiles(state => state.activeId);
+  const profileLocked = useProfiles(state => state.activeLocked);
   if (one && (state.isPending || recent.isPending)) return null;
   const busy = one && recent.data?.active.some(a => a.state === "organizing" && (a.path === one || one.startsWith(a.path + "/") || a.path.startsWith(one + "/")));
   if (busy) {
@@ -106,10 +111,10 @@ export function TmdbRename({ targets, onClose }: { targets: RenameTarget[]; onCl
       </Sheet>
     );
   }
-  return <TmdbRenameSheet targets={targets} onClose={onClose} />;
+  return <TmdbRenameSheet key={`${accountKey}:${profileKey}:${profileLocked}`} targets={targets} scope={accountKey + ":" + profileKey} onClose={onClose} />;
 }
 
-function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]; onClose: () => void }) {
+function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameTarget[]; scope: string; onClose: () => void }) {
   const client = useQueryClient();
   const [location, navigate] = useLocation();
   const [targets, setTargets] = useState<Entry[]>([]);
@@ -123,6 +128,15 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
   const [off, setOff] = useState<Set<string>>(new Set());
   const [rows, setRows] = useState<Record<string, RowState>>({});
   const [running, setRunning] = useState(false);
+  const [recoveryResult, setRecoveryResult] = useState<Record<string, RenameRecoveryRun>>({});
+  const [resumeID, setResumeID] = useState("");
+  const recoveryHistory = useQuery({
+    queryKey: ["rename-recovery", scope],
+    queryFn: tmdbRename.recovery,
+    enabled: chosen.length > 0,
+    staleTime: 0,
+    retry: false,
+  });
   const [finished, setFinished] = useState(false);
   const multi = targets.length > 1 || chosen.length > 1;
   const folderCount = targets.filter(target => !target.only).length;
@@ -188,9 +202,10 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
     const folder = plan && !target.only && !unwrapped ? plan.items.find(item => item.kind === "folder" && item.new) : undefined;
     return { target, state, plan, files, folder };
   });
-  const keys = sections.flatMap(({ target, files, folder }) => [
+  const canSelect = (plan: RenamePlan | null, item: RenameItem) => doable(item) && (!plan?.recovery || plan.recovery.rows.includes(item.old));
+  const keys = sections.flatMap(({ target, files, folder, plan }) => [
     ...(folder ? [rowKey(target.path, folder.old)] : []),
-    ...files.filter(doable).map(item => rowKey(target.path, item.old)),
+    ...files.filter(item => canSelect(plan, item)).map(item => rowKey(target.path, item.old)),
   ]);
   const count = keys.filter(key => !off.has(key)).length;
   const ready = expanding ? 0 : sections.filter(section => section.state && section.state.status !== "loading").length;
@@ -209,6 +224,7 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
     let done = 0;
     let failed = 0;
     let reversible = 0;
+    let recoverable = 0;
     let here = decodeURIComponent(location);
     const touched = new Set<string>();
     // Deepest folders first: renaming a folder moves everything below it.
@@ -218,6 +234,26 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
       const password = passwordFor(target.path);
       const failedBefore = failed;
       let finalPath = target.path;
+      if (plan?.recovery) {
+        const selected = files.filter(item => canSelect(plan, item) && !off.has(rowKey(target.path, item.old)));
+        if (!selected.length) continue;
+        setRows(prev => ({ ...prev, ...Object.fromEntries(selected.map(item => [rowKey(target.path, item.old), { status: "busy" as const }])) }));
+        try {
+          const out = await tmdbRename.applyRecovery(plan.recovery.id, selected.map(item => item.old), password);
+          setRecoveryResult(prev => ({ ...prev, [out.id]: out }));
+          touched.add(target.path);
+          for (const item of selected) {
+            const row = out.rows.find(r => r.old === item.old);
+            const state: RowState = row?.state === "done" ? { status: "done" } : { status: "error", message: row?.issue ?? "尚未完成，可在下方继续或恢复原名" };
+            if (state.status === "done") { done++; recoverable++; } else failed++;
+            setRows(prev => ({ ...prev, [rowKey(target.path, item.old)]: state }));
+          }
+        } catch {
+          failed += selected.length;
+          setRows(prev => ({ ...prev, ...Object.fromEntries(selected.map(item => [rowKey(target.path, item.old), { status: "error" as const, message: "结果暂未确认，请刷新整理任务记录" }])) }));
+        }
+        continue;
+      }
       // Renames first, then ads go, then wrapper folders open (their contents already renamed, deepest first).
       const rank = (item: RenameItem): number => item.action === "spill" ? 3 : item.action === "unwrap" || item.action === "up" ? 2 : item.action === "delete" ? 1 : 0;
       for (const item of [...files].sort((a, b) => rank(a) - rank(b))) {
@@ -279,7 +315,9 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
     setFinished(true);
     for (const path of touched) void actions.reload(path, false);
     void client.invalidateQueries({ queryKey: ["posters"] });
-    if (reversible > 0) useToasts.getState().push({
+    void recoveryHistory.refetch();
+    if (recoverable > 0 && failed === 0 && reversible === 0) toast.success("整理好了", `完成 ${done} 项，可在整理任务记录恢复原名`);
+    else if (reversible > 0) useToasts.getState().push({
       tone: failed ? "error" : "success", title: failed ? "部分整理未完成" : "整理好了",
       detail: `完成 ${done} 项${failed ? `，失败 ${failed} 项` : ""}；可撤销 ${reversible} 项已记录的改名或移动`,
       action: { label: "撤销已记录项", run: () => void undoRun(batch) },
@@ -315,6 +353,22 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
       toast.success("不再提示整理", paths.length > 1 ? `${paths.length} 项` : basename(paths[0] ?? ""));
     }).catch(error => toast.error("没有标记成功", error));
     onClose();
+  };
+  const recordedRuns = Object.values({ ...recoveryResult, ...Object.fromEntries((recoveryHistory.data?.items ?? [])
+    .filter(run => chosen.some(target => target.path === run.path) && Date.parse(run.updated) >= Date.parse(recoveryResult[run.id]?.updated ?? "1970-01-01")).map(run => [run.id, run])) })
+    .sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated)).slice(0, 5);
+  const resume = async (run: RenameRecoveryRun, action: "resume" | "restore"): Promise<void> => {
+    setResumeID(run.id);
+    try {
+      const out = await tmdbRename.continueRecovery(run.id, action, passwordFor(run.path));
+      setRecoveryResult(prev => ({ ...prev, [out.id]: out }));
+      void actions.reload(run.path, false);
+    } catch (error) {
+      toast.error("未确认任务结果，请刷新记录", error);
+    } finally {
+      setResumeID("");
+      void recoveryHistory.refetch();
+    }
   };
   const unsettled = !finished && !running && chosen.some(target => !target.only);
   const footer = (multi ? ready > 0 : single?.plan && !single.plan.reason) && (anything || finished) ? (
@@ -352,6 +406,35 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
             : "名字来自 TMDB。逐条看一眼，不要的点掉。"}
         </p>
       )}
+      {(chosen.some(target => target.only) || recordedRuns.length > 0) && (
+        <section className="mb-4 rounded-[14px] bg-surface px-4 py-3 text-[13px] hairline" aria-label="整理任务记录">
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-medium">整理任务记录</p>
+            <button className="btn btn-ghost" type="button" onClick={() => void recoveryHistory.refetch()} disabled={recoveryHistory.isFetching}>刷新记录</button>
+          </div>
+          {recoveryHistory.isError && <p className="text-muted">暂时无法读取记录</p>}
+          {recordedRuns.length === 0 && !recoveryHistory.isError && <p className="text-muted">当前文件夹没有已读取的整理任务。</p>}
+          {recordedRuns.map(run => (
+            <div key={run.id} className="mt-3 border-t border-line pt-2">
+              <p className="font-medium">{basename(run.path)} · {run.rows.filter(row => row.state === "done").length}/{run.rows.length} 项完成</p>
+              {run.rows.map(row => (
+                <p key={row.old} className="break-words text-muted">{row.old}：{row.issue ?? ({
+                  ready: "尚未执行", intermediate: "已改名，尚未完成移动", blocked: "需要复核",
+                  uncertain: "结果未确认", done: "整理已完成", restored: "已恢复原位置和名称",
+                })[row.state]}</p>
+              ))}
+              <div className="mt-2 flex gap-2">
+                {run.rows.some(row => row.state !== "done" && row.state !== "restored") && (
+                  <button className="btn btn-line" type="button" disabled={running || !!resumeID} onClick={() => void resume(run, "resume")}>复核并继续</button>
+                )}
+                {run.rows.some(row => row.state !== "ready" && row.state !== "restored") && (
+                  <button className="btn btn-line" type="button" disabled={running || !!resumeID} onClick={() => void resume(run, "restore")}>恢复原位置和名称</button>
+                )}
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
       <div className={multi ? "flex flex-col gap-7" : ""}>
         {sections.map(({ target, state, plan, files, folder }, sectionIndex) => (
           <section key={target.path}>
@@ -387,6 +470,7 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
                   <FilmStripIcon size={16} className="text-muted" />{target.only ? <>「{basename(target.path)}」里选中的文件</> : <>「{basename(target.path)}」是合集</>}
                   <span className="text-[12.5px] font-normal text-faint">{target.only ? "每个文件按自己的片名或集数" : "每部片按自己的名字，各放进自己的文件夹"}</span>
                 </motion.p>
+                {target.only && <p className="mt-2 text-[12.5px] text-muted">{plan.recovery ? "可恢复模式：仅限支持原子不覆盖的本地存储，删除和合并不参与。" : "常规整理：此计划不支持中断后继续（例如 115 网盘）。仅已记录的改名和移动可撤销。"}</p>}
                 <ul className="mt-2 divide-y divide-line">
                   {folder && (
                     <Row item={folder} on={!off.has(rowKey(target.path, folder.old))} state={rows[rowKey(target.path, folder.old)]} index={0}
@@ -395,8 +479,8 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
                   {files.map((item, index) => {
                     const key = rowKey(target.path, item.old);
                     return (
-                      <Row key={item.old} item={item} on={doable(item) && !off.has(key)} state={rows[key]} index={index}
-                        locked={running || finished || !doable(item)} onToggle={() => toggle(key)} />
+                      <Row key={item.old} item={item} on={canSelect(plan, item) && !off.has(key)} state={rows[key]} index={index}
+                        locked={running || finished || !canSelect(plan, item)} onToggle={() => toggle(key)} />
                     );
                   })}
                 </ul>
@@ -436,8 +520,8 @@ function TmdbRenameSheet({ targets: chosen, onClose }: { targets: RenameTarget[]
                     {files.map((item, index) => {
                       const key = rowKey(target.path, item.old);
                       return (
-                        <Row key={item.old} item={item} on={doable(item) && !off.has(key)} state={rows[key]} index={index + 1}
-                          locked={running || finished || !doable(item)} onToggle={() => toggle(key)} />
+                        <Row key={item.old} item={item} on={canSelect(plan, item) && !off.has(key)} state={rows[key]} index={index + 1}
+                          locked={running || finished || !canSelect(plan, item)} onToggle={() => toggle(key)} />
                       );
                     })}
                   </ul>

@@ -1340,7 +1340,18 @@ var shortsPlayCache = struct {
 	m map[string]shortsPlayEntry
 }{m: map[string]shortsPlayEntry{}}
 
-// TgvioShortsPlay: GET /api/tgvio/shorts/play?key=...
+type shortsPlayPolicy struct {
+	saver bool
+	fresh bool
+}
+
+func (p shortsPlayPolicy) directOrigin(q string) bool           { return !p.saver && q == "origin" }
+func (p shortsPlayPolicy) readTicketCache(revision string) bool { return !p.fresh && revision != "" }
+func (p shortsPlayPolicy) prewarm(ticket string) bool           { return !p.saver && ticket != "" }
+
+// TgvioShortsPlay: GET /api/tgvio/shorts/play?key=...&saver=1&fresh=1
+// Saver skips speculative segment warming and does not return a direct source.
+// Fresh revalidates the same scoped short and bypasses reuse of its old ticket.
 // Resolves folder password + issues (or reuses cached) 115 cloud HLS playback ticket in one single round-trip.
 func TgvioShortsPlay(c *gin.Context) {
 	user, ok := requireAdultUnlocked(c)
@@ -1369,18 +1380,21 @@ func TgvioShortsPlay(c *gin.Context) {
 
 	var qualities []tgvio.CloudQuality
 	ticket := ""
+	c.Header("Cache-Control", "private, no-store")
+	policy := shortsPlayPolicy{saver: c.Query("saver") == "1", fresh: c.Query("fresh") == "1"}
 	preferredQ := strings.TrimSpace(c.Query("q"))
-	originURL := "/d" + utils.EncodePath(it.Key, true) + "?sign=" + sign.Sign(it.Key)
 	info := gin.H{
-		"dir":        shownDir,
-		"name":       it.Name,
-		"password":   folderPwd,
-		"ticket":     "",
-		"qualities":  []tgvio.CloudQuality{},
-		"origin_url": originURL,
+		"dir":       shownDir,
+		"name":      it.Name,
+		"password":  folderPwd,
+		"ticket":    "",
+		"qualities": []tgvio.CloudQuality{},
+	}
+	if !policy.saver {
+		info["origin_url"] = "/d" + utils.EncodePath(it.Key, true) + "?sign=" + sign.Sign(it.Key)
 	}
 	// Direct playback does not need any 115 HLS quality or segment requests.
-	if preferredQ == "origin" {
+	if policy.directOrigin(preferredQ) {
 		common.SuccessResp(c, info)
 		return
 	}
@@ -1394,7 +1408,7 @@ func TgvioShortsPlay(c *gin.Context) {
 			if obj, err := op.Get(ctx, storage, actual); err == nil && obj != nil && !obj.IsDir() {
 				revision := hlsObjectRevision(storage.GetStorage().ID, it.Key, obj)
 				now := time.Now()
-				if revision != "" {
+				if policy.readTicketCache(revision) {
 					shortsPlayCache.Lock()
 					cached, hit := shortsPlayCache.m[it.Key]
 					shortsPlayCache.Unlock()
@@ -1425,7 +1439,7 @@ func TgvioShortsPlay(c *gin.Context) {
 						}
 					}
 				}
-				if ticket != "" {
+				if policy.prewarm(ticket) && ctx.Err() == nil {
 					go prewarmCloudVideo(hlsSegmentNamespace(revision, ticket), cloud, obj, qualities, preferredQ, 2, func(d float64) {
 						if it.Duration <= 0 {
 							shortsStore().SetDuration(it.Key, d)

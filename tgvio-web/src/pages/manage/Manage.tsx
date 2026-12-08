@@ -9,6 +9,7 @@ import { useSession } from "../../stores/session";
 
 const PAGES = [
   ["", "概览", lazy(() => import("./Overview"))],
+  ["inbox", "入库收件箱", lazy(() => import("./Inbox"))],
   ["storages", "存储", lazy(() => import("./Storages"))],
   ["users", "用户", lazy(() => import("./Users"))],
   ["metas", "元信息", lazy(() => import("./Metas"))],

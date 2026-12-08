@@ -100,7 +100,13 @@ func TgvioRenamePlan(c *gin.Context) {
 		common.ErrorResp(c, err, 500)
 		return
 	}
-	common.SuccessResp(c, gin.H{"subject": toPosterOut(plan.Subject), "season": plan.Season, "items": plan.Items, "reason": plan.Reason,
+	var recovery *recoveryPreview
+	if len(req.Only) > 0 && !isSubProfileRequest(c) {
+		user := c.Request.Context().Value(conf.UserKey).(*model.User)
+		ctx := context.WithValue(c.Request.Context(), organizePasswordKey{}, req.Password)
+		recovery = makeRecoveryPreview(ctx, user, reqPath, objs, plan)
+	}
+	common.SuccessResp(c, gin.H{"recovery": recovery, "subject": toPosterOut(plan.Subject), "season": plan.Season, "items": plan.Items, "reason": plan.Reason,
 		"need": plan.Need, "inherited": plan.Inherited, "film": plan.Film,
 		"shelf": plan.Shelf, "series_first": plan.SeriesFirst})
 }

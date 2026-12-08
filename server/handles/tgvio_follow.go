@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	_115 "github.com/OpenListTeam/OpenList/v4/drivers/115"
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
+	_115 "github.com/OpenListTeam/OpenList/v4/drivers/115"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
@@ -60,8 +60,9 @@ type followStore struct {
 }
 
 var (
-	followOnce sync.Once
-	followInst *followStore
+	followOnce   sync.Once
+	followInst   *followStore
+	followDiskMu sync.Mutex // serialize local snapshot writes with the inbox reader
 )
 
 func follows() *followStore {
@@ -75,6 +76,8 @@ func follows() *followStore {
 }
 
 func (s *followStore) saveLocked() {
+	followDiskMu.Lock()
+	defer followDiskMu.Unlock()
 	if raw, err := json.Marshal(s.items); err == nil {
 		_ = os.WriteFile(s.path, raw, 0o600)
 	}

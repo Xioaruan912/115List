@@ -5,7 +5,7 @@
 ## 产物与隔离验收
 
 - 从干净提交构建，记录完整 Git SHA、目标架构、前端标识和二进制 SHA-256。Docker 同时记录镜像仓库、清单摘要和 OCI revision，不以 `beta` 或 `latest` 标签判断正在运行的版本。
-- 现有 PPEE Checks 覆盖 Go 测试和前端构建；独立二进制各平台与 Docker 是不同的交付物，只确认实际要发布的平台。候选失败时不要替换已验证产物。
+- PPEE Checks 还会启动嵌入前端的 Linux 测试二进制，核对提交、前端资源、安装与登录，并将合成想看清单从已停止的 SQLite 实例恢复到独立目录。也可对实际候选运行 `python3 tgvio/smoke_candidate.py <二进制> <短提交 SHA>`。各架构的二进制与 Docker 是不同交付物，这个烟测不替代目标平台和线上数据的恢复演练。候选失败时不要替换已验证产物。
 - 新 Docker 安装可使用 `docker-compose.ppee.yml`；设置 `PPEE_IMAGE` 为已验证的 fork 镜像和摘要（如 `仓库:版本@sha256:摘要`），默认仅在回环地址监听。原 `docker-compose.yml` 是上游 OpenList 示例。
 - 测试时用单独的 Compose 项目和空数据卷、另一个回环端口。只接入临时本地合成目录，不导入真实存储凭据。核对登录、PPEE 界面、运行版本、重启后的测试进度及配置；网页 390px 验收不代替 iPhone Safari 真机播放。
 
