@@ -38,19 +38,12 @@ type shareSubtitleReq struct {
 }
 
 // shareSubtitleScope validates the share and the video inside it.
-func shareSubtitleScope(sid, pwd, path string) (*shareScope, string, error) {
-	s, err := op.GetSharingById(sid)
+func shareSubtitleScope(c *gin.Context, sid, pwd, path string) (*shareScope, string, error) {
+	scope, err := openShareScope(c, sid, pwd)
 	if err != nil {
-		return nil, "", errs.SharingNotFound
+		return nil, "", err
 	}
-	if !s.Valid() {
-		return nil, "", errs.InvalidSharing
-	}
-	if !s.Verify(pwd) {
-		return nil, "", errs.WrongShareCode
-	}
-	scope := &shareScope{sharing: s, pwd: pwd}
-	real, err := op.GetSharingUnwrapPath(s, utils.FixAndCleanPath(path))
+	real, err := op.GetSharingUnwrapPath(scope.sharing, utils.FixAndCleanPath(path))
 	if err != nil || !scope.mayOpen(real) {
 		return nil, "", errors.New("password is incorrect or you have no permission")
 	}
@@ -123,6 +116,10 @@ func TgvioShareSubtitle(c *gin.Context) {
 		shareErrorResp(c, err)
 		return
 	}
+	if share == nil {
+		common.ErrorStrResp(c, "share is required", 400)
+		return
+	}
 	p := utils.FixAndCleanPath(c.Query("path"))
 	real, err := op.GetSharingUnwrapPath(share.sharing, p)
 	if err != nil || !share.mayOpen(real) {
@@ -132,6 +129,10 @@ func TgvioShareSubtitle(c *gin.Context) {
 	data, err := readText(c.Request.Context(), real)
 	if err != nil {
 		common.ErrorResp(c, err, 502)
+		return
+	}
+	if err := share.claim(c); err != nil {
+		shareErrorResp(c, err)
 		return
 	}
 	c.Header("Cache-Control", "private, max-age=300")
@@ -144,13 +145,15 @@ func shareSubtitleBody(c *gin.Context, req *shareSubtitleReq) (*shareScope, stri
 		common.ErrorStrResp(c, "share is required", 400)
 		return nil, "", false
 	}
-	scope, real, err := shareSubtitleScope(req.Share, req.SharePwd, req.Path)
+	scope, real, err := shareSubtitleScope(c, req.Share, req.SharePwd, req.Path)
 	if err != nil {
 		switch {
 		case errors.Is(err, errs.SharingNotFound):
 			common.ErrorStrResp(c, "the share does not exist", 404)
 		case errors.Is(err, errs.InvalidSharing):
 			common.ErrorStrResp(c, "the share has expired or is no longer valid", 410)
+		case errors.Is(err, errs.ShareVisitLimit):
+			common.ErrorResp(c, err, 410)
 		case errors.Is(err, errs.WrongShareCode):
 			common.ErrorResp(c, err, 403)
 		default:
@@ -169,13 +172,17 @@ func TgvioShareSubtitlesSearch(c *gin.Context) {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	_, real, ok := shareSubtitleBody(c, &req)
+	scope, real, ok := shareSubtitleBody(c, &req)
 	if !ok {
 		return
 	}
 	results, err := subtitles().Search(c.Request.Context(), stdpath.Base(real), req.Query)
 	if err != nil {
 		common.ErrorResp(c, err, 502)
+		return
+	}
+	if err := scope.claim(c); err != nil {
+		common.ErrorResp(c, err, shareMediaErrorCode(err))
 		return
 	}
 	common.SuccessResp(c, gin.H{"items": results})
@@ -188,12 +195,17 @@ func TgvioShareSubtitlesFiles(c *gin.Context) {
 		common.ErrorStrResp(c, "id is required", 400)
 		return
 	}
-	if _, _, ok := shareSubtitleBody(c, &req); !ok {
+	scope, _, ok := shareSubtitleBody(c, &req)
+	if !ok {
 		return
 	}
 	files, err := subtitles().Files(c.Request.Context(), req.ID)
 	if err != nil {
 		common.ErrorResp(c, err, 502)
+		return
+	}
+	if err := scope.claim(c); err != nil {
+		common.ErrorResp(c, err, shareMediaErrorCode(err))
 		return
 	}
 	common.SuccessResp(c, gin.H{"items": files})
@@ -207,7 +219,8 @@ func TgvioShareSubtitlesText(c *gin.Context) {
 		common.ErrorStrResp(c, "id and file are required", 400)
 		return
 	}
-	if _, _, ok := shareSubtitleBody(c, &req); !ok {
+	scope, _, ok := shareSubtitleBody(c, &req)
+	if !ok {
 		return
 	}
 	data, err := subtitles().Download(c.Request.Context(), req.ID, req.File)
@@ -216,5 +229,9 @@ func TgvioShareSubtitlesText(c *gin.Context) {
 		return
 	}
 	name := tgvio.SubtitleName(stdpath.Base(req.Path), req.File, req.Lang)
+	if err := scope.claim(c); err != nil {
+		common.ErrorResp(c, err, shareMediaErrorCode(err))
+		return
+	}
 	common.SuccessResp(c, gin.H{"name": name, "text": string(data)})
 }

@@ -11,6 +11,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"github.com/OpenListTeam/OpenList/v4/internal/sharing"
 	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
@@ -63,6 +64,7 @@ func extrasPath(path string) bool {
 type shareScope struct {
 	sharing *model.Sharing
 	pwd     string
+	visit   *sharing.Visit
 }
 
 // shareOf reads the share a request asks for: ?share=<id>&share_pwd=<code>.
@@ -73,17 +75,23 @@ func shareOf(c *gin.Context) (*shareScope, error) {
 	if id == "" {
 		return nil, nil
 	}
-	s, err := op.GetSharingById(id)
+	return openShareScope(c, id, c.Query("share_pwd"))
+}
+
+func openShareScope(c *gin.Context, sid, pwd string) (*shareScope, error) {
+	visit := beginShareVisit(c, sid, pwd)
+	s, err := visit.Check()
 	if err != nil {
-		return nil, errs.SharingNotFound
+		return nil, err
 	}
-	if !s.Valid() {
-		return nil, errs.InvalidSharing
+	return &shareScope{sharing: s, pwd: pwd, visit: visit}, nil
+}
+
+func (s *shareScope) claim(c *gin.Context) error {
+	if s == nil {
+		return nil
 	}
-	if !s.Verify(c.Query("share_pwd")) {
-		return nil, errs.WrongShareCode
-	}
-	return &shareScope{sharing: s, pwd: c.Query("share_pwd")}, nil
+	return claimShareVisit(c, s.sharing.ID, s.visit, false)
 }
 
 // holds reports whether a real path is in the share: one of its roots, or
@@ -142,8 +150,10 @@ func shareErrorResp(c *gin.Context, err error) {
 		common.ErrorStrResp(c, "the share does not exist", 500)
 	case errors.Is(err, errs.InvalidSharing):
 		common.ErrorStrResp(c, "the share has expired or is no longer valid", 500)
-	default:
+	case errors.Is(err, errs.WrongShareCode):
 		common.ErrorResp(c, err, 403)
+	default:
+		common.ErrorResp(c, err, 500)
 	}
 }
 
@@ -374,6 +384,10 @@ func TgvioLibrary(c *gin.Context) {
 	sort.Slice(items, func(i, j int) bool { return key(i).compare(key(j)) < 0 })
 	start, end, next := libraryPageBounds(len(items), key, cursor)
 	cfg := posters().Config()
+	if err := share.claim(c); err != nil {
+		shareErrorResp(c, err)
+		return
+	}
 	common.SuccessResp(c, gin.H{"items": items[start:end], "blur": cfg.Blur, "next_cursor": next})
 }
 
@@ -424,6 +438,10 @@ func TgvioLibraryScope(c *gin.Context) {
 				}
 			}
 		}
+	}
+	if err := share.claim(c); err != nil {
+		shareErrorResp(c, err)
+		return
 	}
 	common.SuccessResp(c, gin.H{"enabled": enabled && len(paths) > 0, "paths": paths})
 }

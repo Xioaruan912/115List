@@ -6,12 +6,14 @@ import (
 	"strings"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
+	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/pkg/singleflight"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/go-cache"
 	"github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
+	"gorm.io/gorm"
 )
 
 func makeJoined(sdb []model.SharingDB) []model.Sharing {
@@ -50,25 +52,52 @@ func GetSharingById(id string, refresh ...bool) (*model.Sharing, error) {
 		}
 	}
 	sharing, err, _ := sharingG.Do(id, func() (*model.Sharing, error) {
-		s, err := db.GetSharingById(id)
-		if err != nil {
-			return nil, errors.WithMessagef(err, "failed get sharing [%s]", id)
-		}
-		creator, err := GetUserById(s.CreatorId)
-		if err != nil {
-			return nil, errors.WithMessagef(err, "failed get sharing creator [%s]", id)
-		}
-		var files []string
-		if err = utils.Json.UnmarshalFromString(s.FilesRaw, &files); err != nil {
-			files = make([]string, 0)
-		}
-		return &model.Sharing{
-			SharingDB: s,
-			Files:     files,
-			Creator:   creator,
-		}, nil
+		return GetSharingForVisit(id)
 	})
 	return sharing, err
+}
+
+// GetSharingForVisit loads an independent and current snapshot. Share
+// mutations and creator permission changes must not be hidden by a cache.
+func GetSharingForVisit(id string) (*model.Sharing, error) {
+	if id == "" {
+		return nil, errs.SharingNotFound
+	}
+	s, err := db.GetSharingById(id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, errs.SharingNotFound
+	}
+	if err != nil {
+		return nil, errors.New("failed to read sharing")
+	}
+	creator, err := GetUserById(s.CreatorId)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, errs.InvalidSharing
+	}
+	if err != nil {
+		return nil, errors.New("failed to read sharing creator")
+	}
+	var files []string
+	if err = utils.Json.UnmarshalFromString(s.FilesRaw, &files); err != nil {
+		files = nil
+	}
+	return &model.Sharing{SharingDB: s, Files: files, Creator: creator}, nil
+}
+
+func IncrementSharingAccess(s *model.Sharing) (bool, error) {
+	consumed, err := db.IncrementSharingAccess(s.SharingDB)
+	if consumed {
+		sharingCache.Del(s.ID)
+	}
+	return consumed, err
+}
+
+func SetSharingDisabled(id string, disabled bool) error {
+	err := db.SetSharingDisabled(id, disabled)
+	if err == nil {
+		sharingCache.Del(id)
+	}
+	return err
 }
 
 func GetSharings(pageIndex, pageSize int) ([]model.Sharing, int64, error) {
@@ -96,7 +125,7 @@ func GetSharingUnwrapPath(sharing *model.Sharing, path string) (unwrapPath strin
 	// creator's BasePath was changed by an admin.
 	if sharing.Creator != nil && !sharing.Creator.IsAdmin() {
 		for _, f := range sharing.Files {
-			if !utils.IsSubPath(sharing.Creator.BasePath, f) {
+			if !sharing.Creator.Sees(f) {
 				return "", errors.Errorf("sharing path [%s] is outside the creator's base path", f)
 			}
 		}

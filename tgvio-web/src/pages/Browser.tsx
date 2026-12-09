@@ -65,7 +65,8 @@ function useUnfinishedUploads(): void {
   useEffect(() => {
     if (!me || isGuest(me)) return;
     void useUploads.getState().loadResumable().then(() => {
-      const list = useUploads.getState().resumable;
+      const state = useUploads.getState();
+      const list = state.stagedRead === "ready" ? state.resumable.filter(item => !item.task?.id) : [];
       if (!list.length) return;
       useToasts.getState().push({
         tone: "info",

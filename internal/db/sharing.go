@@ -1,9 +1,12 @@
 package db
 
 import (
+	"time"
+
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils/random"
 	"github.com/pkg/errors"
+	"gorm.io/gorm"
 )
 
 func GetSharingById(id string) (*model.SharingDB, error) {
@@ -62,6 +65,29 @@ func CreateSharing(s *model.SharingDB) (string, error) {
 
 func UpdateSharing(s *model.SharingDB) error {
 	return errors.WithStack(db.Save(s).Error)
+}
+
+// IncrementSharingAccess cannot overbook the last slot or recreate a deleted
+// share from a stale request. Only the counter is written.
+func IncrementSharingAccess(s *model.SharingDB) (bool, error) {
+	q := db.Model(&model.SharingDB{}).
+		Where("id = ? AND disabled = ? AND creator_id = ? AND pwd = ? AND files_raw = ? AND max_accessed = ?",
+			s.ID, false, s.CreatorId, s.Pwd, s.FilesRaw, s.MaxAccessed).
+		Where("max_accessed <= ? OR accessed < max_accessed", 0)
+	if s.Expires == nil {
+		q = q.Where("expires IS NULL")
+	} else {
+		q = q.Where("expires = ?", *s.Expires)
+		if !s.Expires.IsZero() {
+			q = q.Where("expires > ?", time.Now())
+		}
+	}
+	result := q.UpdateColumn("accessed", gorm.Expr("accessed + ?", 1))
+	return result.RowsAffected == 1, result.Error
+}
+
+func SetSharingDisabled(id string, disabled bool) error {
+	return db.Model(&model.SharingDB{}).Where("id = ?", id).UpdateColumn("disabled", disabled).Error
 }
 
 func UpdateSharingId(oldId, newId string) error {

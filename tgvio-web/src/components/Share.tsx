@@ -3,7 +3,7 @@ import {
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotionConfig } from "motion/react";
-import { memo, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useId, useMemo, useState, type CSSProperties } from "react";
 import { encode } from "uqr";
 import { randomCode, shares, shareUrl, type Share } from "../api/share";
 import { copyText } from "../lib/links";
@@ -85,9 +85,10 @@ function Segmented<T extends number>({ id, value, options, onChange }: { id: str
   );
 }
 
-export function describeExpiry(expires: string | null): { text: string; over: boolean } {
+export function describeExpiry(expires: string | null, now = Date.now()): { text: string; over: boolean } {
   if (!expires || expires.startsWith("0001")) return { text: "永久有效", over: false };
-  const left = new Date(expires).getTime() - Date.now();
+  const left = new Date(expires).getTime() - now;
+  if (!Number.isFinite(left)) return { text: "有效期未确认", over: true };
   if (left <= 0) return { text: "已过期", over: true };
   if (left < DAY) return { text: `${Math.max(1, Math.round(left / 3_600_000))} 小时后过期`, over: false };
   return { text: `${Math.ceil(left / DAY)} 天后过期`, over: false };
@@ -260,54 +261,80 @@ export function ShareDialog({ dir, names, onClose }: { dir: string; names: strin
 
 /* ------------------------------------------------------------------ list */
 
-function ShareRow({ share, index }: { share: Share; index: number }) {
+function ShareRow({ share, index, now, refreshClock }: { share: Share; index: number; now: number; refreshClock: (now: number) => void }) {
   const client = useQueryClient();
+  const statusId = useId();
   const [confirm, setConfirm] = useState(false);
-  const expiry = describeExpiry(share.expires);
-  const spent = share.max_accessed > 0 && share.accessed >= share.max_accessed;
-  const live = !share.disabled && !expiry.over && !spent;
+  const expiry = describeExpiry(share.expires, now);
+  const remaining = share.max_accessed > 0 ? Math.max(0, share.max_accessed - share.accessed) : null;
+  const live = !share.disabled && !expiry.over && remaining !== 0;
+  const status = share.disabled ? "已停用" : expiry.over ? expiry.text : remaining === 0 ? "次数已用完" : expiry.text;
   const refresh = (): Promise<void> => client.invalidateQueries({ queryKey: ["shares"] });
   const action = async (task: () => Promise<unknown>, done: string): Promise<void> => {
     try { await task(); toast.success(done); } catch (error) { toast.error("操作失败", error); }
     await refresh();
   };
-  const meta: ReactNode[] = [
-    `${share.accessed} 次访问${share.max_accessed ? ` / ${share.max_accessed}` : ""}`,
-    share.disabled ? "已停用" : spent ? "次数已用完" : expiry.text,
-  ];
+  const copy = async (): Promise<void> => {
+    const checkedAt = Date.now();
+    // A link can expire while this list is open, between clock updates.
+    if (!live || describeExpiry(share.expires, checkedAt).over) {
+      refreshClock(checkedAt);
+      toast.info("这条分享无法复制", "请先确认它仍可访问。");
+      return;
+    }
+    try {
+      await copyText(clipboardText(share, false));
+      toast.success("已复制链接");
+    } catch {
+      toast.info("没有复制链接", "请检查浏览器的剪贴板权限后重试。");
+    }
+  };
   return (
-    <motion.li layout className="flex items-center gap-3 rounded-[var(--radius-tile)] bg-surface px-3.5 py-3 hairline"
-      initial={{ opacity: 0, y: 14 }} animate={{ opacity: live ? 1 : 0.6, y: 0, transition: { ...spring.snappy, delay: Math.min(index, 12) * 0.035 } }}
+    <motion.li layout className="grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3 gap-y-1 rounded-[var(--radius-tile)] bg-surface px-3.5 py-3 hairline sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:items-center"
+      initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0, transition: { ...spring.snappy, delay: Math.min(index, 12) * 0.035 } }}
       exit={{ opacity: 0, x: -30, transition: { duration: 0.2 } }}>
       <span className={`grid size-10 shrink-0 place-items-center rounded-xl ${live ? "bg-accent text-accent-ink" : "bg-raised text-muted hairline"}`}>
         {live ? <ShareNetworkIcon size={18} weight="bold" /> : <LinkBreakIcon size={18} />}
       </span>
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0">
         <p className="truncate font-medium" title={share.files.join("\n")}>{share.remark || shareTitle(share.files)}</p>
-        <p className="truncate text-[12.5px] text-muted tabular">
-          {meta.join("，")}{share.pwd && <><LockSimpleIcon size={11} className="mb-0.5 ml-1.5 mr-0.5 inline" />{share.pwd}</>}
-        </p>
+        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[12.5px] tabular">
+          <span id={statusId} className={live ? "font-medium text-ink" : "font-medium text-danger"}>{status}</span>
+          <span className="text-muted">{remaining === null ? "不限次数" : `剩余 ${remaining} 次`}</span>
+        </div>
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[12px] text-muted tabular">
+          <span>已访问 {share.accessed} 次</span>
+          {share.pwd && <span className="inline-flex min-w-0 items-center gap-1 break-all font-mono"><LockSimpleIcon size={11} className="shrink-0" />{share.pwd}</span>}
+        </div>
       </div>
-      <button className="icon-btn" aria-label="复制链接" onClick={() => void copyText(clipboardText(share, false)).then(() => toast.success("已复制链接"))}><CopyIcon size={17} /></button>
-      <button type="button" role="switch" aria-checked={!share.disabled} aria-label={share.disabled ? "启用" : "停用"} className="switch"
-        onClick={() => void action(() => shares.setEnabled(share.id, share.disabled), share.disabled ? "已启用分享" : "已停用分享")} />
-      <AnimatePresence mode="popLayout" initial={false}>
-        {confirm ? (
-          <motion.button key="sure" className="btn btn-danger h-8 px-2.5 text-[12.5px]" initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.8 }}
-            onClick={() => void action(() => shares.remove(share.id), "已删除分享")} onBlur={() => setConfirm(false)} autoFocus>
-            删除
-          </motion.button>
-        ) : (
-          <motion.button key="ask" className="icon-btn hover:text-danger" aria-label="删除" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setConfirm(true)}>
-            <TrashIcon size={17} />
-          </motion.button>
-        )}
-      </AnimatePresence>
+      <div className="col-span-2 flex min-w-0 items-center justify-end gap-2 sm:col-span-1">
+        <button type="button" className="icon-btn disabled:opacity-40" aria-label="复制链接" aria-describedby={!live ? statusId : undefined}
+          title={live ? "复制链接" : `${status}，不能复制`} disabled={!live} onClick={() => void copy()}><CopyIcon size={17} /></button>
+        <button type="button" role="switch" aria-checked={!share.disabled} aria-label={share.disabled ? "启用" : "停用"} className="switch"
+          onClick={() => void action(() => shares.setEnabled(share.id, share.disabled), share.disabled ? "已启用分享" : "已停用分享")} />
+        <AnimatePresence mode="popLayout" initial={false}>
+          {confirm ? (
+            <motion.button key="sure" className="btn btn-danger h-8 px-2.5 text-[12.5px]" initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.8 }}
+              onClick={() => void action(() => shares.remove(share.id), "已删除分享")} onBlur={() => setConfirm(false)} autoFocus>
+              删除
+            </motion.button>
+          ) : (
+            <motion.button key="ask" className="icon-btn hover:text-danger" aria-label="删除" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setConfirm(true)}>
+              <TrashIcon size={17} />
+            </motion.button>
+          )}
+        </AnimatePresence>
+      </div>
     </motion.li>
   );
 }
 
 export function SharesDialog({ onClose }: { onClose: () => void }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
   const query = useQuery({ queryKey: ["shares"], queryFn: shares.list });
   const list = useMemo(() => [...(query.data?.content ?? [])].reverse(), [query.data]);
   return (
@@ -323,7 +350,7 @@ export function SharesDialog({ onClose }: { onClose: () => void }) {
       )}
       <ul className="space-y-2">
         <AnimatePresence initial={false}>
-          {list.map((share, index) => <ShareRow key={share.id} share={share} index={index} />)}
+          {list.map((share, index) => <ShareRow key={share.id} share={share} index={index} now={now} refreshClock={setNow} />)}
         </AnimatePresence>
       </ul>
     </Sheet>

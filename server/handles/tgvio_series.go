@@ -55,21 +55,13 @@ func seriesFor(c *gin.Context, req *seriesReq) {
 	var reqPath string
 	var share *shareScope
 	if req.Share != "" {
-		s, err := op.GetSharingById(req.Share)
+		var err error
+		share, err = openShareScope(c, req.Share, req.SharePwd)
 		if err != nil {
-			common.ErrorResp(c, errs.SharingNotFound, 404)
+			common.ErrorResp(c, err, shareMediaErrorCode(err))
 			return
 		}
-		if !s.Valid() {
-			common.ErrorResp(c, errs.InvalidSharing, 410)
-			return
-		}
-		if !s.Verify(req.SharePwd) {
-			common.ErrorResp(c, errs.WrongShareCode, 403)
-			return
-		}
-		share = &shareScope{sharing: s, pwd: req.SharePwd}
-		real, err := op.GetSharingUnwrapPath(s, utils.FixAndCleanPath(req.Path))
+		real, err := op.GetSharingUnwrapPath(share.sharing, utils.FixAndCleanPath(req.Path))
 		if err != nil || !share.mayOpen(real) {
 			common.ErrorStrResp(c, "password is incorrect or you have no permission", 403)
 			return
@@ -104,6 +96,10 @@ func seriesFor(c *gin.Context, req *seriesReq) {
 	view, err := posters().Series(c.Request.Context(), reqPath, entries)
 	if err != nil {
 		common.ErrorResp(c, err, 502)
+		return
+	}
+	if err := share.claim(c); err != nil {
+		common.ErrorResp(c, err, shareMediaErrorCode(err))
 		return
 	}
 	if view == nil {

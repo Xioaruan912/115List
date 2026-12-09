@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { offlineClean, tasks, TASK_TYPES, type TaskType } from "../api/admin";
 import { useIsMobile } from "../hooks/useMedia";
 import { formatBytes, formatDate, formatDuration, formatRate } from "../lib/format";
-import type { StagedSnapshot } from "../lib/upload";
+import type { StagedSnapshot, UploadTask } from "../lib/upload";
 import { kindOf } from "../lib/kind";
 import { spring } from "../lib/motion";
 import type { TaskInfo } from "../lib/types";
@@ -14,7 +14,7 @@ import { toast } from "../stores/toast";
 import { useUi } from "../stores/ui";
 import { useSession } from "../stores/session";
 import { isAdmin } from "../lib/perm";
-import { useUploads, type UploadJob } from "../stores/uploads";
+import { isTerminalUploadTask, localUploadRows, useUploads, type UploadJob } from "../stores/uploads";
 import { KindIcon } from "./KindIcon";
 import { reason } from "../lib/errors";
 import { taskName } from "../lib/taskName";
@@ -22,6 +22,7 @@ import { needText, organize } from "../api/organize";
 import { undoRun } from "../lib/undo";
 import { encodePath } from "../lib/path";
 import { navigate } from "wouter/use-browser-location";
+import { Sheet } from "./Sheet";
 
 function Bar({ value, tone = "accent" }: { value: number; tone?: "accent" | "danger" | "muted" }) {
   const color = tone === "danger" ? "var(--danger)" : tone === "muted" ? "var(--faint)" : "var(--accent)";
@@ -33,8 +34,19 @@ function Bar({ value, tone = "accent" }: { value: number; tone?: "accent" | "dan
   );
 }
 
-function JobRow({ job }: { job: UploadJob }) {
+function uploadTaskLabel(task: UploadTask): string {
+  const state = task.state;
+  if (state === 0) return "已交给服务器，排队中";
+  if (state === 1) return `服务器正在写入网盘${typeof task.progress === "number" ? ` ${Math.floor(task.progress)}%` : ""}`;
+  if (state === 2) return "已完成";
+  if (state === 4) return "服务器已取消";
+  if (state === 7) return "服务器任务失败";
+  return state !== undefined && STATE_LABEL[state] ? `服务器任务：${STATE_LABEL[state]}` : "已交给服务器，状态未确认";
+}
+
+function JobRow({ job, observed, onTasks }: { job: UploadJob; observed: boolean; onTasks: () => void }) {
   const { cancel, retry } = useUploads.getState();
+  const [overwrite, setOverwrite] = useState(false);
   const fraction = job.phase === "storing" ? job.storage / 100 : job.size ? job.sent / job.size : 1;
   const name = job.name.split("/").pop() ?? job.name;
   let status: React.ReactNode;
@@ -42,7 +54,10 @@ function JobRow({ job }: { job: UploadJob }) {
   else if (job.state === "running") status = job.phase === "storing" ? `写入网盘 ${Math.round(job.storage)}%` : `${formatBytes(job.sent)} / ${formatBytes(job.size)}${job.rate ? `，${formatRate(job.rate)}` : ""}`;
   else if (job.state === "done") status = <span className="text-accent-text">已完成，{formatBytes(job.size)}</span>;
   else if (job.state === "canceled") status = "已取消";
-  else status = <span className="text-danger" title={job.error}>{job.exists ? "已有同名文件" : reason(job.error)}</span>;
+  else if (job.state === "server" && job.task) status = `${uploadTaskLabel(job.task)}${observed ? "" : "（上次状态）"}`;
+  else if (job.state === "accepted") status = "服务器已接收，尚未确认写入网盘";
+  else if (job.state === "uncertain") status = job.error || "上传结果未确认，请先核对任务和文件";
+  else status = <span className="text-danger" title={job.error}>{job.exists ? "已有同名文件" : job.retryBlocked ? job.error : reason(job.error)}</span>;
   return (
     <motion.li layout className="flex items-center gap-3 rounded-xl px-2 py-2.5" initial={{ opacity: 0, y: 12, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, x: 40, transition: { duration: 0.2 } }} transition={spring.snappy}>
@@ -57,11 +72,18 @@ function JobRow({ job }: { job: UploadJob }) {
         {(job.state === "running" || job.state === "queued") && <Bar value={fraction} tone={job.state === "queued" ? "muted" : "accent"} />}
       </div>
       {(job.state === "running" || job.state === "queued") && <button className="icon-btn size-8" onClick={() => cancel(job.id)} aria-label="取消"><XIcon size={15} /></button>}
-      {(job.state === "error" || job.state === "canceled") && (
+      {(job.state === "error" || job.state === "canceled") && !job.retryBlocked && (
         job.exists
-          ? <button className="btn btn-line h-8 px-2.5 text-[12.5px]" onClick={() => retry(job.id, true)}>覆盖</button>
+          ? <button className="btn btn-line h-8 px-2.5 text-[12.5px]" onClick={() => setOverwrite(true)}>覆盖</button>
           : <button className="icon-btn size-8" onClick={() => retry(job.id)} aria-label="重试"><ArrowClockwiseIcon size={15} /></button>
       )}
+      {(job.state === "server" || job.state === "accepted" || job.state === "uncertain") &&
+        <button type="button" className="btn btn-ghost shrink-0 px-2 text-[12px]" onClick={onTasks}>查看任务</button>}
+      <Sheet open={overwrite} onClose={() => setOverwrite(false)} title="覆盖同名文件？"
+        footer={<><button type="button" className="btn btn-ghost" autoFocus onClick={() => setOverwrite(false)}>取消</button>
+          <button type="button" className="btn btn-danger" onClick={() => { setOverwrite(false); retry(job.id, true); }}>确认覆盖</button></>}>
+        <p className="break-all text-[13px]">上传「{name}」并替换目标目录中的同名文件。</p>
+      </Sheet>
     </motion.li>
   );
 }
@@ -76,31 +98,55 @@ const RUNNING = new Set([0, 1, 3, 5, 6, 8, 9]);
  */
 export function useServerTasks() {
   const client = useQueryClient();
+  const read = async (type: TaskType, kind: "done" | "undone") => {
+    const result = await tasks[kind](type);
+    if (result !== null && !Array.isArray(result)) throw new Error("服务器任务响应格式不正确");
+    return result ?? [];
+  };
   const undone = useQueries({
-    queries: TASK_TYPES.map(([type]) => ({ queryKey: ["tasks", type, "undone"], queryFn: async () => (await tasks.undone(type)) ?? [], refetchInterval: 2000, retry: false })),
+    queries: TASK_TYPES.map(([type]) => ({ queryKey: ["tasks", type, "undone"], queryFn: () => read(type, "undone"),
+      refetchInterval: (q: { state: { status: string } }) => q.state.status === "error" ? false : 2000, retry: false })),
   });
   const done = useQueries({
-    queries: TASK_TYPES.map(([type]) => ({ queryKey: ["tasks", type, "done"], queryFn: async () => (await tasks.done(type)) ?? [], refetchInterval: 15_000, retry: false })),
+    queries: TASK_TYPES.map(([type]) => ({ queryKey: ["tasks", type, "done"], queryFn: () => read(type, "done"),
+      refetchInterval: (q: { state: { status: string } }) => q.state.status === "error" ? false : 15_000, retry: false })),
   });
   // Something left the running list: fetch the finished ones now instead of in up to 15 s.
-  const running = undone.reduce((sum, result) => sum + (result.data?.length ?? 0), 0);
+  const running = undone.reduce((sum, result) => sum + new Set((result.data ?? []).map(task => task.id)).size, 0);
   const last = useRef(running);
+  const runningKnown = undone.every(result => result.isSuccess);
   useEffect(() => {
+    if (!runningKnown) return;
     if (running < last.current) void client.invalidateQueries({ queryKey: ["tasks"] });
     last.current = running;
-  }, [running, client]);
-  const groups = TASK_TYPES.map(([type, label], index) => ({
-    type, label,
-    list: [...(undone[index].data ?? []), ...(done[index].data ?? [])],
-  })).filter(group => group.list.length);
+  }, [running, runningKnown, client]);
+  const groups = TASK_TYPES.map(([type, label], index) => {
+    const byId = new Map<string, { task: TaskInfo; fresh: boolean; updated: number }>();
+    // Prefer the newer observation. On an exact tie prefer undone so a race
+    // with a retry cannot mislabel an active upload as completed.
+    for (const read of [done[index], undone[index]]) for (const task of read.data ?? []) {
+      const previous = byId.get(task.id);
+      if (!previous || read.dataUpdatedAt >= previous.updated) byId.set(task.id, { task, fresh: read.isSuccess, updated: read.dataUpdatedAt });
+    }
+    const rows = [...byId.values()];
+    return { type, label, list: rows.map(row => row.task), rows };
+  }).filter(group => group.list.length);
+  const queries = [...undone, ...done];
+  const problems = TASK_TYPES.flatMap(([, label], index) => undone[index].isError || done[index].isError ? [label] : []);
+  const anyPending = queries.some(result => result.isPending);
+  const clearedGroups = groups.filter(group =>
+    group.rows.some(row => row.fresh && [2, 4, 7].includes(row.task.state)) && group.rows.every(row => row.fresh));
   return {
-    pending: undone.every(result => result.isPending) && done.every(result => result.isPending),
+    pending: queries.every(result => result.isPending),
+    anyPending,
+    problems,
+    verified: !anyPending && problems.length === 0,
     groups,
     running,
-    finished: groups.some(group => group.list.some(task => !RUNNING.has(task.state))),
+    finished: clearedGroups.length > 0,
     refresh: () => client.invalidateQueries({ queryKey: ["tasks"] }),
     clearFinished: async () => {
-      await Promise.all(groups.filter(group => group.list.some(task => !RUNNING.has(task.state))).map(group => tasks.clearDone(group.type)));
+      await Promise.all(clearedGroups.map(group => tasks.clearDone(group.type)));
       await client.invalidateQueries({ queryKey: ["tasks"] });
     },
   };
@@ -111,8 +157,8 @@ function since(start: string | null): number {
   return Number.isFinite(at) && at > 0 ? (Date.now() - at) / 1000 : 0;
 }
 
-function TaskRow({ type, task, onChange }: { type: TaskType; task: TaskInfo; onChange: () => void }) {
-  const failed = task.state === 7 || (task.state >= 5 && !!task.error);
+function TaskRow({ type, task, fresh, onChange }: { type: TaskType; task: TaskInfo; fresh: boolean; onChange: () => Promise<unknown> }) {
+  const failed = task.state === 7 || (type !== "upload" && task.state >= 5 && !!task.error);
   const done = task.state === 2;
   const live = RUNNING.has(task.state) && !failed;
   const progress = Math.max(0, Math.min(100, task.progress || 0));
@@ -130,7 +176,14 @@ function TaskRow({ type, task, onChange }: { type: TaskType; task: TaskInfo; onC
       setRate(next);
     }
   }, [bytes]);
-  const act = (fn: () => Promise<unknown>) => () => void fn().then(onChange).catch(error => toast.error("操作失败", error));
+  const [busy, setBusy] = useState(false);
+  const pendingAction = useRef(false);
+  const act = (fn: () => Promise<unknown>) => () => {
+    if (!fresh || (type === "upload" && pendingAction.current)) return;
+    pendingAction.current = true;
+    setBusy(true);
+    void fn().then(onChange).catch(error => toast.error("操作失败", error)).finally(() => { pendingAction.current = false; setBusy(false); });
+  };
   const elapsed = since(task.start_time);
   const detail = live
     ? [
@@ -154,12 +207,13 @@ function TaskRow({ type, task, onChange }: { type: TaskType; task: TaskInfo; onC
           <p className={`mt-0.5 text-[12px] tabular ${failed ? "text-danger" : live ? "text-ink/80" : "text-muted"}`}>
             {live && task.state !== 1 ? `${STATE_LABEL[task.state]}，` : ""}{detail}{task.error ? <span title={task.error}>：{reason(task.error)}</span> : ""}
           </p>
+          {!fresh && <p className="mt-0.5 text-[11.5px] text-faint">上次读到的状态</p>}
           {live && task.status && <p className="mt-0.5 truncate text-[11.5px] text-faint" title={task.status}>{task.status}</p>}
           {live && <div className="mt-1.5"><Bar value={progress / 100} tone={task.state === 1 ? "accent" : "muted"} /></div>}
         </div>
-        {live && <button className="icon-btn size-7" onClick={act(() => tasks.cancel(type, task.id))} aria-label="取消" title="取消"><XIcon size={14} /></button>}
-        {failed && <button className="icon-btn size-7" onClick={act(() => tasks.retry(type, task.id))} aria-label="重试" title="重试"><ArrowClockwiseIcon size={14} /></button>}
-        {!live && <button className="icon-btn size-7" onClick={act(() => tasks.remove(type, task.id))} aria-label="删除" title="删除"><TrashIcon size={14} /></button>}
+        {live && (type !== "upload" || task.state !== 3) && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.cancel(type, task.id))} aria-label="取消" title="取消"><XIcon size={14} /></button>}
+        {failed && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.retry(type, task.id))} aria-label="重试" title="重试"><ArrowClockwiseIcon size={14} /></button>}
+        {!live && (type !== "upload" || isTerminalUploadTask(task.state)) && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.remove(type, task.id))} aria-label="删除" title="删除"><TrashIcon size={14} /></button>}
       </div>
     </motion.li>
   );
@@ -254,16 +308,22 @@ function AutoOrganized() {
 }
 
 function TaskList({ state }: { state: TasksState }) {
-  const { pending, groups, refresh } = state;
+  const { pending, anyPending, problems, verified, groups, refresh } = state;
   if (pending) return <div className="space-y-2 p-2">{[0, 1, 2].map(i => <div key={i} className="skeleton h-12 rounded-xl" />)}</div>;
-  if (!groups.length) return <div className="space-y-4"><AutoOrganized /><p className="px-3 py-10 text-center text-muted">没有服务器任务。离线下载、复制、解压都会出现在这里。</p></div>;
   return (
     <div className="space-y-4">
       <AutoOrganized />
+      {problems.length > 0 && <div role="status" className="flex items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-[13px]">
+        <span>{groups.some(group => group.rows.some(row => !row.fresh)) ? "部分服务器任务刷新失败，保留上次记录"
+          : groups.length ? "部分服务器任务未能读取" : "未能读取服务器任务"}：{problems.join("、")}</span>
+        <button type="button" className="btn btn-line shrink-0 px-2" onClick={() => void refresh()}>重读任务</button>
+      </div>}
+      {anyPending && !groups.length && !problems.length && <p role="status" className="px-3 py-8 text-center text-muted">正在读取服务器任务…</p>}
+      {verified && !groups.length && <p className="px-3 py-10 text-center text-muted">没有服务器任务。离线下载、复制、解压都会出现在这里。</p>}
       {groups.map(group => (
         <section key={group.type}>
           <h3 className="px-2 pb-1 text-[12px] font-medium text-muted">{group.label}</h3>
-          <ul><AnimatePresence initial={false}>{group.list.map(task => <TaskRow key={task.id} type={group.type} task={task} onChange={() => void refresh()} />)}</AnimatePresence></ul>
+          <ul><AnimatePresence initial={false}>{group.rows.map(({ task, fresh }) => <TaskRow key={task.id} type={group.type} task={task} fresh={fresh} onChange={refresh} />)}</AnimatePresence></ul>
         </section>
       ))}
     </div>
@@ -280,52 +340,82 @@ function ClearButton({ onClick }: { onClick: () => void }) {
  * chunks already sent wait on the server. Picking the same file again sends
  * only what is missing.
  */
-function Unfinished() {
-  const list = useUploads(state => state.resumable);
+function StagedUploads({ list, liveTasks, onTasks }: { list: StagedSnapshot[]; liveTasks: ReadonlyMap<string, UploadTask>; onTasks: () => void }) {
   const resume = useUploads(state => state.resume);
   const discard = useUploads(state => state.discard);
-  const [shake, setShake] = useState("");
-  if (!list.length) return null;
+  const loadStaged = useUploads(state => state.loadResumable);
+  const stagedRead = useUploads(state => state.stagedRead);
+  const discarding = useUploads(state => state.discarding);
+  const discardErrors = useUploads(state => state.discardErrors);
+  const [confirmation, setConfirmation] = useState<StagedSnapshot | null>(null);
+  const submitted = useRef(false);
   const pick = (item: StagedSnapshot): void => {
     const input = document.createElement("input");
     input.type = "file";
     input.onchange = () => {
       const file = input.files?.[0];
       if (!file) return;
-      if (resume(item, file)) toast.success("接着传", `${item.name}，从 ${formatBytes(item.received_bytes)} 处继续`);
-      else { setShake(item.upload_id); window.setTimeout(() => setShake(""), 500); toast.error("不是同一个文件", `要选「${item.name}」，${formatBytes(item.size)}`); }
+      const result = resume(item, file);
+      if (result === "started") toast.info("接着传", `${item.name}，只补传服务器缺的部分`);
+      else if (result === "mismatch") toast.error("不是同一个文件", `要选「${item.name}」，${formatBytes(item.size)}`);
+      else toast.error("暂存上传当前不能续传", "请重读暂存记录或查看服务器任务。");
     };
     input.click();
   };
-  return (
-    <section className="mb-2">
+  const row = (item: StagedSnapshot) => {
+    const fraction = item.size ? item.received_bytes / item.size : 0;
+    const task = item.task?.id ? liveTasks.get(item.task.id) ?? item.task : undefined;
+    const busy = discarding.has(item.upload_id);
+    const allowed = stagedRead === "ready" && !busy;
+    const canDiscard = allowed && (!task || (isTerminalUploadTask(task.state) && task.state !== 2));
+    return (
+      <li key={item.upload_id} className="flex items-center gap-3 rounded-xl px-2 py-2.5">
+        <span className="relative grid size-9 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent-text"><PauseIcon size={16} weight="fill" /></span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[13px] font-medium" title={item.path}>{item.name}</p>
+          {task ? <p className="text-[12px] text-muted">{uploadTaskLabel(task)}</p> : <>
+            <p className="text-[12px] text-muted tabular">{formatBytes(item.received_bytes)} / {formatBytes(item.size)}，{formatDate(item.updated)}</p>
+            <div className="mt-1.5"><Bar value={fraction} /></div>
+          </>}
+          {discardErrors[item.upload_id] && <div className="mt-1 text-[12px] text-danger">
+            <p role="status">{discardErrors[item.upload_id]}</p>
+            <button type="button" onClick={() => void loadStaged()} className="rounded-lg px-1 text-ink underline">刷新核对</button>
+          </div>}
+        </div>
+        {task ? <button type="button" className="btn btn-ghost shrink-0 px-2 text-[12px]" onClick={onTasks}>查看任务</button>
+          : <button type="button" className="btn btn-primary h-8 shrink-0 px-3 text-[12.5px]" disabled={!allowed} onClick={() => pick(item)}><PlayIcon size={13} weight="fill" />继续</button>}
+        {(!task || task.state === 7 || task.state === 4) && <button type="button" className="icon-btn size-8 shrink-0" disabled={!canDiscard} aria-label="放弃" title="放弃，删掉已传的部分"
+          onClick={() => { submitted.current = false; setConfirmation(item); }}><XIcon size={14} /></button>}
+      </li>
+    );
+  };
+  const unfinished = list.filter(item => !item.task?.id);
+  const handedOff = list.filter(item => !!item.task?.id);
+  return <>
+    {handedOff.length > 0 && <section className="mb-2">
+      <h3 className="px-2 pb-1 pt-1.5 text-[12px] font-medium text-muted">已交给服务器的上传</h3>
+      <ul>{handedOff.map(row)}</ul>
+    </section>}
+    {unfinished.length > 0 && <section className="mb-2">
       <h3 className="px-2 pb-1 pt-1.5 text-[12px] font-medium text-muted">没传完的</h3>
       <ul>
-        <AnimatePresence initial={false}>
-          {list.map(item => {
-            const fraction = item.size ? item.received_bytes / item.size : 0;
-            return (
-              <motion.li key={item.upload_id} layout className="flex items-center gap-3 rounded-xl px-2 py-2.5"
-                initial={{ opacity: 0, y: 10 }} animate={shake === item.upload_id ? { x: [0, -8, 7, -4, 0] } : { opacity: 1, y: 0, x: 0 }}
-                exit={{ opacity: 0, x: 40, transition: { duration: 0.2 } }} transition={spring.snappy}>
-                <span className="relative grid size-9 shrink-0 place-items-center rounded-lg bg-accent-soft text-accent-text"><PauseIcon size={16} weight="fill" /></span>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-[13px] font-medium" title={item.path}>{item.name}</p>
-                  <p className="text-[12px] text-muted tabular">{formatBytes(item.received_bytes)} / {formatBytes(item.size)}，{formatDate(item.updated)}</p>
-                  <div className="mt-1.5 h-[3px] overflow-hidden rounded-full bg-[var(--hover)]">
-                    <motion.div className="h-full origin-left rounded-full bg-accent" initial={{ scaleX: 0 }} animate={{ scaleX: fraction }} transition={spring.soft} />
-                  </div>
-                </div>
-                <button className="btn btn-primary h-8 shrink-0 px-3 text-[12.5px]" onClick={() => pick(item)}><PlayIcon size={13} weight="fill" />继续</button>
-                <button className="icon-btn size-8 shrink-0" aria-label="放弃" title="放弃，删掉已传的部分" onClick={() => void discard(item.upload_id)}><XIcon size={14} /></button>
-              </motion.li>
-            );
-          })}
-        </AnimatePresence>
+        {unfinished.map(row)}
       </ul>
       <p className="px-2 pb-2 text-[11.5px] text-faint">已传的部分在服务器上保留 3 天，选同一个文件就从断开处接着传。</p>
-    </section>
-  );
+    </section>}
+    <Sheet open={!!confirmation} onClose={() => { if (!submitted.current) setConfirmation(null); }} title="放弃这次上传？"
+      footer={<><button type="button" className="btn btn-ghost" autoFocus disabled={!!confirmation && discarding.has(confirmation.upload_id)}
+        onClick={() => setConfirmation(null)}>取消</button>
+        <button type="button" className="btn btn-danger" disabled={!!confirmation && discarding.has(confirmation.upload_id)}
+          onClick={async () => {
+            if (!confirmation || submitted.current) return;
+            submitted.current = true;
+            if (!await discard(confirmation.upload_id)) toast.error("未能放弃上传", "已保留记录，请刷新核对。");
+            setConfirmation(null);
+          }}>确认放弃</button></>}>
+      <p className="break-all text-[13px]">将删除服务器上「{confirmation?.name}」已经收到的部分，之后不能接着传。</p>
+    </Sheet>
+  </>;
 }
 
 export function Transfers() {
@@ -355,10 +445,19 @@ export function Transfers() {
 function Panel() {
   const setOpen = useUi(state => state.setUploads);
   const jobs = useUploads(state => state.jobs);
-  const unfinished = useUploads(state => state.resumable.length);
+  const staged = useUploads(state => state.resumable);
+  const stagedRead = useUploads(state => state.stagedRead);
+  const stagedError = useUploads(state => state.stagedError);
+  const loadStaged = useUploads(state => state.loadResumable);
   const clearFinished = useUploads(state => state.clearFinished);
   const server = useServerTasks();
-  const [tab, setTab] = useState<"local" | "server">(() => !jobs.length && !unfinished ? "server" : "local");
+  const [tab, setTab] = useState<"local" | "server">(() => !jobs.length && !staged.length ? "server" : "local");
+  const rows = localUploadRows(jobs, staged);
+  const uploads = server.groups.find(group => group.type === "upload")?.rows ?? [];
+  const live = new Map(uploads.filter(row => row.fresh).map(row => [row.task.id, row.task]));
+  useEffect(() => { void loadStaged(); }, [loadStaged]);
+  useEffect(() => { useUploads.getState().syncServerTasks([...live.values()]); }, [uploads]);
+  const showTasks = () => setTab("server");
   return (
     <>
       <header className="flex items-center gap-1 border-b border-line p-2">
@@ -367,22 +466,27 @@ function Panel() {
             {tab === key && <motion.span layoutId="transfer-tab" className="absolute inset-0 rounded-lg bg-[var(--hover)]" transition={spring.snappy} />}
             <span className="relative">
               {key === "local"
-                ? `上传${jobs.length + unfinished ? ` ${jobs.length + unfinished}` : ""}`
+                ? `上传${rows.jobs.length + rows.staged.length ? ` ${rows.jobs.length + rows.staged.length}` : ""}`
                 : <>服务器任务{server.running ? <span className="ml-1 text-accent-text tabular">{server.running}</span> : null}</>}
             </span>
           </button>
         ))}
         <span className="flex-1" />
-        {tab === "local" && jobs.some(job => job.state !== "running" && job.state !== "queued") && <ClearButton onClick={clearFinished} />}
+        {tab === "local" && jobs.some(job => job.state === "done" || job.state === "error" || job.state === "canceled" || (job.state === "server" && isTerminalUploadTask(job.task?.state))) && <ClearButton onClick={clearFinished} />}
         {tab === "server" && server.finished && <ClearButton onClick={() => void server.clearFinished().catch(error => toast.error("没有清除", error))} />}
         <button className="icon-btn size-8" onClick={() => setOpen(false)} aria-label="关闭"><XIcon size={15} /></button>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {tab === "local" ? (
           <>
-            <Unfinished />
-            {jobs.length ? <ul><AnimatePresence initial={false}>{[...jobs].reverse().map(job => <JobRow key={job.id} job={job} />)}</AnimatePresence></ul>
-              : !unfinished && <p className="px-3 py-10 text-center text-muted">还没有上传。把文件拖进窗口即可开始。</p>}
+            {stagedRead === "error" && <div role="status" className="flex items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-[13px]">
+              <span title={stagedError}>{staged.length ? "暂存上传刷新失败，显示上次记录" : "未能读取暂存上传"}</span>
+              <button type="button" className="btn btn-line shrink-0 px-2" onClick={() => void loadStaged()}>重读暂存记录</button>
+            </div>}
+            <StagedUploads list={rows.staged} liveTasks={live} onTasks={showTasks} />
+            {rows.jobs.length ? <ul><AnimatePresence initial={false}>{rows.jobs.map(job => <JobRow key={job.id} job={job} observed={!!job.task && live.has(job.task.id)} onTasks={showTasks} />)}</AnimatePresence></ul>
+              : !rows.staged.length && (stagedRead === "ready" ? <p className="px-3 py-10 text-center text-muted">没有本地上传或暂存记录。</p>
+                : stagedRead !== "error" && <p role="status" className="px-3 py-10 text-center text-muted">正在读取暂存上传…</p>)}
           </>
         ) : <ServerTasks state={server} />}
       </div>

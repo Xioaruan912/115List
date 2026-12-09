@@ -24,20 +24,33 @@ type Sharing struct {
 }
 
 func (s *Sharing) Valid() bool {
+	return s.AllowsVisits() && !s.VisitLimitReached()
+}
+
+func (s *Sharing) VisitLimitReached() bool {
+	return s.MaxAccessed > 0 && s.Accessed >= s.MaxAccessed
+}
+
+// AllowsVisits checks the policy shared by fresh and previously counted visits.
+func (s *Sharing) AllowsVisits() bool {
 	if s.Disabled {
-		return false
-	}
-	if s.MaxAccessed > 0 && s.Accessed >= s.MaxAccessed {
 		return false
 	}
 	if len(s.Files) == 0 {
 		return false
 	}
-	if s.Creator == nil || !s.Creator.CanShare() {
+	if s.Creator == nil || s.Creator.Disabled || !s.Creator.CanShare() {
 		return false
 	}
 	if s.Expires != nil && !s.Expires.IsZero() && s.Expires.Before(time.Now()) {
 		return false
+	}
+	if !s.Creator.IsAdmin() {
+		for _, path := range s.Files {
+			if !s.Creator.Sees(path) {
+				return false
+			}
+		}
 	}
 	return true
 }

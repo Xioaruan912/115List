@@ -17,7 +17,6 @@ import { applyTheme } from "../components/theme";
 import { usePrefs } from "../stores/prefs";
 import { PosterWall } from "../components/PosterWall";
 import { SplitText } from "../components/SplitText";
-import { ApiError } from "../lib/api";
 import { formatBytes, formatDate } from "../lib/format";
 import { kindOf } from "../lib/kind";
 import { preferSubtitle, subtitlesFor, type SubtitleTrack } from "../lib/subtitles";
@@ -26,8 +25,7 @@ import { basename, decodePath, encodePath, join, parent, segments } from "../lib
 import { sortObjs } from "../lib/sort";
 import type { Obj } from "../lib/types";
 import { useSession } from "../stores/session";
-import { ErrorState } from "../components/ErrorState";
-import { explain } from "../lib/errors";
+import { asksShareCode, classifyShareFailure, type ShareFailure } from "../lib/shareFailure";
 
 const Markdown = lazy(() => import("../components/Markdown"));
 
@@ -51,8 +49,27 @@ function chooseTheme(next: ShareTheme, set: (theme: ShareTheme) => void): void {
   set(next);
 }
 
-function wrongCode(error: unknown): boolean {
-  return error instanceof ApiError && error.code === 403;
+function readCode(sid: string, search: string): string {
+  const link = new URLSearchParams(search);
+  const explicit = link.get("pw") ?? link.get("pwd");
+  if (explicit !== null) return explicit;
+  try { return localStorage.getItem(codeKey(sid)) ?? sessionStorage.getItem(codeKey(sid)) ?? ""; }
+  catch { return ""; }
+}
+
+function ShareProblem({ failure, busy, onRetry, compact = false }: { failure: ShareFailure; busy: boolean; onRetry: () => void; compact?: boolean }) {
+  const Heading = compact ? "h2" : "h1";
+  return (
+    <motion.div className={`${compact ? "mx-2" : "max-w-sm"} flex flex-col items-center gap-4 text-center`}
+      initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={spring.soft}>
+      {!compact && <span aria-hidden className="grid size-16 place-items-center rounded-[20px] bg-[var(--hover)] text-muted"><LinkBreakIcon size={30} /></span>}
+      <div role="status" className="space-y-2">
+        <Heading className={`${compact ? "text-lg" : "text-[26px]"} font-semibold tracking-tight text-ink`}>{failure.title}</Heading>
+        <p className="text-muted">{failure.hint}</p>
+      </div>
+      {failure.retry && <button type="button" className="btn btn-primary min-h-11 px-5" disabled={busy} onClick={onRetry}>{busy ? "重试中…" : "重试"}</button>}
+    </motion.div>
+  );
 }
 
 /** Where we are: /@s/<id>/<path inside the share>. */
@@ -66,14 +83,16 @@ function useShareLocation(): { sid: string; path: string; go: (path: string) => 
 
 /* -------------------------------------------------------------- code gate */
 
-function Gate({ title, initial, failures, busy, onSubmit }: { title: string; initial: string; failures: number; busy: boolean; onSubmit: (code: string) => void }) {
-  const [code, setCode] = useState(initial);
+function Gate({ title, draft, onChange, failure, failureTick, busy, onSubmit }: {
+  title: string; draft: string; onChange: (value: string) => void; failure: ShareFailure | null; failureTick: number;
+  busy: boolean; onSubmit: (code: string) => void;
+}) {
   const [scope, animateCard] = useAnimate<HTMLFormElement>();
-  const error = failures > 0;
+  const error = !busy && !!failureTick;
   useEffect(() => {
-    if (failures && scope.current) void animateCard(scope.current, { x: [0, -14, 12, -8, 4, 0] }, { duration: 0.5 });
-  }, [failures, animateCard, scope]);
-  const submit = (event: FormEvent): void => { event.preventDefault(); if (code.trim()) onSubmit(code.trim()); };
+    if (failureTick && scope.current) void animateCard(scope.current, { x: [0, -14, 12, -8, 4, 0] }, { duration: 0.5 });
+  }, [failureTick, animateCard, scope]);
+  const submit = (event: FormEvent): void => { event.preventDefault(); if (!busy && draft.trim()) onSubmit(draft.trim()); };
   return (
     <motion.form ref={scope} onSubmit={submit} className="relative w-full max-w-[360px]"
       initial={{ opacity: 0, y: 60, rotateX: 50 }} animate={{ opacity: 1, y: 0, rotateX: 0 }}
@@ -84,20 +103,23 @@ function Gate({ title, initial, failures, busy, onSubmit }: { title: string; ini
         exit={{ y: -50, rotate: -5, opacity: 0, transition: { duration: 0.55, ease: [0.5, 0, 0.75, 0] } }}>
         <span className="grid size-12 place-items-center rounded-2xl bg-accent text-accent-ink"><LockKeyIcon size={22} weight="fill" /></span>
         <h1 className="mt-5 text-[22px] font-semibold tracking-tight text-ink">{title}</h1>
-        <p className="mt-1 text-[13.5px] text-muted">这是一个私密分享，输入提取码就能看到。</p>
+        <p className="mt-1 text-[13.5px] text-muted">请输入分享人给你的提取码。</p>
         <label className="mt-5 block">
           <span className="label">提取码</span>
-          <input className="field bg-[var(--bg)] font-mono text-[18px] tracking-[0.3em]" value={code} autoFocus autoComplete="off" spellCheck={false}
-            onChange={event => setCode(event.target.value.replace(/\s/g, ""))} aria-invalid={error} />
+          <input className="field bg-[var(--bg)] font-mono text-[18px] tracking-[0.3em]" value={draft} autoFocus autoComplete="off" spellCheck={false}
+            onChange={event => onChange(event.target.value.replace(/\s/g, ""))} aria-invalid={error} />
         </label>
         <AnimatePresence>
-          {error && <motion.p className="mt-2 text-[13px] text-danger" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>提取码不对，再试一次</motion.p>}
+          {!busy && failure && <motion.div role="alert" className="mt-2 space-y-1 text-[13px]" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+            <p className={error ? "text-danger" : "text-ink"}>{failure.title}</p>
+            {failure.kind !== "wrong-code" && <p className="text-muted">{failure.hint}</p>}
+          </motion.div>}
         </AnimatePresence>
       </motion.div>
       <div className="ticket-cut mx-[18px]" style={{ "--raised": "var(--bg)" } as CSSProperties} aria-hidden />
       <motion.div className="hairline rounded-b-[22px] bg-surface px-6 pb-6 pt-5" style={{ boxShadow: "var(--shadow-lift)" }}
         exit={{ y: 70, rotate: 7, opacity: 0, transition: { duration: 0.6, ease: [0.5, 0, 0.75, 0] } }}>
-        <button className="btn btn-primary h-11 w-full" type="submit" disabled={!code.trim() || busy}>{busy ? "核对中…" : "入场"}</button>
+        <button className="btn btn-primary h-11 w-full" type="submit" disabled={!draft.trim() || busy}>{busy ? "核对中…" : failure?.retry ? "重试" : "入场"}</button>
       </motion.div>
     </motion.form>
   );
@@ -213,15 +235,16 @@ function Single({ obj, url, share, online, onSearchSubtitles }: { obj: Obj; url:
 export function SharePage() {
   const { sid, path, go } = useShareLocation();
   const search = useSearch();
+  return <ShareVisit key={sid} sid={sid} path={path} go={go} search={search} />;
+}
+
+function ShareVisit({ sid, path, go, search }: { sid: string; path: string; go: (path: string) => void; search: string }) {
   const siteTitle = useSession(state => state.settings.site_title) || "OpenList";
   const signedIn = useSession(state => state.status === "ready");
   // The code comes from the link (?pw=, or ?pwd= from older links) or from what
   // this device already typed: once a code is known here, the page opens itself.
-  const [code, setCode] = useState(() => {
-    const link = new URLSearchParams(search);
-    return link.get("pw") ?? link.get("pwd") ?? localStorage.getItem(codeKey(sid)) ?? sessionStorage.getItem(codeKey(sid)) ?? "";
-  });
-  const [failures, setFailures] = useState(0);
+  const [code, setCode] = useState(() => readCode(sid, search));
+  const [draft, setDraft] = useState(code);
   const [gate, setGate] = useState(false);
   const [open, setOpen] = useState<Obj | null>(null);
   // A file picked in 片库: it is not in the folder the page has open.
@@ -239,12 +262,15 @@ export function SharePage() {
   }, [theme]);
   useEffect(() => () => { applyTheme(usePrefs.getState().theme); }, []);
 
-  const info = useQuery({ queryKey: ["share-get", sid, path, code], queryFn: () => visit.get(sid, path, code), retry: false, staleTime: 60_000 });
-  const isDir = info.data?.is_dir;
-  const list = useQuery({ queryKey: ["share-list", sid, path, code], queryFn: ({ signal }) => visit.list(sid, path, code, signal), enabled: !!isDir, retry: false, staleTime: 60_000 });
-  const items = useMemo(() => sortObjs(list.data?.content ?? [], "name", false), [list.data]);
+  const info = useQuery({ queryKey: ["share-get", sid, path, code], queryFn: ({ signal }) => visit.get(sid, path, code, signal), retry: false, staleTime: 60_000, networkMode: "always" });
+  const verified = info.isSuccess ? info.data : undefined;
+  const isDir = verified?.is_dir;
+  const list = useQuery({ queryKey: ["share-list", sid, path, code], queryFn: ({ signal }) => visit.list(sid, path, code, signal), enabled: !!isDir, retry: false, staleTime: 60_000, networkMode: "always" });
+  const listData = list.isSuccess ? list.data : undefined;
+  const listFailure = list.isError ? classifyShareFailure(list.error) : null;
+  const items = useMemo(() => sortObjs(listData?.content ?? [], "name", false), [listData]);
   // 片库 or 文件: the share's films listed like the library when it holds any.
-  const scope = useQuery({ queryKey: ["share-scope", sid, code], queryFn: () => shareLibraryScope(sid, code), enabled: !!info.data, retry: false, staleTime: 5 * 60_000 });
+  const scope = useQuery({ queryKey: ["share-scope", sid, code], queryFn: () => shareLibraryScope(sid, code), enabled: !!verified, retry: false, staleTime: 5 * 60_000 });
   const modeKey = `tgvio-web:share-mode:${sid}`;
   // A share of one film or one series opens on its own page (backdrop, poster,
   // 播放); a share of many shows them as 片库. Deciding needs the title lookup.
@@ -268,29 +294,30 @@ export function SharePage() {
 
   useEffect(() => {
     if (info.isSuccess && code) {
-      localStorage.setItem(codeKey(sid), code);
-      sessionStorage.setItem(codeKey(sid), code);
+      try {
+        localStorage.setItem(codeKey(sid), code);
+        sessionStorage.setItem(codeKey(sid), code);
+      } catch { /* private storage may be unavailable; the code remains in this page */ }
     }
   }, [info.isSuccess, code, sid]);
   useEffect(() => {
-    document.title = `${info.data && !info.data.is_dir ? info.data.name : "分享"} - ${siteTitle}`;
-  }, [info.data, siteTitle]);
+    document.title = `${verified && !verified.is_dir ? verified.name : "分享"} - ${siteTitle}`;
+  }, [verified, siteTitle]);
 
-  const locked = info.isError && wrongCode(info.error);
-  const dead = info.isError && !locked;
-  // Once the gate is up it stays up while a code is being checked, and only
-  // tears open when the share actually loads: a wrong code shakes it instead.
+  const failure = info.isError ? classifyShareFailure(info.error) : null;
+  const locked = asksShareCode(failure);
+  // Keep the same form and draft while checking a code or retrying a transport
+  // error. A terminal expiry or permission failure replaces the form.
   useEffect(() => {
     if (locked) setGate(true);
-    else if (info.data) setGate(false);
-  }, [locked, info.data]);
-  useEffect(() => {
-    if (locked && code) setFailures(n => n + 1);
-  }, [info.errorUpdatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
-  const showGate = (gate || locked) && !info.data;
-  const title = path === "/" ? (info.data && info.data.name !== sid ? info.data.name : `${items.length || ""} 个文件`.trim()) : segments(path).at(-1) ?? "";
+    else if (verified) setGate(false);
+  }, [locked, verified]);
+  const showGate = !verified && (locked || (gate && (!failure || failure.retry)));
+  const failureTick = failure?.kind === "wrong-code" && !!code && draft === code ? info.errorUpdatedAt : 0;
+  const gateFailure = failure?.kind === "wrong-code" ? (failureTick ? failure : null) : failure;
+  const title = path === "/" ? (verified && verified.name !== sid ? verified.name : `${items.length || ""} 个文件`.trim()) : segments(path).at(-1) ?? "";
   const crumbs = segments(path);
-  const readme = list.data?.readme || info.data?.readme || "";
+  const readme = listData?.readme || verified?.readme || "";
   const totalBytes = items.reduce((sum, item) => sum + (item.is_dir ? 0 : item.size), 0);
 
   return (
@@ -317,19 +344,12 @@ export function SharePage() {
               animate={{ scale: [1, 0.82, 1], rotate: [0, 90, 180] }} transition={{ duration: 1.2, repeat: Infinity, ease: "easeInOut" }} />
           )}
           {showGate && (
-            <Gate key="gate" title="有人给你分享了文件" initial={code} failures={failures} busy={info.isFetching}
-              onSubmit={next => { if (next === code) void info.refetch(); else setCode(next); }} />
+            <Gate key="gate" title="有人给你分享了文件" draft={draft} onChange={setDraft}
+              failure={gateFailure} failureTick={failureTick} busy={info.isFetching}
+              onSubmit={next => { setGate(true); if (next === code) void info.refetch(); else setCode(next); }} />
           )}
-          {dead && (
-            <motion.div key="dead" className="flex max-w-sm flex-col items-center gap-4 text-center" initial={{ opacity: 0, y: 30 }} animate={{ opacity: 1, y: 0 }} transition={spring.soft}>
-              <motion.span className="grid size-16 place-items-center rounded-[20px] bg-[var(--hover)] text-muted" initial={{ rotate: 0 }} animate={{ rotate: [0, -12, 10, -6, 0] }} transition={{ delay: 0.4, duration: 0.7 }}>
-                <LinkBreakIcon size={30} />
-              </motion.span>
-              <h1 className="text-[26px] font-semibold tracking-tight text-ink">链接已失效</h1>
-              <p className="text-muted">{/expired|no longer valid/i.test(info.error.message) ? "分享已过期，或访问次数已经用完。" : /not exist/i.test(info.error.message) ? "这个分享不存在，可能已被删除。" : explain(info.error).hint}</p>
-            </motion.div>
-          )}
-          {info.data && (
+          {failure && !showGate && <ShareProblem key="problem" failure={failure} busy={info.isFetching} onRetry={() => void info.refetch()} />}
+          {verified && (
             <motion.section key="content" className="hairline w-full overflow-hidden rounded-[26px] bg-surface/85 backdrop-blur-2xl"
               style={{ boxShadow: "var(--shadow-float)", transformPerspective: 1400, transformOrigin: "50% 0%" }}
               initial={{ opacity: 0, rotateX: 38, y: 90, scale: 0.94 }} animate={{ opacity: 1, rotateX: 0, y: 0, scale: 1 }} transition={{ ...spring.soft, delay: 0.1 }}>
@@ -363,14 +383,14 @@ export function SharePage() {
                     </div>
                   )}
                 </div>
-                {isDir && list.data && !isTitle && (
+                {isDir && listData && !isTitle && (
                   <p className="mt-2 text-[13px] text-muted tabular">
                     {showLibrary ? "按海报浏览这个分享里的影视" : `${items.length} 项${totalBytes ? `，${formatBytes(totalBytes)}` : ""}`}
                   </p>
                 )}
               </div>
               <div className="px-3 pb-6 sm:px-6 sm:pb-8">
-                {!isDir && <div className="px-2"><Single obj={info.data} url={info.data.raw_url || shareFileUrl(sid, path, code)} share={{ sid, code, path }} online={online} onSearchSubtitles={() => setSubFor(path)} /></div>}
+                {!isDir && <div className="px-2"><Single obj={verified} url={verified.raw_url || shareFileUrl(sid, path, code)} share={{ sid, code, path }} online={online} onSearchSubtitles={() => setSubFor(path)} /></div>}
                 {/* A folder that is a film or a series: its page, as in the drive. */}
                 {isTitle && (
                   <div className="mb-5 mt-1 px-2 sm:px-3">
@@ -391,8 +411,8 @@ export function SharePage() {
                     {Array.from({ length: 10 }, (_, i) => <div key={i} className="enter p-1.5" style={{ "--i": i } as CSSProperties}><div className="aspect-[4/3] rounded-[12px] bg-[var(--hover)]" /><div className="mt-2 h-3.5 w-2/3 rounded bg-[var(--hover)]" /></div>)}
                   </div>
                 )}
-                {isDir && !showLibrary && list.isError && <ErrorState className="mx-2" error={list.error} onRetry={() => list.refetch()} />}
-                {isDir && !showLibrary && list.data && items.length === 0 && <p className="px-2 text-muted">这个文件夹是空的。</p>}
+                {isDir && !showLibrary && listFailure && <ShareProblem compact failure={listFailure} busy={list.isFetching} onRetry={() => void list.refetch()} />}
+                {isDir && !showLibrary && listData && items.length === 0 && <p className="px-2 text-muted">这个文件夹是空的。</p>}
                 {isDir && !showLibrary && items.length > 0 && (
                   <LayoutGroup>
                     <div className="grid grid-cols-2 gap-1 sm:grid-cols-4 lg:grid-cols-5">

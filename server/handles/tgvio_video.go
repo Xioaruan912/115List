@@ -92,44 +92,51 @@ type tgvioVideoReq struct {
 }
 
 // resolveVideoPath turns the request into a real path the caller may read.
-func resolveVideoPath(c *gin.Context, req *tgvioVideoReq) (string, int, error) {
+func resolveVideoPath(c *gin.Context, req *tgvioVideoReq) (string, *shareScope, int, error) {
 	if req.Share != "" {
-		s, err := op.GetSharingById(req.Share)
+		scope, err := openShareScope(c, req.Share, req.SharePwd)
 		if err != nil {
-			return "", 404, errs.SharingNotFound
-		}
-		if !s.Valid() {
-			return "", 410, errs.InvalidSharing
-		}
-		if !s.Verify(req.SharePwd) {
-			return "", 403, errs.WrongShareCode
+			return "", nil, shareMediaErrorCode(err), err
 		}
 		path := utils.FixAndCleanPath(req.Path)
-		if len(s.Files) != 1 && path == "/" {
-			return "", 400, errors.New("not a file")
+		if len(scope.sharing.Files) != 1 && path == "/" {
+			return "", nil, 400, errors.New("not a file")
 		}
-		real, err := op.GetSharingUnwrapPath(s, path)
-		return real, 500, err
+		real, err := op.GetSharingUnwrapPath(scope.sharing, path)
+		return real, scope, 500, err
 	}
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
 	if user.IsGuest() && user.Disabled {
-		return "", 401, errors.New("Guest user is disabled, login please")
+		return "", nil, 401, errors.New("Guest user is disabled, login please")
 	}
 	real, err := user.JoinPath(req.Path)
 	if err != nil {
-		return "", 403, err
+		return "", nil, 403, err
 	}
 	if isSubProfileRequest(c) && isSubProfileBlockedRealPath(real) {
-		return "", 403, errors.New("password is incorrect or you have no permission")
+		return "", nil, 403, errors.New("password is incorrect or you have no permission")
 	}
 	meta, err := op.GetNearestMeta(real)
 	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		return "", 500, err
+		return "", nil, 500, err
 	}
 	if !webCanAccess(user, meta, real, req.Password) {
-		return "", 403, errors.New("password is incorrect or you have no permission")
+		return "", nil, 403, errors.New("password is incorrect or you have no permission")
 	}
-	return real, 200, nil
+	return real, nil, 200, nil
+}
+
+func shareMediaErrorCode(err error) int {
+	switch {
+	case errors.Is(err, errs.SharingNotFound):
+		return 404
+	case errors.Is(err, errs.InvalidSharing), errors.Is(err, errs.ShareVisitLimit):
+		return 410
+	case errors.Is(err, errs.WrongShareCode):
+		return 403
+	default:
+		return 500
+	}
 }
 
 // TgvioVideo: POST /api/tgvio/video {path, password} or {share, share_pwd, path}
@@ -139,7 +146,7 @@ func TgvioVideo(c *gin.Context) {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	real, code, err := resolveVideoPath(c, &req)
+	real, scope, code, err := resolveVideoPath(c, &req)
 	if err != nil {
 		common.ErrorResp(c, err, code)
 		return
@@ -152,6 +159,21 @@ func TgvioVideo(c *gin.Context) {
 	}
 	cloud, ok := storage.(tgvio.CloudVideo)
 	if !ok {
+		if scope != nil {
+			obj, err := op.Get(c.Request.Context(), storage, actual)
+			if err != nil {
+				common.ErrorResp(c, err, 404)
+				return
+			}
+			if obj.IsDir() {
+				common.ErrorStrResp(c, "not a file", 400)
+				return
+			}
+			if err = scope.claim(c); err != nil {
+				common.ErrorResp(c, err, shareMediaErrorCode(err))
+				return
+			}
+		}
 		common.SuccessResp(c, gin.H{"qualities": []tgvio.CloudQuality{}, "private": priv})
 		return
 	}
@@ -161,6 +183,10 @@ func TgvioVideo(c *gin.Context) {
 		return
 	}
 	qualities, err := cloud.CloudQualities(c.Request.Context(), obj)
+	if claimErr := scope.claim(c); claimErr != nil {
+		common.ErrorResp(c, claimErr, shareMediaErrorCode(claimErr))
+		return
+	}
 	if err != nil || len(qualities) == 0 {
 		reason := ""
 		if err != nil {

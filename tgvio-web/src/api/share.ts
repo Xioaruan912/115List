@@ -40,7 +40,7 @@ const sharePath = (id: string, path: string): string => `/@s/${id}${path === "/"
 export const visit = {
   list: (id: string, path: string, pwd: string, signal?: AbortSignal) =>
     post<FsList>("/fs/list", { path: sharePath(id, path), password: pwd, page: 1, per_page: 0, refresh: false }, undefined, signal),
-  get: (id: string, path: string, pwd: string) => post<FsGet>("/fs/get", { path: sharePath(id, path), password: pwd }),
+  get: (id: string, path: string, pwd: string, signal?: AbortSignal) => post<FsGet>("/fs/get", { path: sharePath(id, path), password: pwd }, undefined, signal),
 };
 
 /**

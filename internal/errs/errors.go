@@ -27,6 +27,7 @@ var (
 	WrongShareCode  = errors.New("wrong share code")
 	InvalidSharing  = errors.New("invalid sharing")
 	SharingNotFound = errors.New("sharing not found")
+	ShareVisitLimit = errors.New("the share visit limit has been reached")
 )
 
 // NewErr wrap constant error with an extra message
