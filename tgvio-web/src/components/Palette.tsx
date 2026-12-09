@@ -3,7 +3,7 @@ import {
   ListBulletsIcon, ListChecksIcon, MagnifyingGlassIcon, MoonIcon, PushPinIcon, SignOutIcon, SquaresFourIcon, SunIcon, UploadSimpleIcon, UsersIcon,
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
@@ -13,6 +13,7 @@ import { library as fetchLibrary, posterSrc } from "../api/posters";
 import { passwordFor, useDir } from "../hooks/useDir";
 import { kindOf } from "../lib/kind";
 import { spring } from "../lib/motion";
+import { useOverlayFocus } from "../lib/overlayFocus";
 import { basename, encodePath, join, parent } from "../lib/path";
 import { can, isAdmin, isGuest, Perm } from "../lib/perm";
 import { usePins } from "../stores/pins";
@@ -81,7 +82,25 @@ function PaletteBody({ path }: { path: string }) {
   const blur = usePrefs(state => state.blur);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
+  const present = useIsPresent();
+  const panel = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  useOverlayFocus({
+    layer: panel, present, initial: "input", loop: true, restoreCurrentViewAfterNavigation: true,
+    // TopBar replaces its search button with a layout placeholder while we
+    // are open. Use the re-mounted trigger if the original element is gone.
+    fallback: () => document.querySelector<HTMLElement>('#root header button[aria-label="搜索"]'),
+    canTakeFocus: () => {
+      const ui = useUi.getState();
+      const profiles = useProfiles.getState();
+      return ui.palette && !(ui.dialog || ui.viewer || profiles.switcherOpen || profiles.managerOpen);
+    },
+    canReturn: () => {
+      const ui = useUi.getState();
+      const profiles = useProfiles.getState();
+      return !(ui.palette || ui.dialog || ui.viewer || ui.menu || ui.uploads || ui.tasks || profiles.switcherOpen || profiles.managerOpen);
+    },
+  });
   const term = query.trim();
   const debounced = useDebounced(term, 320);
   const indexed = !!settings.search_index && settings.search_index !== "none";
@@ -169,7 +188,7 @@ function PaletteBody({ path }: { path: string }) {
             if (it.file) {
               const dir = parent(it.path);
               navigate(encodePath(dir));
-              setTimeout(() => useUi.getState().openViewer(dir, basename(it.path), null), 350);
+              useUi.getState().openViewer(dir, basename(it.path), null);
             } else {
               navigate(encodePath(it.path));
             }
@@ -218,7 +237,7 @@ function PaletteBody({ path }: { path: string }) {
         run: () => {
           close();
           if (hit.is_dir) navigate(encodePath(full));
-          else { navigate(encodePath(hit.parent)); setTimeout(() => useUi.getState().openViewer(hit.parent, hit.name, null), 450); }
+          else { navigate(encodePath(hit.parent)); useUi.getState().openViewer(hit.parent, hit.name, null); }
         },
       });
     }
@@ -233,7 +252,7 @@ function PaletteBody({ path }: { path: string }) {
         run: () => {
           close();
           if (node.is_dir) navigate(encodePath(full));
-          else { navigate(encodePath(node.parent)); setTimeout(() => useUi.getState().openViewer(node.parent, node.name, null), 450); }
+          else { navigate(encodePath(node.parent)); useUi.getState().openViewer(node.parent, node.name, null); }
         },
       });
     }
@@ -281,21 +300,27 @@ function PaletteBody({ path }: { path: string }) {
 
   useEffect(() => { setActive(0); }, [query]);
   useEffect(() => {
+    if (!present) return;
     const onEsc = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") { event.preventDefault(); setPalette(false); }
+      const ui = useUi.getState();
+      if (event.key === "Escape" && !event.isComposing && ui.palette && !ui.dialog && !ui.viewer) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setPalette(false);
+      }
     };
-    window.addEventListener("keydown", onEsc);
-    return () => window.removeEventListener("keydown", onEsc);
-  }, [setPalette]);
+    window.addEventListener("keydown", onEsc, true);
+    return () => window.removeEventListener("keydown", onEsc, true);
+  }, [present, setPalette]);
   useEffect(() => {
     listRef.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
   }, [active]);
 
   const onKey = (event: React.KeyboardEvent): void => {
+    if (event.nativeEvent.isComposing) return;
     if (event.key === "ArrowDown") { event.preventDefault(); setActive(index => Math.min(entries.length - 1, index + 1)); }
     else if (event.key === "ArrowUp") { event.preventDefault(); setActive(index => Math.max(0, index - 1)); }
     else if (event.key === "Enter" && event.target instanceof HTMLInputElement) { event.preventDefault(); entries[active]?.run(); }
-    else if (event.key === "Escape") { event.preventDefault(); close(); }
   };
 
   let lastSection = "";
@@ -303,6 +328,11 @@ function PaletteBody({ path }: { path: string }) {
     <div className="fixed inset-0 z-50 flex justify-center px-3 pt-[max(12px,env(safe-area-inset-top))] sm:pt-[12vh]">
       <motion.div className="absolute inset-0 bg-scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={close} />
       <motion.div
+        ref={panel}
+        role="dialog"
+        aria-modal="true"
+        aria-label="搜索文件和命令"
+        tabIndex={-1}
         layoutId="palette"
         transition={spring.sheet}
         className="relative flex h-fit max-h-[min(560px,80dvh)] w-full max-w-[620px] flex-col overflow-hidden bg-raised hairline"
@@ -312,7 +342,6 @@ function PaletteBody({ path }: { path: string }) {
         <motion.div className="flex items-center gap-3 border-b border-line px-4" initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { delay: 0.08 } }}>
           <MagnifyingGlassIcon size={18} className="shrink-0 text-muted" />
           <input
-            autoFocus
             value={query}
             onChange={event => setQuery(event.target.value)}
             placeholder="搜索文件、片名，或输入命令"

@@ -3,8 +3,8 @@ import {
   MagnifyingGlassPlusIcon, MagnetIcon, MonitorPlayIcon, MusicNoteIcon, RowsIcon, ShareNetworkIcon, TrashIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
-import { animate, AnimatePresence, motion, useMotionValue, useTransform, type MotionValue, type PanInfo } from "motion/react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { animate, AnimatePresence, motion, useIsPresent, useMotionValue, useTransform, type MotionValue, type PanInfo } from "motion/react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { cloudVideo } from "../api/fs";
 import { passwordFor, useDir } from "../hooks/useDir";
@@ -15,6 +15,7 @@ import { formatBytes, formatDate } from "../lib/format";
 import { galleryKind, kindOf, type Kind } from "../lib/kind";
 import { downloadUrl, absolute, proxyUrl } from "../lib/links";
 import { spring } from "../lib/motion";
+import { useOverlayFocus } from "../lib/overlayFocus";
 import { extname, join } from "../lib/path";
 import { can, Perm } from "../lib/perm";
 import { loadPreferredExternal, savePreferredExternal, sortExternalPlayers } from "../lib/playerPrefs";
@@ -24,6 +25,7 @@ import { onlineSubtitles } from "../api/subtitles";
 import type { Obj } from "../lib/types";
 import { useAudio } from "../stores/audio";
 import { usePrefs } from "../stores/prefs";
+import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
 import { rectOf, useUi, type Rect } from "../stores/ui";
 import { ArchiveView } from "./ArchiveView";
@@ -68,8 +70,12 @@ function panelBox(vw: number, vh: number, mobile: boolean): Box {
 }
 
 /** Where the tile for this file sits right now, if it is on screen. */
+function fileTile(name: string): HTMLElement | null {
+  return [...document.querySelectorAll<HTMLElement>('[data-view="active"] [data-name]')].find(tile => tile.dataset.name === name) ?? null;
+}
+
 function tileRect(name: string): Rect | null {
-  const tile = document.querySelector(`[data-view="active"] [data-name="${CSS.escape(name)}"]`);
+  const tile = fileTile(name);
   const rect = rectOf(tile?.querySelector("[data-thumb]") ?? tile);
   if (!rect || rect.y + rect.height < 0 || rect.y > innerHeight) return null;
   return rect;
@@ -278,12 +284,42 @@ function Strip({ items, current, onPick }: { items: Obj[]; current: number; onPi
   );
 }
 
-function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: Rect | null }) {
+type ViewerSession = NonNullable<ReturnType<typeof useUi.getState>["viewer"]>;
+
+function ViewerBody({ session }: { session: ViewerSession }) {
+  const { dir, name, origin } = session;
   const list = useDir(dir);
   const sortKey = usePrefs(state => state.sortKey);
   const sortDesc = usePrefs(state => state.sortDesc);
   const me = useSession(state => state.me);
-  const closeViewer = useUi(state => state.closeViewer);
+  const present = useIsPresent();
+  const layer = useRef<HTMLDivElement>(null);
+  const closeTimer = useRef(0);
+  const closeStarted = useRef(false);
+  const closeViewer = useCallback(() => {
+    clearTimeout(closeTimer.current);
+    const ui = useUi.getState();
+    if (ui.viewer === session) ui.closeViewer();
+  }, [session]);
+  const canTakeFocus = useCallback(() => {
+    const ui = useUi.getState();
+    const profiles = useProfiles.getState();
+    return ui.viewer === session && !(ui.dialog || ui.palette || profiles.switcherOpen || profiles.managerOpen);
+  }, [session]);
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
+  useOverlayFocus({
+    layer, present, initial: "[data-close-viewer]",
+    fallback: () => {
+      const tile = fileTile(name);
+      return [...(tile?.querySelectorAll<HTMLElement>('button, [role="button"][tabindex]') ?? [])].find(control => control.getAttribute("aria-label") === name) ?? null;
+    },
+    canTakeFocus,
+    canReturn: () => {
+      const ui = useUi.getState();
+      const profiles = useProfiles.getState();
+      return !(ui.viewer || ui.palette || ui.dialog || ui.menu || ui.uploads || ui.tasks || profiles.switcherOpen || profiles.managerOpen);
+    },
+  });
   const openDialog = useUi(state => state.openDialog);
   const mobile = useIsMobile();
   const resourceRoot = useResourceRoot();
@@ -310,6 +346,14 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
     if (current >= files.length) setCurrent(files.length - 1);
   }, [files, current, list.data, closeViewer]);
   const obj = files[current] as Obj | undefined;
+  // The preview can open before its directory data arrives. Move on from the
+  // loading surface only if focus is still there; leave any media focus alone.
+  useLayoutEffect(() => {
+    const panel = layer.current;
+    if (present && obj && panel && panel === document.activeElement && canTakeFocus()) {
+      panel.querySelector<HTMLElement>("[data-close-viewer]")?.focus({ preventScroll: true });
+    }
+  }, [obj, present, canTakeFocus]);
   const isIso = !!obj && /\.iso$/i.test(obj.name);
   const kind = obj ? kindOf(obj) : "file";
   const media = kind === "image" || kind === "video";
@@ -402,7 +446,8 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
 
   // Closing: shrink back into the tile of whatever is showing now.
   const close = useCallback(() => {
-    if (closing) return;
+    if (closeStarted.current || useUi.getState().viewer !== session) return;
+    closeStarted.current = true;
     setClosing(true);
     const target = obj ? tileRect(obj.name) : null;
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -417,20 +462,22 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
       animate(x, to.x, spring.sheet),
       animate(y, [yNow, to.y], spring.sheet),
       animate(scale, to.scale, spring.sheet),
-    ]).then(() => closeViewer());
-    window.setTimeout(closeViewer, 650);
-  }, [closing, obj, box, closeViewer, resetZoom, x, y, scale, combinedScale]);
+    ]).then(closeViewer, closeViewer);
+    closeTimer.current = window.setTimeout(closeViewer, 650);
+  }, [session, obj, box, closeViewer, resetZoom, x, y, scale, combinedScale]);
 
   useEffect(() => {
+    if (!present) return;
     const onKey = (event: KeyboardEvent): void => {
-      if (useUi.getState().dialog) return;
+      const ui = useUi.getState();
+      if (event.defaultPrevented || ui.viewer !== session || ui.dialog || ui.palette || ui.menu || more.open || extMenu.open) return;
       if (event.key === "Escape") { event.preventDefault(); close(); }
       else if (event.key === "ArrowRight" && !(event.target instanceof HTMLMediaElement)) go(1);
       else if (event.key === "ArrowLeft" && !(event.target instanceof HTMLMediaElement)) go(-1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [close, go]);
+  }, [present, session, close, go, more.open, extMenu.open]);
 
   // Hide the chrome after a few idle seconds on media.
   const chromeTimer = useRef(0);
@@ -541,19 +588,21 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
 
   if (!obj) {
     if (list.isError) return (
-      <motion.div className="fixed inset-0 z-60 grid place-items-center bg-scrim px-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+      <motion.div ref={layer} role="dialog" aria-modal="true" aria-label="文件预览" tabIndex={-1}
+        className="fixed inset-0 z-60 grid place-items-center bg-scrim px-4 outline-none" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
         <div className="w-full max-w-sm rounded-[18px] bg-raised p-5 text-center hairline">
           <p role="alert" className="font-semibold">暂时无法读取文件所在的目录</p>
           <p className="mt-2 text-[13px] text-muted">还没有开始加载文件，可以先重试目录。</p>
           <div className="mt-4 flex flex-wrap justify-center gap-2">
             <button type="button" className="btn btn-primary" disabled={list.isFetching} onClick={() => void list.refetch()}>{list.isFetching ? "重试中…" : "重试"}</button>
-            <button type="button" className="btn btn-ghost" onClick={closeViewer}>关闭</button>
+            <button type="button" data-close-viewer className="btn btn-ghost" onClick={closeViewer}>关闭</button>
           </div>
         </div>
       </motion.div>
     );
     return (
-      <motion.div className="fixed inset-0 z-60 grid place-items-center bg-scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={closeViewer}>
+      <motion.div ref={layer} role="dialog" aria-modal="true" aria-label="文件预览" tabIndex={-1}
+        className="fixed inset-0 z-60 grid place-items-center bg-scrim outline-none" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={closeViewer}>
         <span role="status" aria-label="正在读取文件目录" className="spin size-6 rounded-full border-2 border-line-strong border-t-ink" />
       </motion.div>
     );
@@ -576,7 +625,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
     : { bar: "text-ink", text: "text-ink", sub: "text-muted", chip: "bg-raised hairline", hover: "hover:bg-[var(--hover)]", danger: "text-danger" };
 
   return (
-    <motion.div className="fixed inset-0 z-60 select-none overflow-hidden" role="dialog" aria-modal="true" aria-label={obj.name}
+    <motion.div ref={layer} tabIndex={-1} className="fixed inset-0 z-60 select-none overflow-hidden outline-none" role="dialog" aria-modal="true" aria-label={obj.name}
       initial={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.2 } }}>
       {/* Fade in and out on the wrapper; the drag-to-dismiss fade lives on the layer
           inside. One element doing both left the stage transparent until the next
@@ -691,7 +740,7 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
         transition={spring.snappy}
         style={{ pointerEvents: chrome && !landscapeFull && !playerLocked ? "auto" : "none" }}
       >
-        <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.chip} backdrop-blur-md transition-transform ${tone.hover} active:scale-90`} onClick={close} aria-label="关闭"><XIcon size={18} /></button>
+        <button type="button" data-close-viewer className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.chip} backdrop-blur-md transition-transform ${tone.hover} active:scale-90`} onClick={close} aria-label="关闭"><XIcon size={18} /></button>
         <div className="min-w-0 flex-1 px-1">
           <p className="truncate text-[14px] font-medium">{obj.name}</p>
           <p className={`truncate text-[12px] ${tone.sub} tabular`}>{current + 1} / {files.length}，{formatBytes(obj.size)}{extname(obj.name) ? `，${extname(obj.name).toUpperCase()}` : ""}</p>
@@ -811,8 +860,10 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
 
 export function Viewer() {
   const viewer = useUi(state => state.viewer);
+  const generation = useRef({ viewer, number: 0 });
+  if (generation.current.viewer !== viewer) generation.current = { viewer, number: generation.current.number + 1 };
   return createPortal(
-    <AnimatePresence>{viewer && <ViewerBody key={`${viewer.dir}`} dir={viewer.dir} name={viewer.name} origin={viewer.origin} />}</AnimatePresence>,
+    <AnimatePresence>{viewer && <ViewerBody key={generation.current.number} session={viewer} />}</AnimatePresence>,
     document.body,
   );
 }

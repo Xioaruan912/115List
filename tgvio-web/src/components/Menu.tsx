@@ -1,8 +1,7 @@
-import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { motion, useDragControls, useReducedMotion } from "motion/react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useIsMobile } from "../hooks/useMedia";
-import { spring } from "../lib/motion";
 
 export interface MenuItem {
   label: string;
@@ -15,10 +14,9 @@ export interface MenuItem {
 
 export type MenuEntry = MenuItem | "divider" | { heading: string };
 
-/**
- * A floating menu at a point. It grows out of the corner nearest the pointer,
- * its rows cascade in, and it flips to stay inside the viewport.
- */
+const EDGE = 8;
+
+/** A viewport-bounded menu, presented as a bottom sheet on phones. */
 export function Menu({ open, x, y, onClose, entries, width = 220 }: {
   open: boolean;
   x: number;
@@ -28,133 +26,129 @@ export function Menu({ open, x, y, onClose, entries, width = 220 }: {
   width?: number;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
   const mobile = useIsMobile();
-  const [place, setPlace] = useState({ left: x, top: y, originX: 0, originY: 0 });
+  const reduced = useReducedMotion();
+  const drag = useDragControls();
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const [place, setPlace] = useState({ left: EDGE, top: EDGE });
 
   useLayoutEffect(() => {
-    if (!open) return;
-    const height = ref.current?.offsetHeight ?? 300;
-    const flipX = x + width + 8 > window.innerWidth;
-    const flipY = y + height + 8 > window.innerHeight;
+    const box = ref.current;
+    if (!open || mobile || !box) return;
+    // Measure after max-height/width are applied so even a tall menu can flip
+    // or clamp its whole scrollport, not just move the top edge on screen.
+    const { offsetHeight: h, offsetWidth: w } = box;
+    const vw = document.documentElement.clientWidth || window.innerWidth;
+    const vh = document.documentElement.clientHeight || window.innerHeight;
+    const flipX = x + w + EDGE > vw;
+    const flipY = y + h + EDGE > vh;
     setPlace({
-      left: Math.max(8, flipX ? x - width : x),
-      top: Math.max(8, flipY ? Math.max(8, y - height) : y),
-      originX: flipX ? 1 : 0,
-      originY: flipY ? 1 : 0,
+      left: Math.max(EDGE, Math.min(flipX ? x - w : x, vw - w - EDGE)),
+      top: Math.max(EDGE, Math.min(flipY ? y - h : y, vh - h - EDGE)),
     });
-  }, [open, x, y, width, entries.length]);
+  }, [open, x, y, width, entries.length, mobile]);
 
-  useEffect(() => {
-    if (!open) return;
-    if (mobile) {
-      const onKey = (event: KeyboardEvent): void => { if (event.key === "Escape") onClose(); };
-      window.addEventListener("keydown", onKey);
-      return () => window.removeEventListener("keydown", onKey);
-    }
-    const onDown = (event: PointerEvent): void => { if (!ref.current?.contains(event.target as Node)) onClose(); };
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") { event.stopPropagation(); onClose(); }
-      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (!open || !box) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    openerRef.current = opener;
+    box.focus({ preventScroll: true });
+    const close = () => closeRef.current();
+    const onDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !box.contains(event.target)) close();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.target instanceof Node) || !box.contains(event.target)) return;
+      if (event.key === "Escape") {
         event.preventDefault();
-        const buttons = [...(ref.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
-        const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-        const next = event.key === "ArrowDown" ? (index + 1) % buttons.length : (index - 1 + buttons.length) % buttons.length;
-        buttons[next]?.focus();
+        event.stopImmediatePropagation();
+        close();
+        return;
+      }
+      const backwards = event.key === "ArrowUp" || (event.key === "Tab" && event.shiftKey);
+      if (!["ArrowDown", "ArrowUp", "Home", "End", "Tab"].includes(event.key)) return;
+      const items = [...box.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)')];
+      const index = items.indexOf(document.activeElement as HTMLButtonElement);
+      if (event.key === "Tab" && index >= 0 && (backwards ? index > 0 : index < items.length - 1)) return;
+      // Keep focus on visible content. Native focus scrolling updates the
+      // list for wrapped Tab and arrow navigation as well as Home/End.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+        : backwards ? (index <= 0 ? items.length - 1 : index - 1)
+        : index >= items.length - 1 ? 0 : index + 1;
+      items[next]?.focus();
+    };
+    window.addEventListener("keydown", onKey, true);
+    if (!mobile) {
+      window.addEventListener("pointerdown", onDown, true);
+      window.addEventListener("resize", close);
+    }
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("resize", close);
+      if (opener?.isConnected && document.activeElement !== opener &&
+          (document.activeElement === document.body || box.contains(document.activeElement))) {
+        opener.focus({ preventScroll: true });
       }
     };
-    const onScroll = (): void => onClose();
-    window.addEventListener("pointerdown", onDown, true);
-    window.addEventListener("keydown", onKey, true);
-    window.addEventListener("resize", onScroll);
-    return () => {
-      window.removeEventListener("pointerdown", onDown, true);
-      window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("resize", onScroll);
-    };
-  }, [open, onClose, mobile]);
+  }, [open, mobile]);
 
-  if (mobile) return <ActionSheet open={open} onClose={onClose} entries={entries} />;
+  if (!open) return null;
 
-  let row = 0;
+  const rows = entries.map((entry, index) => {
+    if (entry === "divider") return <div key={index} role="separator" className={`my-1 h-px bg-line ${mobile ? "mx-3" : "mx-2"}`} />;
+    if ("heading" in entry) return <p key={index} className={`truncate text-faint ${mobile ? "px-4 pb-1.5 pt-1 text-center text-[13px]" : "px-2.5 pt-1.5 pb-1 text-[12px]"}`}>{entry.heading}</p>;
+    return (
+      <button type="button" role="menuitem" key={index} disabled={entry.disabled}
+        className={`flex w-full items-center text-left outline-none transition-colors disabled:opacity-40 ${mobile ? "min-h-[50px] gap-3.5 rounded-2xl px-4 text-[16px]" : "min-h-9 gap-2.5 rounded-[10px] px-2.5 text-[13.5px]"} ${entry.danger ? "text-danger hover:bg-danger/10 focus-visible:bg-danger/10" : "hover:bg-[var(--hover)] focus-visible:bg-[var(--hover)]"}`}
+        onClick={() => {
+          // A menu action may immediately open a dialog; give that dialog
+          // a connected return target rather than the disappearing menu row.
+          if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true });
+          closeRef.current();
+          entry.run();
+        }}>
+        <span className={`grid shrink-0 place-items-center opacity-80 ${mobile ? "w-5 [&>svg]:size-[19px]" : "w-4"}`}>{entry.icon}</span>
+        <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+        {entry.hint && <kbd className="shrink-0 font-mono text-[11px] text-faint">{entry.hint}</kbd>}
+      </button>
+    );
+  });
+
   return createPortal(
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          ref={ref}
-          role="menu"
-          className="glass fixed z-[66] rounded-2xl p-1.5 hairline"
-          style={{ left: place.left, top: place.top, width, boxShadow: "var(--shadow-float)", transformOrigin: `${place.originX * 100}% ${place.originY * 100}%` }}
-          initial={{ opacity: 0, scale: 0.88, filter: "blur(4px)" }}
-          animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
-          exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.12 } }}
-          transition={spring.snappy}
-          onContextMenu={event => event.preventDefault()}
+    mobile ? (
+      <div className="pointer-events-none fixed inset-0 z-[66] flex items-end px-2 pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        <div className="pointer-events-auto absolute inset-0 bg-scrim" aria-hidden="true" onClick={() => closeRef.current()} />
+        <motion.div ref={ref} role="menu" tabIndex={-1}
+          className="pointer-events-auto relative flex max-h-full min-h-0 w-full flex-col overflow-hidden rounded-[24px] bg-raised p-1.5 outline-none hairline"
+          style={{ boxShadow: "var(--shadow-float)" }}
+          initial={reduced ? false : { opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: reduced ? 0 : 0.15 }}
+          drag="y" dragControls={drag} dragListener={false}
+          dragConstraints={{ top: 0, bottom: 0 }} dragElastic={{ top: 0, bottom: 0.7 }}
+          onDragEnd={(_, info) => { if (info.offset.y > 90 || info.velocity.y > 500) closeRef.current(); }}
+          onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
         >
-          {entries.map((entry, index) => {
-            if (entry === "divider") return <div key={index} className="mx-2 my-1 h-px bg-line" />;
-            if ("heading" in entry) return <p key={index} className="truncate px-2.5 pt-1.5 pb-1 text-[12px] text-faint">{entry.heading}</p>;
-            const delay = row++ * 0.018;
-            return (
-              <motion.button
-                key={index}
-                role="menuitem"
-                disabled={entry.disabled}
-                className={`flex h-9 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-[13.5px] outline-none transition-colors disabled:opacity-40 ${entry.danger ? "text-danger hover:bg-danger/10 focus:bg-danger/10" : "hover:bg-[var(--hover)] focus:bg-[var(--hover)]"}`}
-                initial={{ opacity: 0, x: -6 }}
-                animate={{ opacity: 1, x: 0, transition: { delay, ...spring.snappy } }}
-                onClick={() => { onClose(); entry.run(); }}
-              >
-                <span className="grid w-4 place-items-center opacity-80">{entry.icon}</span>
-                <span className="flex-1 truncate">{entry.label}</span>
-                {entry.hint && <kbd className="font-mono text-[11px] text-faint">{entry.hint}</kbd>}
-              </motion.button>
-            );
-          })}
+          <div aria-hidden="true" className="grid h-5 shrink-0 touch-none place-items-center" onPointerDown={event => drag.start(event)}>
+            <span className="h-1 w-9 rounded-full bg-line-strong" />
+          </div>
+          <div className="min-h-0 touch-pan-y overflow-y-auto overscroll-contain">{rows}</div>
         </motion.div>
-      )}
-    </AnimatePresence>,
-    document.body,
-  );
-}
-
-/**
- * Phones get the same entries as a bottom action sheet: it rises from the edge,
- * follows the finger and closes when flung down. Big rows, thumb reach.
- */
-function ActionSheet({ open, onClose, entries }: { open: boolean; onClose: () => void; entries: MenuEntry[] }) {
-  const heading = entries.find((entry): entry is { heading: string } => typeof entry === "object" && "heading" in entry);
-  return createPortal(
-    <AnimatePresence>
-      {open && (
-        <div className="fixed inset-0 z-[66]" role="menu">
-          <motion.div className="absolute inset-0 bg-scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} />
-          <motion.div
-            className="absolute inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))] overflow-hidden rounded-[24px] bg-raised p-1.5 hairline"
-            style={{ boxShadow: "var(--shadow-float)" }}
-            initial={{ y: "110%" }} animate={{ y: 0 }} exit={{ y: "110%" }} transition={spring.sheet}
-            drag="y" dragConstraints={{ top: 0, bottom: 0 }} dragElastic={{ top: 0, bottom: 0.8 }}
-            onDragEnd={(_, info) => { if (info.offset.y > 90 || info.velocity.y > 500) onClose(); }}
-            onContextMenu={event => event.preventDefault()}
-          >
-            <div className="mx-auto mb-1 mt-1 h-1 w-9 rounded-full bg-line-strong" />
-            {heading && <p className="truncate px-4 pb-1.5 pt-1 text-center text-[13px] text-muted">{heading.heading}</p>}
-            {entries.map((entry, index) => {
-              if (entry === "divider") return <div key={index} className="mx-3 my-1 h-px bg-line" />;
-              if ("heading" in entry) return null;
-              return (
-                <motion.button key={index} role="menuitem" disabled={entry.disabled}
-                  className={`flex h-[50px] w-full items-center gap-3.5 rounded-2xl px-4 text-left text-[16px] active:bg-[var(--hover)] disabled:opacity-35 ${entry.danger ? "text-danger" : ""}`}
-                  initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0, transition: { ...spring.snappy, delay: 0.04 + index * 0.02 } }}
-                  onClick={() => { onClose(); entry.run(); }}>
-                  <span className="grid w-5 place-items-center opacity-80 [&>svg]:size-[19px]">{entry.icon}</span>
-                  <span className="flex-1 truncate">{entry.label}</span>
-                </motion.button>
-              );
-            })}
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>,
+      </div>
+    ) : (
+      <motion.div ref={ref} role="menu" tabIndex={-1}
+        className="glass fixed z-[66] max-h-[calc(100vh-1rem)] overflow-y-auto overscroll-contain rounded-2xl p-1.5 outline-none hairline supports-[height:100dvh]:max-h-[calc(100dvh-1rem)]"
+        style={{ ...place, width: `min(${width}px, calc(100vw - 1rem))`, boxShadow: "var(--shadow-float)" }}
+        initial={reduced ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: reduced ? 0 : 0.12 }}
+        onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
+      >
+        {rows}
+      </motion.div>
+    ),
     document.body,
   );
 }

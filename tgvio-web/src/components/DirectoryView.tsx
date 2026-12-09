@@ -19,6 +19,7 @@ import { useThumbs } from "../hooks/useThumbs";
 import { useIsMobile } from "../hooks/useMedia";
 import { useWidth } from "../hooks/useSize";
 import * as actions from "../lib/actions";
+import { captureDirectoryAnchor, makeAnchorLayout, makeDirectoryAnchorStore, resolveDirectoryAnchor, type DirectoryAnchor } from "../lib/directoryAnchor";
 import * as flip from "../lib/flip";
 import { formatBytes } from "../lib/format";
 import { spring } from "../lib/motion";
@@ -27,6 +28,7 @@ import { can, Perm } from "../lib/perm";
 import { sortByPoster, sortObjs } from "../lib/sort";
 import type { Obj } from "../lib/types";
 import { usePrefs, type SortKey } from "../stores/prefs";
+import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
 import { rectOf, useUi } from "../stores/ui";
 import { Readme } from "./Readme";
@@ -37,7 +39,8 @@ import { ErrorState } from "./ErrorState";
 
 const EMPTY = new Set<string>();
 const PULL = 72;
-const scrollPositions = new Map<string, number>();
+type FolderScroll = { criteria: string; anchor: DirectoryAnchor };
+const scrollPositions = makeDirectoryAnchorStore<FolderScroll>(96);
 
 const SIDECAR_FILE = /\.(?:nfo|srt|ass|ssa|vtt|sub|idx|sup)$/i;
 const SIDECAR_ART = /^(?:poster|fanart|clearlogo|logo|banner|landscape|thumb|folder|season\d*-poster|.*-(?:thumb|poster|fanart|clearlogo))\.(?:jpe?g|png|webp)$/i;
@@ -153,6 +156,7 @@ export function DirectoryView({ path }: { path: string }) {
   const sortKey = usePrefs(state => state.sortKey);
   const sortDesc = usePrefs(state => state.sortDesc);
   const me = useSession(state => state.me);
+  const profileId = useProfiles(state => state.activeId);
   const siteTitle = useSession(state => state.settings.site_title);
   const selected = useUi(state => state.selectionDir === path ? state.selected : EMPTY);
   const mobile = useIsMobile();
@@ -211,6 +215,7 @@ export function DirectoryView({ path }: { path: string }) {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const headerClearance = useRef<HTMLSpanElement>(null);
   const width = useWidth(listRef);
   const [listTop, setListTop] = useState(0);
   const [entering, setEntering] = useState(true);
@@ -248,15 +253,20 @@ export function DirectoryView({ path }: { path: string }) {
     return out;
   }, [items, view, cols, tileHeight, gap]);
 
+  const anchorLayout = useMemo(() => makeAnchorLayout(rows, tileHeight), [rows, tileHeight]);
+  // The rows are fixed from layout geometry, not subsequently measured DOM.
+  // Updating this key callback invalidates the virtualizer's sizing cache
+  // immediately, even if a resize doesn't change the number of rows.
+  const getItemKey = useCallback((index: number) => rows[index]?.items[0]?.name ?? index, [rows]);
   const virtualizer = useVirtualizer({
     count: rows.length,
+    getItemKey,
     getScrollElement: () => scrollRef.current,
     estimateSize: index => rows[index]?.size ?? tileHeight,
     overscan: 4,
     scrollMargin: listTop,
     useFlushSync: false,
   });
-  useEffect(() => { virtualizer.measure(); }, [rows, virtualizer]);
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -268,14 +278,45 @@ export function DirectoryView({ path }: { path: string }) {
     return () => observer.disconnect();
   }, []);
 
-  // Come back to where this folder was scrolled to.
-  const restored = useRef(false);
+  const scrollKey = JSON.stringify([me?.id, profileId, path]);
+  const criteria = JSON.stringify([sortKey, sortDesc, chosenCat, organizing, showSidecars]);
+  const geometry = `${view}:${cols}:${tileHeight}:${gap}:${listTop}`;
+  const position = useRef<(FolderScroll & { key: string; geometry: string; header: number }) | null>(null);
+
   useLayoutEffect(() => {
-    if (restored.current || !query.data || !scrollRef.current) return;
-    restored.current = true;
-    const saved = scrollPositions.get(path);
-    if (saved) scrollRef.current.scrollTop = saved;
-  }, [query.data, path]);
+    const scroll = scrollRef.current;
+    const list = listRef.current;
+    if (!query.isSuccess || !scroll || !list || !width) return;
+    // Width and header wrapping can be reported in separate observer batches.
+    // Don't save/restore against a list origin that hasn't been committed yet.
+    if (list.offsetTop !== listTop) { setListTop(list.offsetTop); return; }
+    if (organizing && !wants && checkNames.length > 0) return;
+
+    const header = headerClearance.current?.offsetHeight ?? 68;
+    const previous = position.current?.key === scrollKey ? position.current : null;
+    const saved = previous ?? scrollPositions.get(scrollKey);
+    if (saved && (!previous || previous.geometry !== geometry || previous.header !== header)) {
+      // Filtering/sorting is deliberate. Keep the natural numeric scroll, not
+      // an identity from the previous result order. A plain layout change or
+      // return to a folder can preserve the item, even off screen in the new grid.
+      if (!previous || saved.criteria === criteria) {
+        const from = saved.criteria === criteria ? saved.anchor : { top: saved.anchor.top };
+        const next = resolveDirectoryAnchor(from, anchorLayout, listTop, header,
+          scroll.scrollHeight - scroll.clientHeight, scroll.clientHeight);
+        if (Math.abs(scroll.scrollTop - next) > 0.5) scroll.scrollTop = next;
+      }
+    }
+    const snapshot = captureDirectoryAnchor(anchorLayout, listTop, scroll.scrollTop, header, scroll.clientHeight);
+    position.current = { key: scrollKey, geometry, criteria, header, anchor: snapshot };
+    scrollPositions.set(scrollKey, position.current);
+  }, [query.isSuccess, scrollKey, criteria, geometry, listTop, width, anchorLayout, organizing, wants, checkNames.length]);
+
+  const rememberScroll = (scroll: HTMLDivElement): void => {
+    const active = position.current;
+    if (!query.isSuccess || !active || active.key !== scrollKey || active.geometry !== geometry || active.criteria !== criteria) return;
+    active.anchor = captureDirectoryAnchor(anchorLayout, listTop, scroll.scrollTop, active.header, scroll.clientHeight);
+    scrollPositions.set(scrollKey, active);
+  };
 
   useLayoutEffect(() => { flip.play(); }, [items, cols]);
 
@@ -508,7 +549,7 @@ export function DirectoryView({ path }: { path: string }) {
     body = <Cinema key={path} dir={path} items={items} handlers={handlers} posters={posterMap} billboard={!titled} />;
   } else {
     body = (
-      <div key={view} className="relative w-full" style={{ height: virtualizer.getTotalSize() }}>
+      <div key={view} className="relative w-full" style={{ height: virtualizer.getTotalSize(), overflowAnchor: "none" }}>
         {virtualizer.getVirtualItems().map(virtual => {
           const row = rows[virtual.index];
           const Item = view === "list" ? ListRow : row.kind === "folders" ? FolderTile : GridTile;
@@ -556,11 +597,12 @@ export function DirectoryView({ path }: { path: string }) {
       onTouchEnd={onTouchEnd}
       onTouchCancel={onTouchEnd}
       style={{ pointerEvents: present ? undefined : "none", touchAction: mobile ? "pan-x pan-y" : undefined }}
-      onScroll={event => scrollPositions.set(path, event.currentTarget.scrollTop)}
+      onScroll={event => rememberScroll(event.currentTarget)}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
     >
+      <span ref={headerClearance} className="pointer-events-none invisible absolute left-0 top-0 h-[calc(env(safe-area-inset-top)+68px)] w-0" aria-hidden />
       {mobile && (
         <div className="pointer-events-none sticky top-0 z-10 h-0">
           <motion.div className="absolute left-1/2 top-[calc(env(safe-area-inset-top)+64px)] -ml-4 grid size-8 place-items-center rounded-full bg-raised hairline"
