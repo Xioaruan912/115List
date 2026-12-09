@@ -8,8 +8,7 @@ import { SplitText } from "../components/SplitText";
 import { ApiError } from "../lib/api";
 import { spring } from "../lib/motion";
 import { useSession } from "../stores/session";
-import { toast } from "../stores/toast";
-import { reason } from "../lib/errors";
+import { explain, reason } from "../lib/errors";
 
 export function Login() {
   const signIn = useSession(state => state.signIn);
@@ -21,12 +20,14 @@ export function Login() {
   const [otp, setOtp] = useState("");
   const [needOtp, setNeedOtp] = useState(false);
   const [state, setState] = useState<"idle" | "busy" | "done">("idle");
+  const [browsing, setBrowsing] = useState(false);
   const [error, setError] = useState("");
   const [scope, animateForm] = useAnimate<HTMLFormElement>();
   const shake = (): void => { void animateForm(scope.current, { x: [0, -12, 10, -7, 4, 0] }, { duration: 0.45 }); };
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
+    if (browsing || state !== "idle") return;
     if (!username || !password) { setError("请输入用户名和密码"); shake(); return; }
     setState("busy");
     setError("");
@@ -42,6 +43,20 @@ export function Login() {
       else if (err instanceof ApiError && (err.code === 400 || err.code === 401)) setError("用户名或密码不正确");
       else setError(reason(err));
       shake();
+    }
+  };
+
+  const browseAsGuest = async (): Promise<void> => {
+    setBrowsing(true);
+    setError("");
+    try {
+      await useSession.getState().browseAsGuest();
+      if (useSession.getState().status === "ready") navigate("/");
+    } catch (failure) {
+      const problem = explain(failure);
+      setError(`${problem.title}。${problem.hint}`);
+    } finally {
+      setBrowsing(false);
     }
   };
 
@@ -101,7 +116,7 @@ export function Login() {
               <motion.p className="mt-3 text-[13px] text-danger" initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} role="alert">{error}</motion.p>
             )}
           </AnimatePresence>
-          <motion.button type="submit" disabled={state !== "idle"} layout
+          <motion.button type="submit" disabled={state !== "idle" || browsing} layout
             className="btn btn-primary mt-5 h-12 w-full overflow-hidden text-[15px]" transition={spring.snappy}>
             <AnimatePresence mode="popLayout" initial={false}>
               {state === "idle" && <motion.span key="idle" className="flex items-center gap-2" initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -20, opacity: 0 }}>开场 <ArrowRightIcon size={16} weight="bold" /></motion.span>}
@@ -110,8 +125,8 @@ export function Login() {
             </AnimatePresence>
           </motion.button>
           <button type="button" className="mt-3 h-9 w-full text-center text-[13px] text-muted hover:text-ink"
-            onClick={() => void useSession.getState().browseAsGuest().then(() => navigate("/"), error => toast.error("没法以访客身份浏览", error))}>
-            以访客身份浏览
+            disabled={state !== "idle" || browsing} onClick={() => void browseAsGuest()}>
+            {browsing ? "正在进入…" : "以访客身份浏览"}
           </button>
         </motion.form>
       </motion.div>

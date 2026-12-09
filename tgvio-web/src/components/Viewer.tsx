@@ -540,9 +540,21 @@ function ViewerBody({ dir, name, origin }: { dir: string; name: string; origin: 
   };
 
   if (!obj) {
+    if (list.isError) return (
+      <motion.div className="fixed inset-0 z-60 grid place-items-center bg-scrim px-4" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+        <div className="w-full max-w-sm rounded-[18px] bg-raised p-5 text-center hairline">
+          <p role="alert" className="font-semibold">暂时无法读取文件所在的目录</p>
+          <p className="mt-2 text-[13px] text-muted">还没有开始加载文件，可以先重试目录。</p>
+          <div className="mt-4 flex flex-wrap justify-center gap-2">
+            <button type="button" className="btn btn-primary" disabled={list.isFetching} onClick={() => void list.refetch()}>{list.isFetching ? "重试中…" : "重试"}</button>
+            <button type="button" className="btn btn-ghost" onClick={closeViewer}>关闭</button>
+          </div>
+        </div>
+      </motion.div>
+    );
     return (
       <motion.div className="fixed inset-0 z-60 grid place-items-center bg-scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={closeViewer}>
-        <span className="spin size-6 rounded-full border-2 border-line-strong border-t-ink" />
+        <span role="status" aria-label="正在读取文件目录" className="spin size-6 rounded-full border-2 border-line-strong border-t-ink" />
       </motion.div>
     );
   }

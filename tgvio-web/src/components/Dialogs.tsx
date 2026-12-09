@@ -1,7 +1,7 @@
 import { CaretRightIcon, CopyIcon, FolderSimpleIcon, HouseIcon, LockIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
-import { lazy, Suspense, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import * as auth from "../api/auth";
 import * as fs from "../api/fs";
 import { needsPassword, passwordFor, rememberPassword } from "../hooks/useDir";
@@ -269,28 +269,56 @@ function InfoDialog({ dir, obj, onClose }: { dir: string; obj: import("../lib/ty
   );
 }
 
-function OfflineDialog({ dir, onClose }: { dir: string; onClose: () => void }) {
+export function OfflineDialog({ dir, onClose }: { dir: string; onClose: () => void }) {
   const tools = useQuery({ queryKey: ["offline-tools", dir], queryFn: () => fs.offlineTools(dir), staleTime: 300_000 });
   const [urls, setUrls] = useState("");
   const [tool, setTool] = useState("");
   const [policy, setPolicy] = useState("delete_on_upload_succeed");
   const [busy, run] = useBusy();
+  const inFlight = useRef(false);
+  const [result, setResult] = useState<{ receipt?: fs.OfflineBatchReceipt; state: "receipt" | "legacy" | "unknown" } | null>(null);
   useEffect(() => {
     if (!tool && tools.data?.length) setTool(tools.data.find(name => fs.nativeOfflineTools.includes(name)) ?? tools.data[0]);
   }, [tools.data, tool]);
   const native = fs.nativeOfflineTools.includes(tool);
   const list = urls.split("\n").map(line => line.trim()).filter(Boolean);
+  const send = async (): Promise<void> => {
+    if (!list.length || !tool || inFlight.current || result) return;
+    inFlight.current = true;
+    try {
+      await run(async () => {
+        try {
+          const out = await fs.offlineDownload(dir, list, tool, policy, true);
+          setResult({ state: out?.receipt ? "receipt" : "legacy", receipt: out?.receipt });
+        } catch (error) {
+          // Binding/authorization errors happen before the server submits any links.
+          if (error instanceof ApiError && [400, 401, 403, 423].includes(error.code)) toast.error("未提交，请检查设置或权限", error);
+          else setResult({ state: "unknown" });
+        }
+      });
+    } finally {
+      inFlight.current = false;
+    }
+  };
+  if (result) {
+    const r = result.receipt;
+    return <Sheet open onClose={onClose} width={540} title="离线提交回执"
+      footer={<button type="button" className="btn btn-primary" onClick={onClose}>关闭</button>}>
+      <div role="status" className="space-y-2">
+        {r ? <>
+          <p className="font-semibold">已受理 {r.accepted} 条，结果未确认 {r.unconfirmed} 条，未尝试 {r.not_attempted} 条</p>
+          {r.share_links > 0 && <p className="text-muted">{r.share_links} 条 115 分享包含 {r.share_items} 个源条目；不能确认已写入目标。</p>}
+          {r.tasks > 0 && <p className="text-muted">已创建 {r.tasks} 个离线任务，不代表下载完成。</p>}
+        </> : <p className="font-semibold">{result.state === "legacy" ? "服务端未提供逐条回执，不能确认哪些链接已写入。" : "没有收到回执，不能确认本批结果。"}</p>}
+        <p className="text-muted">请检查目标目录「{dir}」和任务列表，不要重复提交整批。</p>
+      </div>
+    </Sheet>;
+  }
+  const close = () => { if (!inFlight.current) onClose(); };
   return (
-    <Sheet open onClose={onClose} width={540} title="离线下载"
-      footer={<><button className="btn btn-ghost" onClick={onClose}>取消</button>
-        <button className="btn btn-primary" disabled={!list.length || !tool || busy} onClick={() => void run(async () => {
-          try {
-            const out = await fs.offlineDownload(dir, list, tool, policy);
-            if (out.shares) toast.success("已转存，正在识别", `${out.shares} 项存到了 ${dir.split("/").pop() || "/"}`);
-            else toast.success("已添加离线任务", `${list.length} 个链接`);
-            onClose();
-          } catch (error) { toast.error("添加失败", error); return false; }
-        })}>添加</button></>}>
+    <Sheet open onClose={close} width={540} title="离线下载"
+      footer={<><button className="btn btn-ghost" disabled={busy} onClick={close}>取消</button>
+        <button className="btn btn-primary" disabled={!list.length || !tool || busy} onClick={() => void send()}>{busy ? "提交中…" : "添加"}</button></>}>
       <label className="label" htmlFor="offline-urls">链接，每行一个</label>
       <textarea id="offline-urls" className="field font-mono text-[12.5px]" rows={5} value={urls} onChange={event => setUrls(event.target.value)} autoFocus placeholder="magnet:?xt=… 或 https://…" />
       <p className="mt-2 text-[12px] text-faint">115 分享链接会直接转存到当前文件夹，不需要下载。</p>

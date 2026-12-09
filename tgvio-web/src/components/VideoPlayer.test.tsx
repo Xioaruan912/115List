@@ -1,7 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CloudVideo } from "../api/fs";
+import { adult, setSeekTarget } from "../api/adult";
 import { QUALITY_KEY } from "../lib/playerPrefs";
+import { saveProgress } from "../lib/progress";
 import { VideoPlayer } from "./VideoPlayer";
 
 const hls = vi.hoisted(() => ({
@@ -51,8 +53,8 @@ afterEach(() => {
   localStorage.clear();
 });
 
-function player(cloud: (signal?: AbortSignal) => Promise<CloudVideo>, path = playable) {
-  return <VideoPlayer path={path} src={playable} fallback={playable} thumb="" cloud={cloud} onDownload={vi.fn()} onCopy={vi.fn()} />;
+function player(cloud?: (signal?: AbortSignal) => Promise<CloudVideo>, path = playable, fallback = playable) {
+  return <VideoPlayer path={path} src={playable} fallback={fallback} thumb="" cloud={cloud} onDownload={vi.fn()} onCopy={vi.fn()} />;
 }
 function video() { return document.querySelector("video")!; }
 function ticketAt(ticket: string) { return waitFor(() => expect(video().src).toContain(`/tgvio/hls/${ticket}/HD/index.m3u8`)); }
@@ -189,4 +191,94 @@ it("allows another bounded recovery only after playback advances", async () => {
   fireEvent.loadedMetadata(video());
   expect(video().currentTime).toBeCloseTo(30.3);
   expect(cloud).toHaveBeenCalledTimes(3);
+});
+
+it.each([["catalog", 18], ["private", 29]] as const)("preserves %s resume when playback fails before the first metadata", async (kind, expected) => {
+  const path = `/synthetic/${kind}-resume.mp4`;
+  if (kind === "private") {
+    setSeekTarget(path, expected);
+    vi.spyOn(adult, "library").mockResolvedValue({ items: [], blur: true, aspect: "landscape", paths: [] });
+    vi.spyOn(adult, "progress").mockResolvedValue({ ok: true });
+  } else saveProgress(path, expected, 90);
+  const cloud = vi.fn()
+    .mockResolvedValueOnce({ ...entry("expired"), private: kind === "private" })
+    .mockResolvedValueOnce({ ...entry("fresh"), private: kind === "private" });
+  render(player(cloud, path));
+  await ticketAt("expired");
+  fireEvent.error(video());
+  await ticketAt("fresh");
+  expect(play).toHaveBeenCalledTimes(1);
+  fireEvent.loadedMetadata(video());
+  expect(video().currentTime).toBe(expected);
+  expect(play).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a deliberate return to zero after metadata instead of restoring old history", async () => {
+  const path = "/synthetic/deliberate-zero.mp4";
+  saveProgress(path, 43, 90);
+  render(player(vi.fn().mockResolvedValueOnce(entry("old")).mockResolvedValueOnce(entry("fresh")), path));
+  await ticketAt("old");
+  fireEvent.loadedMetadata(video());
+  expect(video().currentTime).toBe(43);
+  video().currentTime = 0;
+  fireEvent.seeked(video());
+  fireEvent.error(video());
+  await ticketAt("fresh");
+  fireEvent.loadedMetadata(video());
+  expect(video().currentTime).toBe(0);
+});
+
+it("keeps offset and pause when a failing direct source is replaced by the proxy", async () => {
+  render(player(undefined, "/synthetic/paused-proxy.mp4", "/synthetic/proxy.mp4"));
+  await waitFor(() => expect(video().src).toContain(playable));
+  fireEvent.loadedMetadata(video());
+  video().currentTime = 34;
+  paused = true;
+  fireEvent.pause(video());
+  fireEvent.error(video());
+  await waitFor(() => expect(video().src).toContain("/synthetic/proxy.mp4"));
+  video().currentTime = 0;
+  fireEvent.loadedMetadata(video());
+  expect(video().currentTime).toBe(34);
+  expect(play).toHaveBeenCalledTimes(1);
+});
+
+it("does not block the original indefinitely while looking up a cloud source", async () => {
+  vi.useFakeTimers();
+  try {
+    const cloud = vi.fn<(_: AbortSignal | undefined) => Promise<CloudVideo>>().mockImplementation(() => new Promise(() => undefined));
+    render(player(cloud));
+    await act(async () => { await vi.advanceTimersByTimeAsync(12_001); });
+    expect(cloud.mock.calls[0][0]?.aborted).toBe(true);
+    expect(video().src).toContain(playable);
+  } finally { vi.useRealTimers(); }
+});
+
+it("does not loop from an exhausted cloud source back to cloud during original/proxy fallback", async () => {
+  const cloud = vi.fn().mockResolvedValueOnce(entry("old")).mockRejectedValueOnce(new Error("unavailable"));
+  render(player(cloud, "/synthetic/bounded-recovery.mp4", "/synthetic/bounded-proxy.mp4"));
+  await ticketAt("old");
+  fireEvent.error(video());
+  fireEvent.click(await screen.findByRole("button", { name: "切回原画试试" }));
+  await waitFor(() => expect(video().src).toContain(playable));
+  fireEvent.error(video());
+  await waitFor(() => expect(video().src).toContain("/synthetic/bounded-proxy.mp4"));
+  fireEvent.error(video());
+  expect(await screen.findByText("暂时无法播放")).toBeDefined();
+  expect(cloud).toHaveBeenCalledTimes(2);
+});
+
+it("lets a narrow-screen player reach picture-in-picture from playback options", () => {
+  const requestPiP = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  Object.defineProperty(document, "pictureInPictureEnabled", { configurable: true, value: true });
+  try {
+    render(player());
+    Object.defineProperty(video(), "requestPictureInPicture", { configurable: true, value: requestPiP });
+    fireEvent.loadedMetadata(video());
+    fireEvent.click(screen.getByRole("button", { name: "画面与播放选项" }));
+    const choices = screen.getByRole("region", { name: "画面与播放选项" });
+    fireEvent.click(Array.from(choices.querySelectorAll("button")).find(button => button.textContent === "开启画中画")!);
+    expect(requestPiP).toHaveBeenCalledTimes(1);
+  } finally { Reflect.deleteProperty(document, "pictureInPictureEnabled"); }
 });

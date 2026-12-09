@@ -294,18 +294,25 @@ function LocalCacheCard() {
   );
 }
 
+function ReadNote({ query }: { query: { isError: boolean; isFetching: boolean; dataUpdatedAt: number } }) {
+  if (!query.dataUpdatedAt) return null;
+  return query.isError ? <span className="block text-danger">刷新失败，以下为上次读取（{formatDate(query.dataUpdatedAt)}）</span>
+    : query.isFetching ? <span className="block">正在刷新，上次读取：{formatDate(query.dataUpdatedAt)}</span> : null;
+}
+
 export default function Overview() {
   const [, navigate] = useLocation();
   const stats = useQuery({ queryKey: ["tgvio-stats"], queryFn: tgvio.stats, refetchInterval: 15_000, retry: false });
-  const mounts = useQuery({ queryKey: ["storages"], queryFn: storages.list });
-  const offlineUndone = useQuery({ queryKey: ["overview-offline-undone"], queryFn: () => tasks.undone("offline_download").catch(() => []), refetchInterval: 15_000, retry: false });
-  const offlineDone = useQuery({ queryKey: ["overview-offline-done"], queryFn: () => tasks.done("offline_download").catch(() => []), staleTime: 30_000, retry: false });
+  const mounts = useQuery({ queryKey: ["storages"], queryFn: storages.list, retry: false });
+  const offlineUndone = useQuery({ queryKey: ["overview-offline-undone"], queryFn: () => tasks.undone("offline_download"), refetchInterval: 15_000, retry: false });
+  const offlineDone = useQuery({ queryKey: ["overview-offline-done"], queryFn: () => tasks.done("offline_download"), staleTime: 30_000, retry: false });
   const client = useQueryClient();
   const list = mounts.data?.content ?? [];
-  const brokenMounts = list.filter(item => !item.disabled && item.status !== "work");
+  const enabledMounts = list.filter(item => !item.disabled);
+  const brokenMounts = enabledMounts.filter(item => item.status !== "work");
   const broken = brokenMounts.length;
   const space = stats.data?.space;
-  const lowSpace = !!(space?.total_bytes && ((space.free_bytes ?? 0) < 50 * 1024 ** 3 || (space.used_bytes ?? 0) / space.total_bytes > 0.92));
+  const lowSpace = !!(!stats.isError && space?.total_bytes && ((space.free_bytes ?? 0) < 50 * 1024 ** 3 || (space.used_bytes ?? 0) / space.total_bytes > 0.92));
   const runningOffline = offlineUndone.data?.length ?? 0;
   const recentDoneOffline = (offlineDone.data ?? []).slice(0, 5);
   const counters = Object.entries(stats.data?.counters ?? {}).sort(([a], [b]) => a.localeCompare(b));
@@ -324,12 +331,20 @@ export default function Overview() {
 
       {/* 115 Account Health & Offline Alert Strip */}
       <section className="grid gap-3 sm:grid-cols-2">
-        {broken > 0 ? (
+        {!mounts.data ? (
+          <div className="rounded-[14px] bg-surface p-4 hairline" aria-live="polite">
+            <p className={mounts.isError ? "font-semibold text-danger" : "font-semibold text-ink"}>
+              {mounts.isError ? "存储状态暂不可用" : "正在读取存储状态"}
+            </p>
+            {mounts.isError && <button type="button" className="btn btn-line mt-2 h-8" onClick={() => void mounts.refetch()}>重试读取存储</button>}
+          </div>
+        ) : broken > 0 ? (
           <div className="flex items-center justify-between gap-3 rounded-[14px] bg-danger/10 p-4 hairline">
             <div className="flex min-w-0 items-start gap-2.5">
               <WarningCircleIcon size={20} weight="fill" className="mt-0.5 shrink-0 text-danger" />
               <div className="min-w-0">
                 <p className="text-[13.5px] font-semibold text-danger">存储连接异常（{broken} 个）</p>
+                <div className="mt-0.5 text-[12px] text-muted"><ReadNote query={mounts} /></div>
                 <p className="mt-0.5 truncate text-[12px] text-muted">
                   {brokenMounts.map(m => `${m.mount_path}: ${m.status}`).join("；")}
                 </p>
@@ -344,13 +359,18 @@ export default function Overview() {
             <div className="flex min-w-0 items-start gap-2.5">
               {lowSpace
                 ? <WarningCircleIcon size={20} weight="fill" className="mt-0.5 shrink-0 text-amber-500" />
-                : <CheckCircleIcon size={20} weight="fill" className="mt-0.5 shrink-0 text-accent-text" />}
+                : enabledMounts.length > 0 && !mounts.isError
+                  ? <CheckCircleIcon size={20} weight="fill" className="mt-0.5 shrink-0 text-accent-text" />
+                  : <HardDrivesIcon size={20} className="mt-0.5 shrink-0 text-muted" />}
               <div className="min-w-0">
-                <p className="text-[13.5px] font-semibold text-ink">{lowSpace ? "网盘剩余空间偏低" : "115 存储与 Cookie 状态正常"}</p>
+                <div className="text-[12px] text-muted"><ReadNote query={mounts} /></div>
+                <p className="text-[13.5px] font-semibold text-ink">
+                  {enabledMounts.length ? "已启用挂载均在线" : "未配置已启用的存储"}
+                </p>
                 <p className="mt-0.5 truncate text-[12px] text-muted">
                   {lowSpace
-                    ? `仅剩 ${formatBytes(space?.free_bytes ?? 0)}，建议清理下方回收站释放空间`
-                    : `${list.filter(m => !m.disabled).length} 个已启用挂载均在线`}
+                    ? `网盘剩余空间偏低，仅剩 ${formatBytes(space?.free_bytes ?? 0)}，可检查回收站`
+                    : enabledMounts.length ? `${enabledMounts.length} 个挂载 · 不代表已重新验证 Cookie` : "可前往存储管理启用或添加挂载"}
                 </p>
               </div>
             </div>
@@ -362,13 +382,19 @@ export default function Overview() {
             <CloudArrowDownIcon size={20} className={`mt-0.5 shrink-0 ${runningOffline > 0 ? "text-accent-text" : "text-muted"}`} />
             <div className="min-w-0">
               <p className="text-[13.5px] font-semibold text-ink tabular">
-                {runningOffline > 0 ? `正在离线下载 ${runningOffline} 项` : "离线下载队列空闲"}
+                {offlineUndone.dataUpdatedAt
+                  ? (runningOffline > 0 ? `离线下载队列待处理 ${runningOffline} 项` : "离线下载队列空闲")
+                  : (offlineUndone.isError ? "离线下载队列暂不可用" : "正在读取离线下载队列")}
               </p>
-              <p className="mt-0.5 truncate text-[12px] text-muted">
-                {recentDoneOffline.length > 0
-                  ? `最近完成：${recentDoneOffline[0].name}`
-                  : "暂无近期离线完成记录"}
-              </p>
+              <div className="mt-0.5 text-[12px] text-muted"><ReadNote query={offlineUndone} /></div>
+              <div className="mt-0.5 text-[12px] text-muted">
+                <ReadNote query={offlineDone} />
+                <p className="truncate">
+                  {offlineDone.dataUpdatedAt
+                    ? (recentDoneOffline.length ? `最近结束：${recentDoneOffline[0].name}` : "暂无近期离线完成记录")
+                    : (offlineDone.isError ? "近期离线完成记录暂不可用" : "正在读取近期离线完成记录")}
+                </p>
+              </div>
             </div>
           </div>
           <button type="button" className="btn btn-line h-8 shrink-0 px-3 text-[12px]" onClick={() => navigate("/@manage/tasks")}>
@@ -385,7 +411,7 @@ export default function Overview() {
           <Stat index={0} label="网盘总量" value={space?.total_bytes ? formatBytes(space.total_bytes) : "-"} />
           <Stat index={1} label="已用" value={space?.used_bytes ? formatBytes(space.used_bytes) : "-"} />
           <Stat index={2} label="剩余" value={space?.free_bytes ? formatBytes(space.free_bytes) : "-"} />
-          <Stat index={3} label="存储挂载" value={<>{list.length}{broken ? <span className="ml-2 text-[13px] font-medium text-danger">{broken} 异常</span> : null}</>} />
+          <Stat index={3} label="存储挂载" value={<>{mounts.data ? list.length : "-"}{broken ? <span className="ml-2 text-[13px] font-medium text-danger">{broken} 异常</span> : null}</>} />
         </div>
       </section>
 

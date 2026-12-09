@@ -72,8 +72,10 @@ it("lets the reader reach card 601 and retains the expanded grid on return", asy
   const {mounted} = start();
   await screen.findByText("601 部");
   expect(screen.queryByText("影片601")).toBeNull();
+  expect(screen.getByRole("button",{name:/显示更多/}).tagName).toBe("BUTTON");
+  // Avoid recalculating every poster button's accessible name after each click.
   for (let i=0;i<10 && !screen.queryByText("影片601");i++)
-    fireEvent.click(screen.getByRole("button",{name:/显示更多/}));
+    fireEvent.click(screen.getByText(/^显示更多（/));
   expect(screen.getByText("影片601")).toBeTruthy();
   const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
   Object.defineProperty(window, "scrollY", { configurable: true, value: 18500 });

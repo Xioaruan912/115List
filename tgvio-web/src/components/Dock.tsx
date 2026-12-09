@@ -1,25 +1,27 @@
 import {
   TextAaIcon,
   ArrowClockwiseIcon, ArrowsLeftRightIcon, CheckSquareIcon, ChecksIcon, CloudArrowDownIcon, DotsThreeIcon, CopyIcon, DownloadSimpleIcon, FolderPlusIcon,
-  GearIcon, LinkIcon, MagnetIcon, ShareNetworkIcon, ListChecksIcon, MagnifyingGlassIcon, PencilSimpleIcon, TrashIcon, UploadSimpleIcon, XIcon, FolderSimpleIcon,
+  GearIcon, LinkIcon, MagnetIcon, ShareNetworkIcon, ListChecksIcon, PencilSimpleIcon, TrashIcon, UploadSimpleIcon, XIcon, FolderSimpleIcon,
 } from "@phosphor-icons/react";
-import { AnimatePresence, motion, useMotionValue, useSpring, useTransform, type MotionValue } from "motion/react";
-import { useRef, useState, type ReactNode } from "react";
+import { motion, useMotionValue, useReducedMotion, useSpring, useTransform, type MotionValue } from "motion/react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
 import { useDir } from "../hooks/useDir";
 import { useLibraryScope } from "../hooks/useLibraryScope";
 import { useResourceRoot } from "../hooks/useResourceRoot";
 import { useCanHover, useIsMobile } from "../hooks/useMedia";
 import * as actions from "../lib/actions";
-import { spring } from "../lib/motion";
 import { can, isAdmin, isGuest, Perm } from "../lib/perm";
 import { useSession } from "../stores/session";
+import { activeProfileOf, useProfiles } from "../stores/profiles";
 import { useUi } from "../stores/ui";
 import { useUploads } from "../stores/uploads";
 import { pickFiles } from "./DirectoryView";
 import { Menu } from "./Menu";
+import { MobileNav } from "./MobileNav";
 import { NumberRoll } from "./NumberRoll";
 import { Ring } from "./Ring";
+import { Sheet } from "./Sheet";
 
 /** One dock button. On desktop it swells as the pointer nears, like the macOS dock (scale only). */
 function DockButton({ label, onClick, children, mouseX, magnify, active, badge }: {
@@ -36,14 +38,14 @@ function DockButton({ label, onClick, children, mouseX, magnify, active, badge }
     const rect = ref.current?.getBoundingClientRect();
     return rect && Number.isFinite(x) ? x - (rect.left + rect.width / 2) : 999;
   });
-  const target = useTransform(distance, [-120, 0, 120], [1, magnify ? 1.38 : 1, 1], { clamp: true });
+  const target = useTransform(distance, [-120, 0, 120], [1, magnify ? 1.08 : 1, 1], { clamp: true });
   const scale = useSpring(target, { stiffness: 420, damping: 26, mass: 0.5 });
-  const y = useTransform(scale, [1, 1.38], [0, -7]);
+  const y = useTransform(scale, [1, 1.08], [0, -2]);
   return (
     <motion.button
       ref={ref}
       style={{ scale, y, transformOrigin: "50% 100%" }}
-      whileTap={{ scale: 0.86 }}
+      whileTap={magnify ? { scale: 0.97 } : undefined}
       className={`group/dock relative grid size-11 place-items-center rounded-[14px] transition-colors ${active ? "bg-accent text-accent-ink" : "text-ink hover:bg-[var(--hover)]"}`}
       onClick={onClick}
       aria-label={label}
@@ -76,15 +78,22 @@ export function Dock({ path }: { path: string }) {
   const list = useDir(path);
   const selected = useUi(state => state.selectionDir === path ? state.selected : null);
   const openDialog = useUi(state => state.openDialog);
-  const setPalette = useUi(state => state.setPalette);
+  const covered = useUi(state => !!(state.viewer || state.palette));
   const setUploads = useUi(state => state.setUploads);
   const uploadsOpen = useUi(state => state.uploads);
   const addUploads = useUploads(state => state.add);
-  const hasJobs = useUploads(state => state.jobs.length > 0);
   const mobile = useIsMobile();
-  const magnify = useCanHover();
+  const hover = useCanHover();
+  const reduced = useReducedMotion();
+  const magnify = hover && !reduced;
   const mouseX = useMotionValue(Number.POSITIVE_INFINITY);
   const [uploadMenu, setUploadMenu] = useState<{ x: number; y: number } | null>(null);
+  const [panel, setPanel] = useState<"files" | "selection" | null>(null);
+  const activeId = useProfiles(s => s.activeId);
+  const profiles = useProfiles(s => s.items);
+  const admin = isAdmin(me) && !activeId;
+  const isKids = !!activeProfileOf({ activeId, items: profiles })?.kids;
+  useEffect(() => { setPanel(null); setUploadMenu(null); }, [path, mobile]);
 
   const items = list.data?.content ?? [];
   const writable = can(me, Perm.Write, list.data?.write);
@@ -97,7 +106,7 @@ export function Dock({ path }: { path: string }) {
 
   const dockContent = (
     <motion.div key="dock" className="flex items-end gap-1"
-      initial={{ opacity: 0, scale: 0.9, filter: "blur(6px)" }} animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }} exit={{ opacity: 0, scale: 0.9, filter: "blur(6px)" }} transition={spring.snappy}>
+      initial={false}>
       {resourceRoot.at(path) && (
         <DockButton label="找资源" mouseX={mouseX} magnify={magnify} onClick={() => openDialog({ kind: "resources" })}>
           <MagnetIcon size={20} />
@@ -114,29 +123,20 @@ export function Dock({ path }: { path: string }) {
           <FolderPlusIcon size={20} />
         </DockButton>
       )}
-      <DockButton label="刷新" mouseX={mouseX} magnify={magnify} onClick={event => {
-        const icon = event.currentTarget.querySelector("svg");
-        icon?.animate([{ transform: "rotate(0)" }, { transform: "rotate(360deg)" }], { duration: 700, easing: "cubic-bezier(0.16,1,0.3,1)" });
-        void actions.reload(path, true, true);
-      }}>
+      <DockButton label="刷新" mouseX={mouseX} magnify={magnify} onClick={() => void actions.reload(path, true, true)}>
         <ArrowClockwiseIcon size={20} />
       </DockButton>
-      {mobile && (
-        <DockButton label="搜索" mouseX={mouseX} magnify={false} onClick={() => setPalette(true)}>
-          <MagnifyingGlassIcon size={20} />
-        </DockButton>
-      )}
       {items.length > 0 && (
         <DockButton label="选择" mouseX={mouseX} magnify={magnify} onClick={() => useUi.getState().select(path, [items[0].name])}>
           <CheckSquareIcon size={20} />
         </DockButton>
       )}
-      {(hasJobs || !mobile) && me && me.role !== 1 && (
+      {me && me.role !== 1 && (
         <DockButton label="传输" mouseX={mouseX} magnify={magnify} active={uploadsOpen} onClick={() => setUploads(!uploadsOpen)} badge={<UploadsBadge />}>
           <ListChecksIcon size={20} />
         </DockButton>
       )}
-      {isAdmin(me) && (
+      {admin && (
         <>
           <span className="mx-1 mb-3 h-5 w-px bg-line-strong" />
           <DockButton label="管理" mouseX={mouseX} magnify={magnify} onClick={() => navigate("/@manage")}>
@@ -150,7 +150,7 @@ export function Dock({ path }: { path: string }) {
   const single = chosen.length === 1 ? chosen[0] : null;
   const selectionContent = (
     <motion.div key="selection" className="flex items-center gap-0.5 pl-1 sm:gap-1 sm:pl-2"
-      initial={{ opacity: 0, scale: 0.9, filter: "blur(6px)" }} animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }} exit={{ opacity: 0, scale: 0.9, filter: "blur(6px)" }} transition={spring.snappy}>
+      initial={false}>
       <button className="icon-btn" aria-label="取消选择" onClick={() => useUi.getState().clearSelection()}><XIcon size={18} /></button>
       <span className="pr-1 text-[13.5px] font-medium sm:min-w-[4.5rem] sm:pr-2">
         <span className="max-sm:hidden">已选 </span><NumberRoll value={count} className="font-semibold text-accent-text" />
@@ -194,22 +194,72 @@ export function Dock({ path }: { path: string }) {
     </motion.div>
   );
 
+  const names = [...(selected ?? [])];
+  const files = chosen.filter(item => !item.is_dir);
+  const targets = can(me, Perm.Rename) && !isGuest(me) && library.has(path) ? actions.tmdbTargets(path, chosen) : [];
+  const canTransfer = !!me && me.role !== 1;
+  const uploadEntries = [
+    { label: "上传文件", icon: <UploadSimpleIcon size={18} />, run: () => pickFiles(upload => addUploads(path, upload)) },
+    { label: "上传文件夹", icon: <FolderSimpleIcon size={18} />, run: () => pickFiles(upload => addUploads(path, upload), true) },
+    ...(can(me, Perm.Offline) ? [{ label: "离线下载", icon: <CloudArrowDownIcon size={18} />, run: () => openDialog({ kind: "offline", dir: path }) }] : []),
+    ...(on115 ? [{ label: "转存 115 分享", icon: <LinkIcon size={18} />, run: () => openDialog({ kind: "share115", dir: path }) }] : []),
+  ];
+  const mobileEntries = panel === "selection" ? [
+    ...(single && !single.is_dir ? [{ label: "下载", icon: <DownloadSimpleIcon size={18} />, run: () => actions.download(path, single) }] : []),
+    ...(files.length ? [{ label: "复制链接", icon: <LinkIcon size={18} />, run: () => void actions.copyLinks(path, files) }] : []),
+    ...(can(me, Perm.Share) ? [{ label: "分享", icon: <ShareNetworkIcon size={18} />, run: () => openDialog({ kind: "share", dir: path, names }) }] : []),
+    ...(single && can(me, Perm.Rename) ? [{ label: "重命名", icon: <PencilSimpleIcon size={18} />, run: () => openDialog({ kind: "rename", dir: path, obj: single }) }] : []),
+    ...(targets.length ? [{ label: "整理", icon: <TextAaIcon size={18} />, run: () => openDialog({ kind: "tmdb-rename", targets }) }] : []),
+    ...(can(me, Perm.Move) ? [{ label: "移动到", icon: <ArrowsLeftRightIcon size={18} />, run: () => openDialog({ kind: "transfer", mode: "move", dir: path, names }) }] : []),
+    ...(can(me, Perm.Copy) ? [{ label: "复制到", icon: <CopyIcon size={18} />, run: () => openDialog({ kind: "transfer", mode: "copy", dir: path, names }) }] : []),
+    ...(can(me, Perm.Remove) ? [{ label: "删除", icon: <TrashIcon size={18} />, run: () => openDialog({ kind: "delete", dir: path, names }), danger: true }] : []),
+  ] : [
+    ...(writable ? [...uploadEntries, { label: "新建文件夹", icon: <FolderPlusIcon size={18} />, run: () => openDialog({ kind: "mkdir", dir: path }) }] : []),
+    { label: "刷新", icon: <ArrowClockwiseIcon size={18} />, run: () => void actions.reload(path, true, true) },
+    ...(items.length ? [{ label: "选择文件", icon: <CheckSquareIcon size={18} />, run: () => useUi.getState().select(path, [items[0].name]) }] : []),
+    ...(canTransfer ? [{ label: "传输", icon: <ListChecksIcon size={18} />, run: () => setUploads(!uploadsOpen) }] : []),
+    ...(!isGuest(me) && !isKids && resourceRoot.enabled ? [{ label: "找资源", icon: <MagnetIcon size={18} />, run: () => openDialog({ kind: "resources", base: resourceRoot.folder }) }] : []),
+    ...(admin ? [{ label: "管理", icon: <GearIcon size={18} />, run: () => navigate("/@manage") }] : []),
+  ];
+
+  if (mobile) return covered ? null : <>
+    {count > 0 ? (
+      <nav aria-label="文件选择" data-mobile-filebar
+        className="glass fixed inset-x-3 bottom-[max(0.5rem,env(safe-area-inset-bottom))] z-30 mx-auto flex min-h-13 max-w-[420px] items-center gap-1 rounded-[18px] px-2 hairline"
+        style={{ boxShadow: "var(--shadow-float)" }}>
+        <button type="button" className="btn btn-ghost min-h-11 shrink-0 px-2 text-[12px]" onClick={() => useUi.getState().clearSelection()}>取消选择</button>
+        <span className="min-w-0 flex-1 truncate text-[12px] tabular" role="status">已选 {count} 项</span>
+        <button type="button" className="btn btn-ghost min-h-11 shrink-0 px-2 text-[12px]"
+          onClick={() => useUi.getState().select(path, count === items.length ? [] : items.map(item => item.name))}>{count === items.length ? "全不选" : "全选"}</button>
+        <button type="button" className="btn btn-ghost min-h-11 shrink-0 px-2 text-[12px]" aria-haspopup="dialog" onClick={() => setPanel("selection")}>更多</button>
+      </nav>
+    ) : (
+      <MobileNav fileActions={<button type="button" aria-haspopup="dialog"
+        onClick={() => setPanel("files")}
+        className="relative flex min-h-11 min-w-11 flex-1 flex-col items-center justify-center gap-0.5 rounded-[12px] text-[12px] text-muted active:text-accent-text">
+        <DotsThreeIcon size={19} weight="bold" /><span>文件操作</span>
+      </button>} />
+    )}
+    <Sheet open={panel === (count ? "selection" : "files")} title={panel === "selection" ? "已选文件操作" : "文件操作"} onClose={() => setPanel(null)}>
+      <div className="grid gap-1">
+        {mobileEntries.length === 0 && <p className="py-4 text-muted">当前没有可用的文件操作。</p>}
+        {mobileEntries.map(entry => <button key={entry.label} type="button"
+          className={`flex min-h-11 items-center gap-3 rounded-[10px] px-2 text-left text-[14px] hover:bg-[var(--hover)] ${"danger" in entry && entry.danger ? "text-danger" : ""}`}
+          onClick={() => { setPanel(null); entry.run(); }}>{entry.icon}{entry.label}</button>)}
+      </div>
+    </Sheet>
+  </>;
+
   return (
     <>
-      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+      <div aria-label="文件工具" className="pointer-events-none fixed inset-x-0 bottom-0 z-30 hidden justify-center px-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:flex">
         <motion.div
-          layout
-          transition={spring.sheet}
           className="glass pointer-events-auto flex max-w-full items-end overflow-x-auto rounded-[20px] p-1.5 hairline [scrollbar-width:none]"
           style={{ boxShadow: "var(--shadow-float)", borderRadius: 20 }}
           onPointerMove={event => { if (event.pointerType === "mouse") mouseX.set(event.clientX); }}
           onPointerLeave={() => mouseX.set(Number.POSITIVE_INFINITY)}
-          initial={{ y: 90, opacity: 0 }}
-          animate={{ y: 0, opacity: 1 }}
         >
-          <AnimatePresence mode="popLayout" initial={false}>
-            {count > 0 ? selectionContent : dockContent}
-          </AnimatePresence>
+          {count > 0 ? selectionContent : dockContent}
         </motion.div>
       </div>
       <Menu
@@ -217,12 +267,7 @@ export function Dock({ path }: { path: string }) {
         x={uploadMenu?.x ?? 0}
         y={uploadMenu?.y ?? 0}
         onClose={() => setUploadMenu(null)}
-        entries={[
-          { label: "上传文件", icon: <UploadSimpleIcon size={15} />, run: () => pickFiles(files => addUploads(path, files)) },
-          { label: "上传文件夹", icon: <FolderSimpleIcon size={15} />, run: () => pickFiles(files => addUploads(path, files), true) },
-          ...(can(me, Perm.Offline) ? ["divider" as const, { label: "离线下载", icon: <CloudArrowDownIcon size={15} />, run: () => openDialog({ kind: "offline", dir: path }) }] : []),
-          ...(on115 ? [{ label: "转存 115 分享", icon: <LinkIcon size={15} />, run: () => openDialog({ kind: "share115", dir: path }) }] : []),
-        ]}
+        entries={uploadEntries}
       />
     </>
   );

@@ -18,16 +18,57 @@ it("can leave origin-only playback and request cloud qualities on demand", async
   vi.stubGlobal("matchMedia", () => ({matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn()}));
   vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  const start = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
   const item = {name: "clip", dir: "/demo", key: "/demo/clip", path: "/demo/clip"};
-  const play = vi.spyOn(shorts, "play").mockResolvedValue({dir: item.dir, name: item.name, origin_url: "/synthetic"});
+  const play = vi.spyOn(shorts, "play")
+    .mockResolvedValueOnce({dir: item.dir, name: item.name, origin_url: "/synthetic"})
+    .mockResolvedValueOnce({dir: item.dir, name: item.name, origin_url: "/synthetic-auto"});
   render(<QueryClientProvider client={new QueryClient()}><ShortsFeed items={[item]} allItems={[item]} allTags={[]}
     startIndex={0} onClose={() => {}} onMutate={() => {}}/></QueryClientProvider>);
   await waitFor(() => expect(document.querySelector("video")?.src).toMatch(/synthetic$/));
+  const video = document.querySelector("video")!;
+  Object.defineProperty(video, "paused", {configurable: true, value: false});
+  Object.defineProperty(video, "duration", {configurable: true, value: 20});
+  fireEvent.loadedMetadata(video);
+  fireEvent.play(video);
+  fireEvent.click(screen.getByRole("button", {name:"暂停"}));
+  fireEvent.pause(video);
+  video.currentTime = 7.5;
   fireEvent.click(screen.getByRole("button", {name: "播放设置"}));
   fireEvent.click(await screen.findByRole("button", {name: "自动"}));
   await waitFor(() => expect(play).toHaveBeenCalledWith(item.key, "", expect.objectContaining({ signal: expect.any(AbortSignal) })));
   expect(play.mock.calls.map(call => call[1])).toEqual(["origin", ""]);
+  await waitFor(() => expect(video.src).toMatch(/synthetic-auto$/));
+  video.currentTime = 0;
+  fireEvent.loadedMetadata(video);
+  expect(video.currentTime).toBe(7.5);
+  expect(start).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the pause intent and avoids bouncing back to broken origin when using the error card", async () => {
+  localStorage.setItem(QUALITY_KEY, "origin");
+  vi.stubGlobal("matchMedia", () => ({matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn()}));
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const start = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  const item = {name: "clip", dir: "/demo", key: "/demo/clip", path: "/demo/clip"};
+  const open = vi.spyOn(shorts, "play").mockResolvedValue({dir: item.dir, name: item.name, origin_url: "/broken"});
+  render(<QueryClientProvider client={new QueryClient()}><ShortsFeed items={[item]} allItems={[item]} allTags={[]}
+    startIndex={0} onClose={() => {}} onMutate={() => {}}/></QueryClientProvider>);
+  const video = document.querySelector("video")!;
+  await waitFor(() => expect(video.src).toMatch(/broken$/));
+  Object.defineProperty(video, "paused", {configurable:true, value:false});
+  fireEvent.play(video);
+  fireEvent.click(screen.getByRole("button", {name:"暂停"}));
+  fireEvent.pause(video);
+  fireEvent.error(video);
+  fireEvent.click(await screen.findByRole("button", {name:"切换自动画质"}));
+  await screen.findByText("没有可用的云端转码，暂未重新尝试原画。");
+  expect(screen.queryByRole("button", {name:"切换自动画质"})).toBeNull();
+  expect(video.getAttribute("src")).toBeNull();
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(open.mock.calls.map(call => call[1])).toEqual(["origin", ""]);
+  expect(localStorage.getItem(QUALITY_KEY)).toBe("origin");
 });
 
 it("uses a fresh ticket at most once before surfacing a low-data playback failure", async () => {

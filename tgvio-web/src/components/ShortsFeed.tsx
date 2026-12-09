@@ -146,6 +146,7 @@ export function ShortsFeed({
   const [reload, setReload] = useState<{ attempt: typeof attempt; token: number } | null>(null);
   const fresh = reload?.attempt === attempt;
   const [failureHint, setFailureHint] = useState("");
+  const [offerAutoRecovery, setOfferAutoRecovery] = useState(false);
   const lowQuality = dataSaver ? cheapestShortQuality(playInfo?.qualities) : undefined;
   const sourcePref = dataSaver ? lowQuality?.name || "" : qualityPref;
   const [notice, setNotice] = useState("");
@@ -155,6 +156,10 @@ export function ShortsFeed({
   const dragY = useMotionValue(0);
 
   const videoRef = useRef<HTMLVideoElement>(null);
+  // Source changes pause/load the element as teardown, not as a user decision.
+  const wantsPlayback = useRef(true);
+  const readyIdentity = useRef("");
+  const failedOrigin = useRef("");
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
   const preloadCache = useRef(new ShortPlayCache());
   const watchedSentRef = useRef<Set<string>>(new Set());
@@ -171,14 +176,42 @@ export function ShortsFeed({
   const tapRef = useRef<{ at: number; timer: number }>({ at: 0, timer: 0 });
   const holdRef = useRef<{ timer: number; active: boolean }>({ timer: 0, active: false });
   const trackRef = useRef<HTMLDivElement>(null);
+  const progressInput = useRef<HTMLInputElement>(null);
   const wheelRef = useRef({ sum: 0, last: 0, lockUntil: 0 });
   const pendingSeekRef = useRef<{ identity: string; seconds: number } | null>(
     current && initialTime > 0 ? { identity, seconds: initialTime } : null);
+  const lastPosition = useRef(pendingSeekRef.current);
+  const explicitSeek = useRef<{ identity: string; seconds: number } | null>(null);
   const nativeErrorRef = useRef<(() => void) | null>(null);
+  const recordPosition = useCallback((seconds: number) => {
+    if (!current || !Number.isFinite(seconds) || seconds < 0) return;
+    lastPosition.current = { identity, seconds };
+    onResumePoint?.(current, seconds);
+  }, [current, identity, onResumePoint]);
+  const commitSeek = useCallback((seconds: number) => {
+    const v = videoRef.current;
+    if (!current || !v || !Number.isFinite(seconds) || duration <= 0 || readyIdentity.current !== identity) return;
+    const target = Math.min(duration, Math.max(0, seconds));
+    explicitSeek.current = { identity, seconds: target };
+    v.currentTime = target;
+    setTime(target);
+    recordPosition(target);
+  }, [current, duration, identity, recordPosition]);
+  const closeFeed = useCallback(() => {
+    const v = videoRef.current;
+    if (explicitSeek.current?.identity === identity) recordPosition(explicitSeek.current.seconds);
+    else if (v && !v.ended && !v.seeking && readyIdentity.current === identity) recordPosition(v.currentTime);
+    onClose();
+  }, [identity, onClose, recordPosition]);
   const readTime = (v: HTMLVideoElement | null): void => {
-    if (v && Number.isFinite(v.currentTime) && v.currentTime > 0.5) {
-      pendingSeekRef.current = { identity, seconds: v.currentTime };
-    }
+    const explicit = explicitSeek.current;
+    const last = lastPosition.current;
+    const pending = pendingSeekRef.current;
+    const seconds = explicit?.identity === identity ? explicit.seconds
+      : v && readyIdentity.current === identity && !v.ended && !v.seeking ? v.currentTime
+      : pending?.identity === identity ? pending.seconds
+      : last?.identity === identity ? last.seconds : undefined;
+    if (seconds !== undefined && Number.isFinite(seconds) && seconds >= 0) pendingSeekRef.current = { identity, seconds };
   };
   const scrubValRef = useRef<number | null>(null);
   scrubValRef.current = scrubTime;
@@ -221,13 +254,16 @@ export function ShortsFeed({
     setReload(prev => ({ attempt, token: (prev?.token ?? 0) + 1 }));
     return true;
   };
-  const terminal = (hint = ""): void => {
+  const terminal = (hint = "", offerAuto = false): void => {
     nativeErrorRef.current = null;
+    const v = videoRef.current;
+    readTime(v);
+    readyIdentity.current = "";
     hlsRef.current?.destroy();
     hlsRef.current = null;
-    const v = videoRef.current;
     if (v?.getAttribute("src")) { v.pause(); v.removeAttribute("src"); v.load(); }
     setFailureHint(hint);
+    setOfferAutoRecovery(offerAuto);
     setFailed(true);
     setWaiting(false);
     setBlocked(false);
@@ -243,6 +279,7 @@ export function ShortsFeed({
   };
 
   const go = useCallback((delta: number) => {
+    if (items.length > 1) wantsPlayback.current = true;
     setConfirmDel(false);
     setTagDrawer(false);
     setBatchDrawer(false);
@@ -318,13 +355,17 @@ export function ShortsFeed({
     });
   }, []);
 
-  const chooseQuality = (pref: string): void => {
+  const chooseQuality = (pref: string, recovery = false): void => {
     readTime(videoRef.current);
+    if (recovery) failedOrigin.current = identity;
+    else if (pref === "origin") failedOrigin.current = "";
     setAbrHeight(0);
     if ((pref === "origin") !== originOnly) setPlayState(null);
     setQualityPref(pref);
     setSettingsDrawer(false);
-    try { localStorage.setItem(QUALITY_KEY, pref); } catch { /* ignore */ }
+    if (!recovery) {
+      try { localStorage.setItem(QUALITY_KEY, pref); } catch { /* ignore */ }
+    }
     setNotice(pref === "origin" ? "已切换：原画直连" : !pref || pref === "auto" ? "已开启智能自适应清晰度" : `已切换：${pref}`);
   };
 
@@ -334,6 +375,7 @@ export function ShortsFeed({
     let alive = true;
     const ctrl = new AbortController();
     const v = videoRef.current;
+    readyIdentity.current = "";
     if (v) {
       v.pause();
       v.removeAttribute("src");
@@ -341,6 +383,7 @@ export function ShortsFeed({
     }
     setPlayState(null);
     setFailureHint("");
+    setOfferAutoRecovery(false);
     setWaiting(true);
     setShowSpinner(false);
     setHasFrame(false);
@@ -428,6 +471,7 @@ export function ShortsFeed({
       v.volume = volume;
       v.muted = muted;
       v.playbackRate = speed;
+      if (!wantsPlayback.current) return;
       v.play().catch((err: unknown) => {
         if (!cancelled && err instanceof DOMException && err.name === "NotAllowedError") {
           setBlocked(true);
@@ -437,12 +481,16 @@ export function ShortsFeed({
     };
 
     const startOrigin = (fallbackNotice?: string): boolean => {
-      if (dataSaver || !playInfo.origin_url || cancelled) return false;
+      if (dataSaver || failedOrigin.current === identity || !playInfo.origin_url || cancelled) return false;
       readTime(v);
+      readyIdentity.current = "";
       hlsRef.current?.destroy();
       hlsRef.current = null;
       setUsingOrigin(true);
-      nativeErrorRef.current = () => terminal();
+      nativeErrorRef.current = () => terminal(
+        originOnly ? "原画中断，可以改用自动画质。" : "当前播放源不可用。",
+        originOnly
+      );
       if (fallbackNotice) setNotice(fallbackNotice);
       v.src = `${apiBase}${playInfo.origin_url}`;
       v.load();
@@ -465,6 +513,7 @@ export function ShortsFeed({
     const stream = resolveCloudStream(playInfo.ticket, dataSaver ? (lowQuality ? [lowQuality] : []) : playInfo.qualities, sourcePref);
     const cleanup = () => {
       cancelled = true;
+      readyIdentity.current = "";
       nativeErrorRef.current = null;
       hlsRef.current?.destroy();
       hlsRef.current = null;
@@ -473,7 +522,8 @@ export function ShortsFeed({
       v.load();
     };
     if (stream.mode === "none") {
-      if (!startOrigin()) terminal(dataSaver ? "没有可用的 720p 或更低转码，省流模式不会播放原画。" : "");
+      if (!startOrigin()) terminal(dataSaver ? "没有可用的 720p 或更低转码，省流模式不会播放原画。"
+        : failedOrigin.current === identity ? "没有可用的云端转码，暂未重新尝试原画。" : "");
       return cleanup;
     }
 
@@ -581,11 +631,23 @@ export function ShortsFeed({
   const seekBy = useCallback((deltaSec: number) => {
     const v = videoRef.current;
     if (!v || !duration) return;
-    const target = Math.min(duration, Math.max(0, v.currentTime + deltaSec));
-    v.currentTime = target;
-    setTime(target);
+    const from = explicitSeek.current?.identity === identity ? explicitSeek.current.seconds : v.currentTime;
+    commitSeek(from + deltaSec);
     setNotice(`${deltaSec > 0 ? "+" : ""}${deltaSec}s`);
-  }, [duration]);
+  }, [commitSeek, duration, identity]);
+
+  const togglePlay = useCallback((): void => {
+    const v = videoRef.current;
+    if (!v || failed) return;
+    if (v.paused || blocked) {
+      wantsPlayback.current = true;
+      if (blocked) { setBlocked(false); setWaiting(true); }
+      void v.play().catch(() => { setBlocked(true); setWaiting(false); });
+    } else {
+      wantsPlayback.current = false;
+      v.pause();
+    }
+  }, [blocked, failed]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -598,7 +660,7 @@ export function ShortsFeed({
         else if (batchDrawer) setBatchDrawer(false);
         else if (cleanMode) setCleanMode(false);
         else if (landscape) setLandscape(false);
-        else onClose();
+        else closeFeed();
       } else if (e.key === "ArrowDown" || e.key === "PageDown" || k === "j") { e.preventDefault(); go(1); }
       else if (e.key === "ArrowUp" || e.key === "PageUp" || k === "k") { e.preventDefault(); go(-1); }
       else if (e.key === "ArrowRight") {
@@ -610,9 +672,9 @@ export function ShortsFeed({
         if (duration >= 8) seekBy(-5);
         else go(-1);
       } else if (e.key === " ") {
+        if (e.target instanceof Element && e.target.closest("button, input, [role=slider]")) return;
         e.preventDefault();
-        const v = videoRef.current;
-        if (v) { if (v.paused) void v.play(); else v.pause(); }
+        togglePlay();
       } else if (k === "m") { e.preventDefault(); toggleMute(); }
       else if (k === "l") { e.preventDefault(); void toggleStar(); }
       else if (k === "c") { e.preventDefault(); setCleanMode(v => !v); }
@@ -622,7 +684,7 @@ export function ShortsFeed({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [go, seekBy, duration, onClose, tagDrawer, batchDrawer, settingsDrawer, cleanMode, landscape, toggleMute, toggleStar, toggleLoop, cycleSpeed, toggleFit]);
+  }, [go, seekBy, duration, closeFeed, tagDrawer, batchDrawer, settingsDrawer, cleanMode, landscape, toggleMute, toggleStar, toggleLoop, togglePlay, cycleSpeed, toggleFit]);
 
   if (!current) return null;
 
@@ -659,14 +721,6 @@ export function ShortsFeed({
     } finally {
       setConfirmDel(false);
     }
-  };
-
-  const togglePlay = (): void => {
-    const v = videoRef.current;
-    if (!v) return;
-    if (blocked) { setBlocked(false); setWaiting(true); void v.play().catch(() => setBlocked(true)); return; }
-    if (v.paused) void v.play().catch(() => setBlocked(true));
-    else v.pause();
   };
 
   const startHold = (): void => {
@@ -856,10 +910,7 @@ export function ShortsFeed({
           }
           if (st.axis === "h") {
             const target = scrubValRef.current;
-            if (target !== null && videoRef.current) {
-              videoRef.current.currentTime = target;
-              setTime(target);
-            }
+            if (target !== null) commitSeek(target);
             setScrubTime(null);
             setScrubBaseTime(null);
             return;
@@ -922,6 +973,7 @@ export function ShortsFeed({
               className={`relative size-full ${fitMode === "cover" ? "object-cover" : "object-contain"}`}
               onLoadedMetadata={e => {
                 const v = e.currentTarget;
+                readyIdentity.current = identity;
                 v.volume = volume;
                 v.muted = muted;
                 v.playbackRate = speed;
@@ -948,8 +1000,9 @@ export function ShortsFeed({
                   }
                 }
                 const seek = pendingSeekRef.current;
-                if (seek?.identity === identity && Number.isFinite(v.duration) && v.duration > 0.5) {
-                  v.currentTime = Math.min(v.duration - 0.5, seek.seconds);
+                if (seek?.identity === identity && Number.isFinite(v.duration) && v.duration > 0) {
+                  v.currentTime = Math.min(v.duration, seek.seconds);
+                  setTime(v.currentTime);
                   pendingSeekRef.current = null;
                 }
               }}
@@ -964,13 +1017,23 @@ export function ShortsFeed({
                 if (b.length > 0) setBufferedEnd(b.end(b.length - 1));
               }}
               onTimeUpdate={e => {
-                const t = e.currentTarget.currentTime;
+                const v = e.currentTarget;
+                if (readyIdentity.current !== identity || v.seeking || !playInfo) return;
+                const t = v.currentTime;
+                if (explicitSeek.current?.identity === identity) {
+                  if (Math.abs(t - explicitSeek.current.seconds) > 1) return;
+                  explicitSeek.current = null;
+                }
                 setTime(t);
-                if (playInfo) onResumePoint?.(current, t);
-                if (t >= 5 && playInfo) markWatchedOnce(current.key);
+                recordPosition(t);
+                if (t >= 5) markWatchedOnce(current.key);
+              }}
+              onSeeked={e => {
+                if (readyIdentity.current === identity && explicitSeek.current?.identity === identity
+                  && Math.abs(e.currentTarget.currentTime - explicitSeek.current.seconds) <= 1) explicitSeek.current = null;
               }}
               onEnded={() => {
-                if (playInfo) { markWatchedOnce(current.key); onResumePoint?.(current, 0); }
+                if (playInfo) { explicitSeek.current = null; markWatchedOnce(current.key); recordPosition(0); }
                 if (!loop) go(1);
               }}
               onError={() => {
@@ -1022,7 +1085,7 @@ export function ShortsFeed({
             <div className="pointer-events-auto flex min-w-0 items-center gap-2">
               <button
                 type="button"
-                onClick={landscape ? () => setLandscape(false) : onClose}
+                onClick={landscape ? () => setLandscape(false) : closeFeed}
                 aria-label={landscape ? "退出横屏" : "关闭"}
                 className="grid size-10 shrink-0 place-items-center rounded-full bg-black/50 text-white backdrop-blur-md hover:bg-white/20"
               >
@@ -1202,7 +1265,10 @@ export function ShortsFeed({
             <div className="pointer-events-auto w-full max-w-xs rounded-[16px] bg-black/80 p-5 text-center backdrop-blur-xl" style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)" }}>
               <p className="text-[15px] font-medium">这条短视频暂时无法播放</p>
               {failureHint && <p className="mt-2 text-[13px] text-white/70">{failureHint}</p>}
-              <div className="mt-4 flex justify-center gap-2">
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                {offerAutoRecovery && !dataSaver && (
+                  <button type="button" className="btn btn-primary h-10 px-4 text-[13.5px]" onClick={() => chooseQuality("", true)}>切换自动画质</button>
+                )}
                 <button type="button" className="btn btn-line h-10 px-4 text-[13.5px] text-white" onClick={() => requestFresh(true)}>
                   <ArrowsClockwiseIcon size={15} />重试
                 </button>
@@ -1214,17 +1280,17 @@ export function ShortsFeed({
           </div>
         )}
 
-        {/* Right-Side Action Rail + Desktop Up/Down Switchers */}
+        {/* Right-Side Action Rail + Explicit Up/Down Switchers */}
         {!cleanMode && (
           <div className="absolute bottom-28 right-3 z-20 flex flex-col items-center gap-3 sm:bottom-24 sm:right-5">
-            {items.length > 1 && !landscape && (
-              <div className="hidden flex-col gap-2 pb-1 sm:flex">
+            {items.length > 1 && !landscape && !failed && (
+              <div role="group" aria-label="切换短视频" className="flex flex-col gap-1.5 pb-1 sm:gap-2">
                 <button type="button" onClick={() => go(-1)} aria-label="上一条" title="上一条 (↑)"
-                  className="grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/20">
+                  className="grid size-11 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/20">
                   <CaretUpIcon size={18} weight="bold" />
                 </button>
                 <button type="button" onClick={() => go(1)} aria-label="下一条" title="下一条 (↓)"
-                  className="grid size-10 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/20">
+                  className="grid size-11 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/20">
                   <CaretDownIcon size={18} weight="bold" />
                 </button>
               </div>
@@ -1283,32 +1349,42 @@ export function ShortsFeed({
               </button>
               <div
                 ref={trackRef}
-                className="group/sbar relative flex h-7 flex-1 cursor-pointer touch-none items-center"
+                className="group/sbar relative flex h-8 min-w-0 flex-1 cursor-pointer touch-none items-center rounded-md has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
+                onTouchStart={e => e.stopPropagation()}
+                onTouchMove={e => e.stopPropagation()}
+                onTouchEnd={e => e.stopPropagation()}
                 onPointerDown={e => {
                   e.stopPropagation();
                   const r = ratioAtPointer(e.clientX, e.clientY);
                   if (r === null) return;
+                  // Pointer drag tracks our rotated geometry; the native range
+                  // provides focus and adjustable semantics to assistive tech.
+                  e.preventDefault();
+                  progressInput.current?.focus({ preventScroll: true });
                   e.currentTarget.setPointerCapture(e.pointerId);
                   setScrubBaseTime(videoRef.current?.currentTime ?? 0);
-                  setScrubTime(r * duration);
+                  scrubValRef.current = r * duration;
+                  setScrubTime(scrubValRef.current);
                 }}
                 onPointerMove={e => {
-                  if (scrubTime === null) return;
+                  if (scrubValRef.current === null) return;
                   e.stopPropagation();
                   const r = ratioAtPointer(e.clientX, e.clientY);
-                  if (r !== null) setScrubTime(r * duration);
+                  if (r !== null) {
+                    scrubValRef.current = r * duration;
+                    setScrubTime(scrubValRef.current);
+                  }
                 }}
                 onPointerUp={e => {
-                  if (scrubTime === null) return;
+                  if (scrubValRef.current === null) return;
                   e.stopPropagation();
                   const r = ratioAtPointer(e.clientX, e.clientY);
-                  const target = r !== null ? r * duration : scrubTime;
-                  if (videoRef.current) videoRef.current.currentTime = target;
-                  setTime(target);
+                  commitSeek(r !== null ? r * duration : scrubValRef.current);
+                  scrubValRef.current = null;
                   setScrubTime(null);
                   setScrubBaseTime(null);
                 }}
-                onPointerCancel={() => { setScrubTime(null); setScrubBaseTime(null); }}
+                onPointerCancel={() => { scrubValRef.current = null; setScrubTime(null); setScrubBaseTime(null); }}
               >
                 <div className={`relative w-full overflow-hidden rounded-full bg-white/25 transition-[height] duration-150 ${scrubTime !== null ? "h-[7px]" : "h-[4px] group-hover/sbar:h-[6px]"}`}>
                   <span className="absolute inset-y-0 left-0 origin-left bg-white/30" style={{ width: "100%", transform: `scaleX(${bufPct})` }} />
@@ -1318,6 +1394,28 @@ export function ShortsFeed({
                   <span className={`pointer-events-none absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent shadow-[0_0_0_4px_rgb(196_236_92/0.25)] transition-transform ${scrubTime !== null ? "scale-115" : "scale-0 group-hover/sbar:scale-100"}`}
                     style={{ left: `${pct * 100}%` }} />
                 )}
+                <input
+                  ref={progressInput}
+                  type="range"
+                  min={0}
+                  max={duration}
+                  step="any"
+                  value={Math.min(duration, Math.max(0, shownTime))}
+                  disabled={duration <= 0}
+                  aria-label="播放进度"
+                  aria-valuetext={`${formatClock(shownTime)}，总时长 ${formatClock(duration)}`}
+                  className="absolute inset-0 size-full cursor-pointer opacity-0"
+                  onChange={e => commitSeek(Number(e.currentTarget.value))}
+                  onKeyDown={e => {
+                    const steps: Record<string, number> = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5, PageDown: -10, PageUp: 10 };
+                    const delta = steps[e.key];
+                    if (delta === undefined && e.key !== "Home" && e.key !== "End") return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (delta !== undefined) seekBy(delta);
+                    else commitSeek(e.key === "Home" ? 0 : duration);
+                  }}
+                />
               </div>
               <span className="shrink-0 whitespace-nowrap font-mono text-[12.5px] text-white/80 tabular">
                 {formatClock(shownTime)} / {duration ? formatClock(duration) : "--:--"}

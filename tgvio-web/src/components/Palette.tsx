@@ -82,7 +82,8 @@ function PaletteBody({ path }: { path: string }) {
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
-  const debounced = useDebounced(query.trim(), 320);
+  const term = query.trim();
+  const debounced = useDebounced(term, 320);
   const indexed = !!settings.search_index && settings.search_index !== "none";
 
   const profileId = useProfiles(state => state.activeId);
@@ -94,23 +95,37 @@ function PaletteBody({ path }: { path: string }) {
     retry: false,
   });
 
+  const currentTerm = term === debounced;
+  const canSearchIndex = indexed && term.length >= 2;
+  const canSearchSite = !indexed && !isGuest(me) && !!term;
   const remote = useQuery({
-    queryKey: ["search", path, debounced],
+    queryKey: ["search", me?.id, profileId, path, debounced],
     queryFn: () => search(path, debounced, 0, 40, passwordFor(path)),
-    enabled: indexed && debounced.length >= 2,
+    enabled: currentTerm && canSearchIndex,
     staleTime: 30_000,
     retry: false,
   });
   // Without OpenList's index (115 would have to be crawled): names of folders
   // already opened, and TMDB titles, from the server.
   const site = useQuery({
-    queryKey: ["site-search", debounced],
+    queryKey: ["site-search", me?.id, profileId, debounced],
     queryFn: () => siteSearch(debounced),
-    enabled: !indexed && !isGuest(me) && debounced.length >= 1,
+    enabled: currentTerm && canSearchSite,
     staleTime: 30_000,
     retry: false,
   });
 
+  const indexData = currentTerm && canSearchIndex ? remote.data : undefined;
+  const siteData = currentTerm && canSearchSite ? site.data : undefined;
+  const relevant = term ? [list, ...(!isGuest(me) ? [cinemaLib] : []), ...(currentTerm && canSearchIndex ? [remote] : []), ...(currentTerm && canSearchSite ? [site] : [])] : [];
+  const searching = (!!term && !currentTerm && (canSearchIndex || canSearchSite)) || relevant.some(result => result.isPending && !result.isPaused);
+  const unavailable = relevant.filter(result => result.isError || result.isPaused);
+  const retry = () => {
+    if (list.isError || list.isPaused) void list.refetch();
+    if (!isGuest(me) && (cinemaLib.isError || cinemaLib.isPaused)) void cinemaLib.refetch();
+    if (currentTerm && canSearchIndex && (remote.isError || remote.isPaused)) void remote.refetch();
+    if (currentTerm && canSearchSite && (site.isError || site.isPaused)) void site.refetch();
+  };
   const close = (): void => setPalette(false);
 
   const entries = useMemo<Entry[]>(() => {
@@ -190,7 +205,7 @@ function PaletteBody({ path }: { path: string }) {
         run: () => { close(); navigate(encodePath(p)); },
       });
     }
-    for (const hit of site.data?.items ?? []) {
+    for (const hit of siteData?.items ?? []) {
       const full = join(hit.parent, hit.name);
       out.push({
         id: `site:${full}`,
@@ -207,7 +222,7 @@ function PaletteBody({ path }: { path: string }) {
         },
       });
     }
-    for (const node of remote.data?.content ?? []) {
+    for (const node of indexData?.content ?? []) {
       const full = join(node.parent, node.name);
       out.push({
         id: `remote:${full}`,
@@ -255,14 +270,14 @@ function PaletteBody({ path }: { path: string }) {
       { id: "logout", label: "退出登录", icon: <SignOutIcon size={16} />, run: () => { close(); void useSession.getState().signOut(); } },
     ];
     const matched = q ? commands.map(command => ({ command, s: score(command.label, q) })).filter(hit => hit.s >= 0).sort((a, b) => b.s - a.s).map(hit => hit.command) : commands;
-    if (!useProfiles.getState().activeId && (q === "//" || q === "@space" || q === "/@space" || q === "/@private")) {
+    if (!profileId && (q === "//" || q === "@space" || q === "/@space" || q === "/@private")) {
       out.unshift({ id: "go-space", section: "跳转", label: "打开扩展空间", icon: <FolderIcon size={16} />, run: () => { close(); navigate("/@space"); } });
     } else if (q.startsWith("/") && !q.includes(" ")) {
       out.unshift({ id: "goto", section: "跳转", label: `打开 ${q}`, icon: <ArrowRightIcon size={16} />, run: () => { close(); navigate(encodePath(q)); } });
     }
     out.push(...matched.map(command => ({ ...command, section: "命令" })));
     return out;
-  }, [query, list.data, remote.data, site.data, cinemaLib.data, pinned, recent, me, path, view, blur, navigate]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [query, list.data, indexData, siteData, cinemaLib.data, pinned, recent, me, path, view, blur, navigate, profileId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { setActive(0); }, [query]);
   useEffect(() => {
@@ -279,7 +294,7 @@ function PaletteBody({ path }: { path: string }) {
   const onKey = (event: React.KeyboardEvent): void => {
     if (event.key === "ArrowDown") { event.preventDefault(); setActive(index => Math.min(entries.length - 1, index + 1)); }
     else if (event.key === "ArrowUp") { event.preventDefault(); setActive(index => Math.max(0, index - 1)); }
-    else if (event.key === "Enter") { event.preventDefault(); entries[active]?.run(); }
+    else if (event.key === "Enter" && event.target instanceof HTMLInputElement) { event.preventDefault(); entries[active]?.run(); }
     else if (event.key === "Escape") { event.preventDefault(); close(); }
   };
 
@@ -304,11 +319,20 @@ function PaletteBody({ path }: { path: string }) {
             className="h-14 min-w-0 flex-1 bg-transparent text-[15px] outline-none placeholder:text-faint"
             aria-label="搜索"
           />
-          {(remote.isFetching || site.isFetching) && <span className="spin size-4 rounded-full border-2 border-line-strong border-t-accent" />}
+          {(searching || relevant.some(result => result.isFetching)) && <span aria-hidden className="spin size-4 rounded-full border-2 border-line-strong border-t-accent" />}
           <kbd className="rounded-md px-1.5 py-0.5 font-mono text-[11px] text-faint hairline">Esc</kbd>
         </motion.div>
         <div ref={listRef} className="min-h-0 overflow-y-auto p-2" role="listbox">
-          {entries.length === 0 && <p className="px-3 py-8 text-center text-muted">没有匹配的结果</p>}
+          {searching ? <p className="px-3 py-3 text-center text-muted" role="status">正在搜索…</p> : unavailable.length ? (
+            <div className="px-3 py-3 text-center text-muted">
+              <p role="status">部分搜索未完成，请重试</p>
+              <button type="button" className="btn btn-line mt-1 h-8" onClick={retry}>重试搜索</button>
+            </div>
+          ) : entries.length === 0 && (
+            <p className="px-3 py-8 text-center text-muted" role="status">
+              {indexed && term.length === 1 ? "全局搜索至少需要 2 个字符；当前范围没有匹配" : "没有匹配的结果"}
+            </p>
+          )}
           {entries.map((entry, index) => {
             const heading = entry.section !== lastSection ? entry.section : null;
             lastSection = entry.section;
@@ -332,8 +356,8 @@ function PaletteBody({ path }: { path: string }) {
               </div>
             );
           })}
-          {site.data && query.trim() && (
-            <p className="px-3 pb-1 pt-3 text-[11.5px] text-faint tabular">全站搜索覆盖打开过的 {site.data.folders} 个文件夹和 TMDB 片名；没打开过的文件夹，进去一次就能搜到</p>
+          {siteData && (
+            <p className="px-3 pb-1 pt-3 text-[11.5px] text-faint tabular">全站搜索覆盖打开过的 {siteData.folders} 个文件夹和 TMDB 片名；没打开过的文件夹，进去一次就能搜到</p>
           )}
         </div>
       </motion.div>

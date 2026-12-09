@@ -64,7 +64,10 @@ export function externalPlayers(url: string): { label: string; href: string }[] 
 
 type Phase = "loading" | "ready" | "blocked" | "failed";
 type SleepMode = "off" | "episode" | 15 | 30 | 60;
-type PlaybackCheckpoint = { time: number; paused: boolean };
+// null means this session has not yet obtained a media position; 0 may be an
+// intentional seek to the start. Only a real position overrides initial resume.
+type PlaybackCheckpoint = { time: number | null; paused: boolean };
+const CLOUD_LOOKUP_LIMIT_MS = 10_000;
 type PlaybackRecovery = {
   checkpoint: PlaybackCheckpoint | null;
   request: AbortController | null;
@@ -329,14 +332,16 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   const [reloadKey, setReloadKey] = useState(0);
   const [qualityMenu, setQualityMenu] = useState(false);
   const [notice, setNotice] = useState("");
-  const pendingSeek = useRef<{ time: number } | null>(null);
   const recovery = useRef<PlaybackRecovery>({
     checkpoint: null, request: null, queued: false, restoring: false, attempted: false, waitForNetwork: false,
   });
   const cloudRef = useRef(cloud);
   cloudRef.current = cloud;
   const shouldPlay = useRef(true);
-  const lastPosition = useRef(0);
+  const lastPosition = useRef<number | null>(null);
+  const initialResumeApplied = useRef(false);
+  const attemptedCloud = useRef(false);
+  const mediaClock = useRef<number | null>(null);
   const mediaVersion = useRef(0);
   const recoveryBaseline = useRef(0);
   useEffect(() => () => cancelRefresh(recovery.current), []);
@@ -491,10 +496,21 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   useEffect(() => {
     if (!cloud) return;
     const load = new AbortController();
-    cloud(load.signal)
-      .then(info => { if (!load.signal.aborted) setCloudInfo(info.qualities.length && info.ticket ? info : null); })
-      .catch(() => { if (!load.signal.aborted) setCloudInfo(null); });
-    return () => load.abort();
+    const timeout = window.setTimeout(() => {
+      load.abort();
+      setCloudInfo(null);
+    }, CLOUD_LOOKUP_LIMIT_MS);
+    void (async () => {
+      try {
+        const info = await cloud(load.signal);
+        if (!load.signal.aborted) setCloudInfo(info.qualities.length && info.ticket ? info : null);
+      } catch {
+        if (!load.signal.aborted) setCloudInfo(null);
+      } finally {
+        clearTimeout(timeout);
+      }
+    })();
+    return () => { clearTimeout(timeout); load.abort(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!source && cloudInfo !== undefined) setSource(firstSource(cloudInfo));
@@ -531,6 +547,14 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     setStuck(false);
   }, []);
 
+  const captureCheckpoint = useCallback((): PlaybackCheckpoint => {
+    const r = recovery.current;
+    const v = ref.current;
+    const position = v && Number.isFinite(v.currentTime) && (v.currentTime > 0 || (initialResumeApplied.current && v.readyState >= 1))
+      ? v.currentTime : lastPosition.current;
+    return r.checkpoint ??= { time: position, paused: !shouldPlay.current };
+  }, []);
+
   const reloadCloud = useCallback((manual = false) => {
     if (!source || source.kind === "origin") return;
     const r = recovery.current;
@@ -540,9 +564,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
       showFailure();
       return;
     }
-    const v = ref.current;
-    r.checkpoint ??= { time: v && Number.isFinite(v.currentTime) && v.currentTime > 0 ? v.currentTime : lastPosition.current, paused: !shouldPlay.current };
-    recoveryBaseline.current = r.checkpoint.time;
+    recoveryBaseline.current = captureCheckpoint().time ?? 0;
     if (navigator.onLine === false) {
       r.waitForNetwork = true;
       showFailure();
@@ -581,7 +603,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
         if (r.request === request) r.request = null;
       }
     })();
-  }, [source, showFailure]);
+  }, [source, showFailure, captureCheckpoint]);
 
   useEffect(() => {
     const onOnline = () => { if (recovery.current.waitForNetwork) reloadCloud(); };
@@ -589,33 +611,43 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     return () => window.removeEventListener("online", onOnline);
   }, [reloadCloud]);
 
-  const switchTo = useCallback((nextSource: Source, message = "") => {
-    const v = video();
+  const switchTo = useCallback((nextSource: Source, message = "", rememberChoice = true) => {
     const r = recovery.current;
-    const checkpoint = r.checkpoint;
+    captureCheckpoint();
     cancelRefresh(r);
     r.waitForNetwork = false;
     r.restoring = false;
     r.attempted = false;
-    if (checkpoint) r.queued = true;
-    else pendingSeek.current = v && v.currentTime > 1 ? { time: v.currentTime } : null;
+    r.queued = true;
+    if (nextSource.kind === "origin") setUrl(src);
     setAbrHeight(0);
     setPhase("loading"); setWaiting(true); setStuck(false); setQualityMenu(false);
     setSource(nextSource);
     if (message) setNotice(message);
-    try {
+    if (rememberChoice) try {
       localStorage.setItem(
         QUALITY_KEY,
         nextSource.kind === "origin" ? "origin" : nextSource.kind === "abr" ? "auto" : nextSource.quality.name,
       );
     } catch { /* ignore */ }
-  }, []);
+  }, [captureCheckpoint, src]);
 
-  // The original will not play: the cloud version is the way out, if there is one.
+  // Follow a bounded chain. Do not bounce back to a failed cloud source after
+  // the user has chosen the original; proxy URLs retain the existing auth/signing.
   const originFailed = useCallback(() => {
-    if (cloudInfo) switchTo({ kind: "cloud", quality: bestCloud(cloudInfo.qualities) }, `原文件放不了，已改用云端 ${bestCloud(cloudInfo.qualities).name}`);
-    else setPhase("failed");
-  }, [cloudInfo, switchTo]);
+    const r = recovery.current;
+    if (r.queued) return;
+    if (cloudInfo && !attemptedCloud.current) {
+      const quality = bestCloud(cloudInfo.qualities);
+      switchTo({ kind: "cloud", quality }, `原画未能播放，正在尝试云端 ${quality.name}`, false);
+    } else if (url !== fallback) {
+      captureCheckpoint();
+      r.queued = true;
+      setUrl(fallback);
+      setPhase("loading"); setWaiting(true); setStuck(false);
+      progressAt.current = performance.now();
+    } else showFailure();
+  }, [cloudInfo, switchTo, url, fallback, captureCheckpoint, showFailure]);
 
   // Attach the chosen source. A replacement seeks on metadata before playback
   // starts, so it cannot begin at zero or autoplay a paused video.
@@ -630,6 +662,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     mediaVersion.current++;
     r.restoring = r.queued;
     r.queued = false;
+    mediaClock.current = null;
+    progressAt.current = performance.now();
     const start = (): void => {
       v.volume = volume;
       v.muted = muted;
@@ -645,6 +679,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
       start();
       return () => { cancelled = true; };
     }
+    attemptedCloud.current = true;
     if (!cloudInfo?.ticket) { showFailure(); return; }
     const playlist = source.kind === "abr"
       ? `${apiBase}/tgvio/hls/${cloudInfo.ticket}/auto/index.m3u8`
@@ -658,7 +693,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
       const attachHls = (Hls: typeof import("hls.js").default) => {
         if (cancelled) return;
         if (!Hls.isSupported()) {
-          if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = playlist; v.load(); start(); } else setPhase("failed");
+          if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = playlist; v.load(); start(); } else showFailure();
           return;
         }
         const hls = createOptimizedHls(Hls, "long");
@@ -725,12 +760,12 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
 
   // Nothing arriving for a long while: offer the way out, without stopping the attempt.
   useEffect(() => {
-    if (phase === "failed") return;
+    if (phase === "failed" || phase === "blocked") return;
     const timer = window.setInterval(() => {
       const v = video();
       if (!v) return;
       const quiet = performance.now() - progressAt.current;
-      const stalled = waiting && quiet > (duration ? 20_000 : 14_000);
+      const stalled = shouldPlay.current && (phase === "loading" || waiting) && quiet > (duration ? 20_000 : 14_000);
       const r = recovery.current;
       if (stalled && r.request) return;
       if (stalled && source && source.kind !== "origin" && !r.attempted && !r.waitForNetwork && shouldPlay.current) {
@@ -836,7 +871,36 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     }
   }, [cssLandscape]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const pip = typeof document !== "undefined" && document.pictureInPictureEnabled;
+  type WebKitPiPVideo = HTMLVideoElement & {
+    webkitSupportsPresentationMode?: (mode: "picture-in-picture") => boolean;
+    webkitPresentationMode?: string;
+    webkitSetPresentationMode?: (mode: "inline" | "picture-in-picture") => void;
+  };
+  const pipElement = element as WebKitPiPVideo | null;
+  const standardPiP = typeof document !== "undefined" && !!document.pictureInPictureEnabled && typeof pipElement?.requestPictureInPicture === "function";
+  const webKitPiP = !!pipElement?.webkitSetPresentationMode && !!pipElement.webkitSupportsPresentationMode?.("picture-in-picture");
+  const pip = standardPiP || webKitPiP;
+  const [pipActive, setPiPActive] = useState(false);
+  useEffect(() => {
+    if (!pipElement) return;
+    const sync = (): void => setPiPActive(document.pictureInPictureElement === pipElement || pipElement.webkitPresentationMode === "picture-in-picture");
+    const events = ["enterpictureinpicture", "leavepictureinpicture", "webkitpresentationmodechanged"];
+    for (const event of events) pipElement.addEventListener(event, sync);
+    sync();
+    return () => { for (const event of events) pipElement.removeEventListener(event, sync); };
+  }, [pipElement]);
+  const togglePiP = async (): Promise<void> => {
+    if (!pipElement || !(standardPiP || webKitPiP)) return;
+    setToolsMenu(false);
+    try {
+      if (document.pictureInPictureElement === pipElement) await document.exitPictureInPicture();
+      else if (pipElement.webkitPresentationMode === "picture-in-picture") pipElement.webkitSetPresentationMode?.("inline");
+      else if (standardPiP) await pipElement.requestPictureInPicture();
+      else pipElement.webkitSetPresentationMode?.("picture-in-picture");
+    } catch {
+      setNotice("暂时无法开启画中画，请先播放视频后再试");
+    }
+  };
 
   const adultVideo = isAdultPath(path) || !!cloudInfo?.private || hasExplicitPassword(folderKey);
   const [hold2x, setHold2x] = useState(false);
@@ -1158,9 +1222,19 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
             setAudioTracks(list);
           }
           const r = recovery.current;
+          const initialTarget = (): number | null => {
+            if (initialResumeApplied.current) return null;
+            initialResumeApplied.current = true;
+            const jumpTo = consumeSeekTarget(path) ?? (!adultVideo ? resumeAt(path) : 0);
+            if (jumpTo <= 0) return null;
+            setResumed(jumpTo);
+            return jumpTo;
+          };
+          const clampSeek = (seek: number): number => Math.max(0, Math.min(seek, Number.isFinite(v.duration) ? v.duration - 0.1 : Infinity));
           if (r.restoring && r.checkpoint) {
             const { time: seek, paused } = r.checkpoint;
-            const target = Math.max(0, Math.min(seek, Number.isFinite(v.duration) ? v.duration - 0.1 : Infinity));
+            const target = clampSeek(seek ?? lastPosition.current ?? initialTarget() ?? v.currentTime);
+            initialResumeApplied.current = true;
             v.currentTime = target;
             lastPosition.current = target;
             recoveryBaseline.current = target;
@@ -1178,21 +1252,16 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
                 }
               });
             }
-          } else if (pendingSeek.current) { v.currentTime = pendingSeek.current.time; pendingSeek.current = null; }
-          else {
-            const jumpTo = consumeSeekTarget(path);
-            if (jumpTo !== null && jumpTo > 0) {
-              v.currentTime = jumpTo;
-              setResumed(jumpTo);
-            } else if (!adultVideo) {
-              const at = resumeAt(path);
-              if (at && v.currentTime < 1) { v.currentTime = at; setResumed(at); }
-            }
+          } else {
+            const target = initialTarget();
+            if (target !== null) v.currentTime = clampSeek(target);
+            lastPosition.current = v.currentTime;
           }
           progressAt.current = performance.now();
         }}
         onDurationChange={event => setDuration(event.currentTarget.duration || 0)}
         onSeeked={event => {
+          if (!recovery.current.queued && !recovery.current.restoring) lastPosition.current = event.currentTarget.currentTime;
           if (recovery.current.attempted) recoveryBaseline.current = event.currentTarget.currentTime;
         }}
         onPlay={event => {
@@ -1212,13 +1281,15 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
         }}
         onPlaying={event => {
           setWaiting(false); setStuck(false);
-          if (event.currentTarget.videoWidth === 0) { event.currentTarget.pause(); if (source?.kind === "origin") originFailed(); else setPhase("failed"); }
+          if (event.currentTarget.videoWidth === 0) {
+            if (source?.kind === "origin") originFailed(); else showFailure();
+            event.currentTarget.pause();
+          }
           else setPhase("ready");
         }}
         onWaiting={() => setWaiting(true)}
         onCanPlay={() => setWaiting(false)}
         onProgress={event => {
-          progressAt.current = performance.now();
           const ranges = event.currentTarget.buffered;
           setBuffered(Array.from({ length: ranges.length }, (_, i) => [ranges.start(i), ranges.end(i)] as [number, number]));
         }}
@@ -1244,7 +1315,10 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
             return;
           }
           setTime(v.currentTime);
-          progressAt.current = performance.now();
+          if (!v.paused && !v.seeking && v.currentTime !== mediaClock.current) {
+            mediaClock.current = v.currentTime;
+            progressAt.current = performance.now();
+          }
           if (
             outroSecs > 0
             && next
@@ -1281,9 +1355,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
             if (!hlsRef.current && event.currentTarget.error?.code !== 1) reloadCloud();
             return;
           }
-          if (cloudInfo) { originFailed(); return; }
-          if (url !== fallback) { setUrl(fallback); setPhase("loading"); setWaiting(true); progressAt.current = performance.now(); }
-          else setPhase("failed");
+          originFailed();
         }}
       />
 
@@ -1361,7 +1433,12 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
             initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { delay: phase === "ready" ? 0.38 : 0.25 } }} exit={{ opacity: 0 }}>
             <div className="flex flex-col items-center gap-3 text-white">
               <span className="loader-bars" aria-hidden><i /><i /><i /><i /></span>
-              <p className="text-[12.5px] text-white/60">{!source ? "正在准备播放" : time > 0 ? "缓冲中" : duration ? "正在缓冲" : "正在连接网盘"}</p>
+              <p role="status" className="text-[12.5px] text-white/60">
+                {!source ? "正在查找可用的播放线路"
+                  : phase === "ready" ? "视频缓冲中"
+                    : source.kind !== "origin" ? "正在连接云端播放"
+                      : url === fallback ? "正在通过代理读取原画" : "正在加载原画"}
+              </p>
             </div>
           </motion.div>
         )}
@@ -1404,10 +1481,10 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
           <motion.div key="help" className="absolute inset-0 grid place-items-center p-4"
             initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring.soft}>
             <div className="w-full max-w-sm rounded-[18px] bg-black/60 p-5 text-center text-white backdrop-blur-xl" style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}>
-              <p className="font-semibold">{phase === "failed" ? "暂时无法播放" : "视频缓冲时间较长"}</p>
+              <p className="font-semibold">{phase === "failed" ? "暂时无法播放" : phase === "loading" ? "还没开始播放" : "视频缓冲时间较长"}</p>
               <p className="mt-1.5 text-[13px] leading-relaxed text-white/65">
                 {phase === "failed"
-                  ? recovery.current.waitForNetwork ? "网络已断开，恢复连接后会自动重试。" : source && source.kind !== "origin" ? "可以重新获取播放地址，也可以切换原画或外部播放器。" : "可以重试，或者用外部播放器打开。"
+                  ? recovery.current.waitForNetwork ? "网络已断开，恢复连接后会自动重试。" : source && source.kind !== "origin" ? "云端视频未能播放，可以重新获取播放地址或切换原画。" : "原画未能播放，可以重试或用外部播放器打开。"
                   : "可以继续等，也可以重试或换个播放器。"}
               </p>
               {cloudInfo && source?.kind === "origin" && (
@@ -1434,7 +1511,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
                 <button className="inline-flex items-center gap-1 rounded-full px-3 py-1.5 hover:bg-white/10" onClick={() => {
                   if (source && source.kind !== "origin") { reloadCloud(true); return; }
                   const r = recovery.current;
-                  r.checkpoint ??= { time: ref.current?.currentTime ?? lastPosition.current, paused: !shouldPlay.current };
+                  if (r.queued) return;
+                  captureCheckpoint();
                   r.queued = true;
                   setUrl(`${src}${src.includes("?") ? "&" : "?"}_=${Date.now()}`);
                   setReloadKey(k => k + 1);
@@ -1738,6 +1816,15 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
                         {mirrored ? "已开启" : "关闭"}
                       </button>
                     </div>
+                    {pip && isMobile && !cssLandscape && (
+                      <div className="mt-1 flex items-center justify-between gap-2 px-1 py-1.5">
+                        <span className="inline-flex items-center gap-1.5 text-white/75"><PictureInPictureIcon size={15} />画中画</span>
+                        <button type="button" onClick={() => void togglePiP()}
+                          className="min-h-10 rounded-full bg-white/10 px-3 text-[12px] text-white/85 transition-colors hover:bg-white/18">
+                          {pipActive ? "退出画中画" : "开启画中画"}
+                        </button>
+                      </div>
+                    )}
                     <div className="mt-1 flex items-center justify-between gap-2 px-1 py-1.5">
                       <span className="inline-flex items-center gap-1.5 text-white/75"><CameraIcon size={15} />画面截图</span>
                       <button type="button" onClick={() => { captureScreenshot(); setToolsMenu(false); }}
@@ -1856,7 +1943,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
                           initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
                           onClick={() => setToolsMenu(false)}>
                           <motion.div
-                            className="w-full rounded-t-[22px] bg-[#141416]/96 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-[13px] text-white backdrop-blur-xl"
+                            className="max-h-[88dvh] w-full overflow-y-auto rounded-t-[22px] bg-[#141416]/96 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-[13px] text-white backdrop-blur-xl"
+                            role="region" aria-label="画面与播放选项"
                             style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.12)" }}
                             initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }} transition={spring.snappy}
                             onClick={e => e.stopPropagation()}
@@ -1896,9 +1984,9 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
                 else if (!(error instanceof DOMException && error.name === "NotAllowedError")) setNotice("没有投屏成功");
               })}><ScreencastIcon size={19} /></IconButton>
             )}
-            {pip && (
+            {pip && (!isMobile || cssLandscape) && (
               <span className={cssLandscape ? "" : "max-sm:hidden"}>
-                <IconButton label="画中画" onClick={() => { const v = video(); if (v) void (document.pictureInPictureElement ? document.exitPictureInPicture() : v.requestPictureInPicture()).catch(() => undefined); }}><PictureInPictureIcon size={19} /></IconButton>
+                <IconButton label={pipActive ? "退出画中画" : "画中画"} active={pipActive} onClick={() => void togglePiP()}><PictureInPictureIcon size={19} /></IconButton>
               </span>
             )}
             <IconButton label="锁定屏幕防误触" onClick={() => { closeAllMenus(); setLocked(true); flashLockHint(1800); }}>

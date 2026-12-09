@@ -326,6 +326,56 @@ type AddOfflineDownloadReq struct {
 	Path         string   `json:"path"`
 	Tool         string   `json:"tool"`
 	DeletePolicy string   `json:"delete_policy"`
+	Receipt      bool     `json:"receipt"`
+}
+
+// A count of acknowledged submissions, not proof that bytes are visible at the destination.
+type offlineBatchReceipt struct {
+	Requested    int `json:"requested"`
+	Accepted     int `json:"accepted"`
+	ShareLinks   int `json:"share_links"`
+	ShareItems   int `json:"share_items"`
+	Tasks        int `json:"tasks"`
+	Unconfirmed  int `json:"unconfirmed"`
+	NotAttempted int `json:"not_attempted"`
+}
+
+// Keep the historical behavior of stopping after the first error. A driver error
+// may happen after a submission takes effect; never claim it was rolled back.
+func submitOfflineBatch(urls []string, receive func(string) (int, bool, error), enqueue func(string) (task.TaskExtensionInfo, error)) (offlineBatchReceipt, []task.TaskExtensionInfo, int, error) {
+	links := make([]string, 0, len(urls))
+	for _, url := range urls {
+		if link := strings.TrimSpace(url); link != "" {
+			links = append(links, link)
+		}
+	}
+	receipt := offlineBatchReceipt{Requested: len(links)}
+	var tasks []task.TaskExtensionInfo
+	stopped := func(i, code int, err error) (offlineBatchReceipt, []task.TaskExtensionInfo, int, error) {
+		receipt.Unconfirmed = 1
+		receipt.NotAttempted = len(links) - i - 1
+		return receipt, tasks, code, err
+	}
+	for i, link := range links {
+		if n, handled, err := receive(link); handled {
+			if err != nil {
+				return stopped(i, 502, err)
+			}
+			receipt.ShareLinks++
+			receipt.ShareItems += n
+		} else {
+			t, err := enqueue(link)
+			if err != nil {
+				return stopped(i, 500, err)
+			}
+			if t != nil {
+				tasks = append(tasks, t)
+				receipt.Tasks++
+			}
+		}
+		receipt.Accepted++
+	}
+	return receipt, tasks, 200, nil
 }
 
 func AddOfflineDownload(c *gin.Context) {
@@ -354,44 +404,32 @@ func AddOfflineDownload(c *gin.Context) {
 		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}
-	var tasks []task.TaskExtensionInfo
-	saved := 0
-	for _, url := range req.Urls {
-		// Filter out empty lines and whitespace-only strings
-		trimmedUrl := strings.TrimSpace(url)
-		if trimmedUrl == "" {
-			continue
-		}
-		// A 115 share link is a transfer into the drive, not a URL to fetch:
-		// fetching it only saves the share page.
-		if n, handled, err := receiveShareLink(c.Request.Context(), reqPath, trimmedUrl); handled {
-			if err != nil {
-				common.ErrorResp(c, err, 502)
-				return
-			}
-			saved += n
-			continue
-		}
-
-		t, err := tool.AddURL(c, &tool.AddURLArgs{
-			URL:          trimmedUrl,
-			DstDirPath:   reqPath,
-			Tool:         req.Tool,
-			DeletePolicy: tool.DeletePolicy(req.DeletePolicy),
-		})
-		if err != nil {
-			common.ErrorResp(c, err, 500)
-			return
-		}
-		if t != nil {
-			tasks = append(tasks, t)
-		}
+	receipt, tasks, code, err := submitOfflineBatch(req.Urls,
+		func(link string) (int, bool, error) {
+			// A 115 share is a drive transfer, not a URL to fetch.
+			return receiveShareLink(c.Request.Context(), reqPath, link)
+		},
+		func(link string) (task.TaskExtensionInfo, error) {
+			return tool.AddURL(c, &tool.AddURLArgs{
+				URL:          link,
+				DstDirPath:   reqPath,
+				Tool:         req.Tool,
+				DeletePolicy: tool.DeletePolicy(req.DeletePolicy),
+			})
+		},
+	)
+	if err != nil && !req.Receipt {
+		common.ErrorResp(c, err, code)
+		return
 	}
-	resp := gin.H{
-		"tasks": getTaskInfos(tasks),
+	resp := gin.H{"tasks": getTaskInfos(tasks)}
+	if receipt.ShareItems > 0 {
+		resp["shares"] = receipt.ShareItems
 	}
-	if saved > 0 {
-		resp["shares"] = saved
+	// Opt-in clients know that a successful envelope delivers a receipt, not a
+	// declaration that every link succeeded. The receipt never includes URLs.
+	if req.Receipt {
+		resp["receipt"] = receipt
 	}
 	common.SuccessResp(c, resp)
 }

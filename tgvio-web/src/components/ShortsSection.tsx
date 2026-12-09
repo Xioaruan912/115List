@@ -511,7 +511,7 @@ export function ShortsSection() {
             <PlayIcon size={15} weight="fill" />顺序播
           </button>
           {resume && resumeIndex >= 0 && <button type="button" className="btn btn-line h-10 px-3.5 text-[13.5px]"
-            title="仅在本次打开的私密短视频页面内保留" onClick={() => openSequentialFeed(resumeIndex, items, resume.seconds)}>继续上次短视频</button>}
+            title="离开短视频分区或刷新后不保留" onClick={() => openSequentialFeed(resumeIndex, items, resume.seconds)}>继续本次播放</button>}
           <div className="relative min-w-[200px] flex-1 sm:w-[260px] sm:flex-none">
             <MagnifyingGlassIcon size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
             <input

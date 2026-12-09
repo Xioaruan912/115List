@@ -37,8 +37,18 @@ export function search(parent: string, keywords: string, scope = 0, perPage = 10
   return post("/fs/search", { parent, keywords, scope, page: 1, per_page: perPage, password });
 }
 
-export function offlineDownload(path: string, urls: string[], tool: string, deletePolicy: string): Promise<{ shares?: number }> {
-  return post("/fs/add_offline_download", { path, urls, tool, delete_policy: deletePolicy });
+export interface OfflineBatchReceipt {
+  requested: number;
+  accepted: number;
+  share_links: number;
+  share_items: number;
+  tasks: number;
+  unconfirmed: number;
+  not_attempted: number;
+}
+
+export function offlineDownload(path: string, urls: string[], tool: string, deletePolicy: string, receipt = false): Promise<{ shares?: number; receipt?: OfflineBatchReceipt }> {
+  return post("/fs/add_offline_download", { path, urls, tool, delete_policy: deletePolicy, ...(receipt ? { receipt } : {}) });
 }
 
 /** Tools usable for a destination folder, including the folder's own drive (115, PikPak, …) even without a temporary path. */

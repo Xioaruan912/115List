@@ -37,7 +37,7 @@ function useShortcuts(path: string) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       const ui = useUi.getState();
-      if (typing(event.target) || ui.viewer || ui.dialog || ui.palette) return;
+      if (typing(event.target) || ui.viewer || ui.dialog || ui.palette || document.querySelector("[data-sheet-layer]:not([inert])")) return;
       const mod = event.metaKey || event.ctrlKey;
       const items = list.data?.content ?? [];
       const selected = ui.selectionDir === path ? [...ui.selected] : [];

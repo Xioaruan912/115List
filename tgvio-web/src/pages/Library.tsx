@@ -309,7 +309,7 @@ function ContinueRow({ items, scopePaths, onPlay }: { items: LibraryItem[]; scop
 /** 刚入库: horizontal shelf of the 14 most recently added films & series. */
 function RecentRow({ items, onOpen }: { items: LibraryItem[]; onOpen: (item: LibraryItem) => void }) {
   const newest = useMemo(() => [...items].sort((a, b) => b.at - a.at).slice(0, 14), [items]);
-  if (newest.length < 4) return null;
+  if (!newest.length) return null;
   const weekAgo = Math.floor(Date.now() / 1000) - 7 * 86400;
   return (
     <section className="mt-8">
@@ -889,7 +889,7 @@ function LibraryContent() {
           </button>
           {/* Out of the library, back to the files: plain words, the way 管理 does it. */}
           <button className="btn btn-ghost h-9 shrink-0 px-2.5 text-[13.5px] max-sm:px-2" aria-label="返回文件" onClick={() => navigate("/")}>
-            <ArrowUUpLeftIcon size={17} /><span className="max-sm:hidden">返回文件</span>
+            <ArrowUUpLeftIcon size={17} /><span>文件</span>
           </button>
           <span className="hidden flex-1 sm:block" />
           {!isKids && (
@@ -914,7 +914,7 @@ function LibraryContent() {
             <ShuffleIcon size={17} />
           </button>
           {!isKids && resourceRoot.enabled && (
-            <button type="button" className="btn btn-primary h-9 shrink-0 px-2.5 text-[12.5px] sm:px-3"
+            <button type="button" className="btn btn-ghost h-9 shrink-0 px-2.5 text-[12.5px] sm:px-3" aria-label="找资源" title="找资源"
               onClick={() => useUi.getState().openDialog({ kind: "resources", base: resourceRoot.folder })}>
               <MagnetIcon size={14} /><span className="max-sm:hidden">找资源</span>
             </button>
@@ -958,15 +958,15 @@ function LibraryContent() {
           </div>
         </div>
 
-        {query.data && !deferred && !shelfDir && <NewsRow onOpen={dir => navigate(encodePath(dir))} />}
-
-        {query.data && !deferred && !shelfDir && <WatchlistRow onOpenDir={dir => navigate(encodePath(dir))} />}
-
         {query.data && !deferred && !shelfDir && <ContinueRow items={all} scopePaths={scope.paths} onPlay={path => {
           useUi.getState().openViewer(parent(path), basename(path), null);
         }} />}
 
-        {query.data && !deferred && !shelfDir && chosen === "all" && all.length >= 8 && <RecentRow items={all} onOpen={open} />}
+        {query.data && !deferred && !shelfDir && chosen === "all" && <RecentRow items={all} onOpen={open} />}
+
+        {query.data && !deferred && !shelfDir && <NewsRow onOpen={dir => navigate(encodePath(dir))} />}
+
+        {query.data && !deferred && !shelfDir && <WatchlistRow onOpenDir={dir => navigate(encodePath(dir))} />}
 
         {query.isPending && (
           <div className="mt-8 grid grid-cols-3 gap-x-2.5 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-x-5 sm:gap-y-7">

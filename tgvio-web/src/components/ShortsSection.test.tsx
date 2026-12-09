@@ -60,7 +60,7 @@ it("does not request any playback before opening a clip in saver mode", async ()
   } finally {localStorage.removeItem("tgvio-web:shorts-data-saver");}
 });
 
-it("resumes the clip after closing the viewer, but forgets it when the unlocked section unmounts", async () => {
+it("keeps a keyboard seek on immediate close without waiting for timeupdate, then forgets on unmount", async () => {
   vi.spyOn(shorts,"play").mockResolvedValue({dir:"/demo",name:"A",origin_url:"/synthetic-resume"});
   vi.spyOn(HTMLMediaElement.prototype,"load").mockImplementation(()=>{});
   vi.spyOn(HTMLMediaElement.prototype,"pause").mockImplementation(()=>{});
@@ -70,18 +70,23 @@ it("resumes the clip after closing the viewer, but forgets it when the unlocked 
   fireEvent.click(await screen.findByRole("button",{name:"顺序播"}));
   const video=document.querySelector("video")!;
   await waitFor(()=>expect(video.src).toContain("/synthetic-resume"));
+  Object.defineProperty(video,"duration",{configurable:true,value:20});
+  fireEvent.loadedMetadata(video);
   video.currentTime=4;
   fireEvent.timeUpdate(video);
+  const slider=screen.getByRole("slider",{name:"播放进度"});
+  fireEvent.keyDown(slider,{key:"ArrowRight"});
+  expect(video.currentTime).toBe(9);
   fireEvent.click(screen.getByRole("button",{name:"关闭"}));
-  fireEvent.click(await screen.findByRole("button",{name:"继续上次短视频"}));
+  fireEvent.click(await screen.findByRole("button",{name:"继续本次播放"}));
   const second=document.querySelector("video")!;
-  Object.defineProperty(second,"duration",{configurable:true,value:10});
+  Object.defineProperty(second,"duration",{configurable:true,value:20});
   await waitFor(()=>expect(second.src).toContain("/synthetic-resume"));
   fireEvent.loadedMetadata(second);
-  expect(second.currentTime).toBe(4);
+  expect(second.currentTime).toBe(9);
   expect(Object.keys(localStorage).some(key => (localStorage.getItem(key) ?? "").includes("/demo/A"))).toBe(false);
   mounted.unmount();
   openLibrary();
   await screen.findByText("A");
-  expect(screen.queryByRole("button",{name:"继续上次短视频"})).toBeNull();
+  expect(screen.queryByRole("button",{name:"继续本次播放"})).toBeNull();
 });

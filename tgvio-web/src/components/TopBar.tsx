@@ -238,15 +238,15 @@ export function TopBar({ path }: { path: string }) {
         )}
         {palette && <span className="h-9 touch:h-11 sm:w-44 lg:w-60" />}
         {library.enabled && (
-          <motion.button className="icon-btn select-none" aria-label="片库" title="片库"
+          <motion.button className="btn btn-ghost hidden h-9 select-none px-2.5 text-[13px] sm:inline-flex" aria-label="片库"
             {...cinemaHold.pointerProps}
             onClick={() => cinemaHold.handleClick(() => navigate("/@library"))}
             whileTap={{ scale: 0.9 }}>
-            <FilmReelIcon size={18} />
+            <FilmReelIcon size={17} />片库
           </motion.button>
         )}
         {!activeProfileId && adultStatus.data?.enabled && !adultStatus.data?.hide_nav && (
-          <motion.button className="icon-btn" aria-label="扩展空间" title="扩展空间" onClick={() => navigate("/@space")} whileTap={{ scale: 0.9 }}>
+          <motion.button className="icon-btn max-sm:hidden" aria-label="扩展空间" title="扩展空间" onClick={() => navigate("/@space")} whileTap={{ scale: 0.97 }}>
             <StackIcon size={18} />
           </motion.button>
         )}

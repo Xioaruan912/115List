@@ -87,14 +87,38 @@ export function useLongPress(onLong: (x: number, y: number) => void) {
   };
 }
 
-function Check({ on, visible }: { on: boolean; visible: boolean }) {
+function Check({ on, visible, touchVisible = false }: { on: boolean; visible: boolean; touchVisible?: boolean }) {
   return (
     <span
-      className={`grid size-[22px] place-items-center rounded-full transition duration-300 ease-[var(--ease-expo)] ${on ? "bg-accent text-accent-ink scale-100" : "bg-black/35 text-transparent ring-1 ring-white/70 backdrop-blur-sm"} ${visible || on ? "opacity-100" : "opacity-0 group-hover/tile:opacity-100"}`}
+      className={`grid size-[22px] place-items-center rounded-full transition-opacity duration-150 ${on ? "bg-accent text-accent-ink" : "bg-black/35 text-transparent ring-1 ring-white/70 backdrop-blur-sm"} ${visible || on ? "opacity-100" : "opacity-0 group-hover/tile:opacity-100 group-focus-within/tile:opacity-100"} ${touchVisible ? "[@media(hover:none)]:opacity-100" : ""}`}
     >
       <CheckIcon size={13} weight="bold" className={`transition-transform duration-300 ${on ? "scale-100" : "scale-50"}`} />
     </span>
   );
+}
+
+function TileOpen({ obj, handlers, pressed }: { obj: Obj; handlers: TileHandlers; pressed: () => boolean }) {
+  return <button type="button" aria-label={obj.name}
+    className="absolute inset-0 z-10 cursor-pointer rounded-[inherit] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
+    onClick={event => {
+      const tile = event.currentTarget.parentElement;
+      if (tile && (event.detail === 0 || !pressed())) handlers.onActivate(obj, event, tile);
+    }} />;
+}
+
+function TileTools({ obj, handlers, selected, selecting, density }: Pick<TileProps, "obj" | "handlers" | "selected" | "selecting" | "density">) {
+  return <>
+    <button data-tile-tool type="button" aria-label={`${selected ? "取消选择" : "选择"} ${obj.name}`} aria-pressed={selected}
+      className="absolute left-0 top-0 z-20 grid size-11 place-items-center rounded-[10px]"
+      onClick={event => handlers.onToggle(obj, event)}>
+      <Check on={selected} visible={selecting} touchVisible />
+    </button>
+    <button data-tile-tool type="button" aria-label={`更多 ${obj.name}`}
+      className={`absolute right-0 top-0 z-20 grid size-11 place-items-center rounded-[10px] opacity-0 transition-opacity group-hover/tile:opacity-100 focus-visible:opacity-100 ${density === 2 ? "[@media(hover:none)]:hidden" : "[@media(hover:none)]:opacity-100"}`}
+      onClick={event => { const r = event.currentTarget.getBoundingClientRect(); handlers.onMenu(obj, r.right, r.bottom); }}>
+      <span className="grid size-7 place-items-center rounded-full bg-black/45 text-white backdrop-blur-md"><DotsThreeIcon size={16} weight="bold" /></span>
+    </button>
+  </>;
 }
 
 export const GridTile = memo(function GridTile({ obj, index, selected, selecting, entering, handlers, density = 0, poster }: TileProps) {
@@ -111,10 +135,6 @@ export const GridTile = memo(function GridTile({ obj, index, selected, selecting
       data-name={obj.name}
       className={`tile spot group/tile relative rounded-[var(--radius-tile)] ${density ? "p-1" : "p-1.5"} outline-none transition-[background-color,box-shadow] duration-300 ${entering ? "enter" : "enter-soft"} ${selected ? "bg-accent-soft" : "hover:bg-[var(--hover)]"} ${dropping ? "ring-2 ring-accent" : ""}`}
       style={{ "--i": index } as CSSProperties}
-      tabIndex={0}
-      role="button"
-      aria-selected={selected}
-      aria-label={obj.name}
       draggable={handlers.canDrag}
       onDragStart={event => handlers.onDragStart(obj, event)}
       onDragOver={obj.is_dir ? event => { if (event.dataTransfer.types.includes("application/x-tgvio")) { event.preventDefault(); setDropping(true); } } : undefined}
@@ -122,13 +142,13 @@ export const GridTile = memo(function GridTile({ obj, index, selected, selecting
       onDrop={obj.is_dir ? event => { setDropping(false); handlers.onDropInto(obj, event); } : undefined}
       onPointerMove={event => { spotlight(event); press.onPointerMove(event); }}
       onPointerEnter={obj.is_dir ? () => handlers.onHoverFolder(obj) : undefined}
-      onPointerDown={press.onPointerDown}
+      onPointerDown={event => { if (!(event.target as Element).closest("[data-tile-tool]")) press.onPointerDown(event); }}
       onPointerUp={press.onPointerUp}
       onPointerCancel={press.onPointerCancel}
-      onClick={event => { if (!press.consumed()) handlers.onActivate(obj, event, event.currentTarget); }}
       onContextMenu={event => { event.preventDefault(); handlers.onMenu(obj, event.clientX, event.clientY); }}
-      onKeyDown={event => { if (event.key === "Enter") handlers.onActivate(obj, event as unknown as MouseEvent<HTMLElement>, event.currentTarget); }}
     >
+      <TileOpen obj={obj} handlers={handlers} pressed={press.consumed} />
+      <TileTools obj={obj} handlers={handlers} selected={selected} selecting={selecting} density={density} />
       <div
         data-thumb
         className={`relative aspect-[4/3] overflow-hidden rounded-[10px] bg-surface transition-transform duration-500 ease-[var(--ease-expo)] ${selected ? "scale-[0.94]" : "group-hover/tile:-translate-y-0.5"}`}
@@ -154,22 +174,6 @@ export const GridTile = memo(function GridTile({ obj, index, selected, selecting
             <PlayIcon size={12} weight="fill" />
           </span>
         )}
-        <button
-          type="button"
-          className="absolute left-2 top-2"
-          aria-label={selected ? "取消选择" : "选择"}
-          onClick={event => { event.stopPropagation(); handlers.onToggle(obj, event); }}
-        >
-          <Check on={selected} visible={selecting} />
-        </button>
-        <button
-          type="button"
-          className="absolute right-1.5 top-1.5 grid size-7 place-items-center rounded-full bg-black/40 text-white opacity-0 backdrop-blur-md transition-opacity duration-200 group-hover/tile:opacity-100 focus:opacity-100 [@media(hover:none)]:hidden"
-          aria-label="更多"
-          onClick={event => { event.stopPropagation(); const r = event.currentTarget.getBoundingClientRect(); handlers.onMenu(obj, r.right, r.bottom); }}
-        >
-          <DotsThreeIcon size={16} weight="bold" />
-        </button>
       </div>
       {density === 0 ? (
         <div className="px-1 pt-2 pb-0.5">
@@ -196,10 +200,6 @@ export const ListRow = memo(function ListRow({ obj, index, selected, selecting, 
       data-name={obj.name}
       className={`tile spot group/tile relative grid h-full grid-cols-[minmax(0,1fr)_auto] items-center gap-4 rounded-[var(--radius-control)] px-3 outline-none transition-colors duration-200 sm:grid-cols-[minmax(0,1fr)_96px_132px] ${entering ? "enter" : "enter-soft"} ${selected ? "bg-accent-soft" : "hover:bg-[var(--hover)]"} ${dropping ? "ring-2 ring-accent" : ""}`}
       style={{ "--i": index } as CSSProperties}
-      tabIndex={0}
-      role="button"
-      aria-selected={selected}
-      aria-label={obj.name}
       draggable={handlers.canDrag}
       onDragStart={event => handlers.onDragStart(obj, event)}
       onDragOver={obj.is_dir ? event => { if (event.dataTransfer.types.includes("application/x-tgvio")) { event.preventDefault(); setDropping(true); } } : undefined}
@@ -207,16 +207,15 @@ export const ListRow = memo(function ListRow({ obj, index, selected, selecting, 
       onDrop={obj.is_dir ? event => { setDropping(false); handlers.onDropInto(obj, event); } : undefined}
       onPointerMove={event => { spotlight(event); press.onPointerMove(event); }}
       onPointerEnter={obj.is_dir ? () => handlers.onHoverFolder(obj) : undefined}
-      onPointerDown={press.onPointerDown}
+      onPointerDown={event => { if (!(event.target as Element).closest("[data-tile-tool]")) press.onPointerDown(event); }}
       onPointerUp={press.onPointerUp}
       onPointerCancel={press.onPointerCancel}
-      onClick={event => { if (!press.consumed()) handlers.onActivate(obj, event, event.currentTarget); }}
       onContextMenu={event => { event.preventDefault(); handlers.onMenu(obj, event.clientX, event.clientY); }}
-      onKeyDown={event => { if (event.key === "Enter") handlers.onActivate(obj, event as unknown as MouseEvent<HTMLElement>, event.currentTarget); }}
     >
+      <TileOpen obj={obj} handlers={handlers} pressed={press.consumed} />
       <div className="flex min-w-0 items-center gap-3">
-        <button type="button" className="relative grid size-8 shrink-0 place-items-center" aria-label={selected ? "取消选择" : "选择"}
-          onClick={event => { event.stopPropagation(); handlers.onToggle(obj, event); }}>
+        <button data-tile-tool type="button" className="relative z-20 -ml-1.5 grid size-11 shrink-0 place-items-center rounded-[10px]" aria-label={`${selected ? "取消选择" : "选择"} ${obj.name}`} aria-pressed={selected}
+          onClick={event => handlers.onToggle(obj, event)}>
           <span data-thumb className={`grid size-8 place-items-center rounded-lg transition duration-300 ${selected || selecting ? "scale-0 opacity-0" : "group-hover/tile:scale-0 group-hover/tile:opacity-0"} ${obj.is_dir ? "text-ink group-hover/tile:text-accent-text" : "text-muted"}`}>
             <KindIcon kind={kind} size={20} weight={obj.is_dir ? "duotone" : "regular"} />
           </span>
@@ -322,10 +321,6 @@ export const FolderTile = memo(function FolderTile({ obj, dir = "/", index, sele
       data-name={obj.name}
       className={`tile spot group/tile relative rounded-[var(--radius-tile)] ${density ? "p-1" : "p-1.5"} outline-none transition-[background-color,box-shadow] duration-300 ${entering ? "enter" : "enter-soft"} ${selected ? "bg-accent-soft" : "hover:bg-[var(--hover)]"} ${dropping ? "ring-2 ring-accent" : ""}`}
       style={{ "--i": index } as CSSProperties}
-      tabIndex={0}
-      role="button"
-      aria-selected={selected}
-      aria-label={obj.name}
       draggable={handlers.canDrag}
       onDragStart={event => handlers.onDragStart(obj, event)}
       onDragOver={event => { if (event.dataTransfer.types.includes("application/x-tgvio")) { event.preventDefault(); setDropping(true); } }}
@@ -334,13 +329,13 @@ export const FolderTile = memo(function FolderTile({ obj, dir = "/", index, sele
       onPointerMove={event => { spotlight(event); press.onPointerMove(event); }}
       onPointerEnter={event => { handlers.onHoverFolder(obj); if (event.pointerType === "mouse") setHover(true); }}
       onPointerLeave={() => setHover(false)}
-      onPointerDown={press.onPointerDown}
+      onPointerDown={event => { if (!(event.target as Element).closest("[data-tile-tool]")) press.onPointerDown(event); }}
       onPointerUp={press.onPointerUp}
       onPointerCancel={press.onPointerCancel}
-      onClick={event => { if (!press.consumed()) handlers.onActivate(obj, event, event.currentTarget); }}
       onContextMenu={event => { event.preventDefault(); handlers.onMenu(obj, event.clientX, event.clientY); }}
-      onKeyDown={event => { if (event.key === "Enter") handlers.onActivate(obj, event as unknown as MouseEvent<HTMLElement>, event.currentTarget); }}
     >
+      <TileOpen obj={obj} handlers={handlers} pressed={press.consumed} />
+      <TileTools obj={obj} handlers={handlers} selected={selected} selecting={selecting} density={density} />
       <div ref={box} data-thumb className={`folder-stack relative aspect-[4/3] transition-transform duration-500 ease-[var(--ease-expo)] ${density ? "folder-stack-sm" : ""} ${selected ? "scale-[0.94]" : "group-hover/tile:-translate-y-0.5"}`}>
         <span className="folder-sheet folder-sheet-back" aria-hidden />
         <span className="folder-sheet folder-sheet-mid" aria-hidden />
@@ -354,15 +349,6 @@ export const FolderTile = memo(function FolderTile({ obj, dir = "/", index, sele
               <FolderSimpleIcon size={11} weight="fill" />{cover.count}
             </motion.span>
           )}
-          <button type="button" className="absolute left-2 top-2" aria-label={selected ? "取消选择" : "选择"}
-            onClick={event => { event.stopPropagation(); handlers.onToggle(obj, event); }}>
-            <Check on={selected} visible={selecting} />
-          </button>
-          <button type="button"
-            className="absolute right-1.5 top-1.5 grid size-7 place-items-center rounded-full bg-black/40 text-white opacity-0 backdrop-blur-md transition-opacity duration-200 group-hover/tile:opacity-100 focus:opacity-100 [@media(hover:none)]:hidden"
-            aria-label="更多" onClick={event => { event.stopPropagation(); const r = event.currentTarget.getBoundingClientRect(); handlers.onMenu(obj, r.right, r.bottom); }}>
-            <DotsThreeIcon size={16} weight="bold" />
-          </button>
         </div>
       </div>
       {density === 0 ? (
