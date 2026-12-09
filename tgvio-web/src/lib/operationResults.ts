@@ -1,7 +1,10 @@
+export const COPY_REQUIRED_NEXT_STEP = "请先手动复制并核对目标内容，再决定是否删除源文件。";
+
 export const transferStatusLabels = {
   completed: "已完成",
   queued: "已排队，尚未确认完成",
   skipped_conflict: "同名冲突，已跳过",
+  copy_required: "未执行移动，源文件已保留",
   uncertain: "已尝试，结果未确认",
   unattempted: "未执行",
 } as const;
@@ -74,10 +77,13 @@ export function transferSummary(result: TransferResult, count: number): string {
     const tasks = result.taskIds.length ? `服务器返回 ${result.taskIds.length} 个任务编号；` : "";
     return `${tasks}${count} 项没有逐项结果，不能确认是否完成。请先核对，不要重复提交。`;
   }
-  return (Object.keys(transferStatusLabels) as TransferStatus[]).flatMap(status => {
+  const summary = (Object.keys(transferStatusLabels) as TransferStatus[]).flatMap(status => {
     const count = result.items.filter(item => item.status === status).length;
     return count ? [`${count} 项${transferStatusLabels[status]}`] : [];
   }).join("；");
+  return result.items.some(item => item.status === "copy_required")
+    ? `${summary}。${COPY_REQUIRED_NEXT_STEP}`
+    : summary;
 }
 
 export function deleteSummary(result: DeleteResult): string {

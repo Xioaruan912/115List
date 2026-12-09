@@ -143,7 +143,9 @@ func FsMove(c *gin.Context) {
 		}
 	}
 
-	runMoveCopy(c, "move", req.Names, dstDir, receipt, fs.Move)
+	if allowMoveBatch(c, req.Names, dstDir, receipt) {
+		runMoveCopy(c, "move", req.Names, dstDir, receipt, fs.Move)
+	}
 }
 
 // FsCopy performs batch copy (individual item permission checks skipped for performance).

@@ -6,6 +6,7 @@ import { useSession } from "../stores/session";
 import { useProfiles } from "../stores/profiles";
 import { remove, transfer } from "./actions";
 import { ApiError, setProfileHeaders } from "./api";
+import { transferSummary } from "./operationResults";
 import { queryClient } from "./query";
 import type { FsList } from "./types";
 
@@ -63,6 +64,31 @@ it("cannot count legacy prose as a completed move or clear its selection", async
   expect(await transfer("move", src, "/to", names, {}, false)).toEqual({ kind: "unknown", taskIds: [] });
   expect(queryClient.getQueryData(dirKey(src))).toEqual(listing(names));
   expect([...useUi.getState().selected]).toEqual(names);
+});
+
+it.each(["receipt", "legacy-409"] as const)("keeps the source and does not start a substitute copy for a blocked move (%s)", async mode => {
+  if (mode === "receipt") {
+    vi.mocked(fs.move).mockResolvedValue({ receipt: { version: 1, items: [
+      { name: "a", status: "copy_required" }, { name: "b", status: "unattempted" }, { name: "c", status: "unattempted" },
+    ] } });
+  } else {
+    vi.mocked(fs.move).mockRejectedValue(new ApiError(409, "cross-storage or non-native move requires copy and verification; source retained"));
+  }
+  const result = await transfer("move", src, "/other-storage", names, {}, false);
+  expect(result).toMatchObject({ kind: mode === "receipt" ? "receipt" : "rejected", taskIds: [] });
+  expect(transferSummary(result, names.length)).toMatch(/源文件已保留.*手动复制并核对目标/);
+  expect(fs.move).toHaveBeenCalledTimes(1);
+  expect(fs.copy).not.toHaveBeenCalled();
+  expect(fs.remove).not.toHaveBeenCalled();
+  expect(fs.listDir).not.toHaveBeenCalled();
+  expect(queryClient.getQueryData(dirKey(src))).toEqual(listing(names));
+  expect([...useUi.getState().selected]).toEqual(names);
+});
+
+it("does not interpret other move conflicts as a confirmed preflight refusal", async () => {
+  vi.mocked(fs.move).mockRejectedValue(new ApiError(409, "a different conflict"));
+  vi.mocked(fs.listDir).mockResolvedValue(listing(names));
+  expect(await transfer("move", src, "/other-storage", names, {}, false)).toEqual({ kind: "unknown", taskIds: [] });
 });
 
 it("distinguishes a preflight rejection from an uncertain execution; it does not probe for an unstarted deletion", async () => {

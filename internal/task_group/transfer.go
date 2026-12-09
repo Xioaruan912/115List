@@ -2,11 +2,8 @@ package task_group
 
 import (
 	"context"
-	"fmt"
-	"path"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
-	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
@@ -16,12 +13,14 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// SrcPathToRemove is the legacy payload type. A completion hook must never
+// interpret one as authorization to delete a source.
 type SrcPathToRemove string
 
 // ActualPath
 type DstPathToHook string
 
-func HookAndRemove(ctx context.Context, dstPath string, payloads ...any) {
+func HookTransferDestination(ctx context.Context, dstPath string, payloads ...any) {
 	dstStorage, dstActualPath, err := op.GetStorageAndActualPath(dstPath)
 	if err != nil {
 		log.Error(errors.WithMessage(err, "failed get dst storage"))
@@ -58,63 +57,13 @@ func HookAndRemove(ctx context.Context, dstPath string, payloads ...any) {
 			if dstNeedHandleHook {
 				handleHook(string(p))
 			}
-		case SrcPathToRemove:
-			srcStorage, srcActualPath, err := op.GetStorageAndActualPath(string(p))
-			if err != nil {
-				log.Error(errors.WithMessage(err, "failed get src storage"))
-				continue
-			}
-			err = verifyAndRemove(ctx, srcStorage, dstStorage, srcActualPath, dstActualPath)
-			if err != nil {
-				log.Error(err)
-			}
 		}
 	}
 }
 
-func verifyAndRemove(ctx context.Context, srcStorage, dstStorage driver.Driver, srcPath, dstPath string) error {
-	srcObj, err := op.GetUnwrap(ctx, srcStorage, srcPath)
-	if err != nil {
-		return errors.WithMessagef(err, "failed get src [%s] file", path.Join(srcStorage.GetStorage().MountPath, srcPath))
-	}
-
-	dstObjPath := path.Join(dstPath, srcObj.GetName())
-	dstObj, err := op.GetUnwrap(ctx, dstStorage, dstObjPath)
-	if err != nil {
-		return errors.WithMessagef(err, "failed get dst [%s] file", path.Join(dstStorage.GetStorage().MountPath, dstObjPath))
-	}
-
-	if !dstObj.IsDir() {
-		err = op.Remove(ctx, srcStorage, srcPath)
-		if err != nil {
-			return fmt.Errorf("failed remove %s: %+v", path.Join(srcStorage.GetStorage().MountPath, srcPath), err)
-		}
-		return nil
-	}
-
-	// Verify directory
-	srcObjs, err := op.List(ctx, srcStorage, srcPath, model.ListArgs{})
-	if err != nil {
-		return errors.WithMessagef(err, "failed list src [%s] objs", path.Join(srcStorage.GetStorage().MountPath, srcPath))
-	}
-
-	hasErr := false
-	for _, obj := range srcObjs {
-		srcSubPath := path.Join(srcPath, obj.GetName())
-		err := verifyAndRemove(ctx, srcStorage, dstStorage, srcSubPath, dstObjPath)
-		if err != nil {
-			log.Error(err)
-			hasErr = true
-		}
-	}
-	if hasErr {
-		return errors.Errorf("some subitems of [%s] failed to verify and remove", path.Join(srcStorage.GetStorage().MountPath, srcPath))
-	}
-	err = op.Remove(ctx, srcStorage, srcPath)
-	if err != nil {
-		return fmt.Errorf("failed remove %s: %+v", path.Join(srcStorage.GetStorage().MountPath, srcPath), err)
-	}
-	return nil
+// HookAndRemove is retained for legacy callers; it no longer removes anything.
+func HookAndRemove(ctx context.Context, dstPath string, payloads ...any) {
+	HookTransferDestination(ctx, dstPath, payloads...)
 }
 
-var TransferCoordinator *TaskGroupCoordinator = NewTaskGroupCoordinator("HookAndRemove", HookAndRemove)
+var TransferCoordinator *TaskGroupCoordinator = NewTaskGroupCoordinator("HookTransferDestination", HookTransferDestination)

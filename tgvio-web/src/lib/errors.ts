@@ -1,4 +1,11 @@
 import { ApiError } from "./api";
+import { COPY_REQUIRED_NEXT_STEP, transferStatusLabels } from "./operationResults";
+
+const CROSS_MOVE_REFUSED = "cross-storage or non-native move requires copy and verification; source retained";
+
+export function isCrossMoveRefused(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 409 && error.message === CROSS_MOVE_REFUSED;
+}
 
 /**
  * What a person reads when something fails. Server and driver messages are
@@ -72,6 +79,7 @@ export function explain(error: unknown): Explained {
   const refused = /115 offline download: (.+?) \(code (-?\d+)\)/.exec(raw);
   if (refused) return { title: `115 没接受：${refused[1]}`, hint: "换一个链接，或在 115 的云下载里直接添加看看。", retry: false, raw };
   if (/not in 115's offline list/.test(text)) return { title: "115 的云下载里找不到这个任务", hint: "可能被 115 拒绝了，或在 115 里被删掉了。", retry: true, raw };
+  if (isCrossMoveRefused(error)) return { title: transferStatusLabels.copy_required, hint: COPY_REQUIRED_NEXT_STEP, retry: false, raw };
   for (const [pattern, title, hint, retry] of RULES) {
     if (pattern.test(text)) return { title, hint, retry, raw };
   }
@@ -89,7 +97,9 @@ export function explain(error: unknown): Explained {
 
 /** For places with room for one line only. */
 export function reason(error: unknown): string {
-  const raw = rawMessage(error);
+  const { raw, title, hint } = explain(error);
   if (raw) console.warn("[tgvio-web]", raw);
-  return explain(error).title;
+  // Legacy clients receive an error instead of a receipt. Keep the safe
+  // alternative visible where the UI only renders this compact reason.
+  return isCrossMoveRefused(error) ? `${title}。${hint}` : title;
 }

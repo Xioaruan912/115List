@@ -90,6 +90,9 @@ func Rename(ctx context.Context, oldPath, newPath string) error {
 		if !user.CanMove() || !user.CanFTPManage() || (srcBase != dstBase && !user.CanRename()) || !common.CanWrite(user, srcMeta, srcDir) || !common.CanWrite(user, dstMeta, dstDir) {
 			return errs.PermissionDenied
 		}
+		if err = fs.CheckNativeMove(srcPath, dstDir); err != nil {
+			return err
+		}
 		if err = MoveStage(srcPath, dstPath); !errors.Is(err, errs.ObjectNotFound) {
 			return err
 		}

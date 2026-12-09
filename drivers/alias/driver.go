@@ -368,19 +368,11 @@ func (d *Alias) MakeDir(ctx context.Context, parentDir model.Obj, dirName string
 }
 
 func (d *Alias) Move(ctx context.Context, srcObj, dstDir model.Obj) error {
-	srcs, dsts, err := d.getMoveObjs(ctx, srcObj, dstDir)
-	if err == nil {
-		for i, dst := range dsts {
-			src := srcs[i]
-			_, e := fs.Move(ctx, src.GetPath(), dst.GetPath())
-			err = errors.Join(err, e)
-		}
-		srcs = srcs[len(dsts):]
-		for _, src := range srcs {
-			e := fs.Remove(ctx, src.GetPath())
-			err = errors.Join(err, e)
-		}
+	src, dst, err := d.getNativeMovePair(ctx, srcObj, dstDir)
+	if err != nil {
+		return err
 	}
+	_, err = fs.Move(ctx, src.GetPath(), dst.GetPath())
 	return err
 }
 

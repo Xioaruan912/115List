@@ -50,6 +50,12 @@ func (t *FileTransferTask) GetName() string {
 }
 
 func (t *FileTransferTask) Run() error {
+	if t.TaskType == move {
+		// These jobs can only originate from older persisted task data. A
+		// partially executed copy is not a safe basis for resuming a move.
+		t.Status = errs.MoveRequiresCopy.Error()
+		return errs.MoveRequiresCopy
+	}
 	if t.SrcStorage == nil {
 		if srcStorage, _, err := op.GetStorageAndActualPath(t.SrcStorageMp); err == nil {
 			t.SrcStorage = srcStorage
@@ -68,38 +74,39 @@ func (t *FileTransferTask) Run() error {
 	defer func() { t.SetEndTime(time.Now()) }()
 	return t.RunWithNextTaskCallback(func(nextTask *FileTransferTask) error {
 		task_group.TransferCoordinator.AddTask(t.groupID, nil)
-		if t.TaskType == copy || t.TaskType == merge {
-			CopyTaskManager.Add(nextTask)
-		} else {
-			MoveTaskManager.Add(nextTask)
-		}
+		CopyTaskManager.Add(nextTask)
 		return nil
 	})
 }
 
 func (t *FileTransferTask) OnSucceeded() {
-	task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), t.groupID, true)
+	if t.TaskType != move {
+		task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), t.groupID, true)
+	}
 }
 
 func (t *FileTransferTask) OnFailed() {
-	task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), t.groupID, false)
+	if t.TaskType != move {
+		task_group.TransferCoordinator.Done(context.WithoutCancel(t.Ctx()), t.groupID, false)
+	}
 }
+
+func (t *FileTransferTask) Retryable() bool { return t.TaskType != move }
 
 func (t *FileTransferTask) SetRetry(retry int, maxRetry int) {
 	t.TaskData.SetRetry(retry, maxRetry)
-	if retry == 0 &&
+	if t.TaskType != move && retry == 0 &&
 		(len(t.groupID) == 0 || // 重启恢复
 			(t.GetErr() == nil && t.GetState() != tache.StatePending)) { // 手动重试
 		t.groupID = stdpath.Join(t.DstStorageMp, t.DstActualPath)
-		var payload any
-		if t.TaskType == move {
-			payload = task_group.SrcPathToRemove(stdpath.Join(t.SrcStorageMp, t.SrcActualPath))
-		}
-		task_group.TransferCoordinator.AddTask(t.groupID, payload)
+		task_group.TransferCoordinator.AddTask(t.groupID, nil)
 	}
 }
 
 func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath string, skipHook ...bool) (task.TaskExtensionInfo, error) {
+	if taskType != copy && taskType != merge {
+		return nil, errs.MoveRequiresCopy
+	}
 	srcStorage, srcObjActualPath, err := op.GetStorageAndActualPath(srcObjPath)
 	if err != nil {
 		return nil, errors.WithMessage(err, "failed get src storage")
@@ -113,16 +120,9 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath str
 		if utils.IsBool(skipHook...) {
 			ctx = context.WithValue(ctx, conf.SkipHookKey, struct{}{})
 		}
-		if taskType == copy || taskType == merge {
-			err = op.Copy(ctx, srcStorage, srcObjActualPath, dstDirActualPath)
-			if !errors.Is(err, errs.NotImplement) && !errors.Is(err, errs.NotSupport) {
-				return nil, err
-			}
-		} else {
-			err = op.Move(ctx, srcStorage, srcObjActualPath, dstDirActualPath)
-			if !errors.Is(err, errs.NotImplement) && !errors.Is(err, errs.NotSupport) {
-				return nil, err
-			}
+		err = op.Copy(ctx, srcStorage, srcObjActualPath, dstDirActualPath)
+		if !errors.Is(err, errs.NotImplement) && !errors.Is(err, errs.NotSupport) {
+			return nil, err
 		}
 	}
 
@@ -157,25 +157,20 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath str
 		if err == nil {
 			hasSuccess = true
 		}
-		if taskType == move {
-			task_group.TransferCoordinator.AppendPayload(t.groupID, task_group.SrcPathToRemove(srcObjPath))
-		}
 		task_group.TransferCoordinator.Done(context.WithoutCancel(ctx), t.groupID, hasSuccess)
 		return nil, err
 	}
 
 	t.Creator, _ = ctx.Value(conf.UserKey).(*model.User)
 	t.ApiUrl = conf.GetApiUrl(ctx)
-	if taskType == copy || taskType == merge {
-		CopyTaskManager.Add(t)
-	} else {
-		task_group.TransferCoordinator.AppendPayload(t.groupID, task_group.SrcPathToRemove(srcObjPath))
-		MoveTaskManager.Add(t)
-	}
+	CopyTaskManager.Add(t)
 	return t, nil
 }
 
 func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransferTask) error) error {
+	if t.TaskType == move {
+		return errs.MoveRequiresCopy
+	}
 	t.Status = "getting src object"
 	srcObj, err := op.Get(t.Ctx(), t.SrcStorage, t.SrcActualPath)
 	if err != nil {

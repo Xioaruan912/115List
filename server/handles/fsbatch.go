@@ -133,6 +133,9 @@ func FsRecursiveMove(c *gin.Context) {
 
 	}
 
+	if !allowMoveBatch(c, movingFileNames, dstDir, nil) {
+		return
+	}
 	var count = 0
 	for i, fileName := range movingFileNames {
 		// move

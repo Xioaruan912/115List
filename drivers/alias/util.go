@@ -387,7 +387,7 @@ func (d *Alias) getCopyObjs(ctx context.Context, srcObj, dstDir model.Obj) (Bala
 	return srcObjs, dstObjs, nil
 }
 
-func (d *Alias) getMoveObjs(ctx context.Context, srcObj, dstDir model.Obj) (BalancedObjs, BalancedObjs, error) {
+func (d *Alias) getNativeMovePair(ctx context.Context, srcObj, dstDir model.Obj) (model.Obj, model.Obj, error) {
 	if d.PutConflictPolicy == DisabledWP {
 		return nil, nil, errs.PermissionDenied
 	}
@@ -395,53 +395,16 @@ func (d *Alias) getMoveObjs(ctx context.Context, srcObj, dstDir model.Obj) (Bala
 	if err != nil {
 		return nil, nil, err
 	}
-	tmpSrcObjs, err := d.getAllObjs(ctx, srcObj, getWriteAndPutFilterFunc(AllRWP))
+	srcObjs, err := d.getAllObjs(ctx, srcObj, getWriteAndPutFilterFunc(AllStrictWP))
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(tmpSrcObjs) < len(dstObjs) {
-		return nil, nil, ErrNotEnoughSrcObjs
+	// Fan-out would be multiple moves, not one native operation. In
+	// particular do not delete unpaired replica sources.
+	if len(srcObjs) != 1 || len(dstObjs) != 1 {
+		return nil, nil, errs.MoveRequiresCopy
 	}
-	dstStorageMap := make(map[string][]model.Obj)
-	allocatingDst := make(map[model.Obj]struct{})
-	for _, o := range dstObjs {
-		storage, e := fs.GetStorage(o.GetPath(), &fs.GetStoragesArgs{})
-		if e != nil {
-			return nil, nil, errors.WithMessagef(e, "cannot move to virtual path [%s]", o.GetPath())
-		}
-		mp := storage.GetStorage().MountPath
-		dstStorageMap[mp] = append(dstStorageMap[mp], o)
-		allocatingDst[o] = struct{}{}
-	}
-	srcObjs := make(BalancedObjs, 0, len(tmpSrcObjs))
-	restSrcObjs := make(BalancedObjs, 0, len(tmpSrcObjs)-len(dstObjs))
-	for _, src := range tmpSrcObjs {
-		storage, e := fs.GetStorage(src.GetPath(), &fs.GetStoragesArgs{})
-		if e != nil {
-			continue
-		}
-		mp := storage.GetStorage().MountPath
-		if tmp, ok := dstStorageMap[mp]; ok {
-			dst := tmp[0]
-			if len(tmp) == 1 {
-				delete(dstStorageMap, mp)
-			} else {
-				dstStorageMap[mp] = tmp[1:]
-			}
-			dstObjs[len(srcObjs)] = dst
-			srcObjs = append(srcObjs, src)
-			delete(allocatingDst, dst)
-		} else {
-			restSrcObjs = append(restSrcObjs, src)
-		}
-	}
-	dstObjs = dstObjs[:len(srcObjs)]
-	// len(restSrcObjs) >= len(allocatingDst)
-	srcObjs = append(srcObjs, restSrcObjs...)
-	for dst := range allocatingDst {
-		dstObjs = append(dstObjs, dst)
-	}
-	return srcObjs, dstObjs, nil
+	return srcObjs[0], dstObjs[0], nil
 }
 
 func (d *Alias) getArchiveMeta(ctx context.Context, reqPath string, args model.ArchiveArgs) (model.ArchiveMeta, error) {

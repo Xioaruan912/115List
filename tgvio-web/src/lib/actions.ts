@@ -6,7 +6,7 @@ import { useUi } from "../stores/ui";
 import * as flip from "./flip";
 import { absolute, copyText, downloadUrl } from "./links";
 import { ApiError, getProfileHeaders, getToken } from "./api";
-import { reason } from "./errors";
+import { isCrossMoveRefused, reason } from "./errors";
 import { checkRemovedNames, deleteSummary, readTransferReceipt, transferSummary, type DeleteResult, type TransferResult } from "./operationResults";
 import { join } from "./path";
 import { queryClient } from "./query";
@@ -162,7 +162,7 @@ export async function transfer(mode: "move" | "copy", src: string, dst: string, 
     const response = await bounded(60_000, signal => request(src, dst, names, { ...options, receipt_version: 1 }, signal));
     result = readTransferReceipt(response, names);
   } catch (error) {
-    result = rejectedBeforeWrite(error)
+    result = rejectedBeforeWrite(error) || (mode === "move" && isCrossMoveRefused(error))
       ? { kind: "rejected", taskIds: [], reason: reason(error) }
       : { kind: "unknown", taskIds: [] };
   }
