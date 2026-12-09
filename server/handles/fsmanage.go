@@ -11,7 +11,6 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/sign"
-	"github.com/OpenListTeam/OpenList/v4/internal/task"
 	"github.com/OpenListTeam/OpenList/v4/pkg/generic"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
@@ -57,12 +56,13 @@ func FsMkdir(c *gin.Context) {
 }
 
 type MoveCopyReq struct {
-	SrcDir       string   `json:"src_dir"`
-	DstDir       string   `json:"dst_dir"`
-	Names        []string `json:"names"`
-	Overwrite    bool     `json:"overwrite"`
-	SkipExisting bool     `json:"skip_existing"`
-	Merge        bool     `json:"merge"`
+	SrcDir         string   `json:"src_dir"`
+	DstDir         string   `json:"dst_dir"`
+	Names          []string `json:"names"`
+	Overwrite      bool     `json:"overwrite"`
+	SkipExisting   bool     `json:"skip_existing"`
+	Merge          bool     `json:"merge"`
+	ReceiptVersion int      `json:"receipt_version,omitempty"`
 }
 
 // FsMove performs batch move (individual item permission checks skipped for performance).
@@ -112,6 +112,7 @@ func FsMove(c *gin.Context) {
 	if !strings.HasSuffix(srcDir, "/") {
 		srcDir += "/"
 	}
+	receipt := newMoveCopyReceipt(req)
 	for i, name := range req.Names {
 		if err := checkRelativePath(name); err != nil {
 			common.ErrorResp(c, err, 403)
@@ -135,40 +136,14 @@ func FsMove(c *gin.Context) {
 					common.ErrorStrResp(c, fmt.Sprintf("file [%s] exists", name), 403)
 					return
 				}
+				receipt.skipConflict(i)
 				req.Names[i] = ""
 				continue
 			}
 		}
 	}
 
-	// Create all tasks immediately without any synchronous validation
-	// All validation will be done asynchronously in the background
-	var addedTasks []task.TaskExtensionInfo
-	for i, p := range req.Names {
-		if p == "" {
-			continue
-		}
-		t, err := fs.Move(c.Request.Context(), p, dstDir, len(req.Names) > i+1)
-		if t != nil {
-			addedTasks = append(addedTasks, t)
-		}
-		if err != nil {
-			common.ErrorResp(c, err, 500)
-			return
-		}
-	}
-
-	// Return immediately with task information
-	if len(addedTasks) > 0 {
-		common.SuccessResp(c, gin.H{
-			"message": fmt.Sprintf("Successfully created %d move task(s)", len(addedTasks)),
-			"tasks":   getTaskInfos(addedTasks),
-		})
-	} else {
-		common.SuccessResp(c, gin.H{
-			"message": "Move operations completed immediately",
-		})
-	}
+	runMoveCopy(c, "move", req.Names, dstDir, receipt, fs.Move)
 }
 
 // FsCopy performs batch copy (individual item permission checks skipped for performance).
@@ -219,6 +194,7 @@ func FsCopy(c *gin.Context) {
 	if !strings.HasSuffix(srcDir, "/") {
 		srcDir += "/"
 	}
+	receipt := newMoveCopyReceipt(req)
 	for i, name := range req.Names {
 		if err := checkRelativePath(name); err != nil {
 			common.ErrorResp(c, err, 403)
@@ -242,6 +218,7 @@ func FsCopy(c *gin.Context) {
 					common.ErrorStrResp(c, fmt.Sprintf("file [%s] exists", name), 403)
 					return
 				} else if !req.Merge || !res.IsDir() {
+					receipt.skipConflict(i)
 					req.Names[i] = ""
 					continue
 				}
@@ -249,39 +226,11 @@ func FsCopy(c *gin.Context) {
 		}
 	}
 
-	// Create all tasks immediately without any synchronous validation
-	// All validation will be done asynchronously in the background
-	var addedTasks []task.TaskExtensionInfo
-	for i, p := range req.Names {
-		if p == "" {
-			continue
-		}
-		var t task.TaskExtensionInfo
-		if req.Merge {
-			t, err = fs.Merge(c.Request.Context(), p, dstDir, len(req.Names) > i+1)
-		} else {
-			t, err = fs.Copy(c.Request.Context(), p, dstDir, len(req.Names) > i+1)
-		}
-		if t != nil {
-			addedTasks = append(addedTasks, t)
-		}
-		if err != nil {
-			common.ErrorResp(c, err, 500)
-			return
-		}
+	transfer := fs.Copy
+	if req.Merge {
+		transfer = fs.Merge
 	}
-
-	// Return immediately with task information
-	if len(addedTasks) > 0 {
-		common.SuccessResp(c, gin.H{
-			"message": fmt.Sprintf("Successfully created %d copy task(s)", len(addedTasks)),
-			"tasks":   getTaskInfos(addedTasks),
-		})
-	} else {
-		common.SuccessResp(c, gin.H{
-			"message": "Copy operations completed immediately",
-		})
-	}
+	runMoveCopy(c, "copy", req.Names, dstDir, receipt, transfer)
 }
 
 type RenameReq struct {

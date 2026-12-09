@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useState } from "react";
 import { useLocation } from "wouter";
 import { ContextMenu } from "../components/ContextMenu";
 import { Dialogs } from "../components/Dialogs";
@@ -17,7 +17,7 @@ import { usePins } from "../stores/pins";
 import { useUploads } from "../stores/uploads";
 import { usePrefs } from "../stores/prefs";
 import { useSession } from "../stores/session";
-import { useUi } from "../stores/ui";
+import { readDirectorySelection, useUi } from "../stores/ui";
 
 // The viewer (and the video player in it) loads the first time something is
 // opened, and stays so its closing animation can play.
@@ -32,28 +32,31 @@ function typing(target: EventTarget | null): boolean {
 /** Keyboard: / or Ctrl K search, Backspace up, Ctrl A select all, Delete, F2 rename, Esc clear. */
 function useShortcuts(path: string) {
   const [, navigate] = useLocation();
-  const list = useDir(path);
-  const me = useSession(state => state.me);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       const ui = useUi.getState();
       if (typing(event.target) || ui.viewer || ui.dialog || ui.palette || document.querySelector("[data-sheet-layer]:not([inert])")) return;
       const mod = event.metaKey || event.ctrlKey;
-      const items = list.data?.content ?? [];
-      const selected = ui.selectionDir === path ? [...ui.selected] : [];
+      const active = readDirectorySelection(path);
+      const me = useSession.getState().me;
+      const selected = active?.names;
       if (event.key === "/" || (mod && event.key.toLowerCase() === "k")) { event.preventDefault(); ui.setPalette(true); }
-      else if (event.key === "Backspace" && path !== "/") { event.preventDefault(); navigate(encodePath(parent(path))); }
-      else if (mod && event.key.toLowerCase() === "a") { event.preventDefault(); ui.select(path, items.map(item => item.name)); }
-      else if (event.key === "Escape" && selected.length) ui.clearSelection();
-      else if ((event.key === "Delete" || (event.key === "Backspace" && mod)) && selected.length && can(me, Perm.Remove)) ui.openDialog({ kind: "delete", dir: path, names: selected });
-      else if (event.key === "F2" && selected.length === 1 && can(me, Perm.Rename)) {
-        const obj = items.find(item => item.name === selected[0]);
+      else if (event.key === "Backspace" && !mod && path !== "/") { event.preventDefault(); navigate(encodePath(parent(path))); }
+      else if (mod && event.key.toLowerCase() === "a") {
+        event.preventDefault();
+        if (active) ui.select(path, active.scope.byName.keys());
+      } else if (event.key === "Escape" && selected?.size) ui.clearSelection();
+      else if ((event.key === "Delete" || (event.key === "Backspace" && mod)) && selected?.size && can(me, Perm.Remove)) {
+        event.preventDefault();
+        ui.openDialog({ kind: "delete", dir: path, names: [...selected] });
+      } else if (event.key === "F2" && selected?.size === 1 && can(me, Perm.Rename)) {
+        const obj = active?.scope.byName.get(selected.values().next().value ?? "");
         if (obj) { event.preventDefault(); ui.openDialog({ kind: "rename", dir: path, obj }); }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [path, list.data, me, navigate]);
+  }, [path, navigate]);
 }
 
 /** Uploads left unfinished on an earlier visit: say so once, with a way to them. */
@@ -83,13 +86,6 @@ export function Browser({ path }: { path: string }) {
   useUnfinishedUploads();
   const list = useDir(path);
   useShortcuts(path);
-
-  // Leaving a folder drops its selection; the viewer and menus close too.
-  useEffect(() => {
-    const ui = useUi.getState();
-    if (ui.selectionDir && ui.selectionDir !== path) ui.clearSelection();
-    ui.closeMenu();
-  }, [path]);
 
   // The 送回影视库 bookmarklet opens the library root with a site page's magnets in #resources= (never sent to a server).
   useEffect(() => {

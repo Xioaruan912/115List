@@ -11,6 +11,7 @@ import { formatBytes } from "../lib/format";
 import { kindOf } from "../lib/kind";
 import { absolute, copyText, downloadUrl } from "../lib/links";
 import { spring } from "../lib/motion";
+import { deleteSummary, transferStatusLabels, transferSummary, type DeleteResult, type TransferResult, type TransferStatus } from "../lib/operationResults";
 import { extname, join, segments } from "../lib/path";
 import { useSession } from "../stores/session";
 import { toast, useToasts } from "../stores/toast";
@@ -71,18 +72,45 @@ function NameDialog({ title, initial, select, action, onSubmit, onClose }: {
 }
 
 function DeleteDialog({ dir, names, onClose }: { dir: string; names: string[]; onClose: () => void }) {
-  const [busy, run] = useBusy();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<DeleteResult | null>(null);
+  const submitted = useRef(false);
+  const resultText = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (result) resultText.current?.focus({ preventScroll: true }); }, [result]);
+  async function confirm() {
+    if (submitted.current) return;
+    submitted.current = true;
+    setBusy(true);
+    try { setResult(await actions.remove(dir, names, false)); }
+    finally { setBusy(false); }
+  }
   return (
-    <Sheet open onClose={onClose} title={names.length === 1 ? "删除这一项？" : `删除这 ${names.length} 项？`}
-      footer={<><button className="btn btn-ghost" onClick={onClose}>取消</button>
-        <button className="btn btn-danger" autoFocus disabled={busy} onClick={async () => { onClose(); await run(() => actions.remove(dir, names)); }}>删除</button></>}>
-      <ul className="flex flex-col gap-1.5">
-        {names.slice(0, 6).map((name, index) => (
-          <motion.li key={name} className="truncate rounded-lg bg-surface px-3 py-2 text-[13.5px]" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.snappy, delay: index * 0.03 }}>{name}</motion.li>
-        ))}
-        {names.length > 6 && <li className="px-3 text-muted">以及另外 {names.length - 6} 项</li>}
-      </ul>
-      <p className="mt-4 text-[13px] text-muted">网盘存储通常会把它们放进回收站；本地存储会直接删除。</p>
+    <Sheet open onClose={() => { if (!busy) onClose(); }} title={result ? "删除结果" : names.length === 1 ? "删除这一项？" : `删除这 ${names.length} 项？`}
+      footer={result ? <button type="button" className="btn btn-line" onClick={onClose}>完成</button> :
+        <><button type="button" className="btn btn-ghost" autoFocus disabled={busy} onClick={onClose}>取消</button>
+          <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void confirm()}>{busy ? "正在核对…" : "删除"}</button></>}>
+      {busy && <p role="status" className="mb-3 text-[13px] text-muted">请求已发出。请勿重复操作。</p>}
+      {result ? <>
+        <p ref={resultText} tabIndex={-1} role="status" className="text-[14px] text-ink outline-none">{deleteSummary(result)}</p>
+        {result.kind === "checked" && <div className="mt-3 space-y-2">
+          {([["absent", "目录列表中未见"], ["present", "核对时仍可见"], ["unchecked", "未能核对"]] as const).map(([status, label]) => {
+            const items = result.names[status];
+            if (!items.length) return null;
+            return <details key={status} className="rounded-lg bg-surface px-3 py-2 text-[13px]">
+              <summary className="cursor-pointer">{label}（{items.length}）</summary>
+              <ul className="mt-2 space-y-1">{items.map((name, index) => <li key={index} className="break-all">{name}</li>)}</ul>
+            </details>;
+          })}
+        </div>}
+      </> : <>
+        <ul className="flex flex-col gap-1.5">
+          {names.slice(0, 6).map((name, index) => (
+            <motion.li key={name} className="truncate rounded-lg bg-surface px-3 py-2 text-[13.5px]" initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.snappy, delay: index * 0.03 }}>{name}</motion.li>
+          ))}
+          {names.length > 6 && <li className="px-3 text-muted">以及另外 {names.length - 6} 项</li>}
+        </ul>
+        <p className="mt-4 text-[13px] text-muted">网盘存储通常会把它们放进回收站；本地存储会直接删除。</p>
+      </>}
     </Sheet>
   );
 }
@@ -180,17 +208,51 @@ export function FolderPicker({ start, value, onChange, fetcher, cacheKey = "dirs
 function TransferDialog({ mode, dir, names, onClose }: { mode: "move" | "copy"; dir: string; names: string[]; onClose: () => void }) {
   const [target, setTarget] = useState(dir);
   const [conflict, setConflict] = useState<"skip" | "overwrite">("skip");
-  const [busy, run] = useBusy();
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<TransferResult | null>(null);
+  const submitted = useRef(false);
+  const resultText = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (result) resultText.current?.focus({ preventScroll: true }); }, [result]);
   const same = target === dir;
   const label = mode === "move" ? "移动" : "复制";
+  async function confirm() {
+    if (same || submitted.current) return;
+    submitted.current = true;
+    setBusy(true);
+    try {
+      setResult(await actions.transfer(mode, dir, target, names, conflict === "overwrite" ? { overwrite: true } : { skip_existing: true }, false));
+    } finally { setBusy(false); }
+  }
   return (
-    <Sheet open onClose={onClose} width={520} title={`${label} ${names.length === 1 ? names[0] : `${names.length} 项`}`}
-      footer={<><button className="btn btn-ghost" onClick={onClose}>取消</button>
-        <button className="btn btn-primary" disabled={same || busy} onClick={() => void run(async () => {
-          const ok = await actions.transfer(mode, dir, target, names, conflict === "overwrite" ? { overwrite: true } : { skip_existing: true });
-          if (ok) onClose();
-          return ok;
-        })}>{same ? "选择其他文件夹" : `${label}到这里`}</button></>}>
+    <Sheet open onClose={() => { if (!busy) onClose(); }} width={520} title={result ? `${label}结果` : `${label} ${names.length === 1 ? names[0] : `${names.length} 项`}`}
+      footer={result ? <>
+        {result.taskIds.length > 0 && <button type="button" className="btn btn-line" onClick={() => {
+          onClose();
+          useUi.getState().setUploads(true);
+        }}>查看传输</button>}
+        <button type="button" className="btn btn-ghost" onClick={onClose}>完成</button>
+      </> : <><button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>取消</button>
+        <button type="button" className="btn btn-primary" disabled={same || busy} onClick={() => void confirm()}>
+          {busy ? "正在等待结果…" : same ? "选择其他文件夹" : `${label}到这里`}
+        </button></>}>
+      {result ? <>
+        <p ref={resultText} tabIndex={-1} role="status" className="break-words text-[14px] outline-none">{transferSummary(result, names.length)}</p>
+        {(result.kind === "receipt" ? result.items.some(item => item.status === "uncertain") : result.kind === "unknown") &&
+          <p className="mt-2 text-[13px] text-muted">重新操作前，请核对源目录、目标目录和服务器任务。</p>}
+        {result.kind === "receipt" && <div className="mt-3 space-y-2">
+          {(Object.keys(transferStatusLabels) as TransferStatus[]).map(status => {
+            const items = result.items.filter(item => item.status === status);
+            if (!items.length) return null;
+            return <details key={status} className="rounded-lg bg-surface px-3 py-2 text-[13px]">
+              <summary className="cursor-pointer">{transferStatusLabels[status]}（{items.length}）</summary>
+              <ul className="mt-2 space-y-1">{items.map((item, index) => <li key={index} className="break-all">
+                {item.name}{item.task_id && <span className="block text-muted">任务编号：{item.task_id}</span>}
+              </li>)}</ul>
+            </details>;
+          })}
+        </div>}
+        {result.kind === "unknown" && result.taskIds.length > 0 && <p className="mt-3 break-all text-[13px] text-muted">任务编号：{result.taskIds.join("、")}</p>}
+      </> : <fieldset disabled={busy} className="min-w-0">
       <FolderPicker start={dir} value={target} onChange={setTarget} />
       <div className="mt-4 flex items-center gap-3 text-[13px]">
         <span className="text-muted">遇到同名</span>
@@ -201,6 +263,7 @@ function TransferDialog({ mode, dir, names, onClose }: { mode: "move" | "copy"; 
           </button>
         ))}
       </div>
+      </fieldset>}
     </Sheet>
   );
 }

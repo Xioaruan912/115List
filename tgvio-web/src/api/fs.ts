@@ -15,16 +15,16 @@ export function dirs(path: string, password = "", forceRoot = false): Promise<Pi
 
 export const mkdir = (path: string) => post<null>("/fs/mkdir", { path });
 export const rename = (path: string, name: string, overwrite = false) => post<null>("/fs/rename", { path, name, overwrite });
-export const remove = (dir: string, names: string[]) => post<null>("/fs/remove", { dir, names });
+export const remove = (dir: string, names: string[], signal?: AbortSignal) => post<null>("/fs/remove", { dir, names }, undefined, signal);
 
-export interface TransferOptions { overwrite?: boolean; skip_existing?: boolean; merge?: boolean }
+export interface TransferOptions { overwrite?: boolean; skip_existing?: boolean; merge?: boolean; receipt_version?: 1 }
 
-export function move(srcDir: string, dstDir: string, names: string[], options: TransferOptions = {}): Promise<unknown> {
-  return post("/fs/move", { src_dir: srcDir, dst_dir: dstDir, names, ...options });
+export function move(srcDir: string, dstDir: string, names: string[], options: TransferOptions = {}, signal?: AbortSignal): Promise<unknown> {
+  return post("/fs/move", { src_dir: srcDir, dst_dir: dstDir, names, ...options }, undefined, signal);
 }
 
-export function copy(srcDir: string, dstDir: string, names: string[], options: TransferOptions = {}): Promise<unknown> {
-  return post("/fs/copy", { src_dir: srcDir, dst_dir: dstDir, names, ...options });
+export function copy(srcDir: string, dstDir: string, names: string[], options: TransferOptions = {}, signal?: AbortSignal): Promise<unknown> {
+  return post("/fs/copy", { src_dir: srcDir, dst_dir: dstDir, names, ...options }, undefined, signal);
 }
 
 /** A hit of the site's own search: a name in a folder someone has opened, or a TMDB title. */

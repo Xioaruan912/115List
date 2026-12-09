@@ -30,7 +30,7 @@ import type { Obj } from "../lib/types";
 import { usePrefs, type SortKey } from "../stores/prefs";
 import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
-import { rectOf, useUi } from "../stores/ui";
+import { directorySelectionActor, makeDirectorySelectionScope, readDirectorySelection, rectOf, useUi } from "../stores/ui";
 import { Readme } from "./Readme";
 import { SplitText } from "./SplitText";
 import { Cinema } from "./Cinema";
@@ -158,7 +158,7 @@ export function DirectoryView({ path }: { path: string }) {
   const me = useSession(state => state.me);
   const profileId = useProfiles(state => state.activeId);
   const siteTitle = useSession(state => state.settings.site_title);
-  const selected = useUi(state => state.selectionDir === path ? state.selected : EMPTY);
+  const selected = useUi(state => state.directorySelection?.dir === path && state.directorySelection.items && state.selectionDir === path ? state.selected : EMPTY);
   const mobile = useIsMobile();
 
   // Posters are asked for in the listing's own order (their query key follows
@@ -204,6 +204,14 @@ export function DirectoryView({ path }: { path: string }) {
     if (titled && !showSidecars) return byCategory.filter(item => !isSidecarFile(item));
     return byCategory;
   }, [byCategory, organizing, wants, pending, done, titled, showSidecars]);
+  const selectionOwner = useRef(Symbol("directory selection")).current;
+  const selectionActor = directorySelectionActor();
+  const selectionItems = query.isSuccess && !(organizing && !wants && checkNames.length > 0) ? items : null;
+  const selectionScope = useMemo(() => makeDirectorySelectionScope(selectionOwner, path, selectionActor, selectionItems),
+    [selectionOwner, path, selectionActor, selectionItems]);
+  useLayoutEffect(() => { useUi.getState().publishDirectorySelection(selectionScope); }, [selectionScope]);
+  useLayoutEffect(() => () => useUi.getState().releaseDirectorySelection(selectionOwner), [selectionOwner]);
+  const suspendSelection = () => useUi.getState().suspendDirectorySelection(selectionOwner);
   const thumbMap = useThumbs(path, items);
   // Videos the drive lists without a picture get the one made for them; only
   // those objects change, so the other tiles keep their memo.
@@ -219,7 +227,7 @@ export function DirectoryView({ path }: { path: string }) {
   const width = useWidth(listRef);
   const [listTop, setListTop] = useState(0);
   const [entering, setEntering] = useState(true);
-  const anchor = useRef(-1);
+  const anchor = useRef<string | null>(null);
 
   useEffect(() => {
     setEntering(true);
@@ -388,22 +396,27 @@ export function DirectoryView({ path }: { path: string }) {
   const titleY = useTransform(scrollY, [0, 140], [0, 24]);
 
   const selecting = selected.size > 0;
+  const draggedSelection = useRef<typeof selectionScope | null>(null);
 
   const handlers: TileHandlers = useMemo(() => {
     const ui = useUi.getState;
-    const indexOf = (obj: Obj): number => items.findIndex(item => item.name === obj.name);
+    const range = (obj: Obj, event: MouseEvent<HTMLElement>, names: ReadonlySet<string>): boolean => {
+      if (!event.shiftKey || anchor.current === null || !names.has(anchor.current)) return false;
+      const start = items.findIndex(item => item.name === anchor.current);
+      const end = items.findIndex(item => item.name === obj.name);
+      if (start < 0 || end < 0) return false;
+      const from = Math.min(start, end), to = Math.max(start, end);
+      ui().select(path, [...names, ...items.slice(from, to + 1).map(item => item.name)]);
+      return true;
+    };
     return {
       canDrag: !mobile && can(me, Perm.Move),
       onActivate(obj: Obj, event: MouseEvent<HTMLElement>, element: HTMLElement) {
-        const index = indexOf(obj);
-        const current = ui().selectionDir === path ? ui().selected : EMPTY;
-        if (event.shiftKey && anchor.current >= 0) {
-          const [from, to] = [Math.min(anchor.current, index), Math.max(anchor.current, index)];
-          ui().select(path, [...current, ...items.slice(from, to + 1).map(item => item.name)]);
-          return;
-        }
-        if (event.metaKey || event.ctrlKey || current.size > 0) {
-          anchor.current = index;
+        const current = readDirectorySelection(path, selectionScope);
+        if (!current?.scope.byName.has(obj.name)) return;
+        if (range(obj, event, current.names)) return;
+        if (event.metaKey || event.ctrlKey || current.names.size > 0) {
+          anchor.current = obj.name;
           ui().toggle(path, obj.name);
           return;
         }
@@ -417,23 +430,20 @@ export function DirectoryView({ path }: { path: string }) {
         }
       },
       onToggle(obj: Obj, event: MouseEvent<HTMLElement>) {
-        const index = indexOf(obj);
-        if (event.shiftKey && anchor.current >= 0) {
-          const current = ui().selectionDir === path ? ui().selected : EMPTY;
-          const [from, to] = [Math.min(anchor.current, index), Math.max(anchor.current, index)];
-          ui().select(path, [...current, ...items.slice(from, to + 1).map(item => item.name)]);
-          return;
-        }
-        anchor.current = index;
+        const current = readDirectorySelection(path, selectionScope);
+        if (!current?.scope.byName.has(obj.name)) return;
+        if (range(obj, event, current.names)) return;
+        anchor.current = obj.name;
         ui().toggle(path, obj.name);
       },
       onMenu(obj: Obj, x: number, y: number) {
-        ui().openMenu({ x, y, dir: path, obj });
+        if (readDirectorySelection(path, selectionScope)?.scope.byName.has(obj.name)) ui().openMenu({ x, y, dir: path, obj });
       },
       onLongPress(obj: Obj, x: number, y: number) {
         // Touch: a long press starts selecting (like a photo library); once selecting, it opens the menu.
-        const current = ui().selectionDir === path ? ui().selected : EMPTY;
-        if (current.size === 0) { anchor.current = indexOf(obj); ui().toggle(path, obj.name); }
+        const current = readDirectorySelection(path, selectionScope);
+        if (!current?.scope.byName.has(obj.name)) return;
+        if (current.names.size === 0) { anchor.current = obj.name; ui().toggle(path, obj.name); }
         else ui().openMenu({ x, y, dir: path, obj });
       },
       onHoverFolder(obj: Obj) {
@@ -447,8 +457,11 @@ export function DirectoryView({ path }: { path: string }) {
         });
       },
       onDragStart(obj: Obj, event: DragEvent<HTMLElement>) {
-        const current = ui().selectionDir === path ? ui().selected : EMPTY;
-        const names = current.has(obj.name) ? [...current] : [obj.name];
+        const current = readDirectorySelection(path, selectionScope);
+        if (!current?.scope.byName.has(obj.name)) { event.preventDefault(); return; }
+        const names = current.names.has(obj.name) ? [...current.names] : [obj.name];
+        draggedSelection.current = selectionScope;
+        window.addEventListener("dragend", () => { draggedSelection.current = null; }, { once: true });
         event.dataTransfer.setData("application/x-tgvio", JSON.stringify({ dir: path, names }));
         event.dataTransfer.effectAllowed = "move";
         const ghost = document.createElement("div");
@@ -461,13 +474,16 @@ export function DirectoryView({ path }: { path: string }) {
       onDropInto(folder: Obj, event: DragEvent<HTMLElement>) {
         event.preventDefault();
         const raw = event.dataTransfer.getData("application/x-tgvio");
-        if (!raw) return;
+        if (!raw || draggedSelection.current !== selectionScope) return;
+        draggedSelection.current = null;
+        const current = readDirectorySelection(path, selectionScope);
         const data = JSON.parse(raw) as { dir: string; names: string[] };
-        const names = data.names.filter(name => !(data.dir === path && name === folder.name));
-        if (names.length) void actions.transfer("move", data.dir, join(path, folder.name), names);
+        if (!current?.scope.byName.has(folder.name) || data.dir !== path || !data.names.every(name => current.scope.byName.has(name))) return;
+        const names = data.names.filter(name => name !== folder.name);
+        if (names.length) void actions.transfer("move", path, join(path, folder.name), names);
       },
     };
-  }, [items, path, mobile, me, client, navigate]);
+  }, [items, path, mobile, me, client, navigate, selectionScope]);
 
   // Rubber-band selection on empty space (mouse only).
   const marquee = useRef<HTMLDivElement>(null);
@@ -475,10 +491,11 @@ export function DirectoryView({ path }: { path: string }) {
   const onPointerDown = useCallback((event: PointerEvent<HTMLDivElement>) => {
     if (event.pointerType !== "mouse" || event.button !== 0) return;
     if ((event.target as Element).closest(".tile, [data-name], button, a, input, textarea, form, .prose-ink")) return;
-    const current = useUi.getState().selectionDir === path ? useUi.getState().selected : EMPTY;
-    drag.current = { x: event.clientX, y: event.clientY, base: event.shiftKey || event.metaKey || event.ctrlKey ? new Set(current) : new Set(), moved: false, frame: 0 };
+    const current = readDirectorySelection(path, selectionScope);
+    if (!current) return;
+    drag.current = { x: event.clientX, y: event.clientY, base: event.shiftKey || event.metaKey || event.ctrlKey ? new Set(current.names) : new Set(), moved: false, frame: 0 };
     event.currentTarget.setPointerCapture(event.pointerId);
-  }, [path]);
+  }, [path, selectionScope]);
   const onPointerMove = useCallback((event: PointerEvent<HTMLDivElement>) => {
     const state = drag.current;
     const box = marquee.current;
@@ -495,6 +512,7 @@ export function DirectoryView({ path }: { path: string }) {
     box.style.height = `${h}px`;
     cancelAnimationFrame(state.frame);
     state.frame = requestAnimationFrame(() => {
+      if (!readDirectorySelection(path, selectionScope)) return;
       const hit = new Set(state.base);
       for (const element of scrollRef.current?.querySelectorAll<HTMLElement>("[data-flip]") ?? []) {
         const r = element.getBoundingClientRect();
@@ -502,13 +520,13 @@ export function DirectoryView({ path }: { path: string }) {
       }
       useUi.getState().select(path, hit);
     });
-  }, [path]);
+  }, [path, selectionScope]);
   const onPointerUp = useCallback(() => {
     const state = drag.current;
     drag.current = null;
     if (marquee.current) marquee.current.style.display = "none";
-    if (state && !state.moved) useUi.getState().clearSelection();
-  }, []);
+    if (state && !state.moved && readDirectorySelection(path, selectionScope)) useUi.getState().clearSelection();
+  }, [path, selectionScope]);
 
   const folders = items.filter(item => item.is_dir).length;
   const files = items.length - folders;
@@ -530,7 +548,7 @@ export function DirectoryView({ path }: { path: string }) {
     body = (
       <div className="mt-6 flex flex-col items-start gap-3 enter">
         <p className="flex items-center gap-2 text-[15px]"><SparkleIcon size={18} weight="fill" className="text-accent-text" />这里都整理好了</p>
-        <button className="btn btn-line" onClick={() => setOrganizing(false)}>退出整理模式</button>
+        <button className="btn btn-line" onClick={() => { suspendSelection(); setOrganizing(false); }}>退出整理模式</button>
       </div>
     );
   } else if (items.length === 0) {
@@ -636,16 +654,16 @@ export function DirectoryView({ path }: { path: string }) {
               ) : " "}
             </p>
             <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
-              {counts.length > 1 && <CategoryFilter path={path} counts={counts} total={listed.length} value={chosenCat} onChange={cat => setCatState({ path, cat })} />}
+              {counts.length > 1 && <CategoryFilter path={path} counts={counts} total={listed.length} value={chosenCat} onChange={cat => { if (cat !== chosenCat) { suspendSelection(); setCatState({ path, cat }); } }} />}
               {listed.length > 1 && <SortControl path={path} media={Object.keys(posterMap).length > 0} />}
               {organizable && listed.length > 0 && (
-                <button aria-pressed={organizing} onClick={() => { flip.capture(); setOrganizing(!organizing); }}
+                <button aria-pressed={organizing} onClick={() => { flip.capture(); suspendSelection(); setOrganizing(!organizing); }}
                   className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13.5px] transition-colors touch:h-10 ${organizing ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
                   <BroomIcon size={15} />整理模式{organizing && query.data ? <span className="tabular opacity-75">{items.length}</span> : null}
                 </button>
               )}
               {sidecarCount > 0 && (
-                <button type="button" aria-pressed={showSidecars} onClick={() => setShowSidecars(s => !s)}
+                <button type="button" aria-pressed={showSidecars} onClick={() => { suspendSelection(); setShowSidecars(s => !s); }}
                   className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13.5px] transition-colors touch:h-10 ${showSidecars ? "bg-surface text-ink hairline" : "text-muted hairline hover:text-ink"}`}>
                   {showSidecars ? "隐藏附属" : `附属文件 ${sidecarCount}`}
                 </button>

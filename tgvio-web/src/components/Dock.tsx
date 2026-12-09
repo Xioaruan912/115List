@@ -14,7 +14,7 @@ import * as actions from "../lib/actions";
 import { can, isAdmin, isGuest, Perm } from "../lib/perm";
 import { useSession } from "../stores/session";
 import { activeProfileOf, useProfiles } from "../stores/profiles";
-import { useUi } from "../stores/ui";
+import { readDirectorySelection, useUi } from "../stores/ui";
 import { useUploads } from "../stores/uploads";
 import { pickFiles } from "./DirectoryView";
 import { Menu } from "./Menu";
@@ -76,7 +76,8 @@ export function Dock({ path }: { path: string }) {
   const [, navigate] = useLocation();
   const me = useSession(state => state.me);
   const list = useDir(path);
-  const selected = useUi(state => state.selectionDir === path ? state.selected : null);
+  const scope = useUi(state => state.directorySelection?.dir === path ? state.directorySelection : null);
+  const selected = useUi(state => state.directorySelection?.dir === path && state.directorySelection.items && state.selectionDir === path ? state.selected : null);
   const openDialog = useUi(state => state.openDialog);
   const covered = useUi(state => !!(state.viewer || state.palette));
   const setUploads = useUi(state => state.setUploads);
@@ -95,12 +96,32 @@ export function Dock({ path }: { path: string }) {
   const isKids = !!activeProfileOf({ activeId, items: profiles })?.kids;
   useEffect(() => { setPanel(null); setUploadMenu(null); }, [path, mobile]);
 
-  const items = list.data?.content ?? [];
+  const items = scope?.items ?? [];
   const writable = can(me, Perm.Write, list.data?.write);
   // 115 storages take share links straight into the folder.
   const on115 = writable && /115/.test(list.data?.provider ?? "");
   const count = selected?.size ?? 0;
-  const chosen = items.filter(item => selected?.has(item.name));
+  const chosen = selected ? [...selected].flatMap(name => {
+    const item = scope?.byName.get(name);
+    return item ? [item] : [];
+  }) : [];
+  const pickFirst = () => {
+    const picked = readDirectorySelection(path, scope);
+    const first = picked?.scope.items[0];
+    if (first) useUi.getState().select(path, [first.name]);
+  };
+  const toggleAll = () => {
+    const active = readDirectorySelection(path, scope);
+    if (!active) return;
+    useUi.getState().select(path, active.names.size === active.scope.items.length ? [] : active.scope.byName.keys());
+  };
+  const withSelection = (run: () => void) => {
+    const current = readDirectorySelection(path, scope);
+    if (current && current.names.size > 0 && current.names === selected) run();
+  };
+  useEffect(() => {
+    if (!count) setPanel(panel => panel === "selection" ? null : panel);
+  }, [count]);
   const library = useLibraryScope();
   const resourceRoot = useResourceRoot();
 
@@ -127,7 +148,7 @@ export function Dock({ path }: { path: string }) {
         <ArrowClockwiseIcon size={20} />
       </DockButton>
       {items.length > 0 && (
-        <DockButton label="选择" mouseX={mouseX} magnify={magnify} onClick={() => useUi.getState().select(path, [items[0].name])}>
+        <DockButton label="选择" mouseX={mouseX} magnify={magnify} onClick={pickFirst}>
           <CheckSquareIcon size={20} />
         </DockButton>
       )}
@@ -155,41 +176,43 @@ export function Dock({ path }: { path: string }) {
       <span className="pr-1 text-[13.5px] font-medium sm:min-w-[4.5rem] sm:pr-2">
         <span className="max-sm:hidden">已选 </span><NumberRoll value={count} className="font-semibold text-accent-text" />
       </span>
-      <button className="btn btn-ghost h-10 px-3 text-[13px] max-sm:hidden" onClick={() => useUi.getState().select(path, count === items.length ? [] : items.map(item => item.name))}>
+      <button className="btn btn-ghost h-10 px-3 text-[13px] max-sm:hidden" onClick={toggleAll}>
         {count === items.length ? "全不选" : "全选"}
       </button>
-      <button className="icon-btn size-10 sm:hidden" aria-label="全选" onClick={() => useUi.getState().select(path, count === items.length ? [] : items.map(item => item.name))}>
+      <button className="icon-btn size-10 sm:hidden" aria-label={count === items.length ? "全不选" : "全选"} onClick={toggleAll}>
         <ChecksIcon size={19} weight={count === items.length ? "bold" : "regular"} />
       </button>
       <span className="mx-1 h-5 w-px bg-line-strong max-sm:hidden" />
       {single && !single.is_dir && (
-        <button className="icon-btn size-10" aria-label="下载" title="下载" onClick={() => actions.download(path, single)}><DownloadSimpleIcon size={19} /></button>
+        <button className="icon-btn size-10" aria-label="下载" title="下载" onClick={() => withSelection(() => actions.download(path, single))}><DownloadSimpleIcon size={19} /></button>
       )}
       <button className="icon-btn size-10" aria-label="复制链接" title="复制链接" disabled={!chosen.some(item => !item.is_dir)}
-        onClick={() => void actions.copyLinks(path, chosen.filter(item => !item.is_dir))}><LinkIcon size={19} /></button>
+        onClick={() => withSelection(() => void actions.copyLinks(path, chosen.filter(item => !item.is_dir)))}><LinkIcon size={19} /></button>
       {can(me, Perm.Share) && (
-        <button className="icon-btn size-10" aria-label="分享" title="分享" onClick={() => openDialog({ kind: "share", dir: path, names: [...(selected ?? [])] })}><ShareNetworkIcon size={19} /></button>
+        <button className="icon-btn size-10" aria-label="分享" title="分享" onClick={() => withSelection(() => openDialog({ kind: "share", dir: path, names: [...(selected ?? [])] }))}><ShareNetworkIcon size={19} /></button>
       )}
       {single && can(me, Perm.Rename) && (
-        <button className="icon-btn size-10" aria-label="重命名" title="重命名" onClick={() => openDialog({ kind: "rename", dir: path, obj: single })}><PencilSimpleIcon size={19} /></button>
+        <button className="icon-btn size-10" aria-label="重命名" title="重命名" onClick={() => withSelection(() => openDialog({ kind: "rename", dir: path, obj: single }))}><PencilSimpleIcon size={19} /></button>
       )}
       {can(me, Perm.Rename) && !isGuest(me) && library.has(path) && actions.tmdbTargets(path, chosen).length > 0 && (
         <button className="icon-btn size-10" aria-label="整理" title="整理"
-          onClick={() => openDialog({ kind: "tmdb-rename", targets: actions.tmdbTargets(path, chosen) })}><TextAaIcon size={19} /></button>
+          onClick={() => withSelection(() => openDialog({ kind: "tmdb-rename", targets: actions.tmdbTargets(path, chosen) }))}><TextAaIcon size={19} /></button>
       )}
       {can(me, Perm.Move) && (
-        <button className="icon-btn size-10 max-sm:hidden" aria-label="移动" title="移动到" onClick={() => openDialog({ kind: "transfer", mode: "move", dir: path, names: [...(selected ?? [])] })}><ArrowsLeftRightIcon size={19} /></button>
+        <button className="icon-btn size-10 max-sm:hidden" aria-label="移动" title="移动到" onClick={() => withSelection(() => openDialog({ kind: "transfer", mode: "move", dir: path, names: [...(selected ?? [])] }))}><ArrowsLeftRightIcon size={19} /></button>
       )}
       {can(me, Perm.Copy) && (
-        <button className="icon-btn size-10 max-sm:hidden" aria-label="复制" title="复制到" onClick={() => openDialog({ kind: "transfer", mode: "copy", dir: path, names: [...(selected ?? [])] })}><CopyIcon size={19} /></button>
+        <button className="icon-btn size-10 max-sm:hidden" aria-label="复制" title="复制到" onClick={() => withSelection(() => openDialog({ kind: "transfer", mode: "copy", dir: path, names: [...(selected ?? [])] }))}><CopyIcon size={19} /></button>
       )}
       <button className="icon-btn size-10 sm:[@media(pointer:fine)]:hidden" aria-label="更多" onClick={event => {
         const r = event.currentTarget.getBoundingClientRect();
-        const target = chosen[0];
-        if (target) useUi.getState().openMenu({ x: r.left, y: r.top, dir: path, obj: target });
+        withSelection(() => {
+          const target = chosen[0];
+          if (target) useUi.getState().openMenu({ x: r.left, y: r.top, dir: path, obj: target });
+        });
       }}><DotsThreeIcon size={20} weight="bold" /></button>
       {can(me, Perm.Remove) && (
-        <button className="icon-btn size-10 text-danger hover:text-danger" aria-label="删除" title="删除" onClick={() => openDialog({ kind: "delete", dir: path, names: [...(selected ?? [])] })}><TrashIcon size={19} /></button>
+        <button className="icon-btn size-10 text-danger hover:text-danger" aria-label="删除" title="删除" onClick={() => withSelection(() => openDialog({ kind: "delete", dir: path, names: [...(selected ?? [])] }))}><TrashIcon size={19} /></button>
       )}
     </motion.div>
   );
@@ -216,7 +239,7 @@ export function Dock({ path }: { path: string }) {
   ] : [
     ...(writable ? [...uploadEntries, { label: "新建文件夹", icon: <FolderPlusIcon size={18} />, run: () => openDialog({ kind: "mkdir", dir: path }) }] : []),
     { label: "刷新", icon: <ArrowClockwiseIcon size={18} />, run: () => void actions.reload(path, true, true) },
-    ...(items.length ? [{ label: "选择文件", icon: <CheckSquareIcon size={18} />, run: () => useUi.getState().select(path, [items[0].name]) }] : []),
+    ...(items.length ? [{ label: "选择文件", icon: <CheckSquareIcon size={18} />, run: pickFirst }] : []),
     ...(canTransfer ? [{ label: "传输", icon: <ListChecksIcon size={18} />, run: () => setUploads(!uploadsOpen) }] : []),
     ...(!isGuest(me) && !isKids && resourceRoot.enabled ? [{ label: "找资源", icon: <MagnetIcon size={18} />, run: () => openDialog({ kind: "resources", base: resourceRoot.folder }) }] : []),
     ...(admin ? [{ label: "管理", icon: <GearIcon size={18} />, run: () => navigate("/@manage") }] : []),
@@ -230,8 +253,8 @@ export function Dock({ path }: { path: string }) {
         <button type="button" className="btn btn-ghost min-h-11 shrink-0 px-2 text-[12px]" onClick={() => useUi.getState().clearSelection()}>取消选择</button>
         <span className="min-w-0 flex-1 truncate text-[12px] tabular" role="status">已选 {count} 项</span>
         <button type="button" className="btn btn-ghost min-h-11 shrink-0 px-2 text-[12px]"
-          onClick={() => useUi.getState().select(path, count === items.length ? [] : items.map(item => item.name))}>{count === items.length ? "全不选" : "全选"}</button>
-        <button type="button" className="btn btn-ghost min-h-11 shrink-0 px-2 text-[12px]" aria-haspopup="dialog" onClick={() => setPanel("selection")}>更多</button>
+          onClick={toggleAll}>{count === items.length ? "全不选" : "全选"}</button>
+        <button type="button" className="btn btn-ghost min-h-11 shrink-0 px-2 text-[12px]" aria-haspopup="dialog" onClick={() => withSelection(() => setPanel("selection"))}>更多</button>
       </nav>
     ) : (
       <MobileNav fileActions={<button type="button" aria-haspopup="dialog"
@@ -245,7 +268,7 @@ export function Dock({ path }: { path: string }) {
         {mobileEntries.length === 0 && <p className="py-4 text-muted">当前没有可用的文件操作。</p>}
         {mobileEntries.map(entry => <button key={entry.label} type="button"
           className={`flex min-h-11 items-center gap-3 rounded-[10px] px-2 text-left text-[14px] hover:bg-[var(--hover)] ${"danger" in entry && entry.danger ? "text-danger" : ""}`}
-          onClick={() => { setPanel(null); entry.run(); }}>{entry.icon}{entry.label}</button>)}
+          onClick={() => { setPanel(null); if (panel === "selection") withSelection(entry.run); else entry.run(); }}>{entry.icon}{entry.label}</button>)}
       </div>
     </Sheet>
   </>;
