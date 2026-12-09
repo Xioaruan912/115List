@@ -258,6 +258,9 @@ func FsCopy(c *gin.Context) {
 	if req.Merge {
 		transfer = fs.Merge
 	}
+	if req.Overwrite {
+		c.Request = c.Request.WithContext(fs.WithQueuedFileCopyOverwrite(c.Request.Context()))
+	}
 	runMoveCopy(c, "copy", req.Names, dstDir, receipt, transfer)
 }
 

@@ -22,3 +22,15 @@ describe("explain", () => {
     expect(result.raw).toBe(raw);
   });
 });
+
+describe("queued copy write protection", () => {
+  it("explains the late collision and that the target was not overwritten", () => {
+    expect(explain("file copy stopped: destination already exists; overwrite not permitted"))
+      .toMatchObject({ title: "目标已有同名文件，未覆盖", retry: false });
+  });
+
+  it("distinguishes an unreadable target from a verified collision", () => {
+    expect(explain("file copy stopped: destination could not be verified"))
+      .toMatchObject({ title: "未能核对目标，复制已停止", retry: true });
+  });
+});

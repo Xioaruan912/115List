@@ -449,14 +449,32 @@ func (d *Local) Remove(ctx context.Context, obj model.Obj) error {
 }
 
 func (d *Local) Put(ctx context.Context, dstDir model.Obj, stream model.FileStreamer, up driver.UpdateProgress) error {
+	return d.putFile(ctx, dstDir, stream, up, false)
+}
+
+func (d *Local) PutNoReplace(ctx context.Context, dstDir model.Obj, stream model.FileStreamer, up driver.UpdateProgress) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return d.putFile(ctx, dstDir, stream, up, true)
+}
+
+func (d *Local) putFile(ctx context.Context, dstDir model.Obj, stream model.FileStreamer, up driver.UpdateProgress, noReplace bool) error {
 	fullPath := filepath.Join(dstDir.GetPath(), stream.GetName())
-	out, err := os.Create(fullPath)
+	flags := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
+	if noReplace {
+		flags = os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	}
+	out, err := os.OpenFile(fullPath, flags, 0666)
 	if err != nil {
+		if noReplace && os.IsExist(err) {
+			return errs.ObjectAlreadyExists
+		}
 		return err
 	}
 	defer func() {
 		_ = out.Close()
-		if errors.Is(err, context.Canceled) {
+		if !noReplace && errors.Is(err, context.Canceled) {
 			_ = os.Remove(fullPath)
 		}
 	}()

@@ -103,6 +103,11 @@ type Put interface {
 	Put(ctx context.Context, dstDir model.Obj, file model.FileStreamer, up UpdateProgress) error
 }
 
+// PutNoReplacer is an optional atomic create-if-absent for file transfers.
+type PutNoReplacer interface {
+	PutNoReplace(ctx context.Context, dstDir model.Obj, file model.FileStreamer, up UpdateProgress) error
+}
+
 type PutURL interface {
 	// PutURL directly put a URL into the storage
 	// Applicable to index-based drivers like URL-Tree or drivers that support uploading files as URLs

@@ -46,6 +46,7 @@ type FileTransferTask struct {
 	// persistence (which may be debounced). A stored marker prevents an
 	// interrupted directory from being mistaken for a fresh queued job.
 	DirectoryCopyStarted bool `json:"directory_copy_started,omitempty"`
+	AllowFileOverwrite   bool `json:"allow_file_overwrite,omitempty"`
 	directoryTask        bool
 	groupID              string
 }
@@ -93,7 +94,7 @@ func (t *FileTransferTask) OnFailed() {
 }
 
 func (t *FileTransferTask) Retryable() bool {
-	return t.TaskType != move && !t.directoryTask && !t.DirectoryCopyStarted
+	return t.TaskType != move && !t.directoryTask && !t.DirectoryCopyStarted && !stopRetryingFileCopy(t.GetErr())
 }
 
 // tache restores terminal tasks as history. An in-flight directory may have
@@ -143,7 +144,8 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath str
 		}
 	}
 
-	// not in the same storage
+	// not in the same storage (or the native copy is unsupported)
+	allowFileOverwrite, _ := ctx.Value(queuedFileCopyOverwriteKey{}).(bool)
 	t := &FileTransferTask{
 		TaskData: TaskData{
 			SrcStorage:    srcStorage,
@@ -153,7 +155,7 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath str
 			SrcStorageMp:  srcStorage.GetStorage().MountPath,
 			DstStorageMp:  dstStorage.GetStorage().MountPath,
 		},
-		TaskType: taskType,
+		TaskType: taskType, AllowFileOverwrite: allowFileOverwrite,
 	}
 
 	t.groupID = stdpath.Join(t.DstStorageMp, t.DstActualPath)
@@ -209,6 +211,11 @@ func (t *FileTransferTask) copyFile(ctx context.Context, source, target, expecte
 		_ = link.Close()
 		return errors.Errorf("source file [%s] changed while copying its directory", source)
 	}
+	queuedFile := standalone && ctx.Value(conf.NoTaskKey) == nil
+	if queuedFile && (srcObj.IsDir() || srcObj.GetName() != expectedName || !validDirectoryCopyName(expectedName)) {
+		_ = link.Close()
+		return t.reportQueuedFileCopyError(errQueuedFileCopySource)
+	}
 	ss, err := stream.NewSeekableStream(&stream.FileStream{Obj: srcObj, Ctx: ctx}, link)
 	if err != nil {
 		_ = link.Close()
@@ -238,7 +245,30 @@ func (t *FileTransferTask) copyFile(ctx context.Context, source, target, expecte
 		_ = ss.Close()
 		return err
 	}
-	if err := op.Put(context.WithValue(ctx, conf.SkipHookKey, struct{}{}), t.DstStorage, target, ss, progress); err != nil {
+	put := op.Put
+	if queuedFile {
+		if t.DstStorage == nil || t.DstStorage.GetStorage().MountPath != t.DstStorageMp {
+			_ = ss.Close()
+			return t.reportQueuedFileCopyError(errQueuedFileCopyUnverified)
+		}
+		if !t.AllowFileOverwrite {
+			put = op.PutNoReplace
+		}
+		unlock, err := lockQueuedCopyTarget(ctx, t.DstStorage, target, ss.GetName())
+		if err != nil {
+			_ = ss.Close()
+			return err
+		}
+		defer unlock()
+		if err := ctx.Err(); err != nil {
+			_ = ss.Close()
+			return err
+		}
+	}
+	if err := put(context.WithValue(ctx, conf.SkipHookKey, struct{}{}), t.DstStorage, target, ss, progress); err != nil {
+		if queuedFile {
+			return t.reportQueuedFileCopyError(err)
+		}
 		return err
 	}
 	return ctx.Err()

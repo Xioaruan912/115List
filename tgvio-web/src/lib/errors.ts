@@ -63,6 +63,8 @@ const RULES: Rule[] = [
   [/mount path already used/, "这个挂载路径已经有存储了", "换一个路径，比如在后面加上文件夹名。", false],
   [/no such 115 storage|this storage is not working/, "这个 115 账号现在用不了", "先在存储列表里确认它是「工作中」，再回来选文件夹。", true],
   [/choose a folder and a mount path/, "还没选好", "选一个文件夹，再填挂载路径。", false],
+  [/^file copy stopped: destination already exists; overwrite not permitted$/, "目标已有同名文件，未覆盖", "先核对目标目录。若确实要替换，请重新发起复制并明确选择覆盖。", false],
+  [/^file copy stopped: destination could not be verified$/, "未能核对目标，复制已停止", "确认目标目录恢复可访问后，再重试任务。", true],
   [/already exists?|file exists|\] exists|same name/, "已经有同名的文件", "换个名字，或者先处理掉同名的那个。", false],
   [/storage not found|failed get storage|storage is not|not mounted|storage.*disabled/, "这里的存储还没准备好", "稍后再试，或者请管理员检查一下存储。", true],
   [/object not found|not found|no such file|does not exist|not exist|404/, "找不到这个文件", "它可能被移动、改名或删除了，刷新一下看看。", true],

@@ -30,6 +30,10 @@ func NewTransferConflictCheck(dir string) *TransferConflictCheck {
 // It intentionally does not use op.Get for the child: that path can turn a
 // failed list into ObjectNotFound and can also answer from stale cache.
 func (check *TransferConflictCheck) Lookup(ctx context.Context, name string) (model.Obj, error) {
+	return check.lookup(ctx, name, nil)
+}
+
+func (check *TransferConflictCheck) lookup(ctx context.Context, name string, expectedStorage driver.Driver) (model.Obj, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -57,6 +61,9 @@ func (check *TransferConflictCheck) Lookup(ctx context.Context, name string) (mo
 		return nil, errs.TransferTargetUnverified
 	}
 	storage := storages[0]
+	if expectedStorage != nil && storage.GetStorage() != expectedStorage.GetStorage() {
+		return nil, errs.TransferTargetUnverified
+	}
 	cfg := storage.Config()
 	if cfg.CheckStatus && storage.GetStorage().Status != WORK {
 		return nil, errs.StorageNotInit
@@ -115,4 +122,22 @@ func (check *TransferConflictCheck) Lookup(ctx context.Context, name string) (mo
 	}
 	check.planned[name] = struct{}{}
 	return nil, nil
+}
+
+// Resolve the directory object used by the writer without consulting a stale
+// cached object ID when the concrete driver can look it up directly.
+func transferPutParent(ctx context.Context, storage driver.Driver, actualDir string) (model.Obj, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if getter, ok := storage.(driver.Getter); ok && actualDir != "/" {
+		parent, err := getter.Get(ctx, actualDir)
+		switch {
+		case err == nil && parent != nil:
+			return model.UnwrapObjName(parent), nil
+		case !errors.Is(err, errs.NotSupport) && !errors.Is(err, errs.NotImplement):
+			return nil, errs.TransferTargetUnverified
+		}
+	}
+	return GetUnwrap(ctx, storage, actualDir)
 }

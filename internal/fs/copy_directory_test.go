@@ -11,10 +11,14 @@ import (
 
 	"github.com/OpenListTeam/OpenList/v4/drivers/local"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/task_group"
 	"github.com/OpenListTeam/tache"
+	"github.com/glebarez/sqlite"
+	"gorm.io/gorm"
 )
 
 func localDirectoryCopyFixture(t *testing.T) (*local.Local, *local.Local) {
@@ -346,7 +350,39 @@ func TestAsyncFolderCopyRejectsLocalLinkAndAliasBeforeTraversal(t *testing.T) {
 func TestAsyncFolderCopyDoesNotChangeStandaloneFileRetry(t *testing.T) {
 	src, dst := localDirectoryCopyFixture(t)
 	fixtureWrite(t, src, "fixture", "regular file")
-	job := directoryCopyFixtureTask(context.Background(), src, dst)
+	ctx := context.Background()
+	previousDB := db.GetDb()
+	database, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "copy-retry.sqlite")), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Init(database)
+	t.Cleanup(func() {
+		if sqlDB, err := database.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+		if previousDB != nil {
+			db.Init(previousDB)
+		}
+	})
+	addition, err := json.Marshal(map[string]string{"root_folder_path": dst.GetRootPath()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := op.CreateStorage(ctx, model.Storage{MountPath: dst.GetStorage().MountPath, Driver: "Local", Addition: string(addition)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := op.DeleteStorageById(ctx, id); err != nil {
+			t.Error(err)
+		}
+	})
+	mounted, err := op.GetStorageByMountPath(dst.GetStorage().MountPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := directoryCopyFixtureTask(ctx, src, mounted)
 	if err := job.Run(); err != nil {
 		t.Fatal(err)
 	}

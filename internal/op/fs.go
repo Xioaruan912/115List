@@ -622,6 +622,18 @@ func Remove(ctx context.Context, storage driver.Driver, path string) error {
 }
 
 func Put(ctx context.Context, storage driver.Driver, dstDirPath string, file model.FileStreamer, up driver.UpdateProgress) error {
+	return putFile(ctx, storage, dstDirPath, file, up, false)
+}
+
+// PutNoReplace is for queued standalone file copies with no overwrite
+// permission. It never runs Put's removal/rename or creates the parent.
+// Drivers without an atomic create-if-absent still have an external race
+// between the last verified observation and their upload.
+func PutNoReplace(ctx context.Context, storage driver.Driver, dstDirPath string, file model.FileStreamer, up driver.UpdateProgress) error {
+	return putFile(ctx, storage, dstDirPath, file, up, true)
+}
+
+func putFile(ctx context.Context, storage driver.Driver, dstDirPath string, file model.FileStreamer, up driver.UpdateProgress, noReplace bool) error {
 	defer func() {
 		if err := file.Close(); err != nil {
 			log.Errorf("failed to close file streamer, %v", err)
@@ -632,6 +644,9 @@ func Put(ctx context.Context, storage driver.Driver, dstDirPath string, file mod
 	}
 	// UrlTree PUT
 	if storage.Config().OnlyIndices {
+		if noReplace {
+			return errs.TransferTargetUnverified
+		}
 		var link string
 		dstDirPath, link = urlTreeSplitLineFormPath(stdpath.Join(dstDirPath, file.GetName()))
 		file = &stream.FileStream{Obj: &model.Object{Name: link}, Closers: utils.Closers{file}}
@@ -641,31 +656,49 @@ func Put(ctx context.Context, storage driver.Driver, dstDirPath string, file mod
 	dstPath := stdpath.Join(dstDirPath, file.GetName())
 	tempName := file.GetName() + ".openlist_to_delete"
 	tempPath := stdpath.Join(dstDirPath, tempName)
-	fi, err := GetUnwrap(ctx, storage, dstPath)
-	if err == nil {
-		if fi.GetSize() == 0 {
-			err = Remove(ctx, storage, dstPath)
-			if err != nil {
-				return errors.WithMessagef(err, "while uploading, failed remove existing file which size = 0")
+	var fi model.Obj
+	var err error
+	if !noReplace {
+		fi, err = GetUnwrap(ctx, storage, dstPath)
+		if err == nil {
+			if fi.GetSize() == 0 {
+				err = Remove(ctx, storage, dstPath)
+				if err != nil {
+					return errors.WithMessagef(err, "while uploading, failed remove existing file which size = 0")
+				}
+			} else if storage.Config().NoOverwriteUpload {
+				// try to rename old obj
+				err = Rename(ctx, storage, dstPath, tempName)
+				if err != nil {
+					return err
+				}
+			} else {
+				file.SetExist(fi)
 			}
-		} else if storage.Config().NoOverwriteUpload {
-			// try to rename old obj
-			err = Rename(ctx, storage, dstPath, tempName)
-			if err != nil {
-				return err
-			}
-		} else {
-			file.SetExist(fi)
+		}
+		err = MakeDir(ctx, storage, dstDirPath)
+		if err != nil && !errs.IsObjectAlreadyExists(err) {
+			return errors.WithMessagef(err, "failed to make dir [%s]", dstDirPath)
 		}
 	}
-	err = MakeDir(ctx, storage, dstDirPath)
-	if err != nil && !errs.IsObjectAlreadyExists(err) {
-		return errors.WithMessagef(err, "failed to make dir [%s]", dstDirPath)
+	var parentDir model.Obj
+	if noReplace {
+		parentDir, err = transferPutParent(ctx, storage, dstDirPath)
+	} else {
+		parentDir, err = GetUnwrap(ctx, storage, dstDirPath)
 	}
-	parentDir, err := GetUnwrap(ctx, storage, dstDirPath)
 	// this should not happen
 	if err != nil {
+		if noReplace {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
+			return errs.TransferTargetUnverified
+		}
 		return errors.WithMessagef(err, "failed to get dir [%s]", dstDirPath)
+	}
+	if noReplace && (parentDir == nil || !parentDir.IsDir()) {
+		return errs.TransferTargetUnverified
 	}
 	if model.ObjHasMask(parentDir, model.NoWrite) {
 		return errors.WithStack(errs.PermissionDenied)
@@ -682,13 +715,30 @@ func Put(ctx context.Context, storage driver.Driver, dstDirPath string, file mod
 	}
 
 	var newObj model.Obj
-	switch s := storage.(type) {
-	case driver.PutResult:
-		newObj, err = s.Put(ctx, parentDir, file, up)
-	case driver.Put:
-		err = s.Put(ctx, parentDir, file, up)
-	default:
-		return errs.NotImplement
+	if noReplace {
+		check := NewTransferConflictCheck(utils.GetFullPath(storage.GetStorage().MountPath, dstDirPath))
+		existing, checkErr := check.lookup(ctx, file.GetName(), storage)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if checkErr != nil {
+			return errs.TransferTargetUnverified
+		}
+		if existing != nil {
+			return errs.ObjectAlreadyExists
+		}
+	}
+	if exclusive, ok := storage.(driver.PutNoReplacer); noReplace && ok {
+		err = exclusive.PutNoReplace(ctx, parentDir, file, up)
+	} else {
+		switch s := storage.(type) {
+		case driver.PutResult:
+			newObj, err = s.Put(ctx, parentDir, file, up)
+		case driver.Put:
+			err = s.Put(ctx, parentDir, file, up)
+		default:
+			return errs.NotImplement
+		}
 	}
 	if err == nil {
 		Cache.linkCache.DeleteKey(Key(storage, dstPath))
