@@ -42,7 +42,12 @@ const (
 type FileTransferTask struct {
 	TaskData
 	TaskType taskType
-	groupID  string
+	// Set before the first possible directory write and sent to task
+	// persistence (which may be debounced). A stored marker prevents an
+	// interrupted directory from being mistaken for a fresh queued job.
+	DirectoryCopyStarted bool `json:"directory_copy_started,omitempty"`
+	directoryTask        bool
+	groupID              string
 }
 
 func (t *FileTransferTask) GetName() string {
@@ -72,11 +77,7 @@ func (t *FileTransferTask) Run() error {
 	t.ClearEndTime()
 	t.SetStartTime(time.Now())
 	defer func() { t.SetEndTime(time.Now()) }()
-	return t.RunWithNextTaskCallback(func(nextTask *FileTransferTask) error {
-		task_group.TransferCoordinator.AddTask(t.groupID, nil)
-		CopyTaskManager.Add(nextTask)
-		return nil
-	})
+	return t.runCopy()
 }
 
 func (t *FileTransferTask) OnSucceeded() {
@@ -91,7 +92,23 @@ func (t *FileTransferTask) OnFailed() {
 	}
 }
 
-func (t *FileTransferTask) Retryable() bool { return t.TaskType != move }
+func (t *FileTransferTask) Retryable() bool {
+	return t.TaskType != move && !t.directoryTask && !t.DirectoryCopyStarted
+}
+
+// tache restores terminal tasks as history. An in-flight directory may have
+// written some descendants, so keep it visible as interrupted, not queued.
+func (t *FileTransferTask) Recoverable() bool {
+	if !t.DirectoryCopyStarted {
+		return true
+	}
+	switch t.GetState() {
+	case tache.StateSucceeded, tache.StateFailed, tache.StateCanceled:
+		return true
+	default:
+		return false
+	}
+}
 
 func (t *FileTransferTask) SetRetry(retry int, maxRetry int) {
 	t.TaskData.SetRetry(retry, maxRetry)
@@ -142,22 +159,9 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath str
 	t.groupID = stdpath.Join(t.DstStorageMp, t.DstActualPath)
 	task_group.TransferCoordinator.AddTask(t.groupID, nil)
 	if ctx.Value(conf.NoTaskKey) != nil {
-		var callback func(nextTask *FileTransferTask) error
-		hasSuccess := false
-		callback = func(nextTask *FileTransferTask) error {
-			nextTask.Base.SetCtx(ctx)
-			err := nextTask.RunWithNextTaskCallback(callback)
-			if err == nil {
-				hasSuccess = true
-			}
-			return err
-		}
 		t.Base.SetCtx(ctx)
-		err = t.RunWithNextTaskCallback(callback)
-		if err == nil {
-			hasSuccess = true
-		}
-		task_group.TransferCoordinator.Done(context.WithoutCancel(ctx), t.groupID, hasSuccess)
+		err = t.runCopy()
+		task_group.TransferCoordinator.Done(context.WithoutCancel(ctx), t.groupID, err == nil)
 		return nil, err
 	}
 
@@ -167,94 +171,77 @@ func transfer(ctx context.Context, taskType taskType, srcObjPath, dstDirPath str
 	return t, nil
 }
 
-func (t *FileTransferTask) RunWithNextTaskCallback(f func(nextTask *FileTransferTask) error) error {
+func (t *FileTransferTask) runCopy() error {
 	if t.TaskType == move {
 		return errs.MoveRequiresCopy
 	}
+	if t.DirectoryCopyStarted {
+		t.Status = "directory copy stopped; the destination may be partial"
+		return errors.New("interrupted directory copy cannot resume automatically; check the destination before starting a new copy")
+	}
+	ctx := t.Ctx()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	t.Status = "getting src object"
-	srcObj, err := op.Get(t.Ctx(), t.SrcStorage, t.SrcActualPath)
+	srcObj, err := op.Get(ctx, t.SrcStorage, t.SrcActualPath)
 	if err != nil {
 		return errors.WithMessagef(err, "failed get src [%s] file", t.SrcActualPath)
 	}
-
 	if srcObj.IsDir() {
-		t.Status = "src object is dir, listing objs"
-		objs, err := op.List(t.Ctx(), t.SrcStorage, t.SrcActualPath, model.ListArgs{})
-		if err != nil {
-			return errors.WithMessagef(err, "failed list src [%s] objs", t.SrcActualPath)
-		}
-		dstActualPath := stdpath.Join(t.DstActualPath, srcObj.GetName())
-		task_group.TransferCoordinator.AppendPayload(t.groupID, task_group.DstPathToHook(dstActualPath))
-
-		existedObjs := make(map[string]bool)
-		if t.TaskType == merge {
-			dstObjs, err := op.List(t.Ctx(), t.DstStorage, dstActualPath, model.ListArgs{})
-			if err != nil && !errors.Is(err, errs.ObjectNotFound) {
-				// 目标文件夹不存在的情况不是错误，会在之后新建文件夹
-				// 这种情况显然不需要统计existedObjs，dstObjs保持为nil，下面这个for将不会执行
-				return errors.WithMessagef(err, "failed list dst [%s] objs", dstActualPath)
-			}
-			for _, obj := range dstObjs {
-				if err := t.Ctx().Err(); err != nil {
-					return err
-				}
-				if !obj.IsDir() {
-					existedObjs[obj.GetName()] = true
-				}
-			}
-		}
-
-		for _, obj := range objs {
-			if err := t.Ctx().Err(); err != nil {
-				return err
-			}
-
-			if t.TaskType == merge && !obj.IsDir() && existedObjs[obj.GetName()] {
-				// skip existed file
-				continue
-			}
-
-			err = f(&FileTransferTask{
-				TaskType: t.TaskType,
-				TaskData: TaskData{
-					TaskExtension: task.TaskExtension{
-						Creator: t.Creator,
-						ApiUrl:  t.ApiUrl,
-					},
-					SrcStorage:    t.SrcStorage,
-					DstStorage:    t.DstStorage,
-					SrcActualPath: stdpath.Join(t.SrcActualPath, obj.GetName()),
-					DstActualPath: dstActualPath,
-					SrcStorageMp:  t.SrcStorageMp,
-					DstStorageMp:  t.DstStorageMp,
-				},
-				groupID: t.groupID,
-			})
-			if err != nil {
-				return err
-			}
-		}
-		t.Status = fmt.Sprintf("src object is dir, added all %s tasks of objs", t.TaskType)
-		return nil
+		return t.runDirectoryCopy(ctx, srcObj)
 	}
+	return t.copyFile(ctx, t.SrcActualPath, t.DstActualPath, srcObj.GetName(), true)
+}
 
-	t.Status = "getting src object link"
-	link, srcObj, err := op.Link(t.Ctx(), t.SrcStorage, t.SrcActualPath, model.LinkArgs{})
+func (t *FileTransferTask) copyFile(ctx context.Context, source, target, expectedName string, standalone bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if standalone {
+		t.Status = "getting src object link"
+	}
+	link, srcObj, err := op.Link(ctx, t.SrcStorage, source, model.LinkArgs{})
 	if err != nil {
-		return errors.WithMessagef(err, "failed get [%s] link", t.SrcActualPath)
+		return errors.WithMessagef(err, "failed get [%s] link", source)
 	}
-	// any link provided is seekable
-	ss, err := stream.NewSeekableStream(&stream.FileStream{
-		Obj: srcObj,
-		Ctx: t.Ctx(),
-	}, link)
+	if !standalone && (srcObj.IsDir() || srcObj.GetName() != expectedName) {
+		_ = link.Close()
+		return errors.Errorf("source file [%s] changed while copying its directory", source)
+	}
+	ss, err := stream.NewSeekableStream(&stream.FileStream{Obj: srcObj, Ctx: ctx}, link)
 	if err != nil {
 		_ = link.Close()
-		return errors.WithMessagef(err, "failed get [%s] stream", t.SrcActualPath)
+		return errors.WithMessagef(err, "failed get [%s] stream", source)
 	}
-	t.SetTotalBytes(ss.GetSize())
-	t.Status = "uploading"
-	return op.Put(context.WithValue(t.Ctx(), conf.SkipHookKey, struct{}{}), t.DstStorage, t.DstActualPath, ss, t.SetProgress)
+	var progress func(float64)
+	if standalone {
+		t.SetTotalBytes(ss.GetSize())
+		t.Status = "uploading"
+		progress = t.SetProgress
+	} else {
+		// A source link may take time to open. Check again before writing, not
+		// just when the directory was listed or the job was queued.
+		exists, checkErr := t.directoryCopyTarget(ctx, stdpath.Join(target, expectedName), nil)
+		if checkErr != nil || exists != nil {
+			_ = ss.Close()
+			if checkErr != nil {
+				return checkErr
+			}
+			if t.TaskType == merge && !exists.IsDir() {
+				return errDirectoryMergeSkip
+			}
+			return errors.Errorf("directory copy found an existing target [%s]", stdpath.Join(target, expectedName))
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		_ = ss.Close()
+		return err
+	}
+	if err := op.Put(context.WithValue(ctx, conf.SkipHookKey, struct{}{}), t.DstStorage, target, ss, progress); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 var (

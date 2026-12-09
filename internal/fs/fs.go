@@ -77,6 +77,9 @@ func Move(ctx context.Context, srcPath, dstDirPath string, skipHook ...bool) (ta
 }
 
 func Copy(ctx context.Context, srcObjPath, dstDirPath string, skipHook ...bool) (task.TaskExtensionInfo, error) {
+	if err := op.CheckCopyDestination(srcObjPath, dstDirPath); err != nil {
+		return nil, err
+	}
 	res, err := transfer(ctx, copy, srcObjPath, dstDirPath, skipHook...)
 	if err != nil {
 		log.Errorf("failed copy %s to %s: %+v", srcObjPath, dstDirPath, err)
@@ -85,6 +88,9 @@ func Copy(ctx context.Context, srcObjPath, dstDirPath string, skipHook ...bool) 
 }
 
 func Merge(ctx context.Context, srcObjPath, dstDirPath string, skipHook ...bool) (task.TaskExtensionInfo, error) {
+	if err := op.CheckCopyDestination(srcObjPath, dstDirPath); err != nil {
+		return nil, err
+	}
 	res, err := transfer(ctx, merge, srcObjPath, dstDirPath, skipHook...)
 	if err != nil {
 		log.Errorf("failed merge %s to %s: %+v", srcObjPath, dstDirPath, err)

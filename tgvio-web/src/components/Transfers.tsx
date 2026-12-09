@@ -19,6 +19,7 @@ import { isTerminalUploadTask, localUploadRows, useUploads, type UploadJob } fro
 import { KindIcon } from "./KindIcon";
 import { reason } from "../lib/errors";
 import { taskName } from "../lib/taskName";
+import { directoryCopyStatus } from "../lib/directoryCopyStatus";
 import { matchingTransferTasks, transferTaskLookupState, type TransferTaskLink } from "../lib/transferTaskLink";
 import { needText, organize } from "../api/organize";
 import { undoRun } from "../lib/undo";
@@ -173,8 +174,9 @@ function since(start: string | null): number {
 function TaskRow({ type, task, fresh, onChange, focused, rowRef }: {
   type: TaskType; task: TaskInfo; fresh: boolean; onChange?: () => Promise<unknown>; focused?: boolean; rowRef?: Ref<HTMLLIElement>;
 }) {
+  const directory = directoryCopyStatus(type, task.status, task.state);
   const failed = task.state === 7 || (type !== "upload" && task.state >= 5 && !!task.error);
-  const done = task.state === 2;
+  const done = task.state === 2 && (!directory || directory.kind === "complete");
   const live = RUNNING.has(task.state) && !failed;
   const progress = Math.max(0, Math.min(100, task.progress || 0));
   const bytes = task.total_bytes ? task.total_bytes * progress / 100 : 0;
@@ -200,14 +202,14 @@ function TaskRow({ type, task, fresh, onChange, focused, rowRef }: {
     void fn().then(onChange).catch(error => toast.error("操作失败", error)).finally(() => { pendingAction.current = false; setBusy(false); });
   };
   const elapsed = since(task.start_time);
-  const detail = live
+  const detail = directory?.text ?? (live
     ? [
         `${Math.floor(progress)}%`,
         task.total_bytes ? `${formatBytes(bytes)} / ${formatBytes(task.total_bytes)}` : "",
         rate > 1024 ? formatRate(rate) : "",
         elapsed > 1 ? `已用 ${formatDuration(elapsed)}` : "",
       ].filter(Boolean).join("，")
-    : [STATE_LABEL[task.state] ?? String(task.state), task.total_bytes ? formatBytes(task.total_bytes) : "", task.end_time ? formatDate(task.end_time) : ""].filter(Boolean).join("，");
+    : [STATE_LABEL[task.state] ?? String(task.state), task.total_bytes ? formatBytes(task.total_bytes) : "", task.end_time ? formatDate(task.end_time) : ""].filter(Boolean).join("，"));
   return (
     <motion.li layout ref={rowRef} tabIndex={focused ? -1 : undefined}
       data-transfer-task-type={focused ? type : undefined} data-transfer-task-id={focused ? task.id : undefined}
@@ -227,11 +229,11 @@ function TaskRow({ type, task, fresh, onChange, focused, rowRef }: {
             {live && task.state !== 1 ? `${STATE_LABEL[task.state]}，` : ""}{detail}{task.error ? <span title={task.error}>：{reason(task.error)}</span> : ""}
           </p>
           {!fresh && <p className="mt-0.5 text-[11.5px] text-faint">上次读到的状态</p>}
-          {live && task.status && <p className="mt-0.5 truncate text-[11.5px] text-faint" title={task.status}>{task.status}</p>}
-          {live && <div className="mt-1.5"><Bar value={progress / 100} tone={task.state === 1 ? "accent" : "muted"} /></div>}
+          {live && task.status && !directory && <p className="mt-0.5 truncate text-[11.5px] text-faint" title={task.status}>{task.status}</p>}
+          {live && !directory && <div className="mt-1.5"><Bar value={progress / 100} tone={task.state === 1 ? "accent" : "muted"} /></div>}
         </div>
         {!focused && live && (type !== "upload" || task.state !== 3) && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.cancel(type, task.id))} aria-label="取消" title="取消"><XIcon size={14} /></button>}
-        {!focused && failed && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.retry(type, task.id))} aria-label="重试" title="重试"><ArrowClockwiseIcon size={14} /></button>}
+        {!focused && failed && directory?.kind !== "stopped" && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.retry(type, task.id))} aria-label="重试" title="重试"><ArrowClockwiseIcon size={14} /></button>}
         {!focused && !live && (type !== "upload" || isTerminalUploadTask(task.state)) && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.remove(type, task.id))} aria-label="删除" title="删除"><TrashIcon size={14} /></button>}
       </div>
     </motion.li>

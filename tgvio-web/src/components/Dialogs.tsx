@@ -13,10 +13,11 @@ import { kindOf } from "../lib/kind";
 import { absolute, copyText, downloadUrl } from "../lib/links";
 import { spring } from "../lib/motion";
 import { deleteSummary, transferStatusLabels, transferSummary, type DeleteResult, type TransferResult, type TransferStatus } from "../lib/operationResults";
-import { encodePath, extname, join, segments } from "../lib/path";
+import { encodePath, extname, join, normalize, segments } from "../lib/path";
+import { checkTransferDestination } from "../lib/transferDestination";
 import { useSession } from "../stores/session";
 import { toast, useToasts } from "../stores/toast";
-import { useUi, type Dialog } from "../stores/ui";
+import { readDirectorySelection, useUi, type Dialog } from "../stores/ui";
 import type { Obj } from "../lib/types";
 import { KindIcon } from "./KindIcon";
 import { Sheet } from "./Sheet";
@@ -215,19 +216,24 @@ function TransferDialog({ mode, dir, names, onClose }: { mode: "move" | "copy"; 
   const submitted = useRef(false);
   const compareAs = useRef<string | null>(null);
   const resultText = useRef<HTMLParagraphElement>(null);
+  const activeScope = useUi(state => state.directorySelection);
+  const [openedScope] = useState(() => readDirectorySelection(dir)?.scope ?? null);
   // Observe the same read as the picker without sending another request.
   const targetRead = useQuery({ queryKey: ["dirs", target], queryFn: () => fs.dirs(target, passwordFor(target)), enabled: false });
   useEffect(() => { if (result) resultText.current?.focus({ preventScroll: true }); }, [result]);
-  const same = target === dir;
+  const same = normalize(target) === normalize(dir);
   const label = mode === "move" ? "移动" : "复制";
-  const canOpenTarget = !same && targetRead.isSuccess && (targetRead.data === null || Array.isArray(targetRead.data)) &&
+  const decision = checkTransferDestination(dir, target, names, openedScope, readDirectorySelection(dir, activeScope)?.scope ?? null);
+  const targetReadable = targetRead.isSuccess && !targetRead.isFetching && (targetRead.data === null || Array.isArray(targetRead.data));
+  const currentReceipt = !!compareAs.current && compareAs.current === contentCheckPrincipal();
+  const canOpenTarget = !same && targetReadable && currentReceipt &&
     (result?.kind === "receipt"
       ? result.items.some(item => item.status === "completed" || item.status === "queued")
       : result?.kind === "unknown" && result.taskIds.length > 0);
   async function confirm() {
-    if (same || submitted.current) return;
+    if (submitted.current || checkTransferDestination(dir, target, names, openedScope, readDirectorySelection(dir)?.scope ?? null).kind !== "allowed") return;
     submitted.current = true;
-    if (mode === "copy") compareAs.current = contentCheckPrincipal();
+    compareAs.current = contentCheckPrincipal();
     setBusy(true);
     try {
       setResult(await actions.transfer(mode, dir, target, names, conflict === "overwrite" ? { overwrite: true } : { skip_existing: true }, false));
@@ -236,19 +242,21 @@ function TransferDialog({ mode, dir, names, onClose }: { mode: "move" | "copy"; 
   return (
     <Sheet open onClose={() => { if (!busy) onClose(); }} width={520} title={result ? `${label}结果` : `${label} ${names.length === 1 ? names[0] : `${names.length} 项`}`}
       footer={result ? <>
-        {result.taskIds.length > 0 && <button type="button" className="btn btn-line" onClick={() => {
+        {currentReceipt && result.taskIds.length > 0 && <button type="button" className="btn btn-line" onClick={() => {
+          if (!compareAs.current || compareAs.current !== contentCheckPrincipal()) return;
           onClose();
           useUi.getState().openTransferTasks(mode, result.taskIds);
         }}>查看传输</button>}
         <button type="button" className="btn btn-ghost" onClick={onClose}>完成</button>
       </> : <><button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>取消</button>
-        <button type="button" className="btn btn-primary" disabled={same || busy} onClick={() => void confirm()}>
-          {busy ? "正在等待结果…" : same ? "选择其他文件夹" : `${label}到这里`}
+        <button type="button" className="btn btn-primary" disabled={decision.kind !== "allowed" || busy} onClick={() => void confirm()}>
+          {busy ? "正在等待结果…" : decision.kind === "same-directory" ? "选择其他文件夹" : `${label}到这里`}
         </button></>}>
       {result ? <>
         <p ref={resultText} tabIndex={-1} role="status" className="break-words text-[14px] outline-none">{transferSummary(result, names.length)}</p>
         {canOpenTarget && <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
           <Link href={encodePath(target)} className="btn btn-line px-2.5" onClick={event => {
+            if (!compareAs.current || compareAs.current !== contentCheckPrincipal()) { event.preventDefault(); return; }
             if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) onClose();
           }}>打开目标目录</Link>
           <span className="break-all text-muted">{target}</span>
@@ -270,6 +278,15 @@ function TransferDialog({ mode, dir, names, onClose }: { mode: "move" | "copy"; 
         {mode === "copy" && result.kind === "receipt" && <TransferContentCheck src={dir} dst={target} items={result.items} principal={compareAs.current} />}
         {result.kind === "unknown" && result.taskIds.length > 0 && <p className="mt-3 break-all text-[13px] text-muted">任务编号：{result.taskIds.join("、")}</p>}
       </> : <fieldset disabled={busy} className="min-w-0">
+      {decision.kind === "inside-folder" && <p role="status" className="mb-2 break-all text-[13px] text-danger">
+        不能把「{decision.name}」{label}到自身或子文件夹。请选择其他目标文件夹。
+      </p>}
+      {decision.kind === "source-unavailable" && <p role="status" className="mb-2 text-[13px] text-danger">
+        无法核对源目录中的选择，可能已变化。请关闭此窗口，刷新源目录后再选。
+      </p>}
+      {decision.kind === "allowed" && !targetReadable && <p role="status" className="mb-2 text-[13px] text-muted">
+        {targetRead.isError ? "未能读取目标目录。若继续提交，先由服务器核对目标；现在不能确认可访问。" : "目标目录的读取尚未确认。"}
+      </p>}
       <FolderPicker start={dir} value={target} onChange={setTarget} />
       <div className="mt-4 flex items-center gap-3 text-[13px]">
         <span className="text-muted">遇到同名</span>

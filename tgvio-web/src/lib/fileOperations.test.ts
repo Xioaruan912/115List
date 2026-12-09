@@ -91,6 +91,16 @@ it("does not interpret other move conflicts as a confirmed preflight refusal", a
   expect(await transfer("move", src, "/other-storage", names, {}, false)).toEqual({ kind: "unknown", taskIds: [] });
 });
 
+it.each(["move", "copy"] as const)("reports the exact destination conflict-read rejection as no writes (%s)", async mode => {
+  vi.mocked(fs[mode]).mockRejectedValue(new ApiError(409, "destination conflicts could not be checked; no files were changed"));
+  const result = await transfer(mode, src, "/destination", names, {}, false);
+  expect(result).toMatchObject({ kind: "rejected", taskIds: [] });
+  expect(transferSummary(result, names.length)).toMatch(/没有修改文件.*核对目标/);
+  expect(fs.listDir).not.toHaveBeenCalled();
+  expect(fs.remove).not.toHaveBeenCalled();
+  expect([...useUi.getState().selected]).toEqual(names);
+});
+
 it("distinguishes a preflight rejection from an uncertain execution; it does not probe for an unstarted deletion", async () => {
   vi.mocked(fs.remove).mockRejectedValue(new ApiError(403, "permission denied"));
   expect(await remove(src, names, false)).toMatchObject({ kind: "rejected" });

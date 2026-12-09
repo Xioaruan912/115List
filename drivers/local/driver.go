@@ -48,6 +48,16 @@ func (d *Local) Config() driver.Config {
 	return config
 }
 
+// CopyLocalPath identifies the on-disk location even through a different
+// virtual mount (and resolves existing symlinks for the containment check).
+func (d *Local) CopyLocalPath(path string) string {
+	full := filepath.Join(d.GetRootPath(), path)
+	if resolved, err := filepath.EvalSymlinks(full); err == nil {
+		full = resolved
+	}
+	return filepath.ToSlash(full)
+}
+
 func (d *Local) Init(ctx context.Context) error {
 	if d.MkdirPerm == "" {
 		d.mkdirPerm = 0o777
@@ -228,6 +238,30 @@ func (d *Local) Get(ctx context.Context, path string) (model.Obj, error) {
 		IsFolder: isFolder,
 	}
 	return &file, nil
+}
+
+// LookupTransferEntry must also see hidden entries and dangling symlinks.
+// Treat a missing parent as an unverifiable destination, not an empty one.
+func (d *Local) LookupTransferEntry(ctx context.Context, path string) (model.Obj, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	local := filepath.Join(d.GetRootPath(), path)
+	info, err := os.Lstat(local)
+	if os.IsNotExist(err) {
+		parent, parentErr := os.Stat(filepath.Dir(local))
+		if parentErr != nil {
+			return nil, parentErr
+		}
+		if !parent.IsDir() {
+			return nil, errs.NotFolder
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &model.Object{Name: info.Name(), IsFolder: info.IsDir(), Size: info.Size()}, nil
 }
 
 func (d *Local) Link(ctx context.Context, file model.Obj, args model.LinkArgs) (*model.Link, error) {

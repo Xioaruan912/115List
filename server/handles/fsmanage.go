@@ -65,6 +65,12 @@ type MoveCopyReq struct {
 	ReceiptVersion int      `json:"receipt_version,omitempty"`
 }
 
+// The no-write guarantee belongs to the batch preflight. A later worker
+// using the same probe may have already processed other items.
+func abortUnverifiedTransfer(c *gin.Context) {
+	common.ErrorStrResp(c, errs.TransferTargetUnverified.Error()+"; no files were changed", 409)
+}
+
 // FsMove performs batch move (individual item permission checks skipped for performance).
 func FsMove(c *gin.Context) {
 	var req MoveCopyReq
@@ -113,6 +119,7 @@ func FsMove(c *gin.Context) {
 		srcDir += "/"
 	}
 	receipt := newMoveCopyReceipt(req)
+	conflicts := op.NewTransferConflictCheck(dstDir)
 	for i, name := range req.Names {
 		if err := checkRelativePath(name); err != nil {
 			common.ErrorResp(c, err, 403)
@@ -131,7 +138,12 @@ func FsMove(c *gin.Context) {
 				common.ErrorStrResp(c, fmt.Sprintf("invalid file name [%s]", name), 400)
 				return
 			}
-			if res, _ := fs.Get(c.Request.Context(), stdpath.Join(dstDir, base), &fs.GetArgs{NoLog: true}); res != nil {
+			res, err := conflicts.Lookup(c.Request.Context(), base)
+			if err != nil {
+				abortUnverifiedTransfer(c)
+				return
+			}
+			if res != nil {
 				if !req.SkipExisting {
 					common.ErrorStrResp(c, fmt.Sprintf("file [%s] exists", name), 403)
 					return
@@ -197,6 +209,7 @@ func FsCopy(c *gin.Context) {
 		srcDir += "/"
 	}
 	receipt := newMoveCopyReceipt(req)
+	conflicts := op.NewTransferConflictCheck(dstDir)
 	for i, name := range req.Names {
 		if err := checkRelativePath(name); err != nil {
 			common.ErrorResp(c, err, 403)
@@ -209,17 +222,30 @@ func FsCopy(c *gin.Context) {
 			continue
 		}
 		req.Names[i] = srcPath
+		if err := op.CheckCopyDestination(srcPath, dstDir); err != nil {
+			if errors.Is(err, errs.CopyIntoSelf) {
+				common.ErrorResp(c, err, 400)
+			} else {
+				abortUnverifiedTransfer(c)
+			}
+			return
+		}
 		if !req.Overwrite {
 			base := stdpath.Base(srcPath)
 			if base == "." || base == "/" {
 				common.ErrorStrResp(c, fmt.Sprintf("invalid file name [%s]", name), 400)
 				return
 			}
-			if res, _ := fs.Get(c.Request.Context(), stdpath.Join(dstDir, base), &fs.GetArgs{NoLog: true}); res != nil {
+			res, err := conflicts.Lookup(c.Request.Context(), base)
+			if err != nil {
+				abortUnverifiedTransfer(c)
+				return
+			}
+			if res != nil {
 				if !req.SkipExisting && !req.Merge {
 					common.ErrorStrResp(c, fmt.Sprintf("file [%s] exists", name), 403)
 					return
-				} else if !req.Merge || !res.IsDir() {
+				} else if !req.Merge || !res.IsDir() || model.ObjHasMask(res, model.Virtual) {
 					receipt.skipConflict(i)
 					req.Names[i] = ""
 					continue

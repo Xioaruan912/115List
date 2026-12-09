@@ -34,6 +34,17 @@ func (d *Alias) Config() driver.Config {
 	return config
 }
 
+// CopyBackingPaths exposes all potential locations, not just the first
+// successfully read replica, for non-mutating copy containment checks.
+func (d *Alias) CopyBackingPaths(path string) []string {
+	roots, sub := d.getRootsAndPath(path)
+	paths := make([]string, 0, len(roots))
+	for _, root := range roots {
+		paths = append(paths, stdpath.Join(root, sub))
+	}
+	return paths
+}
+
 func (d *Alias) GetAddition() driver.Additional {
 	return &d.Addition
 }
