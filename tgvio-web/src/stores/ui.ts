@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { Magnet } from "../lib/magnets";
+import { makeTransferTaskLink, type TransferTaskLink } from "../lib/transferTaskLink";
 import { Role, type Obj } from "../lib/types";
 import { useProfiles } from "./profiles";
 import { useSession } from "./session";
@@ -65,6 +66,7 @@ interface UiState {
   dialog: Dialog | null;
   menu: { x: number; y: number; dir: string; obj: Obj | null } | null;
   uploads: boolean;
+  transferTaskTarget: (TransferTaskLink & { actor: string }) | null;
   tasks: boolean;
   selected: Set<string>;
   selectionDir: string;
@@ -81,6 +83,8 @@ interface UiState {
   openMenu: (menu: UiState["menu"]) => void;
   closeMenu: () => void;
   setUploads: (open: boolean) => void;
+  openTransferTasks: (type: TransferTaskLink["type"], ids: readonly string[]) => void;
+  clearTransferTaskTarget: () => void;
   setTasks: (open: boolean) => void;
   select: (dir: string, names: Iterable<string>) => void;
   toggle: (dir: string, name: string) => void;
@@ -93,6 +97,7 @@ export const useUi = create<UiState>((set, getState) => ({
   dialog: null,
   menu: null,
   uploads: false,
+  transferTaskTarget: null,
   tasks: false,
   selected: new Set(),
   selectionDir: "",
@@ -127,7 +132,13 @@ export const useUi = create<UiState>((set, getState) => ({
   closeDialog: () => set({ dialog: null }),
   openMenu: menu => set({ menu }),
   closeMenu: () => set({ menu: null }),
-  setUploads: uploads => set({ uploads }),
+  setUploads: uploads => set({ uploads, transferTaskTarget: null }),
+  openTransferTasks: (type, ids) => {
+    const actor = directorySelectionActor();
+    const link = makeTransferTaskLink(type, ids);
+    if (actor && link) set({ uploads: true, transferTaskTarget: { ...link, actor } });
+  },
+  clearTransferTaskTarget: () => set({ transferTaskTarget: null }),
   setTasks: tasks => set({ tasks }),
   select: (dir, names) => {
     const scope = readyDirectoryScope(getState(), dir);

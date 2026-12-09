@@ -1,7 +1,7 @@
 import { ArrowClockwiseIcon, CheckCircleIcon, PauseIcon, PlayIcon, TrashIcon, WarningCircleIcon, XIcon, CircleNotchIcon } from "@phosphor-icons/react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { offlineClean, tasks, TASK_TYPES, type TaskType } from "../api/admin";
 import { useIsMobile } from "../hooks/useMedia";
@@ -11,13 +11,15 @@ import { kindOf } from "../lib/kind";
 import { spring } from "../lib/motion";
 import type { TaskInfo } from "../lib/types";
 import { toast } from "../stores/toast";
-import { useUi } from "../stores/ui";
+import { directorySelectionActor, useUi } from "../stores/ui";
+import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
 import { isAdmin } from "../lib/perm";
 import { isTerminalUploadTask, localUploadRows, useUploads, type UploadJob } from "../stores/uploads";
 import { KindIcon } from "./KindIcon";
 import { reason } from "../lib/errors";
 import { taskName } from "../lib/taskName";
+import { matchingTransferTasks, transferTaskLookupState, type TransferTaskLink } from "../lib/transferTaskLink";
 import { needText, organize } from "../api/organize";
 import { undoRun } from "../lib/undo";
 import { encodePath } from "../lib/path";
@@ -98,6 +100,8 @@ const RUNNING = new Set([0, 1, 3, 5, 6, 8, 9]);
  */
 export function useServerTasks() {
   const client = useQueryClient();
+  const refreshType = useCallback((type: TaskType) =>
+    client.invalidateQueries({ queryKey: ["tasks", type] }, { cancelRefetch: false }), [client]);
   const read = async (type: TaskType, kind: "done" | "undone") => {
     const result = await tasks[kind](type);
     if (result !== null && !Array.isArray(result)) throw new Error("服务器任务响应格式不正确");
@@ -133,6 +137,13 @@ export function useServerTasks() {
   }).filter(group => group.list.length);
   const queries = [...undone, ...done];
   const problems = TASK_TYPES.flatMap(([, label], index) => undone[index].isError || done[index].isError ? [label] : []);
+  const typeReads = new Map(TASK_TYPES.map(([type], index) => {
+    const reads = [undone[index], done[index]];
+    return [type, {
+      pending: reads.some(read => read.isPending || read.isFetching),
+      failed: reads.some(read => read.isError),
+    }] as const;
+  }));
   const anyPending = queries.some(result => result.isPending);
   const clearedGroups = groups.filter(group =>
     group.rows.some(row => row.fresh && [2, 4, 7].includes(row.task.state)) && group.rows.every(row => row.fresh));
@@ -142,6 +153,8 @@ export function useServerTasks() {
     problems,
     verified: !anyPending && problems.length === 0,
     groups,
+    typeReads,
+    refreshType,
     running,
     finished: clearedGroups.length > 0,
     refresh: () => client.invalidateQueries({ queryKey: ["tasks"] }),
@@ -157,7 +170,9 @@ function since(start: string | null): number {
   return Number.isFinite(at) && at > 0 ? (Date.now() - at) / 1000 : 0;
 }
 
-function TaskRow({ type, task, fresh, onChange }: { type: TaskType; task: TaskInfo; fresh: boolean; onChange: () => Promise<unknown> }) {
+function TaskRow({ type, task, fresh, onChange, focused, rowRef }: {
+  type: TaskType; task: TaskInfo; fresh: boolean; onChange?: () => Promise<unknown>; focused?: boolean; rowRef?: Ref<HTMLLIElement>;
+}) {
   const failed = task.state === 7 || (type !== "upload" && task.state >= 5 && !!task.error);
   const done = task.state === 2;
   const live = RUNNING.has(task.state) && !failed;
@@ -179,7 +194,7 @@ function TaskRow({ type, task, fresh, onChange }: { type: TaskType; task: TaskIn
   const [busy, setBusy] = useState(false);
   const pendingAction = useRef(false);
   const act = (fn: () => Promise<unknown>) => () => {
-    if (!fresh || (type === "upload" && pendingAction.current)) return;
+    if (focused || !fresh || (type === "upload" && pendingAction.current)) return;
     pendingAction.current = true;
     setBusy(true);
     void fn().then(onChange).catch(error => toast.error("操作失败", error)).finally(() => { pendingAction.current = false; setBusy(false); });
@@ -194,7 +209,10 @@ function TaskRow({ type, task, fresh, onChange }: { type: TaskType; task: TaskIn
       ].filter(Boolean).join("，")
     : [STATE_LABEL[task.state] ?? String(task.state), task.total_bytes ? formatBytes(task.total_bytes) : "", task.end_time ? formatDate(task.end_time) : ""].filter(Boolean).join("，");
   return (
-    <motion.li layout className="rounded-xl px-2 py-2.5" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, x: 40, transition: { duration: 0.2 } }} transition={spring.snappy}>
+    <motion.li layout ref={rowRef} tabIndex={focused ? -1 : undefined}
+      data-transfer-task-type={focused ? type : undefined} data-transfer-task-id={focused ? task.id : undefined}
+      className={`rounded-xl px-2 py-2.5 ${focused ? "bg-accent-soft ring-1 ring-inset ring-accent/50" : ""}`}
+      initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, x: 40, transition: { duration: 0.2 } }} transition={spring.snappy}>
       <div className="flex items-start gap-2.5">
         <span className="mt-[5px] grid size-2.5 shrink-0 place-items-center" aria-hidden>
           {live ? <span className="relative flex size-2"><span className="absolute inset-0 animate-ping rounded-full bg-accent opacity-60" /><span className="relative size-2 rounded-full bg-accent" /></span>
@@ -204,6 +222,7 @@ function TaskRow({ type, task, fresh, onChange }: { type: TaskType; task: TaskIn
         </span>
         <div className="min-w-0 flex-1">
           <p className="break-all text-[13px] leading-snug">{taskName(task.name)}</p>
+          {focused && <p className="mt-0.5 break-all text-[11.5px] text-muted">任务编号：{task.id}</p>}
           <p className={`mt-0.5 text-[12px] tabular ${failed ? "text-danger" : live ? "text-ink/80" : "text-muted"}`}>
             {live && task.state !== 1 ? `${STATE_LABEL[task.state]}，` : ""}{detail}{task.error ? <span title={task.error}>：{reason(task.error)}</span> : ""}
           </p>
@@ -211,9 +230,9 @@ function TaskRow({ type, task, fresh, onChange }: { type: TaskType; task: TaskIn
           {live && task.status && <p className="mt-0.5 truncate text-[11.5px] text-faint" title={task.status}>{task.status}</p>}
           {live && <div className="mt-1.5"><Bar value={progress / 100} tone={task.state === 1 ? "accent" : "muted"} /></div>}
         </div>
-        {live && (type !== "upload" || task.state !== 3) && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.cancel(type, task.id))} aria-label="取消" title="取消"><XIcon size={14} /></button>}
-        {failed && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.retry(type, task.id))} aria-label="重试" title="重试"><ArrowClockwiseIcon size={14} /></button>}
-        {!live && (type !== "upload" || isTerminalUploadTask(task.state)) && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.remove(type, task.id))} aria-label="删除" title="删除"><TrashIcon size={14} /></button>}
+        {!focused && live && (type !== "upload" || task.state !== 3) && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.cancel(type, task.id))} aria-label="取消" title="取消"><XIcon size={14} /></button>}
+        {!focused && failed && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.retry(type, task.id))} aria-label="重试" title="重试"><ArrowClockwiseIcon size={14} /></button>}
+        {!focused && !live && (type !== "upload" || isTerminalUploadTask(task.state)) && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.remove(type, task.id))} aria-label="删除" title="删除"><TrashIcon size={14} /></button>}
       </div>
     </motion.li>
   );
@@ -330,6 +349,60 @@ function TaskList({ state }: { state: TasksState }) {
   );
 }
 
+function FocusedTaskList({ target, state, onShowAll }: { target: TransferTaskLink; state: TasksState; onShowAll: () => void }) {
+  const refreshType = state.refreshType;
+  const [checked, setChecked] = useState<TransferTaskLink | null>(null);
+  useEffect(() => {
+    let current = true;
+    void refreshType(target.type).finally(() => { if (current) setChecked(target); });
+    return () => { current = false; };
+  }, [target, refreshType]);
+  const matches = matchingTransferTasks(target, state.groups);
+  const read = state.typeReads.get(target.type);
+  const lookup = transferTaskLookupState({
+    failed: checked === target && !!read?.failed,
+    pending: checked !== target || (!!read?.pending && matches.length < target.ids.length),
+  }, matches.length, target.ids.length);
+  const firstRow = useRef<HTMLLIElement>(null);
+  const focused = useRef<TransferTaskLink | null>(null);
+  const firstId = matches[0]?.task.id;
+  useEffect(() => {
+    const row = firstRow.current;
+    if (!row || !firstId || focused.current === target) return;
+    focused.current = target;
+    const scroller = row.closest<HTMLElement>("[data-transfer-scroll]");
+    if (scroller) {
+      const item = row.getBoundingClientRect();
+      const viewport = scroller.getBoundingClientRect();
+      if (item.top < viewport.top || item.bottom > viewport.bottom) {
+        scroller.scrollTop += item.top - viewport.top - 8;
+      }
+    }
+    row.focus({ preventScroll: true });
+  }, [target, firstId]);
+
+  const messages = {
+    loading: matches.length ? "正在核对指定任务，暂显示已有记录。" : "正在读取指定任务…",
+    failed: matches.length ? "未能刷新指定任务，显示已有记录。" : "未能读取指定任务，暂不能判断它们是否仍在列表中。",
+    missing: "未找到指定任务。任务可能已清理或不再可见，这不代表操作完成。",
+    partial: `只找到 ${matches.length} / ${target.ids.length} 个指定任务。其余可能已清理或不再可见。`,
+    matched: `找到 ${matches.length} 个回执关联任务。`,
+  } as const;
+  return <section aria-label="回执关联的任务" className="space-y-2 px-1 pb-1">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h3 className="text-[13px] font-medium">{target.type === "copy" ? "这次复制的任务" : "这次移动的任务"}</h3>
+      <button type="button" className="btn btn-ghost px-2 text-[12px]" onClick={onShowAll}>查看全部任务</button>
+    </div>
+    <p role="status" className="text-[13px] text-muted">{messages[lookup]}</p>
+    <p className="text-[12px] text-muted">这里只显示回执关联的任务，不代表目录的子任务全部完成，也不代表目标内容已经核对。</p>
+    {lookup !== "matched" && lookup !== "loading" &&
+      <button type="button" className="btn btn-line px-2 text-[12px]" disabled={read?.pending} onClick={() => void refreshType(target.type)}>重读指定任务</button>}
+    {matches.length > 0 && <ul className="space-y-2">
+      {matches.map(({ task, fresh }, index) => <TaskRow key={task.id} type={target.type} task={task} fresh={fresh} focused rowRef={index === 0 ? firstRow : undefined} />)}
+    </ul>}
+  </section>;
+}
+
 /** The one 清除已结束 style, for uploads and server tasks alike. */
 function ClearButton({ onClick }: { onClick: () => void }) {
   return <button className="h-8 rounded-lg px-2.5 text-[12.5px] text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink" onClick={onClick}>清除已结束</button>;
@@ -444,6 +517,15 @@ export function Transfers() {
 /** The open panel: server tasks poll only while it is open, once for the tab count, the clear button and the list. */
 function Panel() {
   const setOpen = useUi(state => state.setUploads);
+  const request = useUi(state => state.transferTaskTarget);
+  // Subscribe to account/profile changes even when the panel is already open.
+  useSession(state => state.me);
+  useSession(state => state.status);
+  useProfiles(state => state.activeId);
+  useProfiles(state => state.activeLocked);
+  useProfiles(state => state.loaded);
+  useProfiles(state => state.loadFailed);
+  const target = request?.actor === directorySelectionActor() ? request : null;
   const jobs = useUploads(state => state.jobs);
   const staged = useUploads(state => state.resumable);
   const stagedRead = useUploads(state => state.stagedRead);
@@ -452,18 +534,27 @@ function Panel() {
   const clearFinished = useUploads(state => state.clearFinished);
   const server = useServerTasks();
   const [tab, setTab] = useState<"local" | "server">(() => !jobs.length && !staged.length ? "server" : "local");
+  const shownTab = target ? "server" : tab;
   const rows = localUploadRows(jobs, staged);
   const uploads = server.groups.find(group => group.type === "upload")?.rows ?? [];
   const live = new Map(uploads.filter(row => row.fresh).map(row => [row.task.id, row.task]));
   useEffect(() => { void loadStaged(); }, [loadStaged]);
   useEffect(() => { useUploads.getState().syncServerTasks([...live.values()]); }, [uploads]);
   const showTasks = () => setTab("server");
+  const showAllTasks = () => {
+    setTab("server");
+    useUi.getState().clearTransferTaskTarget();
+  };
   return (
     <>
       <header className="flex items-center gap-1 border-b border-line p-2">
         {(["local", "server"] as const).map(key => (
-          <button key={key} className={`relative h-8 rounded-lg px-3 text-[13px] font-medium ${tab === key ? "text-ink" : "text-muted"}`} onClick={() => setTab(key)}>
-            {tab === key && <motion.span layoutId="transfer-tab" className="absolute inset-0 rounded-lg bg-[var(--hover)]" transition={spring.snappy} />}
+          <button key={key} type="button" aria-pressed={shownTab === key} className={`relative h-8 rounded-lg px-3 text-[13px] font-medium ${shownTab === key ? "text-ink" : "text-muted"}`}
+            onClick={() => {
+              if (key === "local") useUi.getState().clearTransferTaskTarget();
+              setTab(key);
+            }}>
+            {shownTab === key && <motion.span layoutId="transfer-tab" className="absolute inset-0 rounded-lg bg-[var(--hover)]" transition={spring.snappy} />}
             <span className="relative">
               {key === "local"
                 ? `上传${rows.jobs.length + rows.staged.length ? ` ${rows.jobs.length + rows.staged.length}` : ""}`
@@ -472,12 +563,12 @@ function Panel() {
           </button>
         ))}
         <span className="flex-1" />
-        {tab === "local" && jobs.some(job => job.state === "done" || job.state === "error" || job.state === "canceled" || (job.state === "server" && isTerminalUploadTask(job.task?.state))) && <ClearButton onClick={clearFinished} />}
-        {tab === "server" && server.finished && <ClearButton onClick={() => void server.clearFinished().catch(error => toast.error("没有清除", error))} />}
+        {shownTab === "local" && jobs.some(job => job.state === "done" || job.state === "error" || job.state === "canceled" || (job.state === "server" && isTerminalUploadTask(job.task?.state))) && <ClearButton onClick={clearFinished} />}
+        {shownTab === "server" && !target && server.finished && <ClearButton onClick={() => void server.clearFinished().catch(error => toast.error("没有清除", error))} />}
         <button className="icon-btn size-8" onClick={() => setOpen(false)} aria-label="关闭"><XIcon size={15} /></button>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto p-2">
-        {tab === "local" ? (
+      <div data-transfer-scroll className="min-h-0 flex-1 overflow-y-auto p-2">
+        {shownTab === "local" ? (
           <>
             {stagedRead === "error" && <div role="status" className="flex items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-[13px]">
               <span title={stagedError}>{staged.length ? "暂存上传刷新失败，显示上次记录" : "未能读取暂存上传"}</span>
@@ -488,7 +579,7 @@ function Panel() {
               : !rows.staged.length && (stagedRead === "ready" ? <p className="px-3 py-10 text-center text-muted">没有本地上传或暂存记录。</p>
                 : stagedRead !== "error" && <p role="status" className="px-3 py-10 text-center text-muted">正在读取暂存上传…</p>)}
           </>
-        ) : <ServerTasks state={server} />}
+        ) : target ? <FocusedTaskList target={target} state={server} onShowAll={showAllTasks} /> : <ServerTasks state={server} />}
       </div>
     </>
   );

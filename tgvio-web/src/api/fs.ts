@@ -5,8 +5,8 @@ export function listDir(path: string, password = "", refresh = false, signal?: A
   return post<FsList>("/fs/list", { path, password, page: 1, per_page: 0, refresh }, undefined, signal);
 }
 
-export function getObj(path: string, password = ""): Promise<FsGet> {
-  return post<FsGet>("/fs/get", { path, password });
+export function getObj(path: string, password = "", signal?: AbortSignal): Promise<FsGet> {
+  return post<FsGet>("/fs/get", { path, password }, undefined, signal);
 }
 
 export function dirs(path: string, password = "", forceRoot = false): Promise<Pick<Obj, "name" | "modified">[] | null> {

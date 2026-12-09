@@ -2,6 +2,7 @@ import { CaretRightIcon, CopyIcon, FolderSimpleIcon, HouseIcon, LockIcon } from 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Link } from "wouter";
 import * as auth from "../api/auth";
 import * as fs from "../api/fs";
 import { needsPassword, passwordFor, rememberPassword } from "../hooks/useDir";
@@ -12,7 +13,7 @@ import { kindOf } from "../lib/kind";
 import { absolute, copyText, downloadUrl } from "../lib/links";
 import { spring } from "../lib/motion";
 import { deleteSummary, transferStatusLabels, transferSummary, type DeleteResult, type TransferResult, type TransferStatus } from "../lib/operationResults";
-import { extname, join, segments } from "../lib/path";
+import { encodePath, extname, join, segments } from "../lib/path";
 import { useSession } from "../stores/session";
 import { toast, useToasts } from "../stores/toast";
 import { useUi, type Dialog } from "../stores/ui";
@@ -20,6 +21,7 @@ import type { Obj } from "../lib/types";
 import { KindIcon } from "./KindIcon";
 import { Sheet } from "./Sheet";
 import { ErrorState } from "./ErrorState";
+import { contentCheckPrincipal, TransferContentCheck } from "./TransferContentCheck";
 
 // The sheets below load when first opened: most visits open none of them.
 const DeviceList = lazy(() => import("./Devices").then(m => ({ default: m.DeviceList })));
@@ -211,13 +213,21 @@ function TransferDialog({ mode, dir, names, onClose }: { mode: "move" | "copy"; 
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<TransferResult | null>(null);
   const submitted = useRef(false);
+  const compareAs = useRef<string | null>(null);
   const resultText = useRef<HTMLParagraphElement>(null);
+  // Observe the same read as the picker without sending another request.
+  const targetRead = useQuery({ queryKey: ["dirs", target], queryFn: () => fs.dirs(target, passwordFor(target)), enabled: false });
   useEffect(() => { if (result) resultText.current?.focus({ preventScroll: true }); }, [result]);
   const same = target === dir;
   const label = mode === "move" ? "移动" : "复制";
+  const canOpenTarget = !same && targetRead.isSuccess && (targetRead.data === null || Array.isArray(targetRead.data)) &&
+    (result?.kind === "receipt"
+      ? result.items.some(item => item.status === "completed" || item.status === "queued")
+      : result?.kind === "unknown" && result.taskIds.length > 0);
   async function confirm() {
     if (same || submitted.current) return;
     submitted.current = true;
+    if (mode === "copy") compareAs.current = contentCheckPrincipal();
     setBusy(true);
     try {
       setResult(await actions.transfer(mode, dir, target, names, conflict === "overwrite" ? { overwrite: true } : { skip_existing: true }, false));
@@ -228,7 +238,7 @@ function TransferDialog({ mode, dir, names, onClose }: { mode: "move" | "copy"; 
       footer={result ? <>
         {result.taskIds.length > 0 && <button type="button" className="btn btn-line" onClick={() => {
           onClose();
-          useUi.getState().setUploads(true);
+          useUi.getState().openTransferTasks(mode, result.taskIds);
         }}>查看传输</button>}
         <button type="button" className="btn btn-ghost" onClick={onClose}>完成</button>
       </> : <><button type="button" className="btn btn-ghost" disabled={busy} onClick={onClose}>取消</button>
@@ -237,6 +247,12 @@ function TransferDialog({ mode, dir, names, onClose }: { mode: "move" | "copy"; 
         </button></>}>
       {result ? <>
         <p ref={resultText} tabIndex={-1} role="status" className="break-words text-[14px] outline-none">{transferSummary(result, names.length)}</p>
+        {canOpenTarget && <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px]">
+          <Link href={encodePath(target)} className="btn btn-line px-2.5" onClick={event => {
+            if (event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) onClose();
+          }}>打开目标目录</Link>
+          <span className="break-all text-muted">{target}</span>
+        </div>}
         {(result.kind === "receipt" ? result.items.some(item => item.status === "uncertain") : result.kind === "unknown") &&
           <p className="mt-2 text-[13px] text-muted">重新操作前，请核对源目录、目标目录和服务器任务。</p>}
         {result.kind === "receipt" && <div className="mt-3 space-y-2">
@@ -251,6 +267,7 @@ function TransferDialog({ mode, dir, names, onClose }: { mode: "move" | "copy"; 
             </details>;
           })}
         </div>}
+        {mode === "copy" && result.kind === "receipt" && <TransferContentCheck src={dir} dst={target} items={result.items} principal={compareAs.current} />}
         {result.kind === "unknown" && result.taskIds.length > 0 && <p className="mt-3 break-all text-[13px] text-muted">任务编号：{result.taskIds.join("、")}</p>}
       </> : <fieldset disabled={busy} className="min-w-0">
       <FolderPicker start={dir} value={target} onChange={setTarget} />
