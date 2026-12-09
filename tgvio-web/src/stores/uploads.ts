@@ -322,8 +322,9 @@ export const useUploads = create<UploadState>((set, getState) => {
     clearFinished() {
       checkOwner();
       set(state => ({ jobs: state.jobs.filter(job => {
-        const keep = liveLocal(job) || job.state === "accepted" || job.state === "uncertain" ||
-          (job.state === "server" && !isTerminalUploadTask(job.task?.state));
+        // Local history only. Failed jobs retain the diagnostic and their file
+        // handle for a deliberate retry.
+        const keep = job.state !== "done";
         if (!keep) entries.delete(job.id);
         return keep;
       }) }));

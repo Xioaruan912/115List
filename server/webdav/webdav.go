@@ -569,7 +569,11 @@ func (h *Handler) handleCopyMove(w http.ResponseWriter, r *http.Request) (status
 				return http.StatusBadRequest, errInvalidDepth
 			}
 		}
-		return copyFiles(ctx, src, dst, r.Header.Get("Overwrite") != "F")
+		overwrite := r.Header.Get("Overwrite")
+		if overwrite != "" && overwrite != "T" && overwrite != "F" {
+			return http.StatusBadRequest, errDAVInvalidOverwrite
+		}
+		return copyFiles(ctx, src, dst, overwrite != "F", depth)
 	}
 
 	release, status, err := h.confirmLocks(r, src, dst)

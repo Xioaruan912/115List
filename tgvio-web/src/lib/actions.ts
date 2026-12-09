@@ -8,6 +8,8 @@ import { absolute, copyText, downloadUrl } from "./links";
 import { ApiError, getProfileHeaders, getToken } from "./api";
 import { isCrossMoveRefused, isDestinationCheckRefused, reason } from "./errors";
 import { checkRemovedNames, deleteSummary, readTransferReceipt, transferSummary, type DeleteResult, type TransferResult } from "./operationResults";
+import { saveTransferReceipt } from "./transferReceiptHistory";
+import { maySaveTransferReceipt, transferReceiptScope } from "./transferReceiptScope";
 import { join } from "./path";
 import { queryClient } from "./query";
 import type { FsList, Obj } from "./types";
@@ -156,6 +158,8 @@ export async function transfer(mode: "move" | "copy", src: string, dst: string, 
   const current = () => operationIdentity() === identity;
   const selected = useUi.getState().selected;
   const label = mode === "move" ? "移动" : "复制";
+  const availableHistoryScope = transferReceiptScope();
+  const historyScope = availableHistoryScope && maySaveTransferReceipt(src, dst, names) ? availableHistoryScope : null;
   let result: TransferResult;
   try {
     const request = mode === "move" ? fs.move : fs.copy;
@@ -167,6 +171,9 @@ export async function transfer(mode: "move" | "copy", src: string, dst: string, 
       : { kind: "unknown", taskIds: [] };
   }
   if (!current()) return { kind: "stale", taskIds: [] };
+  if (historyScope && transferReceiptScope() === historyScope && maySaveTransferReceipt(src, dst, names)) {
+    saveTransferReceipt(historyScope, mode, names.length, result);
+  }
 
   const items = result.kind === "receipt" ? result.items : [];
   const completed = items.filter(item => item.status === "completed");

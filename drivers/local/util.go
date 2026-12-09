@@ -452,7 +452,7 @@ func (d *Local) tryCopy(srcPath, dstPath string, info os.FileInfo) error {
 	} else if info.Mode()&os.ModeNamedPipe != 0 {
 		return copyNamedPipe(dstPath, info.Mode(), os.FileMode(d.mkdirPerm))
 	} else if info.IsDir() {
-		return d.recurAndTryCopy(srcPath, dstPath)
+		return errs.NotImplement
 	} else {
 		return tryReflinkCopy(srcPath, dstPath)
 	}
@@ -480,36 +480,6 @@ func (d *Local) copySymlink(srcPath, dstPath string) error {
 		return err
 	}
 	return os.Symlink(linkOrig, dstPath)
-}
-
-func (d *Local) recurAndTryCopy(srcPath, dstPath string) error {
-	err := os.MkdirAll(dstPath, os.FileMode(d.mkdirPerm))
-	if err != nil {
-		return err
-	}
-	files, err := readDir(srcPath)
-	if err != nil {
-		return err
-	}
-	for _, f := range files {
-		if !f.IsDir() {
-			sp := filepath.Join(srcPath, f.Name())
-			dp := filepath.Join(dstPath, f.Name())
-			if err = d.tryCopy(sp, dp, f); err != nil {
-				return err
-			}
-		}
-	}
-	for _, f := range files {
-		if f.IsDir() {
-			sp := filepath.Join(srcPath, f.Name())
-			dp := filepath.Join(dstPath, f.Name())
-			if err = d.recurAndTryCopy(sp, dp); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 func tryReflinkCopy(srcPath, dstPath string) error {

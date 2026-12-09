@@ -73,39 +73,6 @@ func moveFiles(ctx context.Context, src, dst string, overwrite bool) (status int
 	return http.StatusCreated, nil
 }
 
-// copyFiles copies files and/or directories from src to dst.
-// Individual item permission checks are skipped for performance reasons.
-//
-// See section 9.8.5 for when various HTTP status codes apply.
-func copyFiles(ctx context.Context, src, dst string, overwrite bool) (status int, err error) {
-	srcDir := path.Dir(src)
-	dstDir := path.Dir(dst)
-	user := ctx.Value(conf.UserKey).(*model.User)
-	if !user.CanCopy() {
-		return http.StatusForbidden, nil
-	}
-	srcMeta, err := op.GetNearestMeta(srcDir)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		return http.StatusInternalServerError, err
-	}
-	if !common.CanRead(user, srcMeta, srcDir) {
-		return http.StatusForbidden, nil
-	}
-	dstMeta, err := op.GetNearestMeta(dstDir)
-	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-		return http.StatusInternalServerError, err
-	}
-	if !common.CanWrite(user, dstMeta, dstDir) {
-		return http.StatusForbidden, nil
-	}
-	_, err = fs.Copy(context.WithValue(ctx, conf.NoTaskKey, struct{}{}), src, dstDir)
-	if err != nil {
-		return http.StatusInternalServerError, err
-	}
-	// TODO if there are no files copy, should return 204
-	return http.StatusCreated, nil
-}
-
 // walkFS traverses filesystem fs starting at name up to depth levels.
 //
 // Allowed values for depth are 0, 1 or infiniteDepth. For each visited node,

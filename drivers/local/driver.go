@@ -143,6 +143,18 @@ func (d *Local) GetAddition() driver.Additional {
 }
 
 func (d *Local) List(ctx context.Context, dir model.Obj, args model.ListArgs) ([]model.Obj, error) {
+	return d.listDirectory(ctx, dir, args, false)
+}
+
+// ListForCompleteDirectoryCopy either enumerates the full Local directory or
+// declines to copy it. It must not disclose entries hidden by storage policy.
+func (d *Local) ListForCompleteDirectoryCopy(ctx context.Context, dir model.Obj, reqPath string) ([]model.Obj, error) {
+	// Local listings are always direct reads. Don't recalculate directory
+	// sizes for every descendant just to transfer it.
+	return d.listDirectory(ctx, dir, model.ListArgs{ReqPath: reqPath}, true)
+}
+
+func (d *Local) listDirectory(ctx context.Context, dir model.Obj, args model.ListArgs, requireComplete bool) ([]model.Obj, error) {
 	fullPath := dir.GetPath()
 	rawFiles, err := readDir(fullPath)
 	if d.DirectorySize && args.Refresh {
@@ -153,9 +165,16 @@ func (d *Local) List(ctx context.Context, dir model.Obj, args model.ListArgs) ([
 	}
 	var files []model.Obj
 	for _, f := range rawFiles {
-		if d.ShowHidden || !isHidden(f, fullPath) {
-			files = append(files, d.FileInfoToObj(ctx, f, args.ReqPath, fullPath))
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
+		if !d.ShowHidden && isHidden(f, fullPath) {
+			if requireComplete {
+				return nil, errors.New("cannot complete directory copy: this Local storage excludes hidden entries")
+			}
+			continue
+		}
+		files = append(files, d.FileInfoToObj(ctx, f, args.ReqPath, fullPath))
 	}
 	return files, nil
 }
@@ -383,7 +402,13 @@ func (d *Local) Copy(_ context.Context, srcObj, dstDir model.Obj) error {
 	if err != nil {
 		return err
 	}
-	// 复制regular文件会返回errs.NotImplement, 转为复制任务
+	// The generic folder copier is the only owner of directory writes.
+	// A native recursive attempt can create the target before discovering
+	// that a descendant cannot be reflinked, defeating safe fallback.
+	if srcObj.IsDir() || info.IsDir() {
+		return errs.NotImplement
+	}
+	// A regular file may still use the native reflink fast path.
 	if err = d.tryCopy(srcPath, dstPath, info); err != nil {
 		return err
 	}

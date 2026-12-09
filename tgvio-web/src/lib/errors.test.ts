@@ -34,3 +34,8 @@ describe("queued copy write protection", () => {
       .toMatchObject({ title: "未能核对目标，复制已停止", retry: true });
   });
 });
+
+it("explains that Local's hidden-file policy prevented a complete directory copy", () => {
+  const err = "directory copy stopped; the destination may be partial: failed list source directory [/fixture]: cannot complete directory copy: this Local storage excludes hidden entries";
+  expect(explain(err)).toMatchObject({ title: "目录含当前存储隐藏的内容，未能完整复制", retry: false });
+});

@@ -54,8 +54,8 @@ export const offlineClean = (all = false) =>
   post<{ removed: number; drives: number; failed: number }>("/admin/tgvio/offline/clean", { all });
 
 export const tasks = {
-  undone: (type: TaskType) => get<TaskInfo[] | null>(`/task/${type}/undone`),
-  done: (type: TaskType) => get<TaskInfo[] | null>(`/task/${type}/done`),
+  undone: (type: TaskType, signal?: AbortSignal) => get<TaskInfo[] | null>(`/task/${type}/undone`, undefined, signal),
+  done: (type: TaskType, signal?: AbortSignal) => get<TaskInfo[] | null>(`/task/${type}/done`, undefined, signal),
   cancel: (type: TaskType, tid: string) => post<null>(`/task/${type}/cancel`, undefined, { tid }),
   remove: (type: TaskType, tid: string) => post<null>(`/task/${type}/delete`, undefined, { tid }),
   retry: (type: TaskType, tid: string) => post<null>(`/task/${type}/retry`, undefined, { tid }),

@@ -207,7 +207,18 @@ func (w *directoryCopyWalk) folder(ctx context.Context, obj model.Obj, source, t
 		w.activeIDs[obj.GetID()] = true
 		defer delete(w.activeIDs, obj.GetID())
 	}
-	children, err := op.List(ctx, t.SrcStorage, source, model.ListArgs{Refresh: true, SkipHook: true})
+	var children []model.Obj
+	var err error
+	if complete, ok := t.SrcStorage.(interface {
+		ListForCompleteDirectoryCopy(context.Context, model.Obj, string) ([]model.Obj, error)
+	}); ok {
+		// The normal Local browsing list can omit hidden entries, and op.List
+		// can share a browsing result with another request. A dedicated read
+		// checks completeness without disclosing excluded entry names.
+		children, err = complete.ListForCompleteDirectoryCopy(ctx, obj, utils.GetFullPath(t.SrcStorageMp, source))
+	} else {
+		children, err = op.List(ctx, t.SrcStorage, source, model.ListArgs{Refresh: true, SkipHook: true})
+	}
 	if err != nil {
 		return errors.WithMessagef(err, "failed list source directory [%s]", source)
 	}

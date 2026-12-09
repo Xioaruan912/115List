@@ -1,7 +1,7 @@
 import { ArrowClockwiseIcon, CheckCircleIcon, PauseIcon, PlayIcon, TrashIcon, WarningCircleIcon, XIcon, CircleNotchIcon } from "@phosphor-icons/react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { offlineClean, tasks, TASK_TYPES, type TaskType } from "../api/admin";
 import { useIsMobile } from "../hooks/useMedia";
@@ -10,7 +10,7 @@ import type { StagedSnapshot, UploadTask } from "../lib/upload";
 import { kindOf } from "../lib/kind";
 import { spring } from "../lib/motion";
 import type { TaskInfo } from "../lib/types";
-import { toast } from "../stores/toast";
+import { toast, useToasts } from "../stores/toast";
 import { directorySelectionActor, useUi } from "../stores/ui";
 import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
@@ -19,6 +19,10 @@ import { isTerminalUploadTask, localUploadRows, useUploads, type UploadJob } fro
 import { KindIcon } from "./KindIcon";
 import { reason } from "../lib/errors";
 import { taskName } from "../lib/taskName";
+import { transferStatusLabels, type TransferStatus } from "../lib/operationResults";
+import { canRetryTaskRead, clearSuccessfulGroups, taskReadBackoff } from "../lib/transferPanelPolicy";
+import { clearReceiptHistory, readReceiptHistory, receiptHistoryRevision, RECEIPT_TTL_MS, subscribeReceiptHistory } from "../lib/transferReceiptHistory";
+import { transferReceiptScope } from "../lib/transferReceiptScope";
 import { directoryCopyStatus } from "../lib/directoryCopyStatus";
 import { matchingTransferTasks, transferTaskLookupState, type TransferTaskLink } from "../lib/transferTaskLink";
 import { needText, organize } from "../api/organize";
@@ -93,6 +97,17 @@ function JobRow({ job, observed, onTasks }: { job: UploadJob; observed: boolean;
 
 const STATE_LABEL: Record<number, string> = { 0: "等待", 1: "运行中", 2: "已完成", 3: "取消中", 4: "已取消", 5: "出错，将重试", 6: "失败中", 7: "失败", 8: "等待重试", 9: "准备重试" };
 const RUNNING = new Set([0, 1, 3, 5, 6, 8, 9]);
+const clearingScopes = new Set<string>();
+const clearingListeners = new Set<() => void>();
+function subscribeClearing(listener: () => void) {
+  clearingListeners.add(listener);
+  return () => { clearingListeners.delete(listener); };
+}
+function markClearing(actor: string, active: boolean) {
+  if (active) clearingScopes.add(actor);
+  else clearingScopes.delete(actor);
+  clearingListeners.forEach(listener => listener());
+}
 
 /**
  * Server tasks, live: the unfinished ones every 2 s (they move), the finished
@@ -101,53 +116,68 @@ const RUNNING = new Set([0, 1, 3, 5, 6, 8, 9]);
  */
 export function useServerTasks() {
   const client = useQueryClient();
+  const actor = directorySelectionActor();
+  const clearing = useSyncExternalStore(subscribeClearing, () => !!actor && clearingScopes.has(actor), () => false);
   const refreshType = useCallback((type: TaskType) =>
     client.invalidateQueries({ queryKey: ["tasks", type] }, { cancelRefetch: false }), [client]);
-  const read = async (type: TaskType, kind: "done" | "undone") => {
-    const result = await tasks[kind](type);
+  const read = async (type: TaskType, kind: "done" | "undone", signal: AbortSignal) => {
+    const result = await tasks[kind](type, signal);
     if (result !== null && !Array.isArray(result)) throw new Error("服务器任务响应格式不正确");
     return result ?? [];
   };
   const undone = useQueries({
-    queries: TASK_TYPES.map(([type]) => ({ queryKey: ["tasks", type, "undone"], queryFn: () => read(type, "undone"),
-      refetchInterval: (q: { state: { status: string } }) => q.state.status === "error" ? false : 2000, retry: false })),
+    queries: TASK_TYPES.map(([type]) => ({ queryKey: ["tasks", type, "undone"],
+      queryFn: ({ signal }: { signal: AbortSignal }) => read(type, "undone", signal),
+      refetchInterval: (q: { state: { status: string } }) => q.state.status === "error" ? false : 2000,
+      retry: canRetryTaskRead, retryDelay: taskReadBackoff, refetchOnWindowFocus: false })),
   });
   const done = useQueries({
-    queries: TASK_TYPES.map(([type]) => ({ queryKey: ["tasks", type, "done"], queryFn: () => read(type, "done"),
-      refetchInterval: (q: { state: { status: string } }) => q.state.status === "error" ? false : 15_000, retry: false })),
+    queries: TASK_TYPES.map(([type]) => ({ queryKey: ["tasks", type, "done"],
+      queryFn: ({ signal }: { signal: AbortSignal }) => read(type, "done", signal),
+      refetchInterval: (q: { state: { status: string } }) => q.state.status === "error" ? false : 15_000,
+      retry: canRetryTaskRead, retryDelay: taskReadBackoff, refetchOnWindowFocus: false })),
   });
-  // Something left the running list: fetch the finished ones now instead of in up to 15 s.
+  const readFailed = (result: { isError: boolean; failureReason: unknown }) => result.isError || !!result.failureReason;
+  // Refresh only the type that lost a running task, without resetting another
+  // type's read-backoff or confusing a read failure with a task finishing.
   const running = undone.reduce((sum, result) => sum + new Set((result.data ?? []).map(task => task.id)).size, 0);
-  const last = useRef(running);
-  const runningKnown = undone.every(result => result.isSuccess);
+  const lastRunning = useRef<{ actor: string | null; ids: Map<TaskType, Set<string>> }>({ actor, ids: new Map() });
   useEffect(() => {
-    if (!runningKnown) return;
-    if (running < last.current) void client.invalidateQueries({ queryKey: ["tasks"] });
-    last.current = running;
-  }, [running, runningKnown, client]);
+    if (lastRunning.current.actor !== actor) lastRunning.current = { actor, ids: new Map() };
+    if (!actor) return;
+    TASK_TYPES.forEach(([type], index) => {
+      const result = undone[index];
+      if (!result.isSuccess || readFailed(result)) return;
+      const next = new Set(result.data.map(task => task.id));
+      const previous = lastRunning.current.ids.get(type);
+      if (previous && [...previous].some(id => !next.has(id))) {
+        void client.invalidateQueries({ queryKey: ["tasks", type, "done"], exact: true }, { cancelRefetch: false });
+      }
+      lastRunning.current.ids.set(type, next);
+    });
+  }, [undone, actor, client]);
   const groups = TASK_TYPES.map(([type, label], index) => {
     const byId = new Map<string, { task: TaskInfo; fresh: boolean; updated: number }>();
     // Prefer the newer observation. On an exact tie prefer undone so a race
     // with a retry cannot mislabel an active upload as completed.
     for (const read of [done[index], undone[index]]) for (const task of read.data ?? []) {
       const previous = byId.get(task.id);
-      if (!previous || read.dataUpdatedAt >= previous.updated) byId.set(task.id, { task, fresh: read.isSuccess, updated: read.dataUpdatedAt });
+      if (!previous || read.dataUpdatedAt >= previous.updated) byId.set(task.id, { task, fresh: read.isSuccess && !readFailed(read), updated: read.dataUpdatedAt });
     }
     const rows = [...byId.values()];
     return { type, label, list: rows.map(row => row.task), rows };
   }).filter(group => group.list.length);
   const queries = [...undone, ...done];
-  const problems = TASK_TYPES.flatMap(([, label], index) => undone[index].isError || done[index].isError ? [label] : []);
+  const problems = TASK_TYPES.flatMap(([, label], index) => readFailed(undone[index]) || readFailed(done[index]) ? [label] : []);
   const typeReads = new Map(TASK_TYPES.map(([type], index) => {
     const reads = [undone[index], done[index]];
     return [type, {
       pending: reads.some(read => read.isPending || read.isFetching),
-      failed: reads.some(read => read.isError),
+      failed: reads.some(readFailed),
     }] as const;
   }));
   const anyPending = queries.some(result => result.isPending);
-  const clearedGroups = groups.filter(group =>
-    group.rows.some(row => row.fresh && [2, 4, 7].includes(row.task.state)) && group.rows.every(row => row.fresh));
+  const successGroups = groups.filter(group => group.rows.some(row => row.fresh && row.task.state === 2));
   return {
     pending: queries.every(result => result.isPending),
     anyPending,
@@ -157,11 +187,32 @@ export function useServerTasks() {
     typeReads,
     refreshType,
     running,
-    finished: clearedGroups.length > 0,
+    canClearSuccess: !!actor && successGroups.length > 0,
+    clearing,
+    recovering: queries.some(result => result.isFetching && readFailed(result)),
     refresh: () => client.invalidateQueries({ queryKey: ["tasks"] }),
-    clearFinished: async () => {
-      await Promise.all(clearedGroups.map(group => tasks.clearDone(group.type)));
-      await client.invalidateQueries({ queryKey: ["tasks"] });
+    clearSuccessRecords: async () => {
+      if (!actor || actor !== directorySelectionActor() || clearingScopes.has(actor) || !successGroups.length) return;
+      markClearing(actor, true);
+      try {
+        const report = await clearSuccessfulGroups(successGroups.map(group => group.type), tasks.clearSucceeded, type => {
+          if (actor !== directorySelectionActor()) return Promise.resolve();
+          return client.invalidateQueries({ queryKey: ["tasks", type] }, { cancelRefetch: true, throwOnError: true });
+        });
+        if (actor !== directorySelectionActor()) return;
+        const labels = (types: readonly TaskType[]) => types.map(type => TASK_TYPES.find(([value]) => value === type)?.[1] ?? type).join("、");
+        const detail = [
+          report.confirmed.length ? `已确认：${labels(report.confirmed)}` : "",
+          report.unconfirmed.length ? `未确认：${labels(report.unconfirmed)}` : "",
+          report.notRefreshed.length ? `列表刷新失败：${labels(report.notRefreshed)}` : "",
+          "未清理失败记录",
+        ].filter(Boolean).join("；");
+        useToasts.getState().push({
+          tone: report.unconfirmed.length ? (report.confirmed.length ? "info" : "error") : "success",
+          title: report.unconfirmed.length ? (report.confirmed.length ? "部分清理未确认" : "清理结果未确认") : "已清理成功记录",
+          detail,
+        }, 12000);
+      } finally { markClearing(actor, false); }
     },
   };
 }
@@ -329,14 +380,14 @@ function AutoOrganized() {
 }
 
 function TaskList({ state }: { state: TasksState }) {
-  const { pending, anyPending, problems, verified, groups, refresh } = state;
-  if (pending) return <div className="space-y-2 p-2">{[0, 1, 2].map(i => <div key={i} className="skeleton h-12 rounded-xl" />)}</div>;
+  const { pending, anyPending, problems, verified, groups, refresh, recovering } = state;
+  if (pending && !problems.length) return <div className="space-y-2 p-2">{[0, 1, 2].map(i => <div key={i} className="skeleton h-12 rounded-xl" />)}</div>;
   return (
     <div className="space-y-4">
       <AutoOrganized />
       {problems.length > 0 && <div role="status" className="flex items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-[13px]">
         <span>{groups.some(group => group.rows.some(row => !row.fresh)) ? "部分服务器任务刷新失败，保留上次记录"
-          : groups.length ? "部分服务器任务未能读取" : "未能读取服务器任务"}：{problems.join("、")}</span>
+          : groups.length ? "部分服务器任务未能读取" : "未能读取服务器任务"}：{problems.join("、")}{recovering ? "。正在等待自动重读。" : ""}</span>
         <button type="button" className="btn btn-line shrink-0 px-2" onClick={() => void refresh()}>重读任务</button>
       </div>}
       {anyPending && !groups.length && !problems.length && <p role="status" className="px-3 py-8 text-center text-muted">正在读取服务器任务…</p>}
@@ -405,9 +456,47 @@ function FocusedTaskList({ target, state, onShowAll }: { target: TransferTaskLin
   </section>;
 }
 
-/** The one 清除已结束 style, for uploads and server tasks alike. */
-function ClearButton({ onClick }: { onClick: () => void }) {
-  return <button className="h-8 rounded-lg px-2.5 text-[12.5px] text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink" onClick={onClick}>清除已结束</button>;
+function ClearButton({ onClick, busy }: { onClick: () => void; busy?: boolean }) {
+  return <button type="button" disabled={busy}
+    className="h-8 shrink-0 rounded-lg px-2 text-[12px] text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink disabled:opacity-50"
+    onClick={onClick}>{busy ? "正在清理…" : "清除成功记录"}</button>;
+}
+
+function ReceiptHistory() {
+  useSyncExternalStore(subscribeReceiptHistory, receiptHistoryRevision, () => 0);
+  useProfiles(state => state.ownerHasPin);
+  useProfiles(state => state.items);
+  const [, tick] = useState(0);
+  const actor = transferReceiptScope();
+  const receipts = readReceiptHistory(actor);
+  const expiry = receipts.length ? receipts[receipts.length - 1].at + RECEIPT_TTL_MS : undefined;
+  useEffect(() => {
+    if (expiry === undefined) return;
+    const timer = window.setTimeout(() => tick(version => version + 1), Math.max(1, expiry - Date.now() + 1));
+    return () => window.clearTimeout(timer);
+  }, [expiry]);
+  if (!receipts.length) return null;
+  const labels: Record<TransferStatus, string> = { ...transferStatusLabels, completed: "提交时已完成", queued: "提交时排队" };
+  return <section aria-label="近期提交回执" className="mb-3 space-y-2 rounded-xl bg-surface p-2.5">
+    <div className="flex items-center justify-between gap-2">
+      <h3 className="text-[13px] font-medium">近期提交回执</h3>
+      <button type="button" className="btn btn-ghost h-7 px-2 text-[12px]" onClick={() => {
+        if (actor && actor === transferReceiptScope()) clearReceiptHistory(actor);
+      }}>清除本地回执</button>
+    </div>
+    <p className="text-[12px] text-muted">本标签页保留 24 小时，只记录提交时的计数，不代表任务现在的状态。</p>
+    <ul className="space-y-2">
+      {receipts.map((entry, index) => (
+        <li key={`${entry.at}:${index}`} className="rounded-lg bg-bg px-2 py-1.5 text-[12px]">
+          <p className="font-medium">{entry.mode === "copy" ? "复制" : "移动"} {entry.total} 项 <time className="text-muted" dateTime={new Date(entry.at).toISOString()}>{formatDate(new Date(entry.at).toISOString())}</time></p>
+          <p className="text-muted">{entry.outcome === "receipt" ? (Object.keys(labels) as TransferStatus[]).flatMap(status => {
+            const count = entry.counts?.[status];
+            return count ? [`${count} 项${labels[status]}`] : [];
+          }).join("；") : entry.outcome === "rejected" ? "提交时被拒绝，未开始处理" : "提交时未收到可核对的逐项结果"}</p>
+        </li>
+      ))}
+    </ul>
+  </section>;
 }
 
 /**
@@ -565,8 +654,9 @@ function Panel() {
           </button>
         ))}
         <span className="flex-1" />
-        {shownTab === "local" && jobs.some(job => job.state === "done" || job.state === "error" || job.state === "canceled" || (job.state === "server" && isTerminalUploadTask(job.task?.state))) && <ClearButton onClick={clearFinished} />}
-        {shownTab === "server" && !target && server.finished && <ClearButton onClick={() => void server.clearFinished().catch(error => toast.error("没有清除", error))} />}
+        {shownTab === "local" && jobs.some(job => job.state === "done") && <ClearButton onClick={clearFinished} />}
+        {shownTab === "server" && !target && (server.canClearSuccess || server.clearing) &&
+          <ClearButton busy={server.clearing} onClick={() => void server.clearSuccessRecords()} />}
         <button className="icon-btn size-8" onClick={() => setOpen(false)} aria-label="关闭"><XIcon size={15} /></button>
       </header>
       <div data-transfer-scroll className="min-h-0 flex-1 overflow-y-auto p-2">
@@ -581,7 +671,10 @@ function Panel() {
               : !rows.staged.length && (stagedRead === "ready" ? <p className="px-3 py-10 text-center text-muted">没有本地上传或暂存记录。</p>
                 : stagedRead !== "error" && <p role="status" className="px-3 py-10 text-center text-muted">正在读取暂存上传…</p>)}
           </>
-        ) : target ? <FocusedTaskList target={target} state={server} onShowAll={showAllTasks} /> : <ServerTasks state={server} />}
+        ) : target ? <FocusedTaskList target={target} state={server} onShowAll={showAllTasks} /> : <>
+          <ReceiptHistory />
+          <ServerTasks state={server} />
+        </>}
       </div>
     </>
   );
