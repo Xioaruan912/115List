@@ -1,6 +1,36 @@
 package handles
 
-import "testing"
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
+)
+
+func TestToPosterOutIncludesGenres(t *testing.T) {
+	out := toPosterOut(&tgvio.Poster{
+		Kind:   "movie",
+		ID:     42,
+		Title:  "星际穿越",
+		Cat:    "movie",
+		Genres: []string{"科幻", "剧情"},
+	})
+	if out == nil || len(out.Genres) != 2 || out.Genres[0] != "科幻" || out.Genres[1] != "剧情" {
+		t.Fatalf("unexpected posterOut genres: %#v", out)
+	}
+	raw, err := json.Marshal(libraryItem{posterOut: out, Path: "/影视库/星际穿越 (2014)", At: 1720000000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	genres, ok := decoded["genres"].([]any)
+	if !ok || len(genres) != 2 || genres[0] != "科幻" || genres[1] != "剧情" {
+		t.Fatalf("expected serialized genres in libraryItem, got %#v", decoded["genres"])
+	}
+}
 
 func TestLibraryPageNoTruncationOrTieLoss(t *testing.T) {
 	keys := make([]libraryOrder, 5003)

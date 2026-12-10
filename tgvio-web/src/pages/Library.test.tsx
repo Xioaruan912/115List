@@ -1,14 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { library, type LibraryItem } from "../api/posters";
+import { library, libraryNews, type LibraryItem } from "../api/posters";
 import { consolidateLibrary, libraryDuplicates } from "../api/watchlist";
 import Library from "./Library";
 import { useSession } from "../stores/session";
 
 vi.mock("../api/posters", async importOriginal => ({
   ...await importOriginal<typeof import("../api/posters")>(),
-  library: vi.fn(), libraryNews: async () => ({ items: [] }),
+  library: vi.fn(), libraryNews: vi.fn().mockResolvedValue({ items: [] }),
 }));
 vi.mock("../api/watchlist", () => ({
   libraryDuplicates: vi.fn(), consolidateLibrary: vi.fn(), relocateLibraryItem: vi.fn(), watchlist: { list: async () => ({items: []}) },
@@ -36,6 +36,7 @@ beforeEach(() => {
   sessionStorage.clear(); localStorage.clear();
   useSession.setState({me:{id:1,username:"test",base_path:"/",role:2,disabled:false,permission:65535,otp:false}});
   vi.mocked(library).mockReset().mockResolvedValue({items:[film(1)], blur:false});
+  vi.mocked(libraryNews).mockReset().mockResolvedValue({items:[], computing:false, at:""});
   vi.mocked(libraryDuplicates).mockReset().mockResolvedValue({groups:[]});
   vi.mocked(consolidateLibrary).mockReset().mockResolvedValue({actions:[], apply:false});
 });
@@ -122,4 +123,77 @@ it("a hit on a single title keeps its whole collection card, but counts only tha
   fireEvent.change(screen.getByRole("textbox",{name:"搜索片库"}),{target:{value:"影片2"}});
   await screen.findByText("山海",{exact:true});
   expect(screen.getByText("1 / 2 部")).toBeTruthy();
+});
+
+it("filters library items by TMDB thematic genres and combines with media category", async () => {
+  vi.mocked(library).mockResolvedValue({
+    items: [
+      film(1, { title: "异形", cat: "movie", genres: ["科幻", "恐怖"] }),
+      film(2, { title: "遗传厄运", cat: "movie", genres: ["恐怖", "惊悚"] }),
+      film(3, { title: "怪奇物语", kind: "tv", cat: "tv", genres: ["科幻", "悬疑"] }),
+    ],
+    blur: false,
+  });
+  start();
+  await screen.findByText("异形");
+  const genreGroup = screen.getByRole("group", { name: "题材分类" });
+  expect(genreGroup).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: /恐怖/ }));
+  await screen.findByText("2 / 3 部");
+  expect(screen.getByText("异形")).toBeTruthy();
+  expect(screen.getByText("遗传厄运")).toBeTruthy();
+  expect(screen.queryByText("怪奇物语")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: /科幻/ }));
+  await screen.findByText("2 / 3 部");
+  expect(screen.getByText("异形")).toBeTruthy();
+  expect(screen.getByText("怪奇物语")).toBeTruthy();
+  expect(screen.queryByText("遗传厄运")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: /电影/ }));
+  await screen.findByText("1 / 3 部");
+  expect(screen.getByText("异形")).toBeTruthy();
+  expect(screen.queryByText("怪奇物语")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+  await screen.findByText("3 部");
+  expect(screen.getByText("怪奇物语")).toBeTruthy();
+});
+
+it("keeps 刚入库 and 追剧与新片 collapsed by default, toggles on demand, and hides while filtering", async () => {
+  vi.mocked(library).mockResolvedValue({
+    items: [film(1, { title: "星际穿越", cat: "movie", genres: ["科幻"] })],
+    blur: false,
+  });
+  vi.mocked(libraryNews).mockResolvedValue({
+    items: [{ kind: "season", id: 99, title: "暗黑", season: 2, date: "2026-12-01", query: "暗黑", dir: "/media/暗黑" }],
+    computing: false,
+    at: "",
+  });
+  start();
+  const recentToggle = await screen.findByRole("button", { name: /刚入库/ });
+  const newsToggle = await screen.findByRole("button", { name: /追剧与新片/ });
+  expect(recentToggle.getAttribute("aria-expanded")).toBe("false");
+  expect(newsToggle.getAttribute("aria-expanded")).toBe("false");
+  expect(screen.queryByRole("region", { name: "刚入库" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "追剧与新片" })).toBeNull();
+
+  fireEvent.click(recentToggle);
+  expect(screen.getByRole("region", { name: "刚入库" })).toBeTruthy();
+  expect(recentToggle.getAttribute("aria-expanded")).toBe("true");
+
+  fireEvent.click(newsToggle);
+  expect(screen.getByRole("region", { name: "追剧与新片" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: /科幻/ }));
+  expect(screen.queryByRole("region", { name: "刚入库" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "追剧与新片" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+  const recentRegion = await screen.findByRole("region", { name: "刚入库" });
+  expect(recentRegion).toBeTruthy();
+  const collapseButtons = screen.getAllByRole("button", { name: "收起" });
+  fireEvent.click(collapseButtons[0]);
+  expect(screen.queryByRole("region", { name: "刚入库" })).toBeNull();
 });

@@ -353,6 +353,14 @@ func TgvioLibrary(c *gin.Context) {
 		}
 		p.entry, p.path, p.file = best.entry, best.path, best.file
 		entry := p.entry
+		if len(entry.Genres) == 0 {
+			for _, c := range cands[key] {
+				if len(c.entry.Genres) > 0 {
+					entry.Genres = c.entry.Genres
+					break
+				}
+			}
+		}
 		if entry.Season > 0 {
 			// A card for the whole series: drop the season from its title.
 			if base := strings.TrimSpace(strings.SplitN(entry.Title, " 第", 2)[0]); base != "" {

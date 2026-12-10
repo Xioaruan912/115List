@@ -16,6 +16,8 @@ export interface Poster {
   season?: number;
   /** What it is for browsing, from TMDB's genres; missing while the server is still asking. */
   cat?: Category;
+  /** Thematic TMDB genres in curated Chinese labels (e.g. 科幻, 恐怖, 惊悚). */
+  genres?: string[];
   /** TMDB collection id & name for multi-part movie series. */
   collection?: number;
   collection_name?: string;
@@ -40,6 +42,32 @@ export function categoryCounts(names: string[], items: Record<string, Poster>): 
     if (cat) counts.set(cat, (counts.get(cat) ?? 0) + 1);
   }
   return CATEGORY_ORDER.filter(cat => counts.has(cat)).map(cat => [cat, counts.get(cat)!]);
+}
+
+export const GENRE_ORDER = ["科幻", "恐怖", "惊悚", "悬疑", "动作", "犯罪", "奇幻", "冒险", "喜剧", "爱情", "剧情", "战争", "历史", "家庭", "音乐", "西部"] as const;
+
+/** How many titles in a listing carry each thematic genre, in display order. */
+export function genreCounts(items: Poster[]): [string, number][] {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    if (!item.genres?.length) continue;
+    for (const g of item.genres) {
+      counts.set(g, (counts.get(g) ?? 0) + 1);
+    }
+  }
+  const ordered: [string, number][] = [];
+  const seen = new Set<string>();
+  for (const g of GENRE_ORDER) {
+    const n = counts.get(g);
+    if (n) {
+      ordered.push([g, n]);
+      seen.add(g);
+    }
+  }
+  for (const [g, n] of counts) {
+    if (!seen.has(g)) ordered.push([g, n]);
+  }
+  return ordered;
 }
 
 /** One film or series of the library page: where it lives, as the user sees it. */

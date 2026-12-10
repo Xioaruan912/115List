@@ -144,7 +144,7 @@ export function Strip({ className, children }: { className: string; children: Re
   };
   const arrow = "absolute top-[calc(50%-2.5rem)] z-10 grid size-10 place-items-center rounded-full bg-black/60 text-white backdrop-blur-md transition-opacity hover:bg-black/80 [@media(hover:none)]:hidden";
   return (
-    <div className="group/strip relative">
+    <div className="group/strip relative isolate">
       <div ref={ref} className={`${className} [&_img]:select-none`} onScroll={measure}
         onPointerDown={event => {
           if (event.pointerType !== "mouse" || event.button !== 0) return;

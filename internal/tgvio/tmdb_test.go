@@ -210,3 +210,45 @@ func TestSkipDirAllowsMkvNamedTorrentEpisodeFolders(t *testing.T) {
 		t.Fatalf("expected SkipDir to still skip internal and extras folders")
 	}
 }
+
+func TestGenresOfMappingAndOrder(t *testing.T) {
+	item := tmdbItem{
+		ID:       101,
+		Title:    "异形",
+		GenreIDs: []int{27, 878, 53, 27},
+	}
+	p := item.poster("movie")
+	want := []string{"科幻", "恐怖", "惊悚"}
+	if len(p.Genres) != len(want) {
+		t.Fatalf("got genres %v, want %v", p.Genres, want)
+	}
+	for i := range want {
+		if p.Genres[i] != want[i] {
+			t.Fatalf("got genres %v, want %v", p.Genres, want)
+		}
+	}
+	if !p.GenresKnown {
+		t.Fatalf("expected GenresKnown=true")
+	}
+
+	tvItem := tmdbItem{
+		ID:       202,
+		Name:     "怪奇物语",
+		GenreIDs: []int{10765, 10759, 9648},
+	}
+	tv := tvItem.poster("tv")
+	wantTV := []string{"科幻", "悬疑", "动作", "奇幻", "冒险"}
+	if len(tv.Genres) != len(wantTV) {
+		t.Fatalf("got tv genres %v, want %v", tv.Genres, wantTV)
+	}
+	for i := range wantTV {
+		if tv.Genres[i] != wantTV[i] {
+			t.Fatalf("got tv genres %v, want %v", tv.Genres, wantTV)
+		}
+	}
+
+	doc := (tmdbItem{ID: 303, Title: "地球脉动", GenreIDs: []int{99}}).poster("tv")
+	if doc.Cat != "documentary" || len(doc.Genres) != 0 || !doc.GenresKnown {
+		t.Fatalf("unexpected documentary poster: cat=%q genres=%v known=%v", doc.Cat, doc.Genres, doc.GenresKnown)
+	}
+}

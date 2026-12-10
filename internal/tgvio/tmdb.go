@@ -53,6 +53,12 @@ type Poster struct {
 	// or "documentary", from TMDB's genres. Empty for entries made before it
 	// existed; those are filled in in the background.
 	Cat string `json:"cat,omitempty"`
+	// Genres holds concise Chinese thematic genre tags (e.g. 科幻, 恐怖, 惊悚)
+	// mapped from TMDB genre IDs. GenresKnown marks entries whose genres have
+	// already been resolved so documentaries/reality shows with empty thematic
+	// genres are not re-fetched repeatedly.
+	Genres      []string `json:"genres,omitempty"`
+	GenresKnown bool     `json:"genres_known,omitempty"`
 	// Collection: the film's TMDB series (from its details only; 0 in search results).
 	Collection     int    `json:"collection,omitempty"`
 	CollectionName string `json:"collection_name,omitempty"`
@@ -370,6 +376,10 @@ func Posters(dataDir string) *TMDB {
 		go t.enrichWork()
 		if t.Enabled() {
 			go func() {
+				time.Sleep(1 * time.Second)
+				_ = t.Library()
+			}()
+			go func() {
 				time.Sleep(15 * time.Second)
 				_, _, _ = t.News()
 			}()
@@ -484,6 +494,50 @@ func CategoryOf(kind string, genres []int) string {
 	return "movie"
 }
 
+var genreSpecs = []struct {
+	label string
+	ids   []int
+}{
+	{"科幻", []int{878, 10765}},
+	{"恐怖", []int{27}},
+	{"惊悚", []int{53}},
+	{"悬疑", []int{9648}},
+	{"动作", []int{28, 10759}},
+	{"犯罪", []int{80}},
+	{"奇幻", []int{14, 10765}},
+	{"冒险", []int{12, 10759}},
+	{"喜剧", []int{35}},
+	{"爱情", []int{10749}},
+	{"剧情", []int{18}},
+	{"战争", []int{10752, 10768}},
+	{"历史", []int{36}},
+	{"家庭", []int{10751, 10762}},
+	{"音乐", []int{10402}},
+	{"西部", []int{37}},
+}
+
+// GenresOf maps TMDB movie and TV genre IDs to deduplicated Chinese genre tags
+// in curated browsing order.
+func GenresOf(genres []int) []string {
+	if len(genres) == 0 {
+		return nil
+	}
+	has := make(map[int]bool, len(genres))
+	for _, g := range genres {
+		has[g] = true
+	}
+	var out []string
+	for _, spec := range genreSpecs {
+		for _, id := range spec.ids {
+			if has[id] {
+				out = append(out, spec.label)
+				break
+			}
+		}
+	}
+	return out
+}
+
 func (i tmdbItem) poster(kind string) *Poster {
 	if kind == "" {
 		kind = i.MediaType
@@ -504,7 +558,8 @@ func (i tmdbItem) poster(kind string) *Poster {
 		genres = append(genres, g.ID)
 	}
 	p := &Poster{Kind: kind, ID: i.ID, Title: title, Original: original, Year: year, Poster: i.PosterPath,
-		Backdrop: i.BackdropPath, Overview: i.Overview, Rating: i.VoteAverage, Cat: CategoryOf(kind, genres), At: time.Now().Unix(), Rev: cleanerRev}
+		Backdrop: i.BackdropPath, Overview: i.Overview, Rating: i.VoteAverage, Cat: CategoryOf(kind, genres),
+		Genres: GenresOf(genres), GenresKnown: true, At: time.Now().Unix(), Rev: cleanerRev}
 	if i.BelongsToCollection != nil && i.BelongsToCollection.ID > 0 {
 		p.Collection, p.CollectionName = i.BelongsToCollection.ID, i.BelongsToCollection.Name
 	}
@@ -1527,13 +1582,28 @@ func (t *TMDB) Library() []Poster {
 // IsMediaFile reports whether a name is a video (or disc image) rather than a folder.
 func IsMediaFile(name string) bool { return mediaExt.MatchString(name) }
 
-// wantCategoryLocked queues an entry made before categories for a details
-// call, reporting whether its category is on the way.
+// wantCategoryLocked queues an entry missing its category or genres for a
+// details call (or fills it immediately from detailsMemo), reporting whether
+// enrichment is still pending.
 func (t *TMDB) wantCategoryLocked(entry *Poster) bool {
-	if entry.None || entry.Cat != "" || entry.ID == 0 || (entry.Kind != "movie" && entry.Kind != "tv") {
+	if entry.None || (entry.Cat != "" && entry.GenresKnown) || entry.ID == 0 || (entry.Kind != "movie" && entry.Kind != "tv") {
 		return false
 	}
 	key := entry.Kind + "/" + strconv.Itoa(entry.ID)
+	if cached, _, ok := detailsMemo.get(key + "/" + t.Config().Language); ok && cached != nil && !cached.None && cached.GenresKnown {
+		if entry.Cat == "" {
+			entry.Cat = cached.Cat
+		}
+		if len(cached.Genres) > 0 {
+			entry.Genres = append([]string(nil), cached.Genres...)
+		}
+		entry.GenresKnown = true
+		if entry.Collection == 0 && cached.Collection > 0 {
+			entry.Collection = cached.Collection
+			entry.CollectionName = cached.CollectionName
+		}
+		return false
+	}
 	if t.enriched[key] {
 		return true
 	}
@@ -1559,11 +1629,22 @@ func (t *TMDB) enrichWork() {
 			time.Sleep(5 * time.Second)
 			continue
 		}
+		detailsMemo.put(job[0]+"/"+job[1]+"/"+t.Config().Language, p)
 		t.mu.Lock()
 		for key, entry := range t.entries {
-			if entry.Kind == job[0] && entry.ID == id && entry.Cat == "" {
+			if entry.Kind == job[0] && entry.ID == id && (entry.Cat == "" || !entry.GenresKnown) {
 				filled := *entry // entries are shared read-only once stored
-				filled.Cat = p.Cat
+				if filled.Cat == "" {
+					filled.Cat = p.Cat
+				}
+				if len(p.Genres) > 0 {
+					filled.Genres = append([]string(nil), p.Genres...)
+				}
+				filled.GenresKnown = true
+				if filled.Collection == 0 && p.Collection > 0 {
+					filled.Collection = p.Collection
+					filled.CollectionName = p.CollectionName
+				}
 				t.entries[key] = &filled
 			}
 		}

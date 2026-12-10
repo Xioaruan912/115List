@@ -323,6 +323,13 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir }: {
                 {isTV && tv?.season ? <span>第 {tv.season} 季 · {tv.episodes.filter(e => e.file).length}/{tv.episodes.length} 集</span> : null}
                 {isTV && !tv?.season && tv?.seasons.length ? <span>共 {tv.seasons.filter(s => s.season > 0).length} 季</span> : null}
                 {!isTV && videos.length > 1 ? <span>{videos.length} 个版本</span> : null}
+                {item.genres && item.genres.length > 0 && (
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    {item.genres.slice(0, 4).map(g => (
+                      <span key={g} className="rounded-full bg-white/12 px-2 py-0.5 text-[12px] text-white/85">{g}</span>
+                    ))}
+                  </span>
+                )}
               </p>
               {overview && <p className="mt-3 line-clamp-3 text-[14px] leading-relaxed text-white/80">{overview}</p>}
               <div className="mt-4 flex flex-wrap items-center gap-2">

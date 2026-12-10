@@ -1,11 +1,11 @@
-import { ArrowLeftIcon, ArrowSquareOutIcon, ArrowUpRightIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, MagnetIcon, MagnifyingGlassIcon, ShuffleIcon, StackIcon, StarIcon, SubtitlesIcon, TextAaIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowSquareOutIcon, ArrowUpRightIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CaretDownIcon, CaretUpIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, MagnetIcon, MagnifyingGlassIcon, ShuffleIcon, StackIcon, StarIcon, SubtitlesIcon, TextAaIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
 import { lazy, memo, Suspense, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation } from "wouter";
 import { adult, isAdultPath } from "../api/adult";
 import * as fs from "../api/fs";
-import { categoryCounts, categoryOf, library, libraryNews, posterSrc, type Category, type LibraryItem, type NewsItem } from "../api/posters";
+import { categoryCounts, categoryOf, genreCounts, library, libraryNews, posterSrc, type Category, type LibraryItem, type NewsItem } from "../api/posters";
 import { libraryDuplicates, relocateLibraryItem, consolidateLibrary, watchlist, type ConsolidateItem, type LibraryDupCopy, type LibraryDupGroup, type MisplacedItem, type MissingEpisodeGap, type WatchlistItem } from "../api/watchlist";
 import { CategoryFilter } from "../components/CategoryFilter";
 import { CinemaDetailSheet, type CinemaTarget } from "../components/CinemaDetailSheet";
@@ -154,7 +154,37 @@ const ShelfCard = memo(function ShelfCard({ shelf, index, onOpen }: { shelf: She
 });
 
 const NEWS_DISMISSED = "tgvio-web:news-dismissed";
+const SHELVES_KEY = "tgvio-web:library-shelves";
+interface ShelfState { recent: boolean; news: boolean }
+function loadShelfState(): ShelfState {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SHELVES_KEY) ?? "{}") as Partial<ShelfState>;
+    return { recent: raw.recent === true, news: raw.news === true };
+  } catch {
+    return { recent: false, news: false };
+  }
+}
 const newsKey = (item: NewsItem): string => [item.kind, item.id, item.season ?? "", item.episode ?? "", item.date ?? "", item.missing?.length ?? ""].join(":");
+
+function useActiveNews(enabled: boolean) {
+  const news = useQuery({
+    queryKey: ["library-news"],
+    queryFn: libraryNews,
+    enabled,
+    staleTime: 10 * 60_000,
+    refetchInterval: query => (enabled && query.state.data?.computing ? 20_000 : false),
+  });
+  const [dismissed, setDismissed] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem(NEWS_DISMISSED) ?? "[]") as string[]); } catch { return new Set(); }
+  });
+  const items = useMemo(() => (enabled ? (news.data?.items ?? []).filter(item => !dismissed.has(newsKey(item))) : []), [enabled, news.data, dismissed]);
+  const dismiss = (item: NewsItem): void => {
+    const next = new Set(dismissed).add(newsKey(item));
+    setDismissed(next);
+    localStorage.setItem(NEWS_DISMISSED, JSON.stringify([...next].slice(-400)));
+  };
+  return { items, dismiss };
+}
 
 function day(date?: string): string {
   if (!date) return "";
@@ -184,17 +214,9 @@ function newsLine(item: NewsItem): { head: string; tail: string } {
  * 追剧与新片: new seasons and episodes of the series here, films of the
  * series here that are out or coming. Each can be put away (remembered on this device).
  */
-function NewsRow({ onOpen }: { onOpen: (dir: string) => void }) {
+function NewsRow({ items, onDismiss, onOpen, onCollapse }: { items: NewsItem[]; onDismiss: (item: NewsItem) => void; onOpen: (dir: string) => void; onCollapse: () => void }) {
   const resourceRoot = useResourceRoot();
-  const news = useQuery({ queryKey: ["library-news"], queryFn: libraryNews, staleTime: 10 * 60_000, refetchInterval: query => query.state.data?.computing ? 20_000 : false });
-  const [dismissed, setDismissed] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem(NEWS_DISMISSED) ?? "[]") as string[]));
-  const items = (news.data?.items ?? []).filter(item => !dismissed.has(newsKey(item)));
   if (!items.length) return null;
-  const dismiss = (item: NewsItem): void => {
-    const next = new Set(dismissed).add(newsKey(item));
-    setDismissed(next);
-    localStorage.setItem(NEWS_DISMISSED, JSON.stringify([...next].slice(-400)));
-  };
   // Where a download goes: the season's folder, a new season's folder in the series, or the series' folder.
   const find = (item: NewsItem): void => {
     const base = item.dir || resourceRoot.folder;
@@ -204,10 +226,15 @@ function NewsRow({ onOpen }: { onOpen: (dir: string) => void }) {
     else useUi.getState().openDialog({ kind: "resources", query: item.kind === "missing" ? item.missing?.[0]?.replace(/ \(\d{4}\)$/, "") ?? item.query : item.query, base });
   };
   return (
-    <section className="mt-8">
-      <div className="mb-3 flex items-baseline justify-between px-2 sm:px-0">
-        <h2 className="text-[19px] font-semibold tracking-tight">追剧与新片</h2>
-        <span className="text-[13px] text-faint tabular">{items.length} 条</span>
+    <section className="mt-6" aria-label="追剧与新片">
+      <div className="mb-3 flex items-center justify-between gap-2 px-2 sm:px-0">
+        <div className="flex items-baseline gap-2">
+          <h2 className="text-[18px] font-semibold tracking-tight">追剧与新片</h2>
+          <span className="text-[12.5px] text-faint tabular">{items.length} 条</span>
+        </div>
+        <button type="button" onClick={onCollapse} className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[12.5px] text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink">
+          收起<CaretUpIcon size={13} />
+        </button>
       </div>
       <Strip className="-mx-3 flex snap-x scroll-px-3 gap-3 overflow-x-auto px-3 pb-2 [scrollbar-width:none] sm:-mx-8 sm:scroll-px-8 sm:px-8">
         {items.slice(0, 30).map((item, index) => {
@@ -227,7 +254,7 @@ function NewsRow({ onOpen }: { onOpen: (dir: string) => void }) {
                   <button className="btn btn-line mt-auto h-9 self-start px-3 text-[13px]" onClick={() => find(item)}><MagnetIcon size={14} />找资源</button>
                 )}
               </div>
-              <button aria-label="不再提示" title="不再提示" onClick={() => dismiss(item)}
+              <button aria-label="不再提示" title="不再提示" onClick={() => onDismiss(item)}
                 className="absolute right-1.5 top-1.5 grid size-7 place-items-center rounded-full text-faint transition-colors hover:bg-[var(--hover)] hover:text-ink">
                 <XIcon size={13} />
               </button>
@@ -246,7 +273,7 @@ const GROUP_KEY = "tgvio-web:library-group";
 // it shows the same again.
 const GRID_STEP = 96;
 const VIEW_KEY = "tgvio-web:library-view";
-interface LibraryView { search: string; sort: LibrarySort; cat: Category | "all"; shelfDir: string | null; scroll: number; visible: number }
+interface LibraryView { search: string; sort: LibrarySort; cat: Category | "all"; genre: string; shelfDir: string | null; scroll: number; visible: number }
 function savedView(key: string): Partial<LibraryView> {
   try { return JSON.parse(sessionStorage.getItem(key) ?? "{}") as Partial<LibraryView>; } catch { return {}; }
 }
@@ -318,15 +345,20 @@ function ContinueRow({ items, scopePaths, onPlay }: { items: LibraryItem[]; scop
 }
 
 /** 刚入库: horizontal shelf of the 14 most recently added films & series. */
-function RecentRow({ items, onOpen }: { items: LibraryItem[]; onOpen: (item: LibraryItem) => void }) {
+function RecentRow({ items, onOpen, onCollapse }: { items: LibraryItem[]; onOpen: (item: LibraryItem) => void; onCollapse: () => void }) {
   const newest = useMemo(() => [...items].sort((a, b) => b.at - a.at).slice(0, 14), [items]);
   if (!newest.length) return null;
   const weekAgo = Math.floor(Date.now() / 1000) - 7 * 86400;
   return (
-    <section className="mt-8">
-      <div className="mb-3 flex items-baseline justify-between px-2 sm:px-0">
-        <h2 className="text-[19px] font-semibold tracking-tight">刚入库</h2>
-        <span className="text-[13px] text-faint tabular">最近 {newest.length} 部</span>
+    <section className="mt-6" aria-label="刚入库">
+      <div className="mb-3 flex items-center justify-between gap-2 px-2 sm:px-0">
+        <div className="flex items-baseline gap-2">
+          <h2 className="text-[18px] font-semibold tracking-tight">刚入库</h2>
+          <span className="text-[12.5px] text-faint tabular">最近 {newest.length} 部</span>
+        </div>
+        <button type="button" onClick={onCollapse} className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[12.5px] text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink">
+          收起<CaretUpIcon size={13} />
+        </button>
       </div>
       <Strip className="-mx-3 flex snap-x scroll-px-3 gap-3 overflow-x-auto px-3 pb-2 [scrollbar-width:none] sm:-mx-8 sm:scroll-px-8 sm:px-8">
         {newest.map((item, index) => (
@@ -783,6 +815,15 @@ function LibraryContent() {
   const deferred = useDeferredValue(search.trim());
   const [sort, setSort] = useState<LibrarySort>(saved.sort ?? "recent");
   const [cat, setCat] = useState<Category | "all">(saved.cat ?? "all");
+  const [genre, setGenre] = useState<string>(saved.genre ?? "all");
+  const [shelves, setShelves] = useState<ShelfState>(loadShelfState);
+  const toggleShelf = (key: keyof ShelfState): void => {
+    setShelves(prev => {
+      const next = { ...prev, [key]: !prev[key] };
+      localStorage.setItem(SHELVES_KEY, JSON.stringify(next));
+      return next;
+    });
+  };
   // Series' folders of films fold into one card; opening one shows its films.
   const scope = useLibraryScope();
   const [grouped, setGrouped] = useState(() => localStorage.getItem(GROUP_KEY) !== "0");
@@ -791,8 +832,8 @@ function LibraryContent() {
   // Kept as it changes; the scroll position as the page is left.
   const scrollAt = useRef(saved.scroll ?? 0);
   useEffect(() => {
-    sessionStorage.setItem(viewKey, JSON.stringify({ search, sort, cat, shelfDir, visible, scroll: scrollAt.current } satisfies LibraryView));
-  }, [viewKey, search, sort, cat, shelfDir, visible]);
+    sessionStorage.setItem(viewKey, JSON.stringify({ search, sort, cat, genre, shelfDir, visible, scroll: scrollAt.current } satisfies LibraryView));
+  }, [viewKey, search, sort, cat, genre, shelfDir, visible]);
   useEffect(() => {
     const onScroll = (): void => { scrollAt.current = window.scrollY; };
     const saveScroll = () => sessionStorage.setItem(viewKey, JSON.stringify({ ...savedView(viewKey), scroll: scrollAt.current }));
@@ -808,12 +849,30 @@ function LibraryContent() {
   const [viewerWanted, setViewerWanted] = useState(viewerOpen);
   if (viewerOpen && !viewerWanted) setViewerWanted(true);
   const all = useMemo(() => query.data?.items ?? [], [query.data]);
+  const { items: newsItems, dismiss: dismissNews } = useActiveNews(!isKids);
   const byPath = useMemo(() => Object.fromEntries(all.map(item => [item.path, item])), [all]);
   const counts = useMemo(() => categoryCounts(all.map(item => item.path), byPath), [all, byPath]);
   const chosen = counts.some(([key]) => key === cat) ? cat : "all";
+  const catPool = useMemo(
+    () => all.filter(item => chosen === "all" || categoryOf(item) === chosen),
+    [all, chosen],
+  );
+  const genres = useMemo(() => genreCounts(catPool), [catPool]);
+  const chosenGenre = genres.some(([g]) => g === genre) ? genre : "all";
+  const hasActiveFilter = !!deferred || !!shelfDir || chosen !== "all" || chosenGenre !== "all";
+  const resetFilters = (): void => {
+    setVisible(GRID_STEP);
+    setSearch("");
+    setCat("all");
+    setGenre("all");
+    setShelfDir(null);
+  };
   const categoryFiltered = useMemo(
-    () => sortItems(all.filter(item => chosen === "all" || categoryOf(item) === chosen), sort),
-    [all, chosen, sort],
+    () => sortItems(
+      catPool.filter(item => chosenGenre === "all" || (item.genres ?? []).includes(chosenGenre)),
+      sort,
+    ),
+    [catPool, chosenGenre, sort],
   );
   const individualHits = useMemo(
     () => categoryFiltered.filter(item => matches(item, deferred)),
@@ -913,10 +972,15 @@ function LibraryContent() {
     setCinemaTarget({ kind: "collection", name: shelf.name, dir: shelf.dir, members: shelf.members });
   };
 
+  const recentCount = Math.min(all.length, 14);
+  const hasRecentArrival = useMemo(() => {
+    const weekAgo = Math.floor(Date.now() / 1000) - 7 * 86400;
+    return all.some(item => item.at >= weekAgo);
+  }, [all]);
+
   return (
-    <div className={`min-h-dvh ${blur ? "cover-blur" : ""}`}>
-      <header className="sticky top-0 z-20 pt-[env(safe-area-inset-top)]">
-        <div className="absolute inset-0 -bottom-6 bg-gradient-to-b from-bg via-bg/85 to-transparent" />
+    <div className={`min-h-dvh overflow-x-clip ${blur ? "cover-blur" : ""}`}>
+      <header className="glass sticky top-0 z-20 border-b border-line pt-[env(safe-area-inset-top)]">
         <div className="relative mx-auto flex h-[60px] max-w-[1400px] items-center gap-2 px-3 sm:gap-3 sm:px-8">
           <button className="shrink-0 select-none transition-transform hover:rotate-[-8deg] active:scale-90 max-sm:hidden"
             {...libStealth.pointerProps}
@@ -973,9 +1037,16 @@ function LibraryContent() {
           className="inline-block select-none px-2 text-[clamp(30px,5.4vw,56px)] font-semibold leading-[1.06] tracking-[-0.04em] sm:px-0"
         >片库</h1>
         <div className="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-2 sm:px-0">
-          <p className="text-[13px] text-muted tabular">
-            {query.data ? (deferred || chosen !== "all" ? `${items.length} / ${all.length} 部` : `${all.length} 部`) : " "}
-          </p>
+          <div className="flex items-center gap-3">
+            <p className="text-[13px] text-muted tabular">
+              {query.data ? (deferred || chosen !== "all" || chosenGenre !== "all" ? `${items.length} / ${all.length} 部` : `${all.length} 部`) : " "}
+            </p>
+            {(chosen !== "all" || chosenGenre !== "all" || deferred) && (
+              <button type="button" onClick={resetFilters} className="text-[12.5px] text-accent-text hover:underline">
+                重置筛选
+              </button>
+            )}
+          </div>
           <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
             {counts.length > 1 && <CategoryFilter path="library" counts={counts} total={all.length} value={chosen} onChange={value => { setVisible(GRID_STEP); setCat(value); }} />}
             <button aria-pressed={grouped} onClick={() => { localStorage.setItem(GROUP_KEY, grouped ? "0" : "1"); setVisible(GRID_STEP); setGrouped(!grouped); setShelfDir(null); }}
@@ -995,15 +1066,58 @@ function LibraryContent() {
           </div>
         </div>
 
-        {query.data && !deferred && !shelfDir && <ContinueRow items={all} scopePaths={scope.paths} onPlay={path => {
+        {genres.length > 0 && (
+          <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto scroll-px-2 px-2 pb-0.5 text-[12.5px] [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:px-0"
+            role="group" aria-label="题材分类">
+            <button type="button" aria-pressed={chosenGenre === "all"}
+              onClick={() => { setVisible(GRID_STEP); setGenre("all"); }}
+              className={`h-7 shrink-0 rounded-full px-3 transition-colors touch:h-11 ${chosenGenre === "all" ? "bg-raised font-medium text-ink hairline" : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
+              全部题材
+            </button>
+            {genres.map(([g, n]) => {
+              const active = chosenGenre === g;
+              return (
+                <button key={g} type="button" aria-pressed={active}
+                  onClick={() => { setVisible(GRID_STEP); setGenre(active ? "all" : g); }}
+                  className={`h-7 shrink-0 rounded-full px-3 transition-colors touch:h-11 ${active ? "bg-accent font-medium text-accent-ink" : "text-muted hairline hover:bg-[var(--hover)] hover:text-ink"}`}>
+                  <span className="tabular">{g}<span className={`ml-1 text-[11px] ${active ? "opacity-75" : "text-faint"}`}>{n}</span></span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {query.data && !hasActiveFilter && (recentCount > 0 || newsItems.length > 0) && (
+          <div className="mt-4 flex flex-wrap items-center gap-2 px-2 sm:px-0">
+            {recentCount > 0 && (
+              <button type="button" aria-expanded={shelves.recent} onClick={() => toggleShelf("recent")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] transition-colors touch:h-11 ${shelves.recent ? "bg-raised font-medium text-ink hairline" : "text-muted hairline hover:bg-[var(--hover)] hover:text-ink"}`}>
+                {hasRecentArrival && <span className="size-1.5 rounded-full bg-accent" aria-hidden />}
+                <span>刚入库</span>
+                <span className="text-[11.5px] text-faint tabular">{recentCount}</span>
+                {shelves.recent ? <CaretUpIcon size={12} /> : <CaretDownIcon size={12} />}
+              </button>
+            )}
+            {newsItems.length > 0 && (
+              <button type="button" aria-expanded={shelves.news} onClick={() => toggleShelf("news")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] transition-colors touch:h-11 ${shelves.news ? "bg-raised font-medium text-ink hairline" : "text-muted hairline hover:bg-[var(--hover)] hover:text-ink"}`}>
+                <span>追剧与新片</span>
+                <span className="text-[11.5px] text-accent-text tabular">{newsItems.length}</span>
+                {shelves.news ? <CaretUpIcon size={12} /> : <CaretDownIcon size={12} />}
+              </button>
+            )}
+          </div>
+        )}
+
+        {query.data && !hasActiveFilter && <ContinueRow items={all} scopePaths={scope.paths} onPlay={path => {
           useUi.getState().openViewer(parent(path), basename(path), null);
         }} />}
 
-        {query.data && !deferred && !shelfDir && chosen === "all" && <RecentRow items={all} onOpen={open} />}
+        {query.data && !hasActiveFilter && shelves.recent && <RecentRow items={all} onOpen={open} onCollapse={() => toggleShelf("recent")} />}
 
-        {query.data && !deferred && !shelfDir && <NewsRow onOpen={dir => navigate(encodePath(dir))} />}
+        {query.data && !hasActiveFilter && shelves.news && <NewsRow items={newsItems} onDismiss={dismissNews} onOpen={dir => navigate(encodePath(dir))} onCollapse={() => toggleShelf("news")} />}
 
-        {query.data && !deferred && !shelfDir && <WatchlistRow onOpenDir={dir => navigate(encodePath(dir))} />}
+        {query.data && !hasActiveFilter && <WatchlistRow onOpenDir={dir => navigate(encodePath(dir))} />}
 
         {query.isPending && (
           <div className="mt-8 grid grid-cols-3 gap-x-2.5 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-x-5 sm:gap-y-7">
