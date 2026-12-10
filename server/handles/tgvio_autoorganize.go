@@ -518,6 +518,7 @@ func scanLibraryRoots(ctx context.Context) {
 		return
 	}
 	lastRootScan = time.Now()
+	anyPending := false
 	for _, root := range posters().Config().Paths {
 		if root == "/" || !posters().InLibrary(root) {
 			continue // the whole drive: no folder of its own to watch
@@ -530,7 +531,7 @@ func scanLibraryRoots(ctx context.Context) {
 		all := make([]string, 0, len(objs))
 		for _, obj := range objs {
 			all = append(all, obj.GetName())
-			if obj.IsDir() && !tgvio.Skip(obj.GetName()) {
+			if obj.IsDir() && !tgvio.SkipDir(obj.GetName()) {
 				names = append(names, obj.GetName())
 			}
 		}
@@ -559,14 +560,22 @@ func scanLibraryRoots(ctx context.Context) {
 			if busyUnder(busy, pPath) {
 				continue
 			}
-			if found, _ := posters().Lookup(root, []string{name}); found != nil {
+			if found, pending := posters().Lookup(root, []string{name}); found != nil {
+				if pending > 0 {
+					anyPending = true
+				}
 				if p := found[name]; p != nil && !p.None && p.Kind == "tv" && p.ID > 0 {
 					if findExistingSeasonTarget(ctx, root, p.ID, season, pPath) != "" {
 						_ = organizeStore().Mark(pPath, true)
 					}
 				}
+			} else if pending > 0 {
+				anyPending = true
 			}
 		}
+	}
+	if anyPending {
+		lastRootScan = time.Now().Add(-10*time.Minute + 20*time.Second)
 	}
 }
 

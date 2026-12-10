@@ -250,14 +250,23 @@ func SeasonOf(name string) int {
 	return 0
 }
 
-// Skip reports names not worth asking a film database about: episode files,
-// adult codes, internal cache folders, extras/bonus folders, and non-media sidecars.
-func Skip(name string) bool {
+// SkipDir reports directory names not worth asking a film database about or
+// organizing: adult codes, internal cache folders, extras/bonus folders, and
+// non-media sidecar names. Unlike Skip, it never skips a directory whose name
+// happens to end with .mkv/.mp4 (115 names single-file torrent folders after
+// the video filename, e.g. "[SubGroup] Show S02E07 [1080p].mkv/").
+func SkipDir(name string) bool {
 	trimmed := strings.TrimSpace(name)
 	if IsInternalName(trimmed) || extrasFolder.MatchString(trimmed) || specialS0.MatchString(trimmed) || auxExt.MatchString(trimmed) {
 		return true
 	}
-	if adultCode.MatchString(name) || bdMenuTag.MatchString(name) {
+	return adultCode.MatchString(name) || bdMenuTag.MatchString(name)
+}
+
+// Skip reports names not worth asking a film database about: episode files,
+// adult codes, internal cache folders, extras/bonus folders, and non-media sidecars.
+func Skip(name string) bool {
+	if SkipDir(name) {
 		return true
 	}
 	return videoExt.MatchString(name) && episodeTag.MatchString(extension.ReplaceAllString(name, ""))
@@ -1271,8 +1280,13 @@ func (t *TMDB) Lookup(dir string, names []string) (map[string]*Poster, int) {
 			}
 		}
 	}
+	atRoot := t.isRoot(dir)
 	for _, name := range names {
-		if Skip(name) || notTitle.MatchString(name) {
+		skip := Skip(name)
+		if atRoot {
+			skip = SkipDir(name)
+		}
+		if skip || notTitle.MatchString(name) {
 			continue
 		}
 		// A release's extras folder ("PV", "menu", "NCOP&NCED", "CDs", "SP") is

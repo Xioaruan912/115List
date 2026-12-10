@@ -197,3 +197,16 @@ func TestCleanNameTruncatedTrailingBrackets(t *testing.T) {
 		}
 	}
 }
+
+func TestSkipDirAllowsMkvNamedTorrentEpisodeFolders(t *testing.T) {
+	torrentFolder := "[Feibanyama] Black Clover S02E07 [IQIYI WebRip 2160p H265 10bit DDP 2.0][SC_TC].mkv"
+	if SkipDir(torrentFolder) {
+		t.Fatalf("expected SkipDir(%q) to be false for torrent folder ending in .mkv", torrentFolder)
+	}
+	if !Skip(torrentFolder) {
+		t.Fatalf("expected Skip(%q) to remain true for episode video file inside season dir", torrentFolder)
+	}
+	if !SkipDir("_thumbnails") || !SkipDir("Featurettes") {
+		t.Fatalf("expected SkipDir to still skip internal and extras folders")
+	}
+}

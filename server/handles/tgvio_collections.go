@@ -298,7 +298,7 @@ func TgvioLibraryConsolidate(c *gin.Context) {
 		}
 		var dirNames []string
 		for _, o := range objs {
-			if o.IsDir() && !tgvio.Skip(o.GetName()) && !isPrivateOrLockedRealPath(stdpath.Join(root, o.GetName())) {
+			if o.IsDir() && !tgvio.SkipDir(o.GetName()) && !isPrivateOrLockedRealPath(stdpath.Join(root, o.GetName())) {
 				dirNames = append(dirNames, o.GetName())
 			}
 		}

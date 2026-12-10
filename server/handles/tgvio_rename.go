@@ -172,7 +172,7 @@ func renameTreeOf(ctx context.Context, reqPath string, refresh bool) ([]renameTr
 			continue
 		}
 		for _, obj := range objs {
-			if !obj.IsDir() || here.depth+1 > renameTreeDepth || tgvio.Skip(obj.GetName()) {
+			if !obj.IsDir() || here.depth+1 > renameTreeDepth || tgvio.SkipDir(obj.GetName()) {
 				continue
 			}
 			queue = append(queue, level{stdpath.Join(here.path, obj.GetName()), here.depth + 1})
