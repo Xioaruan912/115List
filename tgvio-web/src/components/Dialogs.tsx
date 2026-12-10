@@ -493,7 +493,7 @@ function DialogFor({ dialog, onClose }: { dialog: Dialog; onClose: () => void })
     case "share115":
       return <Share115Dialog dir={dialog.dir} onClose={onClose} />;
     case "subtitle-search":
-      return <SubtitleSearch path={dialog.path} onClose={onClose} />;
+      return <SubtitleSearch path={dialog.path} isDir={dialog.isDir} title={dialog.title} onClose={onClose} />;
     case "share":
       return <ShareDialog dir={dialog.dir} names={dialog.names} onClose={onClose} />;
     case "poster":

@@ -1,4 +1,4 @@
-import { ArrowLeftIcon, ArrowUpRightIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, MagnetIcon, MagnifyingGlassIcon, ShuffleIcon, StackIcon, StarIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowSquareOutIcon, ArrowUpRightIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, MagnetIcon, MagnifyingGlassIcon, ShuffleIcon, StackIcon, StarIcon, SubtitlesIcon, TextAaIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
 import { lazy, memo, Suspense, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -11,6 +11,7 @@ import { CategoryFilter } from "../components/CategoryFilter";
 import { CinemaDetailSheet, type CinemaTarget } from "../components/CinemaDetailSheet";
 import { ErrorState } from "../components/ErrorState";
 import { Mark } from "../components/Mark";
+import { Menu, type MenuEntry } from "../components/Menu";
 import { Dialogs } from "../components/Dialogs";
 import { cnNumeral, Strip } from "../components/SeriesPanel";
 import { Sheet } from "../components/Sheet";
@@ -18,7 +19,7 @@ import { useLibraryScope } from "../hooks/useLibraryScope";
 import { useResourceRoot } from "../hooks/useResourceRoot";
 import { useStealthTrigger } from "../hooks/useStealthTrigger";
 import { formatBytes } from "../lib/format";
-import { hasBit, isAdmin, Perm } from "../lib/perm";
+import { can, hasBit, isAdmin, isGuest, Perm } from "../lib/perm";
 import { spring } from "../lib/motion";
 import { basename, encodePath, parent } from "../lib/path";
 import { clearProgress, formatClock, recentProgress, subscribeProgress, watched } from "../lib/progress";
@@ -61,11 +62,21 @@ function useProgressTick(): number {
 let tick = 0;
 subscribeProgress(() => { tick++; });
 
-const Card = memo(function Card({ item, index, onOpen }: { item: LibraryItem; index: number; onOpen: (item: LibraryItem, element: HTMLElement) => void }) {
+const Card = memo(function Card({ item, index, onOpen, onContextMenu }: {
+  item: LibraryItem;
+  index: number;
+  onOpen: (item: LibraryItem, element: HTMLElement) => void;
+  onContextMenu?: (item: LibraryItem, event: React.MouseEvent<HTMLButtonElement>) => void;
+}) {
   useProgressTick();
   const seen = item.file ? watched(item.path) : 0;
   return (
     <motion.button type="button" className="tile group/card text-left" onClick={event => onOpen(item, event.currentTarget)}
+      onContextMenu={event => {
+        if (!onContextMenu) return;
+        event.preventDefault();
+        onContextMenu(item, event);
+      }}
       initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.soft, delay: Math.min(index, 24) * 0.02 }}>
       <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] group-hover/card:-translate-y-1"
         style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}>
@@ -734,6 +745,32 @@ function LibraryContent() {
   const adultStatus = useQuery({ queryKey: ["adult-status"], queryFn: adult.status, enabled: !activeProfileId, staleTime: 5 * 60_000, retry: false });
   const libStealth = useStealthTrigger(!activeProfileId && !!adultStatus.data?.enabled, () => navigate("/@space"), { allowTriple: true });
   const [cinemaTarget, setCinemaTarget] = useState<CinemaTarget | null>(null);
+  const [cardMenu, setCardMenu] = useState<{ x: number; y: number; item: LibraryItem } | null>(null);
+  const cardMenuEntries = useMemo<MenuEntry[]>(() => {
+    if (!cardMenu) return [];
+    const item = cardMenu.item;
+    const itemDir = item.file ? parent(item.path) : item.path;
+    return [
+      { heading: item.title },
+      { label: "打开详情", icon: <ArrowSquareOutIcon size={15} />, run: () => setCinemaTarget({ kind: "item", item }) },
+      ...(!isGuest(me) ? [{
+        label: "找字幕…",
+        icon: <SubtitlesIcon size={15} />,
+        run: () => useUi.getState().openDialog({ kind: "subtitle-search", path: item.path, isDir: !item.file, title: item.title }),
+      }] : []),
+      { label: "打开目录", icon: <FolderOpenIcon size={15} />, run: () => navigate(encodePath(itemDir)) },
+      ...(can(me, Perm.Rename) && !isGuest(me) ? [{
+        label: "整理…",
+        icon: <TextAaIcon size={15} />,
+        run: () => useUi.getState().openDialog({ kind: "tmdb-rename", targets: [{ path: itemDir }] }),
+      }] : []),
+      ...(!isGuest(me) ? [{
+        label: "更换封面",
+        icon: <FilmSlateIcon size={15} />,
+        run: () => useUi.getState().openDialog({ kind: "poster", name: basename(item.path), dir: parent(item.path) }),
+      }] : []),
+    ];
+  }, [cardMenu, me, navigate]);
   const dupGroups = dupQuery.data?.groups ?? [];
   const dupMisplaced = dupQuery.data?.misplaced ?? [];
   const dupMissing = dupQuery.data?.missing_episodes ?? [];
@@ -1010,7 +1047,8 @@ function LibraryContent() {
           <div className={`${shelfDir ? "mt-5" : "mt-8"} grid grid-cols-3 gap-x-2.5 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-x-5 sm:gap-y-7`}>
             {view.slice(0, visible).map((entry, index) => "members" in entry
               ? <ShelfCard key={entry.key} shelf={entry} index={index} onOpen={openShelf} />
-              : <Card key={entry.path} item={entry} index={index} onOpen={open} />)}
+              : <Card key={entry.path} item={entry} index={index} onOpen={open}
+                  onContextMenu={(item, event) => setCardMenu({ x: event.clientX, y: event.clientY, item })} />)}
           </div>
         )}
         {view.length > visible && <div className="mt-8 text-center">
@@ -1043,6 +1081,7 @@ function LibraryContent() {
         onClose={() => setCinemaTarget(null)}
         onOpenDir={dir => navigate(encodePath(dir))}
       />
+      {cardMenu && <Menu open={cardMenuEntries.length > 0} x={cardMenu.x} y={cardMenu.y} onClose={() => setCardMenu(null)} entries={cardMenuEntries} />}
       {/* The library is its own page: without this, 找资源 opened a dialog nothing showed. */}
       <Dialogs />
       {viewerWanted && <Suspense fallback={null}><Viewer /></Suspense>}

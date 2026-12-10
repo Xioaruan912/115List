@@ -8,6 +8,7 @@ import {
   MagnetIcon,
   PlayIcon,
   StarIcon,
+  SubtitlesIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState, useSyncExternalStore } from "react";
@@ -20,6 +21,8 @@ import { formatBytes } from "../lib/format";
 import { kindOf } from "../lib/kind";
 import { basename, join, parent } from "../lib/path";
 import { subscribeProgress, watched } from "../lib/progress";
+import { isGuest } from "../lib/perm";
+import { useSession } from "../stores/session";
 import { toast } from "../stores/toast";
 import { useUi } from "../stores/ui";
 import { cnNumeral } from "./SeriesPanel";
@@ -61,6 +64,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir }: {
 }) {
   useSyncExternalStore(subscribeProgress, () => pTick);
   const client = useQueryClient();
+  const me = useSession(state => state.me);
   const finder = useResourceRoot();
 
   const [activeMovie, setActiveMovie] = useState<LibraryItem | null>(null);
@@ -347,6 +351,20 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir }: {
                   onClick={() => { handleClose(); onOpenDir(seriesDir); }}>
                   <FolderOpenIcon size={15} />打开目录
                 </button>
+                {!isGuest(me) && (
+                  <button type="button" className="btn h-10 bg-white/12 px-4 text-[14px] text-white hover:bg-white/20"
+                    onClick={() => {
+                      const singleFile = !isTV && videos.length <= 1 && primaryVideoName;
+                      useUi.getState().openDialog({
+                        kind: "subtitle-search",
+                        path: singleFile ? join(seriesDir, primaryVideoName) : seriesDir,
+                        isDir: !singleFile,
+                        title: displayTitle,
+                      });
+                    }}>
+                    <SubtitlesIcon size={15} />找字幕
+                  </button>
+                )}
                 <button type="button" className="btn h-10 bg-white/12 px-4 text-[14px] text-white hover:bg-white/20"
                   onClick={() => openOrganize(seriesDir)}>
                   <BroomIcon size={15} />整理

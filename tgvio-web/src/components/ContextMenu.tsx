@@ -1,13 +1,13 @@
 import {
   ArrowSquareOutIcon, ArrowsLeftRightIcon, CheckSquareIcon, CopyIcon, DownloadSimpleIcon, FolderPlusIcon, InfoIcon,
-  FilmSlateIcon, LinkIcon, TextAaIcon, PencilSimpleIcon, ShareNetworkIcon, TrashIcon, UploadSimpleIcon, ArrowClockwiseIcon,
+  FilmSlateIcon, LinkIcon, TextAaIcon, PencilSimpleIcon, ShareNetworkIcon, SubtitlesIcon, TrashIcon, UploadSimpleIcon, ArrowClockwiseIcon,
 } from "@phosphor-icons/react";
 import { useLocation } from "wouter";
 import { useLibraryScope } from "../hooks/useLibraryScope";
 import { useDir } from "../hooks/useDir";
 import * as actions from "../lib/actions";
-import { encodePath, join } from "../lib/path";
-import { isFilm } from "../lib/kind";
+import { basename, encodePath, join } from "../lib/path";
+import { isFilm, kindOf } from "../lib/kind";
 import { can, isGuest, Perm } from "../lib/perm";
 import { useSession } from "../stores/session";
 import { readDirectorySelection, useUi } from "../stores/ui";
@@ -42,6 +42,7 @@ export function ContextMenu() {
           "divider" as const,
         ] : []),
         { label: "刷新", icon: <ArrowClockwiseIcon size={15} />, run: () => void actions.reload(dir, true, true) },
+        ...(dir !== "/" && !isGuest(me) && library.has(dir) ? [{ label: "找字幕…", icon: <SubtitlesIcon size={15} />, run: () => ui().openDialog({ kind: "subtitle-search", path: dir, isDir: true, title: basename(dir) }) }] : []),
         ...(dir !== "/" && can(me, Perm.Rename) && !isGuest(me) && library.has(dir) ? [{ label: "整理这个文件夹…", icon: <TextAaIcon size={15} />, run: () => ui().openDialog({ kind: "tmdb-rename", targets: [{ path: dir }] }) }] : []),
         { label: "全选", icon: <CheckSquareIcon size={15} />, hint: "Ctrl A", disabled: !active?.scope.items.length, run: () => {
           if (active && readDirectorySelection(dir, active.scope)) ui().select(dir, active.scope.byName.keys());
@@ -71,9 +72,12 @@ export function ContextMenu() {
         ...(!obj.is_dir ? [
           { label: "下载", icon: <DownloadSimpleIcon size={15} />, run: () => actions.download(dir, obj) },
           { label: "复制链接", icon: <LinkIcon size={15} />, run: () => void actions.copyLinks(dir, [obj]) },
+          ...(kindOf(obj) === "video" && !isGuest(me) ? [{ label: "找字幕…", icon: <SubtitlesIcon size={15} />, run: () => ui().openDialog({ kind: "subtitle-search", path }) }] : []),
         ] : []),
         ...(can(me, Perm.Share) ? [{ label: "分享", icon: <ShareNetworkIcon size={15} />, run: () => ui().openDialog({ kind: "share", dir, names: [obj.name] }) }] : []),
         // A folder is organized with 整理; its cover can always be picked by hand too (a match can be wrong).
+        ...(obj.is_dir && !isGuest(me) && library.has(join(dir, obj.name))
+          ? [{ label: "找字幕…", icon: <SubtitlesIcon size={15} />, run: () => ui().openDialog({ kind: "subtitle-search", path, isDir: true, title: obj.name }) }] : []),
         ...(obj.is_dir && can(me, Perm.Rename) && !isGuest(me) && library.has(join(dir, obj.name))
           ? [{ label: "整理…", icon: <TextAaIcon size={15} />, run: () => ui().openDialog({ kind: "tmdb-rename", targets: [{ path }] }) }] : []),
         ...((obj.is_dir || isFilm(obj)) && !isGuest(me) && library.has(join(dir, obj.name))
