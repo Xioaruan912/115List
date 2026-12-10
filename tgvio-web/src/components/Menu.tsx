@@ -141,7 +141,7 @@ export function Menu({ open, x, y, onClose, entries, width = 220 }: {
       </div>
     ) : (
       <motion.div ref={ref} role="menu" tabIndex={-1}
-        className="glass fixed z-[66] max-h-[calc(100vh-1rem)] overflow-y-auto overscroll-contain rounded-2xl p-1.5 outline-none hairline supports-[height:100dvh]:max-h-[calc(100dvh-1rem)]"
+        className="fixed z-[66] max-h-[calc(100vh-1rem)] overflow-y-auto overscroll-contain rounded-2xl bg-raised/95 p-1.5 backdrop-blur-xl outline-none hairline supports-[height:100dvh]:max-h-[calc(100dvh-1rem)]"
         style={{ ...place, width: `min(${width}px, calc(100vw - 1rem))`, boxShadow: "var(--shadow-float)" }}
         initial={reduced ? false : { opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: reduced ? 0 : 0.12 }}
         onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}

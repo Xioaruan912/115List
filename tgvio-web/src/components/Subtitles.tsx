@@ -1,11 +1,40 @@
-import { CheckIcon, CloudArrowUpIcon, FileArrowUpIcon, MagnifyingGlassIcon, MinusIcon, PlusIcon, SubtitlesIcon, SubtitlesSlashIcon } from "@phosphor-icons/react";
+import { CheckIcon, CloudArrowUpIcon, FileArrowUpIcon, MagnifyingGlassIcon, MinusIcon, MonitorPlayIcon, PlusIcon, SubtitlesIcon, SubtitlesSlashIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { spring } from "../lib/motion";
 import { DEFAULT_SUB_STYLE, type SubtitleBottom, type SubtitleSize, type SubtitleStyle } from "../lib/playerPrefs";
-import { cuesAt, decodeSubtitle, parseCues, type SubtitleTrack } from "../lib/subtitles";
+import { cuesAt, decodeSubtitle, parseCues, type Cue, type SubtitleTrack } from "../lib/subtitles";
+
+function assClock(value: string): number {
+  const parts = value.trim().split(":");
+  if (parts.length !== 3) return NaN;
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  const s = Number(parts[2]);
+  return Number.isFinite(h) && Number.isFinite(m) && Number.isFinite(s) ? h * 3600 + m * 60 + s : NaN;
+}
+
+/** Lightweight plain-text dialogue cues from ASS [Events] for instant scrubbing/swiping preview. */
+export function parseAssPreviewCues(text: string): Cue[] {
+  const cues: Cue[] = [];
+  for (const rawLine of text.replace(/\r\n?/g, "\n").split("\n")) {
+    if (!rawLine.startsWith("Dialogue:")) continue;
+    const fields = rawLine.slice("Dialogue:".length).split(",");
+    if (fields.length < 10) continue;
+    const start = assClock(fields[1]);
+    const end = assClock(fields[2]);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const body = fields.slice(9).join(",")
+      .replace(/\{[^}]*\}/g, "")
+      .replace(/\\N|\\n/g, "\n")
+      .replace(/\\h/g, " ")
+      .trim();
+    if (body) cues.push({ start, end, text: body });
+  }
+  return cues.sort((a, b) => a.start - b.start);
+}
 
 /**
  * Subtitles over the player. ASS goes to ASS.js (loaded only when one is shown)
@@ -20,7 +49,7 @@ async function fetchSubtitle(url: string): Promise<string> {
   return decodeSubtitle(await response.arrayBuffer());
 }
 
-export function SubtitleLayer({ video, track, url, localContent, delay, lifted, style = DEFAULT_SUB_STYLE, onFailed }: {
+export function SubtitleLayer({ video, track, url, localContent, delay, lifted, previewTime = null, style = DEFAULT_SUB_STYLE, onFailed }: {
   video: HTMLVideoElement | null;
   track: SubtitleTrack;
   url: string;
@@ -30,6 +59,8 @@ export function SubtitleLayer({ video, track, url, localContent, delay, lifted, 
   delay: number;
   /** The control bar is showing: plain cues move up out of its way. */
   lifted: boolean;
+  /** Active scrubber/swipe target time (seconds) while user is dragging. */
+  previewTime?: number | null;
   style?: SubtitleStyle;
   onFailed: () => void;
 }) {
@@ -44,33 +75,76 @@ export function SubtitleLayer({ video, track, url, localContent, delay, lifted, 
   const content = localContent ?? text.data;
   if (!content || !video) return null;
   return track.format === "ass"
-    ? <AssLayer video={video} content={content} delay={delay} onFailed={onFailed} />
-    : <CueLayer video={video} content={content} delay={delay} lifted={lifted} style={style} />;
+    ? <AssLayer video={video} content={content} delay={delay} lifted={lifted} previewTime={previewTime} style={style} onFailed={onFailed} />
+    : <CueLayer video={video} content={content} delay={delay} lifted={lifted} previewTime={previewTime} style={style} />;
 }
 
-function AssLayer({ video, content, delay, onFailed }: { video: HTMLVideoElement; content: string; delay: number; onFailed: () => void }) {
+function AssLayer({ video, content, delay, lifted, previewTime, style, onFailed }: {
+  video: HTMLVideoElement;
+  content: string;
+  delay: number;
+  lifted: boolean;
+  previewTime: number | null;
+  style: SubtitleStyle;
+  onFailed: () => void;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const instance = useRef<{ delay: number; destroy: () => void } | null>(null);
+  const previewCues = useMemo(() => parseAssPreviewCues(content), [content]);
   useEffect(() => {
     let live = true;
+    let resyncing = false;
+    const resync = (): void => {
+      if (resyncing || !instance.current) return;
+      resyncing = true;
+      try {
+        video.dispatchEvent(new Event("seeking"));
+      } finally {
+        resyncing = false;
+      }
+    };
     void import("assjs").then(({ default: ASS }) => {
       if (!live || !box.current) return;
       try {
         const ass = new ASS(content, video, { container: box.current, resampling: "video_height" });
         ass.delay = delay;
         instance.current = ass;
-        // ASS.js starts drawing on the video's play and seeking events; one made
-        // mid-playback (a track picked from the menu) is told where things stand.
-        video.dispatchEvent(new Event("seeking"));
+        resync();
         if (!video.paused) video.dispatchEvent(new Event("play"));
       } catch {
         onFailed();
       }
     }, onFailed);
-    return () => { live = false; instance.current?.destroy(); instance.current = null; };
+    video.addEventListener("seeked", resync);
+    video.addEventListener("canplay", resync);
+    return () => {
+      live = false;
+      video.removeEventListener("seeked", resync);
+      video.removeEventListener("canplay", resync);
+      instance.current?.destroy();
+      instance.current = null;
+    };
   }, [video, content]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (instance.current) instance.current.delay = delay; }, [delay]);
-  return <div ref={box} className="subtitle-ass pointer-events-none absolute inset-0 overflow-hidden" />;
+  const previewLines = useMemo(
+    () => (previewTime !== null ? cuesAt(previewCues, previewTime - delay).map(c => c.text) : []),
+    [previewCues, previewTime, delay],
+  );
+  const pos = lifted ? BOTTOM_CLASS[style.bottom].lifted : BOTTOM_CLASS[style.bottom].rest;
+  return (
+    <>
+      <div ref={box} className={`subtitle-ass pointer-events-none absolute inset-0 overflow-hidden ${previewTime !== null ? "invisible" : ""}`} />
+      {previewTime !== null && previewLines.length > 0 && (
+        <div className={`pointer-events-none absolute inset-x-0 flex flex-col items-center gap-1 px-[6%] text-center ${pos}`}>
+          {previewLines.map((line, index) => (
+            <p key={index} className={`subtitle-cue whitespace-pre-line font-medium leading-snug text-white ${SIZE_CLASS[style.size]}`}>
+              {line}
+            </p>
+          ))}
+        </div>
+      )}
+    </>
+  );
 }
 
 const SIZE_CLASS: Record<SubtitleSize, string> = {
@@ -85,27 +159,41 @@ const BOTTOM_CLASS: Record<SubtitleBottom, { rest: string; lifted: string }> = {
   high: { rest: "bottom-[13%]", lifted: "bottom-[118px]" },
 };
 
-function CueLayer({ video, content, delay, lifted, style }: {
+function CueLayer({ video, content, delay, lifted, previewTime, style }: {
   video: HTMLVideoElement;
   content: string;
   delay: number;
   lifted: boolean;
+  previewTime: number | null;
   style: SubtitleStyle;
 }) {
   const cues = useMemo(() => parseCues(content), [content]);
   const [lines, setLines] = useState<string[]>([]);
+  const previewRef = useRef<number | null>(previewTime);
+  previewRef.current = previewTime;
   useEffect(() => {
     let frame = 0;
     let last = "";
-    const tick = (): void => {
-      const now = cuesAt(cues, video.currentTime - delay).map(cue => cue.text);
+    const syncNow = (): void => {
+      const t = previewRef.current ?? video.currentTime;
+      const now = cuesAt(cues, t - delay).map(cue => cue.text);
       const key = now.join("\u0000");
       if (key !== last) { last = key; setLines(now); }
+    };
+    const tick = (): void => {
+      syncNow();
       frame = requestAnimationFrame(tick);
     };
+    syncNow();
+    video.addEventListener("seeked", syncNow);
+    video.addEventListener("timeupdate", syncNow);
     frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
-  }, [cues, video, delay]);
+    return () => {
+      cancelAnimationFrame(frame);
+      video.removeEventListener("seeked", syncNow);
+      video.removeEventListener("timeupdate", syncNow);
+    };
+  }, [cues, video, delay, previewTime]);
   const pos = lifted ? BOTTOM_CLASS[style.bottom].lifted : BOTTOM_CLASS[style.bottom].rest;
   return (
     <div className={`pointer-events-none absolute inset-x-0 flex flex-col items-center gap-1 px-[6%] text-center transition-[bottom] duration-300 ease-[var(--ease-expo)] ${pos}`}>
@@ -135,6 +223,8 @@ export function SubtitleMenu({
   onStyle,
   onPickLocal,
   onSaveLocal,
+  embeddedHint,
+  onOpenExternal,
   onSearch,
 }: {
   tracks: SubtitleTrack[];
@@ -154,11 +244,13 @@ export function SubtitleMenu({
   onStyle?: (style: SubtitleStyle) => void;
   onPickLocal?: (file: File) => void;
   onSaveLocal?: () => void;
+  embeddedHint?: { label: string } | null;
+  onOpenExternal?: () => void;
   /** Look for subtitles online (射手网); absent when not set up or the folder is read-only. */
   onSearch?: () => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
-  if (!tracks.length && !onSearch && !onPickLocal) return null;
+  if (!tracks.length && !onSearch && !onPickLocal && !embeddedHint) return null;
   const Icon = current ? SubtitlesIcon : SubtitlesSlashIcon;
   const row = "flex w-full items-center justify-between gap-3 rounded-[8px] px-3 py-1.5 text-left text-[13px] hover:bg-white/12 touch:py-2.5";
 
@@ -186,7 +278,21 @@ export function SubtitleMenu({
             关闭字幕{!current && <CheckIcon size={12} />}
           </button>
         )}
-        {!tracks.length && !localName && <p className="px-3 pb-1 text-[12.5px] text-white/55">当前目录没有同名字幕</p>}
+        {!tracks.length && !localName && (
+          embeddedHint ? (
+            <div className="mx-1.5 my-1 space-y-1.5 rounded-[9px] bg-white/8 p-2.5 text-[12px] text-white/80">
+              <p className="font-medium text-accent">检测到内封字幕（{embeddedHint.label}）</p>
+              <p className="leading-relaxed text-white/65">云端转码流无法直接渲染内封图形字幕，可在线匹配整季文字字幕，或用外部播放器直连播放。</p>
+              {onOpenExternal && (
+                <button type="button" onClick={onOpenExternal} className="inline-flex items-center gap-1 rounded-full bg-white/12 px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-white/20">
+                  <MonitorPlayIcon size={12} />用外部播放器打开
+                </button>
+              )}
+            </div>
+          ) : (
+            <p className="px-3 pb-1 text-[12.5px] text-white/55">当前目录没有同名字幕</p>
+          )
+        )}
       </div>
 
       {(onPickLocal || onSearch || (localName && onSaveLocal)) && (
@@ -213,14 +319,16 @@ export function SubtitleMenu({
       {current && (
         <>
           <div className="mx-2 my-1.5 h-px bg-white/10" />
-          <div className="flex items-center justify-between px-3 py-1 text-[12.5px] text-white/75">
+          <div className="flex items-center justify-between gap-2 px-3 py-1 text-[12.5px] text-white/75">
             <span>时间轴</span>
-            <span className="flex items-center gap-1">
-              <button type="button" className="grid size-7 place-items-center rounded-full hover:bg-white/12 touch:size-9" aria-label="字幕提前 0.5 秒" onClick={() => onDelay(delay - 0.5)}><MinusIcon size={12} /></button>
-              <button type="button" className="w-12 rounded-full py-0.5 text-center font-mono text-[11.5px] tabular hover:bg-white/12" aria-label="字幕时间复位" onClick={() => onDelay(0)}>
+            <span className="flex items-center gap-0.5">
+              <button type="button" className="rounded-full px-1.5 py-0.5 font-mono text-[11px] hover:bg-white/12 touch:py-1" aria-label="字幕提前 5 秒" onClick={() => onDelay(delay - 5)}>-5s</button>
+              <button type="button" className="grid size-6 place-items-center rounded-full hover:bg-white/12 touch:size-8" aria-label="字幕提前 0.5 秒" onClick={() => onDelay(delay - 0.5)}><MinusIcon size={12} /></button>
+              <button type="button" className="w-11 rounded-full py-0.5 text-center font-mono text-[11.5px] tabular hover:bg-white/12" aria-label="字幕时间复位" onClick={() => onDelay(0)}>
                 {delay > 0 ? "+" : ""}{delay.toFixed(1)}s
               </button>
-              <button type="button" className="grid size-7 place-items-center rounded-full hover:bg-white/12 touch:size-9" aria-label="字幕推后 0.5 秒" onClick={() => onDelay(delay + 0.5)}><PlusIcon size={12} /></button>
+              <button type="button" className="grid size-6 place-items-center rounded-full hover:bg-white/12 touch:size-8" aria-label="字幕推后 0.5 秒" onClick={() => onDelay(delay + 0.5)}><PlusIcon size={12} /></button>
+              <button type="button" className="rounded-full px-1.5 py-0.5 font-mono text-[11px] hover:bg-white/12 touch:py-1" aria-label="字幕推后 5 秒" onClick={() => onDelay(delay + 5)}>+5s</button>
             </span>
           </div>
           {onStyle && current.format !== "ass" && (
@@ -272,8 +380,12 @@ export function SubtitleMenu({
           }} />
       )}
       <motion.button type="button" whileTap={{ scale: 0.9 }} onClick={() => onOpen(!open)} aria-label="字幕" aria-expanded={open}
-        className={`grid size-8 place-items-center rounded-full transition-colors sm:size-9 sm:touch:size-11 hover:bg-white/12 ${current ? "text-accent" : "text-white"}`}>
+        title={!current && embeddedHint ? `检测到内封字幕（${embeddedHint.label}）` : undefined}
+        className={`relative grid size-8 place-items-center rounded-full transition-colors sm:size-9 sm:touch:size-11 hover:bg-white/12 ${current ? "text-accent" : "text-white"}`}>
         <Icon size={19} />
+        {!current && embeddedHint && (
+          <span aria-hidden="true" className="absolute right-1.5 top-1.5 size-1.5 rounded-full bg-accent" />
+        )}
       </motion.button>
       {mobileSheet ? createPortal(
         <AnimatePresence>
@@ -297,7 +409,7 @@ export function SubtitleMenu({
       ) : (
         <AnimatePresence>
           {open && (
-            <motion.div className="absolute bottom-11 right-0 w-64 sm:touch:bottom-13 overflow-hidden rounded-[12px] bg-black/88 p-1.5 backdrop-blur-xl"
+            <motion.div className="absolute bottom-11 right-0 w-72 sm:touch:bottom-13 overflow-hidden rounded-[12px] bg-black/88 p-1.5 backdrop-blur-xl"
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)", transformOrigin: "100% 100%" }}
               initial={{ opacity: 0, scale: 0.85, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.9 }} transition={spring.snappy}>
               {body}

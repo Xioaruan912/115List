@@ -1,7 +1,7 @@
-import { ArrowDownIcon, CaretLeftIcon, CheckIcon, FolderSimpleIcon, MagnifyingGlassIcon, StarIcon, SubtitlesIcon } from "@phosphor-icons/react";
+import { ArrowDownIcon, CaretLeftIcon, CheckIcon, FolderSimpleIcon, MagnifyingGlassIcon, SparkleIcon, StarIcon, SubtitlesIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { onlineSubtitles, type SubtitleFile, type SubtitleResult } from "../api/subtitles";
+import { matchEpisodeSubtitles, onlineSubtitles, type SubtitleFile, type SubtitleResult } from "../api/subtitles";
 import { passwordFor, useDir } from "../hooks/useDir";
 import * as actions from "../lib/actions";
 import { kindOf } from "../lib/kind";
@@ -77,6 +77,9 @@ export function SubtitleSearch({
   const [query, setQuery] = useState("");
   const [chosen, setChosen] = useState<SubtitleResult | null>(null);
   const [saving, setSaving] = useState("");
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [autoBusy, setAutoBusy] = useState(false);
+  const [replaceExisting, setReplaceExisting] = useState(true);
   const [savedNames, setSavedNames] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -104,6 +107,56 @@ export function SubtitleSearch({
     staleTime: 5 * 60_000,
     retry: false,
   });
+
+  const matchedPairs = useMemo(
+    () => (isDir && videos.length > 1 && files.data?.items?.length ? matchEpisodeSubtitles(videos.map(v => v.name), files.data.items, basename(dir)) : []),
+    [isDir, videos, files.data, dir],
+  );
+
+  const saveBatchPack = async (result: SubtitleResult): Promise<void> => {
+    if (!matchedPairs.length || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const res = await onlineSubtitles.saveBatch(
+        dir,
+        passwordFor(dir),
+        result.id,
+        result.lang ?? "",
+        matchedPairs.map(p => ({ video: p.video, file: p.file })),
+        replaceExisting,
+      );
+      const activeSaved = res.saved.find(s => s.video === activeVideoName);
+      if (activeSaved) preferSubtitle(activeSaved.name);
+      await actions.reload(dir, true);
+      const nextSaved: Record<string, string> = {};
+      for (const pair of matchedPairs) {
+        const hit = res.saved.find(s => s.video === pair.video);
+        if (hit) nextSaved[`${result.id}:${pair.file}`] = hit.name;
+      }
+      setSavedNames(prev => ({ ...prev, ...nextSaved }));
+      toast.success(`已批量下载 ${res.saved.length} 集字幕到同目录`, res.skipped ? `跳过 ${res.skipped} 集已有字幕` : undefined);
+    } catch (error) {
+      toast.error("批量下载字幕失败", error);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const runAutoSeason = async (): Promise<void> => {
+    if (!isDir || videos.length <= 1 || autoBusy) return;
+    setAutoBusy(true);
+    try {
+      const res = await onlineSubtitles.autoSeason(dir, passwordFor(dir), query || draft.trim(), replaceExisting);
+      const activeSaved = res.saved.find(s => s.video === activeVideoName);
+      if (activeSaved) preferSubtitle(activeSaved.name);
+      await actions.reload(dir, true);
+      toast.success(`整季字幕已自动匹配（${res.saved.length}/${res.total_videos} 集）`, res.pack_name);
+    } catch (error) {
+      toast.error("自动匹配整季字幕失败", error);
+    } finally {
+      setAutoBusy(false);
+    }
+  };
 
   const save = async (result: SubtitleResult, file: SubtitleFile): Promise<void> => {
     if (!activePath) return;
@@ -190,6 +243,28 @@ export function SubtitleSearch({
         )}
       </div>
 
+      {/* One-click whole-season auto-match card */}
+      {isDir && videos.length > 1 && !tokenMissing && writable && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-[12px] bg-surface px-3.5 py-2.5 hairline">
+          <div className="min-w-0">
+            <p className="text-[13px] font-medium text-ink">整季一键配齐（共 {videos.length} 集）</p>
+            <label className="mt-0.5 inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-muted">
+              <input type="checkbox" checked={replaceExisting} onChange={e => setReplaceExisting(e.target.checked)} className="accent-[var(--accent)]" />
+              <span>替换已有同名字幕</span>
+            </label>
+          </div>
+          <button
+            type="button"
+            disabled={autoBusy || batchBusy}
+            onClick={() => void runAutoSeason()}
+            className="btn btn-primary h-9 shrink-0 px-3.5 text-[13px]"
+          >
+            <SparkleIcon size={14} weight="fill" />
+            {autoBusy ? "正在匹配整季…" : "一键自动匹配整季字幕"}
+          </button>
+        </div>
+      )}
+
       <form className="flex items-center gap-2" onSubmit={event => { event.preventDefault(); setChosen(null); setQuery(draft.trim()); }}>
         <label className="flex h-10 flex-1 items-center gap-2 rounded-[11px] bg-surface px-3 hairline focus-within:text-ink">
           <MagnifyingGlassIcon size={16} className="shrink-0 text-muted" />
@@ -249,6 +324,20 @@ export function SubtitleSearch({
           {files.data && !files.data.items?.length && <p className="mt-4 text-[13px] text-muted">这个字幕包里没有能直接用的字幕文件（可能是压缩包），换一个试试。</p>}
           {!writable && (
             <p className="mt-3 rounded-[10px] bg-surface px-3 py-2 text-[12.5px] text-muted hairline">当前账号或档案对该目录为只读，无法写入字幕文件。</p>
+          )}
+          {isDir && videos.length > 1 && matchedPairs.length >= 2 && writable && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-accent-soft px-3.5 py-2.5">
+              <p className="text-[13px] font-medium text-accent-text tabular">已自动对应本季 {matchedPairs.length} / {videos.length} 集</p>
+              <button
+                type="button"
+                disabled={batchBusy || !!saving}
+                onClick={() => void saveBatchPack(chosen)}
+                className="btn btn-primary h-8 shrink-0 px-3 text-[12.5px]"
+              >
+                <ArrowDownIcon size={13} />
+                {batchBusy ? "正在批量下载…" : `一键下载全部 ${matchedPairs.length} 集到同目录`}
+              </button>
+            </div>
           )}
           <ul className="mt-2 divide-y divide-line">
             {files.data?.items?.map(file => {

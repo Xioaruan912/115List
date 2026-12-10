@@ -10,18 +10,26 @@ const mocks = vi.hoisted(() => ({
   search: vi.fn(),
   files: vi.fn(),
   save: vi.fn(),
+  saveBatch: vi.fn(),
+  autoSeason: vi.fn(),
   listDir: vi.fn(),
   reload: vi.fn(),
 }));
 
-vi.mock("../api/subtitles", () => ({
-  onlineSubtitles: {
-    status: mocks.status,
-    search: mocks.search,
-    files: mocks.files,
-    save: mocks.save,
-  },
-}));
+vi.mock("../api/subtitles", async importOriginal => {
+  const actual = await importOriginal<typeof import("../api/subtitles")>();
+  return {
+    ...actual,
+    onlineSubtitles: {
+      status: mocks.status,
+      search: mocks.search,
+      files: mocks.files,
+      save: mocks.save,
+      saveBatch: mocks.saveBatch,
+      autoSeason: mocks.autoSeason,
+    },
+  };
+});
 
 vi.mock("../api/fs", () => ({
   listDir: mocks.listDir,

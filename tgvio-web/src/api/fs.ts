@@ -86,8 +86,27 @@ export function decompress(srcDir: string, dstDir: string, names: string[], opti
 /** A version of a video the drive transcoded itself (115 keeps 4K, 1080P and lower). */
 export interface CloudQuality { id: string; name: string; width: number; height: number; bandwidth: number }
 
+export interface CloudSubtitle { id: string; title: string; lang?: string; format: "ass" | "srt" | "vtt" }
+
+export interface EmbeddedSubStream {
+  index: number;
+  codec: string;
+  lang?: string;
+  title?: string;
+  label: string;
+  bitmap: boolean;
+  format?: "ass" | "srt" | "vtt";
+  extractable: boolean;
+}
+
 /** The drive's transcodes of a video, and a ticket for /tgvio/hls. Empty when there are none. */
-export interface CloudVideo { qualities: CloudQuality[]; ticket?: string; reason?: string; private?: boolean }
+export interface CloudVideo {
+  qualities: CloudQuality[];
+  ticket?: string;
+  reason?: string;
+  private?: boolean;
+  subtitles?: CloudSubtitle[];
+}
 
 export function cloudVideo(path: string, password: string, prewarm?: boolean, quality?: string, signal?: AbortSignal): Promise<CloudVideo> {
   return post<CloudVideo>("/tgvio/video", { path, password, ...(prewarm ? { prewarm: true } : {}), ...(quality ? { quality } : {}) }, undefined, signal);
@@ -95,4 +114,8 @@ export function cloudVideo(path: string, password: string, prewarm?: boolean, qu
 
 export function cloudVideoInShare(share: string, sharePwd: string, path: string, signal?: AbortSignal): Promise<CloudVideo> {
   return post<CloudVideo>("/tgvio/video", { share, share_pwd: sharePwd, path }, undefined, signal);
+}
+
+export function videoStreams(ticket: string, signal?: AbortSignal): Promise<{ streams: EmbeddedSubStream[] }> {
+  return get<{ streams: EmbeddedSubStream[] }>("/tgvio/video/streams", { ticket }, signal);
 }

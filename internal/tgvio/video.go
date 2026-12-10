@@ -36,3 +36,18 @@ type CloudVideo interface {
 	// CloudForget drops a cached playlist whose segments stopped working.
 	CloudForget(file any, quality string)
 }
+
+// CloudSubtitle is a subtitle track discovered by the drive (e.g. 115 cloud subtitles).
+type CloudSubtitle struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Language string `json:"lang,omitempty"`
+	Format   string `json:"format"`
+	URL      string `json:"-"`
+}
+
+// CloudSubtitles is optionally implemented by drives that surface cloud/matched subtitles.
+type CloudSubtitles interface {
+	CloudSubtitles(ctx context.Context, file any) ([]CloudSubtitle, error)
+	CloudSubtitleBytes(ctx context.Context, rawURL string) ([]byte, error)
+}

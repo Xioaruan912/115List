@@ -13,7 +13,9 @@ import type { ResourceHit } from "../api/resources";
 import { ErrorState } from "./ErrorState";
 import { Sheet } from "./Sheet";
 import { formatBytes } from "../lib/format";
+import { buildExternalPlayers, detectClientOS } from "../lib/externalPlayers";
 import { encodePath } from "../lib/path";
+import { loadPreferredExternal, savePreferredExternal } from "../lib/playerPrefs";
 import { formatClock } from "../lib/progress";
 import { isAdmin as checkIsAdmin } from "../lib/perm";
 import { useSession } from "../stores/session";
@@ -1738,15 +1740,26 @@ export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelect
         <div className="mt-3 rounded-[12px] p-3 hairline">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-[12px] font-medium text-muted">
-              外部播放器直连{mpvData.sub_url ? "（已自动附带同目录字幕轨）" : ""}
+              {detectClientOS().label} 外部播放器直连{mpvData.sub_url ? "（已自动附带同目录字幕轨）" : ""}
             </p>
             <button type="button" className="text-[11.5px] text-faint hover:text-ink" onClick={() => setMpvOpen(false)}>收起</button>
           </div>
           <div className="mt-2 flex flex-wrap gap-1.5">
-            <a href={mpvData.iina_url} className="btn btn-line h-8 px-2.5 text-[12px]">IINA</a>
-            <a href={mpvData.potplayer_url} className="btn btn-line h-8 px-2.5 text-[12px]">PotPlayer</a>
-            <a href={mpvData.mpv_url} className="btn btn-line h-8 px-2.5 text-[12px]">MPV</a>
-            <a href={mpvData.vlc_url} className="btn btn-line h-8 px-2.5 text-[12px]">VLC</a>
+            {buildExternalPlayers({
+              streamUrl: mpvData.stream_url,
+              subUrl: mpvData.sub_url,
+              title: item.code || item.title,
+              preferred: loadPreferredExternal(),
+            }).filter(p => p.kind !== "connector").map(p => (
+              <a
+                key={p.id}
+                href={p.href}
+                onClick={() => savePreferredExternal(p.label)}
+                className="btn btn-line h-8 px-2.5 text-[12px]"
+              >
+                {p.label}
+              </a>
+            ))}
             <button type="button" className="btn btn-ghost h-8 px-2.5 text-[12px]" onClick={() => copyText(mpvData.stream_url, "串流地址")}>
               <CopyIcon size={13} />复制地址
             </button>

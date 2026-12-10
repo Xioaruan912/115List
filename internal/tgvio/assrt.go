@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +53,13 @@ type Assrt struct {
 	limiter *rate.Limiter
 	mu      sync.Mutex
 	token   string
+	packs   map[int]assrtPackEntry
+}
+
+type assrtPackEntry struct {
+	at   time.Time
+	sub  assrtSub
+	pack []byte
 }
 
 var (
@@ -74,7 +82,8 @@ func Subtitles(dataDir string) *Assrt {
 			base = strings.TrimRight(alt, "/") + "/"
 		}
 		assrtInstance = &Assrt{dir: dir, base: base, token: token,
-			http: &http.Client{Timeout: 20 * time.Second}, limiter: rate.NewLimiter(rate.Every(4*time.Second), 4)}
+			http: &http.Client{Timeout: 20 * time.Second}, limiter: rate.NewLimiter(rate.Every(4*time.Second), 4),
+			packs: map[int]assrtPackEntry{}}
 	})
 	return assrtInstance
 }
@@ -285,52 +294,172 @@ func matches(item SubtitleResult, extra []string, title string) bool {
 	return false
 }
 
-// Search finds subtitles. fileName is a video's name (its title is searched,
-// and results that do not name it are set aside); query a free search when the
-// person typed one.
+// Search finds subtitles. fileName is a video's name; query a free search when the person typed one.
 func (a *Assrt) Search(ctx context.Context, fileName, query string) ([]SubtitleResult, error) {
-	q := url.Values{"cnt": {"15"}}
+	return a.SearchInDir(ctx, fileName, "", query)
+}
+
+func cnSeasonLabel(season int) string {
+	cn := []string{"", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"}
+	if season > 0 && season < len(cn) {
+		return "第" + cn[season] + "季"
+	}
+	if season > 0 {
+		return "第" + strconv.Itoa(season) + "季"
+	}
+	return ""
+}
+
+func scoreSeasonPack(r SubtitleResult, targetSeason int) int {
+	score := 0
+	text := strings.ToLower(r.Name + " " + r.Video + " " + r.Lang + " " + r.Type)
+	if strings.Contains(text, "双语") || strings.Contains(text, "简英") || strings.Contains(text, "中英") {
+		score += 40
+	} else if strings.Contains(text, "简") || strings.Contains(text, "chs") {
+		score += 25
+	}
+	if strings.EqualFold(r.Type, "ass") || strings.Contains(text, "ass") {
+		score += 12
+	}
+	if targetSeason > 0 {
+		sTag := fmt.Sprintf("s%02d", targetSeason)
+		sAlt := fmt.Sprintf("s%d", targetSeason)
+		cnLbl := cnSeasonLabel(targetSeason)
+		dLbl := fmt.Sprintf("第%d季", targetSeason)
+		if strings.Contains(text, sTag) || strings.Contains(text, cnLbl) || strings.Contains(text, dLbl) ||
+			regexp.MustCompile(`全\s*\d+\s*季|s01[-~]s0?\d`).MatchString(text) {
+			score += 60
+		} else {
+			// Penalize packs explicitly naming a different season (e.g. S02 when looking for S01).
+			for other := 1; other <= 15; other++ {
+				if other == targetSeason {
+					continue
+				}
+				oTag := fmt.Sprintf("s%02d", other)
+				oCn := cnSeasonLabel(other)
+				if strings.Contains(text, oTag) || (oCn != "" && strings.Contains(text, oCn)) {
+					score -= 50
+					break
+				}
+			}
+			_ = sAlt
+		}
+	}
+	if r.Score > 0 {
+		score += int(r.Score * 2)
+	}
+	return score
+}
+
+// SearchInDir finds subtitles using both the video filename and its parent folder
+// (for season context like "嗜血法医 第一季 (2006)"), ranking season packs highest.
+func (a *Assrt) SearchInDir(ctx context.Context, fileName, dirName, query string) ([]SubtitleResult, error) {
 	title := videoTitle(fileName)
-	if strings.TrimSpace(query) != "" {
-		q.Set("q", strings.TrimSpace(query))
-		title = strings.TrimSpace(query)
+	season, _ := ParseEpisode(fileName)
+	if season == 0 && dirName != "" {
+		season = SeasonOf(dirName)
+	}
+	trimmed := strings.TrimSpace(query)
+	var queries []string
+	matchTitle := title
+	if trimmed != "" {
+		queries = []string{trimmed}
+		matchTitle = trimmed
+	} else if season > 0 && title != "" {
+		queries = []string{title + " " + cnSeasonLabel(season), title}
 	} else {
-		// assrt's own fuzzy file matching (is_file=1) returns unrelated films
-		// for an episode name; the title alone finds the series' packs.
-		q.Set("q", title)
+		queries = []string{title}
 	}
-	if len([]rune(q.Get("q"))) < 3 {
-		return nil, AssrtError{101}
-	}
-	var answer assrtAnswer
-	if err := a.call(ctx, "sub/search", q, &answer); err != nil {
-		return nil, err
-	}
-	kept, others := make([]SubtitleResult, 0, len(answer.Sub.Subs)), make([]SubtitleResult, 0, len(answer.Sub.Subs))
-	for _, s := range answer.Sub.Subs {
-		item, ok := s.result()
-		if !ok {
+
+	seen := map[int]bool{}
+	var kept, others []SubtitleResult
+	for i, qStr := range queries {
+		if len([]rune(qStr)) < 3 {
+			if i == 0 && len(queries) == 1 {
+				return nil, AssrtError{101}
+			}
 			continue
 		}
-		if matches(item, []string{s.MTitle, s.Chinese, s.SubName}, title) {
-			kept = append(kept, item)
-		} else {
-			others = append(others, item)
+		if i > 0 && len(kept) >= 2 {
+			break
+		}
+		q := url.Values{"cnt": {"15"}, "q": {qStr}}
+		var answer assrtAnswer
+		if err := a.call(ctx, "sub/search", q, &answer); err != nil {
+			if len(kept) > 0 || len(others) > 0 {
+				break
+			}
+			return nil, err
+		}
+		for _, s := range answer.Sub.Subs {
+			item, ok := s.result()
+			if !ok || seen[item.ID] {
+				continue
+			}
+			seen[item.ID] = true
+			if matches(item, []string{s.MTitle, s.Chinese, s.SubName}, matchTitle) {
+				kept = append(kept, item)
+			} else {
+				others = append(others, item)
+			}
 		}
 	}
-	// Nothing named the title (an English-only entry, a renamed folder): the
-	// person still sees what assrt found rather than an empty sheet.
 	if len(kept) == 0 {
-		return others, nil
+		kept = others
 	}
+	sort.SliceStable(kept, func(i, j int) bool {
+		return scoreSeasonPack(kept[i], season) > scoreSeasonPack(kept[j], season)
+	})
 	return kept, nil
 }
 
 var subtitleFile = regexp.MustCompile(`(?i)\.(ass|ssa|srt|vtt|sup|idx|sub)$`)
 
-// Files lists the subtitle files of one result (the files of its archive, or the file itself).
+func (a *Assrt) cachedDetailAndPack(ctx context.Context, id int, needPack bool) (assrtSub, []byte, error) {
+	a.mu.Lock()
+	if a.packs == nil {
+		a.packs = map[int]assrtPackEntry{}
+	}
+	ent, ok := a.packs[id]
+	a.mu.Unlock()
+	if ok && time.Since(ent.at) < 5*time.Minute && (!needPack || len(ent.pack) > 0) {
+		return ent.sub, ent.pack, nil
+	}
+	sub := ent.sub
+	if !ok || time.Since(ent.at) >= 5*time.Minute {
+		var err error
+		sub, err = a.detail(ctx, id)
+		if err != nil {
+			return assrtSub{}, nil, err
+		}
+	}
+	var pack []byte
+	if needPack && sub.URL != "" && archiveName.MatchString(strings.Split(sub.URL, "?")[0]) {
+		var err error
+		pack, err = a.fetch(ctx, sub.URL, packSizeLimit)
+		if err != nil {
+			return sub, nil, err
+		}
+	}
+	a.mu.Lock()
+	if len(a.packs) >= 8 {
+		for k, v := range a.packs {
+			if time.Since(v.at) >= 5*time.Minute || len(a.packs) >= 8 {
+				delete(a.packs, k)
+				if len(a.packs) < 6 {
+					break
+				}
+			}
+		}
+	}
+	a.packs[id] = assrtPackEntry{at: time.Now(), sub: sub, pack: pack}
+	a.mu.Unlock()
+	return sub, pack, nil
+}
+
+// Files lists the subtitle files of one result (from filelist or inside its archive).
 func (a *Assrt) Files(ctx context.Context, id int) ([]SubtitleFile, error) {
-	s, err := a.detail(ctx, id)
+	s, _, err := a.cachedDetailAndPack(ctx, id, false)
 	if err != nil {
 		return nil, err
 	}
@@ -342,6 +471,27 @@ func (a *Assrt) Files(ctx context.Context, id int) ([]SubtitleFile, error) {
 	}
 	if len(out) == 0 && s.URL != "" && subtitleFile.MatchString(s.Filename) {
 		out = append(out, SubtitleFile{Name: s.Filename, url: s.URL})
+	}
+	if len(out) == 0 && s.URL != "" && archiveName.MatchString(strings.Split(s.URL, "?")[0]) {
+		sub, pack, pErr := a.cachedDetailAndPack(ctx, id, true)
+		if pErr == nil && len(pack) > 0 {
+			label := sub.Filename
+			if label == "" {
+				label = sub.URL
+			}
+			if fsys, fsErr := archives.FileSystem(ctx, label, bytes.NewReader(pack)); fsErr == nil {
+				_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+					if err != nil || d.IsDir() {
+						return nil
+					}
+					base := filepath.Base(p)
+					if subtitleFile.MatchString(base) {
+						out = append(out, SubtitleFile{Name: base})
+					}
+					return nil
+				})
+			}
+		}
 	}
 	return out, nil
 }
@@ -478,6 +628,165 @@ func (a *Assrt) Download(ctx context.Context, id int, name string) ([]byte, erro
 		return nil, AssrtError{20900}
 	}
 	return nil, lastErr
+}
+
+// DownloadBatch extracts multiple files from one subtitle pack in a single archive pass,
+// falling back to individual FileList URLs for any remaining files.
+func (a *Assrt) DownloadBatch(ctx context.Context, id int, wantFiles []string) (map[string][]byte, error) {
+	if len(wantFiles) == 0 {
+		return map[string][]byte{}, nil
+	}
+	sub, _, err := a.cachedDetailAndPack(ctx, id, false)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte, len(wantFiles))
+	wantByLower := make(map[string]string, len(wantFiles))
+	for _, w := range wantFiles {
+		base := filepath.Base(strings.TrimSpace(w))
+		if base != "" {
+			wantByLower[strings.ToLower(base)] = w
+		}
+	}
+
+	if sub.URL != "" && archiveName.MatchString(strings.Split(sub.URL, "?")[0]) {
+		_, pack, pErr := a.cachedDetailAndPack(ctx, id, true)
+		if pErr == nil && len(pack) > 0 {
+			label := sub.Filename
+			if label == "" {
+				label = sub.URL
+			}
+			if fsys, fsErr := archives.FileSystem(ctx, label, bytes.NewReader(pack)); fsErr == nil {
+				_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+					if err != nil || d.IsDir() {
+						return nil
+					}
+					base := strings.ToLower(filepath.Base(p))
+					origWant, ok := wantByLower[base]
+					if !ok || out[origWant] != nil {
+						return nil
+					}
+					f, openErr := fsys.Open(p)
+					if openErr != nil {
+						return nil
+					}
+					data, readErr := io.ReadAll(io.LimitReader(f, subtitleSizeLimit+1))
+					f.Close()
+					if readErr == nil && len(data) <= subtitleSizeLimit {
+						out[origWant] = data
+					}
+					return nil
+				})
+			}
+		}
+	}
+
+	for _, f := range sub.FileList {
+		if f.URL == "" {
+			continue
+		}
+		base := strings.ToLower(filepath.Base(f.F))
+		origWant, ok := wantByLower[base]
+		if !ok || out[origWant] != nil {
+			continue
+		}
+		if data, fErr := a.fetch(ctx, f.URL, subtitleSizeLimit); fErr == nil {
+			out[origWant] = data
+		}
+	}
+	if len(out) == 0 {
+		return nil, AssrtError{20900}
+	}
+	return out, nil
+}
+
+// SeasonSubMatch pairs one video file in a season folder with its matched subtitle file in a pack.
+type SeasonSubMatch struct {
+	Video   string `json:"video"`
+	File    string `json:"file"`
+	Season  int    `json:"season,omitempty"`
+	Episode int    `json:"episode"`
+}
+
+func subtitleFileScore(name string) int {
+	low := strings.ToLower(name)
+	score := 0
+	switch {
+	case strings.Contains(low, "双语") || strings.Contains(low, "简英") || strings.Contains(low, "chs&eng") || strings.Contains(low, "chs.eng"):
+		score += 50
+	case strings.Contains(low, "简") || strings.Contains(low, "chs") || strings.Contains(low, ".sc."):
+		score += 40
+	case strings.Contains(low, "繁") || strings.Contains(low, "cht") || strings.Contains(low, ".tc."):
+		score += 30
+	case strings.Contains(low, ".zh") || strings.Contains(low, ".chi"):
+		score += 25
+	case strings.Contains(low, ".eng") || strings.Contains(low, ".en."):
+		score += 10
+	default:
+		score += 20
+	}
+	switch strings.ToLower(filepath.Ext(low)) {
+	case ".ass", ".ssa":
+		score += 5
+	case ".srt":
+		score += 3
+	case ".vtt":
+		score += 1
+	}
+	return score
+}
+
+// MatchSeasonSubtitles pairs episode videos with subtitle files from a pack using (season, episode).
+func MatchSeasonSubtitles(videos []string, files []SubtitleFile, defaultSeason int) []SeasonSubMatch {
+	type parsedSub struct {
+		file   SubtitleFile
+		season int
+		ep     int
+		score  int
+	}
+	var subs []parsedSub
+	for _, f := range files {
+		s, e := ParseEpisode(f.Name)
+		if e <= 0 {
+			continue
+		}
+		subs = append(subs, parsedSub{file: f, season: s, ep: e, score: subtitleFileScore(f.Name)})
+	}
+	if len(subs) == 0 {
+		return nil
+	}
+	var out []SeasonSubMatch
+	for _, v := range videos {
+		vs, ve := ParseEpisode(v)
+		if ve <= 0 {
+			continue
+		}
+		if vs == 0 {
+			vs = defaultSeason
+		}
+		var best *parsedSub
+		for i := range subs {
+			cand := &subs[i]
+			if cand.ep != ve {
+				continue
+			}
+			if vs > 0 && cand.season > 0 && cand.season != vs {
+				continue
+			}
+			if best == nil || cand.score > best.score {
+				best = cand
+			}
+		}
+		if best != nil {
+			out = append(out, SeasonSubMatch{
+				Video:   v,
+				File:    best.file.Name,
+				Season:  vs,
+				Episode: ve,
+			})
+		}
+	}
+	return out
 }
 
 // Quota asks how many requests are left this minute (a token check).

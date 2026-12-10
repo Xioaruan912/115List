@@ -130,6 +130,9 @@ func Init(e *gin.Engine) {
 	shareView.POST("/subtitles/files", handles.TgvioShareSubtitlesFiles)
 	shareView.POST("/subtitles/text", handles.TgvioShareSubtitlesText)
 	g.GET("/tgvio/hls/:ticket/:quality/:file", handles.TgvioHLS)
+	g.GET("/tgvio/hls/:ticket/sub/:id", handles.TgvioCloudSub)
+	g.GET("/tgvio/hls/:ticket/embed-sub/:index", handles.TgvioVideoEmbeddedSub)
+	api.GET("/tgvio/video/streams", middlewares.Auth(true), handles.TgvioVideoStreams)
 	// TGVIO posters from TMDB: lookups for signed-in users, images for anyone (they are public art).
 	auth.POST("/tgvio/posters", middlewares.AuthNotGuest, handles.TgvioPosters)
 	auth.POST("/tgvio/posters/search", middlewares.AuthNotGuest, handles.TgvioPosterSearch)
@@ -200,6 +203,8 @@ func Init(e *gin.Engine) {
 	auth.POST("/tgvio/subtitles/search", middlewares.AuthNotGuest, handles.TgvioSubtitlesSearch)
 	auth.POST("/tgvio/subtitles/files", middlewares.AuthNotGuest, handles.TgvioSubtitlesFiles)
 	auth.POST("/tgvio/subtitles/save", middlewares.AuthNotGuest, handles.TgvioSubtitlesSave)
+	auth.POST("/tgvio/subtitles/save-batch", middlewares.AuthNotGuest, handles.TgvioSubtitlesSaveBatch)
+	auth.POST("/tgvio/subtitles/auto-season", middlewares.AuthNotGuest, handles.TgvioSubtitlesAutoSeason)
 	auth.POST("/tgvio/subtitles/upload", middlewares.AuthNotGuest, handles.TgvioSubtitlesUpload)
 	g.GET("/tgvio/poster/:size/:file", handles.TgvioPosterImage)
 	// Trakt sends the person back here after they approve the app (PKCE).

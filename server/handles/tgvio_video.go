@@ -5,12 +5,17 @@ import (
 	clist "container/list"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,9 +23,11 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
+	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
@@ -47,6 +54,7 @@ type videoTicket struct {
 	storage   driver.Driver
 	obj       model.Obj
 	qualities []tgvio.CloudQuality
+	cloudSubs []tgvio.CloudSubtitle
 }
 
 var videoTickets = struct {
@@ -187,6 +195,14 @@ func TgvioVideo(c *gin.Context) {
 		common.ErrorResp(c, claimErr, shareMediaErrorCode(claimErr))
 		return
 	}
+	var cloudSubs []tgvio.CloudSubtitle
+	if subProvider, ok := storage.(tgvio.CloudSubtitles); ok {
+		subCtx, cancel := context.WithTimeout(c.Request.Context(), 4*time.Second)
+		if cs, sErr := subProvider.CloudSubtitles(subCtx, obj); sErr == nil && len(cs) > 0 {
+			cloudSubs = cs
+		}
+		cancel()
+	}
 	if err != nil || len(qualities) == 0 {
 		reason := ""
 		if err != nil {
@@ -197,13 +213,13 @@ func TgvioVideo(c *gin.Context) {
 	}
 	ticket := issueTicket(real)
 	videoTickets.Lock()
-	videoTickets.m[ticket].storage, videoTickets.m[ticket].obj, videoTickets.m[ticket].qualities = storage, obj, qualities
+	videoTickets.m[ticket].storage, videoTickets.m[ticket].obj, videoTickets.m[ticket].qualities, videoTickets.m[ticket].cloudSubs = storage, obj, qualities, cloudSubs
 	videoTickets.Unlock()
 	if req.Prewarm && req.Quality != "origin" {
 		ns := hlsSegmentNamespace(hlsObjectRevision(storage.GetStorage().ID, real, obj), ticket)
 		go prewarmCloudVideo(ns, cloud, obj, qualities, req.Quality, 1, nil)
 	}
-	common.SuccessResp(c, gin.H{"qualities": qualities, "ticket": ticket, "private": priv})
+	common.SuccessResp(c, gin.H{"qualities": qualities, "ticket": ticket, "private": priv, "subtitles": cloudSubs})
 }
 
 func qualityShortSide(q tgvio.CloudQuality) int {
@@ -658,4 +674,254 @@ func TgvioHLS(c *gin.Context) {
 	buf := segCopyPool.Get().([]byte)
 	_, _ = io.CopyBuffer(c.Writer, resp.Body, buf)
 	segCopyPool.Put(buf)
+}
+
+// TgvioCloudSub: GET /tgvio/hls/:ticket/sub/:id
+func TgvioCloudSub(c *gin.Context) {
+	ticket, ok := lookupTicket(c.Param("ticket"))
+	if !ok {
+		c.String(http.StatusGone, "playback ticket expired")
+		return
+	}
+	id := c.Param("id")
+	videoTickets.Lock()
+	storage, subs := ticket.storage, ticket.cloudSubs
+	videoTickets.Unlock()
+	subProvider, ok := storage.(tgvio.CloudSubtitles)
+	if !ok {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	var targetURL string
+	for _, s := range subs {
+		if s.ID == id {
+			targetURL = s.URL
+			break
+		}
+	}
+	if targetURL == "" {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	raw, err := subProvider.CloudSubtitleBytes(c.Request.Context(), targetURL)
+	if err != nil || len(raw) == 0 {
+		c.Status(http.StatusBadGateway)
+		return
+	}
+	c.Header("Cache-Control", "private, max-age=1800")
+	c.String(http.StatusOK, tgvio.NormalizeSubtitleUTF8(raw))
+}
+
+type embeddedSubStream struct {
+	Index       int    `json:"index"`
+	Codec       string `json:"codec"`
+	Lang        string `json:"lang,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Label       string `json:"label"`
+	Bitmap      bool   `json:"bitmap"`
+	Format      string `json:"format,omitempty"`
+	Extractable bool   `json:"extractable"`
+}
+
+type streamProbeEntry struct {
+	at      time.Time
+	streams []embeddedSubStream
+}
+
+var streamProbeCache = struct {
+	sync.Mutex
+	m map[string]*streamProbeEntry
+}{m: map[string]*streamProbeEntry{}}
+
+func formatStreamHeaders(h http.Header) string {
+	var b strings.Builder
+	for k, vs := range h {
+		for _, v := range vs {
+			b.WriteString(k)
+			b.WriteString(": ")
+			b.WriteString(v)
+			b.WriteString("\r\n")
+		}
+	}
+	return b.String()
+}
+
+func classifySubtitleCodec(codec string) (bitmap bool, format string) {
+	switch strings.ToLower(strings.TrimSpace(codec)) {
+	case "hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub":
+		return true, ""
+	case "ass", "ssa":
+		return false, "ass"
+	case "webvtt":
+		return false, "vtt"
+	case "subrip", "srt", "mov_text", "text":
+		return false, "srt"
+	default:
+		return false, ""
+	}
+}
+
+func buildEmbeddedLabel(lang, title string, bitmap bool, idx int) string {
+	l := strings.ToLower(strings.TrimSpace(lang))
+	base := strings.TrimSpace(title)
+	if base == "" {
+		switch l {
+		case "chi", "zho", "zh", "chs", "cht":
+			base = "中文"
+		case "eng", "en":
+			base = "English"
+		case "jpn", "ja":
+			base = "日本語"
+		default:
+			if l != "" && l != "und" {
+				base = strings.ToUpper(l)
+			} else {
+				base = fmt.Sprintf("内封轨 #%d", idx)
+			}
+		}
+	}
+	if bitmap {
+		return base + " (图形字幕)"
+	}
+	return base
+}
+
+// TgvioVideoStreams: GET /api/tgvio/video/streams?ticket=<ticket>
+func TgvioVideoStreams(c *gin.Context) {
+	ticketID := strings.TrimSpace(c.Query("ticket"))
+	ticket, ok := lookupTicket(ticketID)
+	if !ok {
+		common.ErrorStrResp(c, "playback ticket expired", 410)
+		return
+	}
+	videoTickets.Lock()
+	realPath, storage, obj := ticket.path, ticket.storage, ticket.obj
+	videoTickets.Unlock()
+
+	streamProbeCache.Lock()
+	cached := streamProbeCache.m[realPath]
+	streamProbeCache.Unlock()
+	if cached != nil && time.Since(cached.at) < 30*time.Minute {
+		common.SuccessResp(c, gin.H{"streams": cached.streams})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 6*time.Second)
+	defer cancel()
+	link, _, err := fs.Link(ctx, realPath, model.LinkArgs{IP: c.ClientIP(), Header: c.Request.Header})
+	if err != nil || link == nil || link.URL == "" {
+		common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}})
+		return
+	}
+
+	args := []string{"-v", "quiet", "-analyzeduration", "1500000", "-probesize", "2000000", "-select_streams", "s", "-print_format", "json", "-show_streams"}
+	if hdrs := formatStreamHeaders(link.Header); hdrs != "" {
+		args = append(args, "-headers", hdrs)
+	}
+	args = append(args, link.URL)
+	out, err := exec.CommandContext(ctx, "ffprobe", args...).Output()
+	if err != nil {
+		common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}})
+		return
+	}
+	var parsed struct {
+		Streams []struct {
+			Index     int    `json:"index"`
+			CodecName string `json:"codec_name"`
+			Tags      struct {
+				Language string `json:"language"`
+				Title    string `json:"title"`
+			} `json:"tags"`
+		} `json:"streams"`
+	}
+	if json.Unmarshal(out, &parsed) != nil {
+		common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}})
+		return
+	}
+	isLocal := storage != nil && storage.Config().Name == "Local"
+	fileSize := int64(0)
+	if obj != nil {
+		fileSize = obj.GetSize()
+	}
+	canExtract := isLocal || (fileSize > 0 && fileSize <= 600<<20)
+
+	streams := make([]embeddedSubStream, 0, len(parsed.Streams))
+	for _, s := range parsed.Streams {
+		bitmap, format := classifySubtitleCodec(s.CodecName)
+		streams = append(streams, embeddedSubStream{
+			Index:       s.Index,
+			Codec:       s.CodecName,
+			Lang:        s.Tags.Language,
+			Title:       s.Tags.Title,
+			Label:       buildEmbeddedLabel(s.Tags.Language, s.Tags.Title, bitmap, s.Index),
+			Bitmap:      bitmap,
+			Format:      format,
+			Extractable: !bitmap && format != "" && canExtract,
+		})
+	}
+	streamProbeCache.Lock()
+	if len(streamProbeCache.m) > 200 {
+		for k, v := range streamProbeCache.m {
+			if time.Since(v.at) >= 30*time.Minute {
+				delete(streamProbeCache.m, k)
+			}
+		}
+	}
+	streamProbeCache.m[realPath] = &streamProbeEntry{at: time.Now(), streams: streams}
+	streamProbeCache.Unlock()
+	common.SuccessResp(c, gin.H{"streams": streams})
+}
+
+// TgvioVideoEmbeddedSub: GET /tgvio/hls/:ticket/embed-sub/:index
+func TgvioVideoEmbeddedSub(c *gin.Context) {
+	ticket, ok := lookupTicket(c.Param("ticket"))
+	if !ok {
+		c.String(http.StatusGone, "playback ticket expired")
+		return
+	}
+	idx, err := strconv.Atoi(c.Param("index"))
+	if err != nil || idx < 0 {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	videoTickets.Lock()
+	realPath, storage, obj := ticket.path, ticket.storage, ticket.obj
+	videoTickets.Unlock()
+	isLocal := storage != nil && storage.Config().Name == "Local"
+	if !isLocal && (obj == nil || obj.GetSize() > 600<<20) {
+		c.String(http.StatusRequestEntityTooLarge, "file too large for remote subtitle extraction")
+		return
+	}
+
+	cacheDir := filepath.Join(flags.DataDir, "tgvio", "embedded_subs")
+	_ = os.MkdirAll(cacheDir, 0o700)
+	sum := sha256.Sum256([]byte(realPath))
+	cacheFile := filepath.Join(cacheDir, fmt.Sprintf("%s_%d.srt", hex.EncodeToString(sum[:8]), idx))
+	if raw, rErr := os.ReadFile(cacheFile); rErr == nil && len(raw) > 0 {
+		c.Header("Cache-Control", "private, max-age=3600")
+		c.String(http.StatusOK, string(raw))
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
+	defer cancel()
+	link, _, err := fs.Link(ctx, realPath, model.LinkArgs{IP: c.ClientIP(), Header: c.Request.Header})
+	if err != nil || link == nil || link.URL == "" {
+		c.Status(http.StatusBadGateway)
+		return
+	}
+	args := []string{"-v", "error"}
+	if hdrs := formatStreamHeaders(link.Header); hdrs != "" {
+		args = append(args, "-headers", hdrs)
+	}
+	args = append(args, "-i", link.URL, "-map", fmt.Sprintf("0:%d", idx), "-f", "srt", "pipe:1")
+	out, err := exec.CommandContext(ctx, "ffmpeg", args...).Output()
+	if err != nil || len(out) == 0 {
+		c.Status(http.StatusBadGateway)
+		return
+	}
+	norm := tgvio.NormalizeSubtitleUTF8(out)
+	_ = os.WriteFile(cacheFile, []byte(norm), 0o600)
+	c.Header("Cache-Control", "private, max-age=3600")
+	c.String(http.StatusOK, norm)
 }

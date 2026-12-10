@@ -2,16 +2,17 @@ import {
   ArrowClockwiseIcon, BookmarkSimpleIcon, CameraIcon, CaretLeftIcon, CheckIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, FlipHorizontalIcon, FrameCornersIcon, LockOpenIcon, LockSimpleIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, RepeatIcon, ScreencastIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { adult, adultImageSrc, consumeSeekTarget, isAdultPath, type AdultBookmark } from "../api/adult";
-import type { CloudQuality, CloudVideo } from "../api/fs";
+import { videoStreams, type CloudQuality, type CloudVideo, type EmbeddedSubStream } from "../api/fs";
 import { hasExplicitPassword } from "../hooks/useDir";
 import { useIsMobile } from "../hooks/useMedia";
 import { useCast, useMediaSession, type SessionMeta } from "../hooks/useMediaSession";
 import { useWakeLock } from "../hooks/useWakeLock";
 import { apiBase } from "../lib/config";
 import { createOptimizedHls, getCachedHls, preloadHlsModule, qualityShortSide } from "../lib/hlsPrewarm";
+import { buildExternalPlayers } from "../lib/externalPlayers";
 import { absolute } from "../lib/links";
 import { spring } from "../lib/motion";
 import {
@@ -32,47 +33,8 @@ import { SubtitleLayer, SubtitleMenu } from "./Subtitles";
  */
 
 /** Hand-off links for players that take a URL, per platform. */
-function base64UrlUtf8(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let bin = "";
-  for (const b of bytes) bin += String.fromCharCode(b);
-  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-export function externalPlayers(url: string, subUrl?: string): { label: string; href: string }[] {
-  const ua = navigator.userAgent;
-  const encoded = encodeURIComponent(url);
-  const mpvHref = `mpv://play/${base64UrlUtf8(url)}${subUrl ? `?subfile=${base64UrlUtf8(subUrl)}` : ""}`;
-  if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) {
-    return [
-      { label: "Infuse", href: `infuse://x-callback-url/play?url=${encoded}` },
-      { label: "SenPlayer", href: `senplayer://x-callback-url/play?url=${encoded}` },
-      { label: "VidHub", href: `open-vidhub://x-callback-url/open?url=${encoded}` },
-      { label: "nPlayer", href: `nplayer-${url}` },
-      { label: "VLC", href: `vlc-x-callback://x-callback-url/stream?url=${encoded}` },
-    ];
-  }
-  if (/Android/.test(ua)) {
-    return [
-      { label: "VLC", href: `intent:${url}#Intent;package=org.videolan.vlc;type=video/*;end` },
-      { label: "MX Player", href: `intent:${url}#Intent;package=com.mxtech.videoplayer.ad;type=video/*;end` },
-      { label: "其他播放器", href: `intent:${url}#Intent;type=video/*;end` },
-    ];
-  }
-  if (/Macintosh/.test(ua)) {
-    return [
-      { label: "IINA", href: `iina://weblink?url=${encoded}` },
-      { label: "Infuse", href: `infuse://x-callback-url/play?url=${encoded}` },
-      { label: "VidHub", href: `open-vidhub://x-callback-url/open?url=${encoded}` },
-      { label: "MPV", href: mpvHref },
-      { label: "VLC", href: `vlc://${url}` },
-    ];
-  }
-  return [
-    { label: "PotPlayer", href: `potplayer://${url}` },
-    { label: "MPV", href: mpvHref },
-    { label: "VLC", href: `vlc://${url}` },
-  ];
+export function externalPlayers(url: string, subUrl?: string, title?: string): { label: string; href: string }[] {
+  return buildExternalPlayers({ streamUrl: url, subUrl, title }).filter(p => p.kind !== "connector");
 }
 
 type Phase = "loading" | "ready" | "blocked" | "failed";
@@ -359,18 +321,65 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   const recoveryBaseline = useRef(0);
   useEffect(() => () => cancelRefresh(recovery.current), []);
 
-  const tracks = subtitles?.tracks ?? [];
+  const sidecarTracks = subtitles?.tracks ?? [];
+  const [embeddedStreams, setEmbeddedStreams] = useState<EmbeddedSubStream[]>([]);
+  useEffect(() => {
+    setEmbeddedStreams([]);
+    if (!cloudInfo?.ticket || sidecarTracks.length > 0) return;
+    const ctrl = new AbortController();
+    void videoStreams(cloudInfo.ticket, ctrl.signal)
+      .then(res => { if (!ctrl.signal.aborted) setEmbeddedStreams(res.streams ?? []); })
+      .catch(() => undefined);
+    return () => ctrl.abort();
+  }, [cloudInfo?.ticket, sidecarTracks.length]);
+
+  const { tracks, urlOfTrack, embeddedHint } = useMemo(() => {
+    const urls = new Map<string, string>();
+    const list: SubtitleTrack[] = [...sidecarTracks];
+    if (subtitles) {
+      for (const t of sidecarTracks) urls.set(t.name, subtitles.urlOf(t.name));
+    }
+    if (cloudInfo?.ticket && cloudInfo.subtitles?.length) {
+      for (const cs of cloudInfo.subtitles) {
+        const key = `__cloud__:${cs.id}`;
+        list.push({ name: key, format: cs.format, label: `云端 · ${cs.title}`, rank: 2 });
+        urls.set(key, `${apiBase}/tgvio/hls/${encodeURIComponent(cloudInfo.ticket)}/sub/${encodeURIComponent(cs.id)}`);
+      }
+    }
+    let hint: { label: string } | null = null;
+    if (cloudInfo?.ticket && embeddedStreams.length > 0) {
+      for (const es of embeddedStreams) {
+        if (es.extractable && es.format) {
+          const key = `__embed__:${es.index}`;
+          list.push({ name: key, format: es.format, label: `内封 · ${es.label}`, rank: 3 });
+          urls.set(key, `${apiBase}/tgvio/hls/${encodeURIComponent(cloudInfo.ticket)}/embed-sub/${es.index}`);
+        } else if (es.bitmap && !hint) {
+          hint = { label: es.label };
+        }
+      }
+    }
+    return {
+      tracks: list,
+      urlOfTrack: (name: string) => urls.get(name) ?? "",
+      embeddedHint: list.length === 0 ? hint : null,
+    };
+  }, [sidecarTracks, subtitles, cloudInfo?.ticket, cloudInfo?.subtitles, embeddedStreams]);
+
   const [trackName, setTrackName] = useState<string | null>(() => (subtitlesOff() ? null : tracks[0]?.name ?? null));
   const [localSub, setLocalSub] = useState<{ track: SubtitleTrack; content: string } | null>(null);
   const [savingLocalSub, setSavingLocalSub] = useState(false);
   const [subStyle, setSubStyle] = useState<SubtitleStyle>(loadSubStyle);
   const track = localSub?.track ?? tracks.find(item => item.name === trackName) ?? null;
-  // A subtitle saved from the online search shows as soon as the folder lists it.
+  // A subtitle saved from the online search shows as soon as the folder lists it;
+  // cloud/embedded tracks also auto-attach when no sidecar track is active.
   const trackNames = tracks.map(item => item.name).join("\n");
   useEffect(() => {
     const savedSub = takePreferred(trackNames.split("\n"));
-    if (savedSub) { setLocalSub(null); setTrackName(savedSub); }
-  }, [trackNames]);
+    if (savedSub) { setLocalSub(null); setTrackName(savedSub); return; }
+    if (!subtitlesOff() && !trackName && tracks.length > 0) {
+      setTrackName(tracks[0].name);
+    }
+  }, [trackNames]); // eslint-disable-line react-hooks/exhaustive-deps
   const folderKey = path.slice(0, Math.max(1, path.lastIndexOf("/")));
   const [subDelay, setSubDelay] = useState(() => loadSubDelay(folderKey));
   const [subMenu, setSubMenu] = useState(false);
@@ -1372,10 +1381,10 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
         }}
       />
 
-      {track && (localSub || subtitles) && phase === "ready" && (
+      {track && (localSub || urlOfTrack(track.name)) && phase === "ready" && (
         <SubtitleLayer key={localSub ? `local:${localSub.track.name}` : track.name} video={ref.current} track={track}
-          url={localSub ? "" : subtitles!.urlOf(track.name)} localContent={localSub?.content}
-          delay={subDelay} lifted={visible} style={subStyle}
+          url={localSub ? "" : urlOfTrack(track.name)} localContent={localSub?.content}
+          delay={subDelay} lifted={visible} previewTime={activePreview?.target ?? null} style={subStyle}
           onFailed={() => { setNotice(`字幕「${track.label}」读不出来`); setLocalSub(null); setTrackName(null); }} />
       )}
 
@@ -1779,6 +1788,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
             </div>
             <SubtitleMenu tracks={tracks} current={track} localName={localSub?.track.name} savingLocal={savingLocalSub}
               delay={subDelay} style={subStyle} mobileSheet={!cssLandscape && isMobile} open={subMenu}
+              embeddedHint={embeddedHint}
               onOpen={open => { if (open) closeAllMenus(); setSubMenu(open); }}
               onPick={picked => { setLocalSub(null); setTrackName(picked?.name ?? null); setSubtitlesOff(!picked); setSubMenu(false); }}
               onDelay={value => setSubDelay(saveSubDelay(folderKey, value))}

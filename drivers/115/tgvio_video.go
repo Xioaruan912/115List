@@ -3,6 +3,7 @@ package _115
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -341,4 +342,145 @@ func (b *releasingBody) Close() error {
 	err := b.ReadCloser.Close()
 	b.once.Do(func() { <-segmentSlots })
 	return err
+}
+
+var _ tgvio.CloudSubtitles = (*Pan115)(nil)
+
+type cloudSubCacheEntry struct {
+	at   time.Time
+	subs []tgvio.CloudSubtitle
+}
+
+var cloudSubCache = struct {
+	sync.Mutex
+	m map[string]*cloudSubCacheEntry
+}{m: map[string]*cloudSubCacheEntry{}}
+
+type pan115SubItem struct {
+	SID      string `json:"sid"`
+	Title    string `json:"title"`
+	Language string `json:"language"`
+	Type     string `json:"type"`
+	URL      string `json:"url"`
+}
+
+// CloudSubtitles queries 115's matched/cloud subtitle list for a video pickcode.
+func (d *Pan115) CloudSubtitles(ctx context.Context, file any) ([]tgvio.CloudSubtitle, error) {
+	pickCode, err := pickCodeOf(file)
+	if err != nil {
+		return nil, err
+	}
+	cloudSubCache.Lock()
+	cached := cloudSubCache.m[pickCode]
+	cloudSubCache.Unlock()
+	if cached != nil && time.Since(cached.at) < cloudTTL {
+		return cached.subs, nil
+	}
+	if err := d.WaitLimit(ctx); err != nil {
+		return nil, err
+	}
+	tgvio.Inc("cloud_video_subtitles")
+	resp, err := d.client.NewRequest().SetContext(ctx).
+		SetHeader("Referer", "https://115.com/").
+		Get("https://webapi.115.com/movies/subtitle?pickcode=" + url.QueryEscape(pickCode))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode() != http.StatusOK {
+		return nil, fmt.Errorf("115 subtitles: HTTP %d", resp.StatusCode())
+	}
+	var payload struct {
+		State bool `json:"state"`
+		Data  struct {
+			Autoload *pan115SubItem  `json:"autoload"`
+			List     []pan115SubItem `json:"list"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp.Body(), &payload); err != nil {
+		return nil, err
+	}
+	var out []tgvio.CloudSubtitle
+	seenURL := map[string]bool{}
+	add := func(it pan115SubItem) {
+		if it.URL == "" || seenURL[it.URL] {
+			return
+		}
+		fmtLow := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(it.Type), "."))
+		switch fmtLow {
+		case "srt", "ass", "ssa", "vtt":
+		default:
+			if strings.Contains(strings.ToLower(it.URL), ".ass") {
+				fmtLow = "ass"
+			} else if strings.Contains(strings.ToLower(it.URL), ".vtt") {
+				fmtLow = "vtt"
+			} else if strings.Contains(strings.ToLower(it.URL), ".srt") {
+				fmtLow = "srt"
+			} else {
+				return
+			}
+		}
+		seenURL[it.URL] = true
+		normFmt := fmtLow
+		if normFmt == "ssa" {
+			normFmt = "ass"
+		}
+		label := strings.TrimSpace(it.Title)
+		if label == "" {
+			label = strings.TrimSpace(it.Language)
+		}
+		if label == "" {
+			label = "115 云字幕"
+		}
+		out = append(out, tgvio.CloudSubtitle{
+			ID:       fmt.Sprintf("s%d", len(out)),
+			Title:    label,
+			Language: strings.TrimSpace(it.Language),
+			Format:   normFmt,
+			URL:      it.URL,
+		})
+	}
+	if payload.Data.Autoload != nil {
+		add(*payload.Data.Autoload)
+	}
+	for _, it := range payload.Data.List {
+		add(it)
+	}
+	cloudSubCache.Lock()
+	if len(cloudSubCache.m) > 200 {
+		for k, v := range cloudSubCache.m {
+			if time.Since(v.at) > cloudTTL {
+				delete(cloudSubCache.m, k)
+			}
+		}
+	}
+	cloudSubCache.m[pickCode] = &cloudSubCacheEntry{at: time.Now(), subs: out}
+	cloudSubCache.Unlock()
+	return out, nil
+}
+
+// CloudSubtitleBytes fetches a 115 cloud subtitle file safely (restricted to 115 domains, max 4 MB).
+func (d *Pan115) CloudSubtitleBytes(ctx context.Context, rawURL string) ([]byte, error) {
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Scheme != "https" {
+		return nil, errors.New("invalid subtitle url")
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if !strings.HasSuffix(host, ".115.com") && !strings.HasSuffix(host, ".115cdn.net") && !strings.HasSuffix(host, ".anxia.com") && host != "115.com" {
+		return nil, errors.New("disallowed subtitle host")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", d.getUA())
+	req.Header.Set("Referer", "https://115.com/")
+	resp, err := segmentClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("subtitle: HTTP %d", resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 }

@@ -2,6 +2,7 @@ package handles
 
 import (
 	"bytes"
+	"context"
 	stdpath "path"
 	"strings"
 	"time"
@@ -75,7 +76,7 @@ func TgvioSubtitlesSearch(c *gin.Context) {
 	if !ok {
 		return
 	}
-	results, err := subtitles().Search(c.Request.Context(), stdpath.Base(reqPath), req.Query)
+	results, err := subtitles().SearchInDir(c.Request.Context(), stdpath.Base(reqPath), stdpath.Base(stdpath.Dir(reqPath)), req.Query)
 	if err != nil {
 		common.ErrorResp(c, err, 502)
 		return
@@ -132,6 +133,291 @@ func TgvioSubtitlesSave(c *gin.Context) {
 		return
 	}
 	common.SuccessResp(c, gin.H{"name": name})
+}
+
+func subtitleDir(c *gin.Context, dir, password string, write bool) (string, bool) {
+	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	realDir, err := user.JoinPath(dir)
+	if err != nil {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return "", false
+	}
+	meta, err := op.GetNearestMeta(realDir)
+	if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
+		common.ErrorResp(c, err, 500, true)
+		return "", false
+	}
+	if !webCanAccess(user, meta, realDir, password) {
+		common.ErrorStrResp(c, "password is incorrect or you have no permission", 403)
+		return "", false
+	}
+	if write && !common.CanWrite(user, meta, realDir) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return "", false
+	}
+	return realDir, true
+}
+
+func isTextSubExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".srt", ".vtt", ".ass", ".ssa":
+		return true
+	}
+	return false
+}
+
+func videoStem(name string) string {
+	ext := stdpath.Ext(name)
+	if ext == "" {
+		return name
+	}
+	return strings.TrimSuffix(name, ext)
+}
+
+func writeSeasonSubtitles(ctx context.Context, realDir string, existing []model.Obj, id int, lang string, replaceExisting bool, pairs []tgvio.SeasonSubMatch) ([]gin.H, int, []string, error) {
+	filesWant := make([]string, 0, len(pairs))
+	seenFile := map[string]bool{}
+	for _, p := range pairs {
+		if p.File != "" && !seenFile[p.File] {
+			seenFile[p.File] = true
+			filesWant = append(filesWant, p.File)
+		}
+	}
+	blobs, err := subtitles().DownloadBatch(ctx, id, filesWant)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+
+	existingNames := map[string]bool{}
+	existingSubsByStem := map[string][]string{}
+	for _, o := range existing {
+		if o.IsDir() {
+			continue
+		}
+		existingNames[o.GetName()] = true
+		ext := strings.ToLower(stdpath.Ext(o.GetName()))
+		if isTextSubExt(ext) || ext == ".sub" || ext == ".sup" || ext == ".idx" {
+			low := strings.ToLower(o.GetName())
+			for _, p := range pairs {
+				st := strings.ToLower(videoStem(p.Video))
+				if st != "" && strings.HasPrefix(low, st+".") {
+					existingSubsByStem[p.Video] = append(existingSubsByStem[p.Video], o.GetName())
+				}
+			}
+		}
+	}
+
+	saved := make([]gin.H, 0, len(pairs))
+	skipped := 0
+	var errList []string
+	for _, pair := range pairs {
+		raw := blobs[pair.File]
+		if len(raw) == 0 {
+			errList = append(errList, pair.Video+": 字幕文件缺失")
+			continue
+		}
+		if replaceExisting {
+			for _, oldSub := range existingSubsByStem[pair.Video] {
+				_ = fs.Remove(ctx, stdpath.Join(realDir, oldSub))
+				delete(existingNames, oldSub)
+			}
+		}
+		name := tgvio.SubtitleName(pair.Video, pair.File, lang)
+		if existingNames[name] {
+			if !replaceExisting {
+				ext := stdpath.Ext(name)
+				alt := strings.TrimSuffix(name, ext) + ".assrt" + ext
+				if existingNames[alt] {
+					skipped++
+					continue
+				}
+				name = alt
+			}
+		}
+		payload := raw
+		if isTextSubExt(stdpath.Ext(name)) {
+			payload = []byte(tgvio.NormalizeSubtitleUTF8(raw))
+		}
+		file := &stream.FileStream{
+			Obj:      &model.Object{Name: name, Size: int64(len(payload)), Modified: time.Now()},
+			Reader:   bytes.NewReader(payload),
+			Mimetype: "text/plain; charset=utf-8",
+		}
+		if err := fs.PutDirectly(ctx, realDir, file); err != nil {
+			errList = append(errList, pair.Video+": "+err.Error())
+			continue
+		}
+		existingNames[name] = true
+		saved = append(saved, gin.H{"video": pair.Video, "name": name})
+	}
+	return saved, skipped, errList, nil
+}
+
+// TgvioSubtitlesSaveBatch: POST /api/tgvio/subtitles/save-batch
+func TgvioSubtitlesSaveBatch(c *gin.Context) {
+	var req struct {
+		Dir             string `json:"dir"`
+		Password        string `json:"password"`
+		ID              int    `json:"id"`
+		Lang            string `json:"lang"`
+		ReplaceExisting bool   `json:"replace_existing"`
+		Items           []struct {
+			Video string `json:"video"`
+			File  string `json:"file"`
+		} `json:"items"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.ID <= 0 || len(req.Items) == 0 {
+		common.ErrorStrResp(c, "dir, id, and items are required", 400)
+		return
+	}
+	realDir, ok := subtitleDir(c, req.Dir, req.Password, true)
+	if !ok {
+		return
+	}
+	ctx := c.Request.Context()
+	objs, err := fs.List(ctx, realDir, &fs.ListArgs{Refresh: false})
+	if err != nil {
+		common.ErrorResp(c, err, 500)
+		return
+	}
+	videoSet := map[string]bool{}
+	for _, o := range objs {
+		if !o.IsDir() {
+			videoSet[o.GetName()] = true
+		}
+	}
+	var pairs []tgvio.SeasonSubMatch
+	for _, it := range req.Items {
+		v := stdpath.Base(strings.TrimSpace(it.Video))
+		f := stdpath.Base(strings.TrimSpace(it.File))
+		if v == "" || v == "." || f == "" || strings.Contains(it.Video, "/") || strings.Contains(it.Video, "..") || !videoSet[v] {
+			continue
+		}
+		pairs = append(pairs, tgvio.SeasonSubMatch{Video: v, File: f})
+	}
+	if len(pairs) == 0 {
+		common.ErrorStrResp(c, "no matching videos in directory", 400)
+		return
+	}
+	saved, skipped, errsList, err := writeSeasonSubtitles(ctx, realDir, objs, req.ID, req.Lang, req.ReplaceExisting, pairs)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	common.SuccessResp(c, gin.H{"saved": saved, "skipped": skipped, "errors": errsList})
+}
+
+// TgvioSubtitlesAutoSeason: POST /api/tgvio/subtitles/auto-season
+func TgvioSubtitlesAutoSeason(c *gin.Context) {
+	var req struct {
+		Dir             string `json:"dir"`
+		Password        string `json:"password"`
+		Query           string `json:"q"`
+		ReplaceExisting bool   `json:"replace_existing"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Dir) == "" {
+		common.ErrorStrResp(c, "dir is required", 400)
+		return
+	}
+	realDir, ok := subtitleDir(c, req.Dir, req.Password, true)
+	if !ok {
+		return
+	}
+	ctx := c.Request.Context()
+	objs, err := fs.List(ctx, realDir, &fs.ListArgs{Refresh: false})
+	if err != nil {
+		common.ErrorResp(c, err, 500)
+		return
+	}
+	var allVideos []string
+	var subStems []string
+	for _, o := range objs {
+		if o.IsDir() {
+			continue
+		}
+		name := o.GetName()
+		if tgvio.IsMediaFile(name) && !strings.HasSuffix(strings.ToLower(name), ".iso") {
+			allVideos = append(allVideos, name)
+		} else if isTextSubExt(stdpath.Ext(name)) {
+			subStems = append(subStems, strings.ToLower(name))
+		}
+	}
+	if len(allVideos) == 0 {
+		common.ErrorStrResp(c, "no videos found in directory", 400)
+		return
+	}
+	targetVideos := allVideos
+	if !req.ReplaceExisting {
+		var need []string
+		for _, v := range allVideos {
+			st := strings.ToLower(videoStem(v))
+			hasSub := false
+			for _, sn := range subStems {
+				if strings.HasPrefix(sn, st+".") {
+					hasSub = true
+					break
+				}
+			}
+			if !hasSub {
+				need = append(need, v)
+			}
+		}
+		if len(need) > 0 {
+			targetVideos = need
+		}
+	}
+
+	dirBase := stdpath.Base(realDir)
+	defaultSeason := tgvio.SeasonOf(dirBase)
+	results, err := subtitles().SearchInDir(ctx, allVideos[0], dirBase, req.Query)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	if len(results) == 0 {
+		common.ErrorStrResp(c, "没有找到匹配的整季字幕包", 404)
+		return
+	}
+
+	var bestRes *tgvio.SubtitleResult
+	var bestMatches []tgvio.SeasonSubMatch
+	for i := 0; i < len(results) && i < 3; i++ {
+		if results[i].ID <= 0 {
+			continue
+		}
+		files, fErr := subtitles().Files(ctx, results[i].ID)
+		if fErr != nil || len(files) == 0 {
+			continue
+		}
+		matched := tgvio.MatchSeasonSubtitles(targetVideos, files, defaultSeason)
+		if len(matched) > len(bestMatches) {
+			cp := results[i]
+			bestRes = &cp
+			bestMatches = matched
+			if len(matched) == len(targetVideos) {
+				break
+			}
+		}
+	}
+	if bestRes == nil || len(bestMatches) == 0 {
+		common.ErrorStrResp(c, "前几条搜索结果里没有可对应本季集数的字幕包，请手动点选字幕包查看", 404)
+		return
+	}
+
+	saved, skipped, errsList, err := writeSeasonSubtitles(ctx, realDir, objs, bestRes.ID, bestRes.Lang, req.ReplaceExisting, bestMatches)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	common.SuccessResp(c, gin.H{
+		"pack_id":      bestRes.ID,
+		"pack_name":    bestRes.Name,
+		"matched":      len(bestMatches),
+		"total_videos": len(allVideos),
+		"saved":        saved,
+		"skipped":      skipped,
+		"errors":       errsList,
+	})
 }
 
 type subtitleUploadReq struct {

@@ -12,6 +12,7 @@ import { useIsMobile } from "../hooks/useMedia";
 import { useResourceRoot } from "../hooks/useResourceRoot";
 import * as actions from "../lib/actions";
 import { formatBytes, formatDate } from "../lib/format";
+import { detectClientOS, downloadM3uPlaylist } from "../lib/externalPlayers";
 import { galleryKind, kindOf, type Kind } from "../lib/kind";
 import { downloadUrl, absolute, proxyUrl } from "../lib/links";
 import { spring } from "../lib/motion";
@@ -820,7 +821,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
       )}
 
       <Menu open={extMenu.open} x={extMenu.x} y={extMenu.y} onClose={() => setExtMenu(s => ({ ...s, open: false }))} entries={[
-        { heading: "用本地播放器打开" },
+        { heading: `已识别 ${detectClientOS().label} 播放器` },
         ...sortExternalPlayers(externalPlayers(absolute(src)), preferredExt).map(p => ({
           label: p.label === preferredExt ? `${p.label}（常用）` : p.label,
           icon: <MonitorPlayIcon size={15} />,
@@ -831,6 +832,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
           },
         })),
         "divider" as const,
+        { label: "下载 .m3u 播放文件", icon: <DownloadSimpleIcon size={15} />, run: () => downloadM3uPlaylist(obj.name, absolute(src)) },
         { label: "复制直链地址", icon: <LinkIcon size={15} />, run: () => void actions.copyLinks(dir, [obj]) },
       ]} />
 

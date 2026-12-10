@@ -8,6 +8,7 @@ import {
   CheckIcon,
   CopyIcon,
   DiscIcon,
+  DownloadSimpleIcon,
   FilmSlateIcon,
   FolderOpenIcon,
   FunnelIcon,
@@ -32,6 +33,7 @@ import { useResourceRoot } from "../hooks/useResourceRoot";
 import { formatBytes } from "../lib/format";
 import { kindOf } from "../lib/kind";
 import { copyText } from "../lib/links";
+import { buildExternalPlayers, detectClientOS, downloadM3uPlaylist } from "../lib/externalPlayers";
 import { basename, join, parent } from "../lib/path";
 import { loadPreferredExternal, savePreferredExternal } from "../lib/playerPrefs";
 import { subscribeProgress, watched } from "../lib/progress";
@@ -416,33 +418,24 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     setExtMenu(null);
   };
 
-  const extOptions = (links: LibraryExternalLinks): { label: string; href: string }[] => {
-    const ua = navigator.userAgent;
-    const isAppleMobile = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-    const isMac = /Macintosh/.test(ua) && !isAppleMobile;
-    const base = isAppleMobile
-      ? [
-          { label: "Infuse", href: links.infuse_url },
-          { label: "VidHub", href: links.vidhub_url },
-          { label: "SenPlayer", href: links.senplayer_url },
-          { label: "VLC", href: links.vlc_url },
-        ]
-      : isMac
-        ? [
-            { label: "IINA", href: links.iina_url },
-            { label: "Infuse", href: links.infuse_url },
-            { label: "VidHub", href: links.vidhub_url },
-            { label: "MPV", href: links.mpv_url },
-            { label: "VLC", href: links.vlc_url },
-          ]
-        : [
-            { label: "PotPlayer", href: links.potplayer_url },
-            { label: "MPV", href: links.mpv_url },
-            { label: "VLC", href: links.vlc_url },
-          ];
-    if (!preferredExt) return base;
-    return [...base].sort((a, b) => (a.label === preferredExt ? -1 : b.label === preferredExt ? 1 : 0));
-  };
+  const clientOS = detectClientOS();
+  const siteTitle = useSession(state => state.settings.site_title) || "115List";
+
+  const extOptions = (links: LibraryExternalLinks) =>
+    buildExternalPlayers({
+      streamUrl: links.stream_url,
+      subUrl: links.sub_url,
+      title: displayTitle,
+      siteTitle,
+      username: me?.username,
+      preferred: preferredExt,
+    });
+
+  const matchedPreferred = useMemo(() => {
+    if (!preferredExt) return "";
+    const osList = buildExternalPlayers({ streamUrl: "https://example.com/v.mp4", os: clientOS.os });
+    return osList.some(p => p.label === preferredExt && p.kind !== "connector") ? preferredExt : "";
+  }, [preferredExt, clientOS.os]);
 
   return (
     <Sheet open onClose={handleClose} width={860} title={isTV ? "剧集详情" : "影片详情"}>
@@ -500,7 +493,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                 {!isGuest(me) && (
                   <button type="button" disabled={extBusy} className="btn h-10 bg-white/12 px-3.5 text-[14px] text-white hover:bg-white/20"
                     onClick={e => void openExternalMenu(e)}>
-                    <MonitorPlayIcon size={15} />{extBusy ? "获取中…" : "外部播放器"}<CaretDownIcon size={12} />
+                    <MonitorPlayIcon size={15} />{extBusy ? "获取中…" : matchedPreferred ? `外部播放 · ${matchedPreferred}` : `外部播放 · ${clientOS.label}`}<CaretDownIcon size={12} />
                   </button>
                 )}
                 {meta?.trailer && (
@@ -565,9 +558,10 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
             </div>
             <div className="aspect-video w-full bg-black">
               <iframe
-                src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(meta.trailer.key)}?autoplay=1&rel=0`}
+                src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(meta.trailer.key)}?autoplay=1&rel=0&playsinline=1&origin=${encodeURIComponent(window.location.origin)}`}
                 title={meta.trailer.name || "预告片"}
-                allow="autoplay; encrypted-media; picture-in-picture"
+                referrerPolicy="strict-origin-when-cross-origin"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
                 allowFullScreen
                 className="size-full border-0"
               />
@@ -944,17 +938,26 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
           y={extMenu.y}
           onClose={() => setExtMenu(null)}
           entries={[
-            { heading: "用外部播放器打开" },
+            { heading: `已识别 ${clientOS.label} 播放器` },
             ...extOptions(extMenu.links).map(p => ({
-              label: p.label === preferredExt ? `${p.label}（常用）` : p.label,
+              label: p.kind === "connector" ? `${p.label}（${p.badge ?? "媒体库"}）` : p.label === preferredExt ? `${p.label}（常用）` : p.label,
               icon: <MonitorPlayIcon size={15} />,
               run: () => {
-                savePreferredExternal(p.label);
-                setPreferredExt(p.label);
+                if (p.kind !== "connector") {
+                  savePreferredExternal(p.label);
+                  setPreferredExt(p.label);
+                } else {
+                  toast.success("已唤起小幻影视", "确认后即可浏览当前 OpenList 片库");
+                }
                 window.location.href = p.href;
               },
             })),
             "divider" as const,
+            {
+              label: "下载 .m3u 播放文件",
+              icon: <DownloadSimpleIcon size={15} />,
+              run: () => { downloadM3uPlaylist(displayTitle, extMenu.links.stream_url); toast.success("已生成 .m3u 播放列表"); },
+            },
             {
               label: "复制直链地址",
               icon: <CopyIcon size={15} />,

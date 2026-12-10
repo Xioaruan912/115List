@@ -129,12 +129,15 @@ it("renders studio strip, studio filmography wall, director/cast strip, person f
   expect(onFilterStudio).toHaveBeenCalledWith("A24");
 
   fireEvent.click(screen.getByRole("button", { name: /看预告/ }));
-  expect(await screen.findByTitle("Official Trailer")).toBeTruthy();
+  const trailerFrame = await screen.findByTitle("Official Trailer") as HTMLIFrameElement;
+  expect(trailerFrame.getAttribute("referrerpolicy")).toBe("strict-origin-when-cross-origin");
+  expect(trailerFrame.src).toContain("origin=");
 
   fireEvent.click(screen.getByRole("button", { name: /克里斯托弗·诺兰/ }));
   await screen.findByText("克里斯托弗·诺兰 的作品");
   expect(await screen.findByText("奥本海默")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: /外部播放器/ }));
+  fireEvent.click(screen.getByRole("button", { name: /外部播放/ }));
   await screen.findByText("复制直链地址");
+  await screen.findByText("下载 .m3u 播放文件");
 });
