@@ -782,6 +782,10 @@ func (r *Resources) probe115ShareSnap(ctx context.Context, code, pass string) (c
 }
 
 func parse115ShareSnapJSON(body []byte) (cachedShareSnap, int, bool) {
+	return parse115ShareSnapJSONAt(body, time.Now())
+}
+
+func parse115ShareSnapJSONAt(body []byte, now time.Time) (cachedShareSnap, int, bool) {
 	var resp struct {
 		State bool   `json:"state"`
 		Errno int    `json:"errno"`
@@ -791,6 +795,8 @@ func parse115ShareSnapJSON(body []byte) (cachedShareSnap, int, bool) {
 			Shareinfo struct {
 				ShareTitle   string          `json:"share_title"`
 				FileSize     json.RawMessage `json:"file_size"`
+				ShareState   json.RawMessage `json:"share_state"`
+				ExpireTime   json.RawMessage `json:"expire_time"`
 				ForbidReason string          `json:"forbid_reason"`
 			} `json:"shareinfo"`
 		} `json:"data"`
@@ -801,7 +807,15 @@ func parse115ShareSnapJSON(body []byte) (cachedShareSnap, int, bool) {
 	if !resp.State {
 		return cachedShareSnap{alive: false}, resp.Errno, true
 	}
-	if strings.TrimSpace(resp.Data.Shareinfo.ForbidReason) != "" && resp.Data.Count == 0 {
+	// 115 still returns state=true and count>0 with a populated file list even
+	// after a share expires (e.g. share_state=7, forbid_reason="链接已过期").
+	if strings.TrimSpace(resp.Data.Shareinfo.ForbidReason) != "" {
+		return cachedShareSnap{alive: false}, resp.Errno, true
+	}
+	if st := parseFlexInt64(resp.Data.Shareinfo.ShareState); st != 0 && st != 1 {
+		return cachedShareSnap{alive: false}, resp.Errno, true
+	}
+	if exp := parseFlexInt64(resp.Data.Shareinfo.ExpireTime); exp > 0 && exp <= now.Unix() {
 		return cachedShareSnap{alive: false}, resp.Errno, true
 	}
 	sz := parseFlexInt64(resp.Data.Shareinfo.FileSize)

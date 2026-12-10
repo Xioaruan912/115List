@@ -1,6 +1,9 @@
 package tgvio
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestMatchesQueryRejectsGenericReleaseWordNoise(t *testing.T) {
 	if matchesQuery("[SweetSub] Another Layer S01E13 END", "Another End") {
@@ -57,5 +60,51 @@ func TestDedupeHitsPrefersHealthyQualityMagnetsOverZeroSeederJunk(t *testing.T) 
 	out := dedupeHits(batches)
 	if len(out) != 2 || out[0].ID != "magnet:2222" {
 		t.Fatalf("expected healthy 4K pack first, got %+v", out)
+	}
+}
+
+func TestParse115ShareSnapJSONRejectsExpiredWithPopulatedList(t *testing.T) {
+	now := time.Unix(1796868000, 0)
+	cases := []struct {
+		name      string
+		body      string
+		wantAlive bool
+	}{
+		{
+			name:      "expired share with count=1 and forbid_reason",
+			body:      `{"state":true,"errno":0,"data":{"count":1,"shareinfo":{"share_title":"海边的曼彻斯特 (2016)","file_size":42289957296,"share_state":7,"forbid_reason":"链接已过期","expire_time":1775975970}}}`,
+			wantAlive: false,
+		},
+		{
+			name:      "non-1 share_state without forbid_reason",
+			body:      `{"state":true,"errno":0,"data":{"count":1,"shareinfo":{"share_title":"demo","file_size":1024,"share_state":7,"forbid_reason":"","expire_time":-1}}}`,
+			wantAlive: false,
+		},
+		{
+			name:      "past expire_time without forbid_reason",
+			body:      `{"state":true,"errno":0,"data":{"count":1,"shareinfo":{"share_title":"demo","file_size":1024,"share_state":1,"forbid_reason":"","expire_time":1775975970}}}`,
+			wantAlive: false,
+		},
+		{
+			name:      "live permanent share",
+			body:      `{"state":true,"errno":0,"data":{"count":1,"shareinfo":{"share_title":"有效资源","file_size":1024,"share_state":1,"forbid_reason":"","expire_time":-1}}}`,
+			wantAlive: true,
+		},
+		{
+			name:      "live time-limited share",
+			body:      `{"state":true,"errno":0,"data":{"count":1,"shareinfo":{"share_title":"有效限时资源","file_size":2048,"share_state":1,"forbid_reason":"","expire_time":1796906956}}}`,
+			wantAlive: true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			snap, _, ok := parse115ShareSnapJSONAt([]byte(tc.body), now)
+			if !ok {
+				t.Fatalf("expected valid JSON parse")
+			}
+			if snap.alive != tc.wantAlive {
+				t.Fatalf("alive=%v, want %v (snap=%+v)", snap.alive, tc.wantAlive, snap)
+			}
+		})
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	driver115 "github.com/SheltonZhu/115driver/pkg/driver"
 )
@@ -51,8 +52,14 @@ func (d *Pan115) ShareSnap(ctx context.Context, shareCode, receiveCode, dirID st
 		}
 		if offset == 0 {
 			out.Title, out.Count = resp.Data.Shareinfo.ShareTitle, resp.Data.Count
-			if reason := strings.TrimSpace(resp.Data.Shareinfo.ForbidReason); reason != "" && len(resp.Data.List) == 0 {
+			if reason := strings.TrimSpace(resp.Data.Shareinfo.ForbidReason); reason != "" {
 				return nil, fmt.Errorf("115 share: %s", reason)
+			}
+			if st := int64(resp.Data.Shareinfo.ShareState); st != 0 && st != 1 {
+				return nil, fmt.Errorf("115 share: 分享已失效 (state=%d)", st)
+			}
+			if exp := resp.Data.Shareinfo.ExpireTime; exp > 0 && exp <= time.Now().Unix() {
+				return nil, fmt.Errorf("115 share: 链接已过期")
 			}
 		}
 		for _, f := range resp.Data.List {
