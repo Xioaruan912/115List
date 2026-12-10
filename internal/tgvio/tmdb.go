@@ -63,6 +63,10 @@ type Poster struct {
 	// "日韩", "其他") from TMDB original_language and origin/production countries.
 	Region      string `json:"region,omitempty"`
 	RegionKnown bool   `json:"region_known,omitempty"`
+	// Studios holds canonical production studio / distributor / network labels
+	// (e.g. A24, 漫威影业, HBO, Netflix) for library filtering and similarity.
+	Studios      []string `json:"studios,omitempty"`
+	StudiosKnown bool     `json:"studios_known,omitempty"`
 	// Collection: the film's TMDB series (from its details only; 0 in search results).
 	Collection     int    `json:"collection,omitempty"`
 	CollectionName string `json:"collection_name,omitempty"`
@@ -464,7 +468,9 @@ type tmdbItem struct {
 	ProductionCountries []struct {
 		ISO string `json:"iso_3166_1"`
 	} `json:"production_countries"`
-	GenreIDs []int `json:"genre_ids"` // in search results
+	ProductionCompanies []RawStudio `json:"production_companies"`
+	Networks            []RawStudio `json:"networks"`
+	GenreIDs            []int       `json:"genre_ids"` // in search results
 	Genres        []struct {
 		ID int `json:"id"`
 	} `json:"genres"` // in details
@@ -607,9 +613,11 @@ func (i tmdbItem) poster(kind string) *Poster {
 		}
 	}
 	region := RegionOf(i.OriginalLanguage, countries)
+	studios := PosterStudioLabels(ExtractStudios(kind, i.ProductionCompanies, i.Networks))
 	p := &Poster{Kind: kind, ID: i.ID, Title: title, Original: original, Year: year, Poster: i.PosterPath,
 		Backdrop: i.BackdropPath, Overview: i.Overview, Rating: i.VoteAverage, Cat: CategoryOf(kind, genres),
-		Genres: GenresOf(genres), GenresKnown: true, Region: region, RegionKnown: region != "", At: time.Now().Unix(), Rev: cleanerRev}
+		Genres: GenresOf(genres), GenresKnown: true, Region: region, RegionKnown: region != "",
+		Studios: studios, StudiosKnown: len(studios) > 0, At: time.Now().Unix(), Rev: cleanerRev}
 	if i.BelongsToCollection != nil && i.BelongsToCollection.ID > 0 {
 		p.Collection, p.CollectionName = i.BelongsToCollection.ID, i.BelongsToCollection.Name
 	}
@@ -1014,7 +1022,10 @@ func (t *TMDB) Details(ctx context.Context, kind string, id int) (*Poster, error
 	if err := t.get(ctx, kind+"/"+strconv.Itoa(id), nil, &item); err != nil {
 		return nil, err
 	}
-	return item.poster(kind), nil
+	p := item.poster(kind)
+	p.RegionKnown = true
+	p.StudiosKnown = true
+	return p, nil
 }
 
 // lookup finds the best poster for a name (its season's, for a season), or a "none" entry.
@@ -1618,13 +1629,21 @@ func (t *TMDB) Set(name, dir string, p *Poster) {
 // folder they were seen in: the material for a library page.
 func (t *TMDB) Library() []Poster {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	out := make([]Poster, 0, len(t.entries))
+	changed := false
 	for _, entry := range t.entries {
 		if !entry.None && entry.Dir != "" && entry.ID > 0 && entry.Name != "" {
+			wasKnown := entry.Cat != "" && entry.GenresKnown && entry.RegionKnown && entry.StudiosKnown
+			pending := t.wantCategoryLocked(entry)
+			if !wasKnown && !pending && entry.StudiosKnown {
+				changed = true
+			}
 			out = append(out, *entry)
-			t.wantCategoryLocked(entry)
 		}
+	}
+	t.mu.Unlock()
+	if changed {
+		t.save()
 	}
 	return out
 }
@@ -1632,15 +1651,15 @@ func (t *TMDB) Library() []Poster {
 // IsMediaFile reports whether a name is a video (or disc image) rather than a folder.
 func IsMediaFile(name string) bool { return mediaExt.MatchString(name) }
 
-// wantCategoryLocked queues an entry missing its category, genres, or region for a
-// details call (or fills it immediately from detailsMemo), reporting whether
+// wantCategoryLocked queues an entry missing its category, genres, region, or studios
+// for a details call (or fills it immediately from detailsMemo), reporting whether
 // enrichment is still pending.
 func (t *TMDB) wantCategoryLocked(entry *Poster) bool {
-	if entry.None || (entry.Cat != "" && entry.GenresKnown && entry.RegionKnown) || entry.ID == 0 || (entry.Kind != "movie" && entry.Kind != "tv") {
+	if entry.None || (entry.Cat != "" && entry.GenresKnown && entry.RegionKnown && entry.StudiosKnown) || entry.ID == 0 || (entry.Kind != "movie" && entry.Kind != "tv") {
 		return false
 	}
 	key := entry.Kind + "/" + strconv.Itoa(entry.ID)
-	if cached, _, ok := detailsMemo.get(key + "/" + t.Config().Language); ok && cached != nil && !cached.None && cached.GenresKnown && cached.RegionKnown {
+	if cached, _, ok := detailsMemo.get(key + "/" + t.Config().Language); ok && cached != nil && !cached.None && cached.GenresKnown && cached.RegionKnown && cached.StudiosKnown {
 		if entry.Cat == "" {
 			entry.Cat = cached.Cat
 		}
@@ -1652,6 +1671,10 @@ func (t *TMDB) wantCategoryLocked(entry *Poster) bool {
 			entry.Region = cached.Region
 		}
 		entry.RegionKnown = true
+		if len(cached.Studios) > 0 {
+			entry.Studios = append([]string(nil), cached.Studios...)
+		}
+		entry.StudiosKnown = true
 		if entry.Collection == 0 && cached.Collection > 0 {
 			entry.Collection = cached.Collection
 			entry.CollectionName = cached.CollectionName
@@ -1684,10 +1707,11 @@ func (t *TMDB) enrichWork() {
 			continue
 		}
 		p.RegionKnown = true
+		p.StudiosKnown = true
 		detailsMemo.put(job[0]+"/"+job[1]+"/"+t.Config().Language, p)
 		t.mu.Lock()
 		for key, entry := range t.entries {
-			if entry.Kind == job[0] && entry.ID == id && (entry.Cat == "" || !entry.GenresKnown || !entry.RegionKnown) {
+			if entry.Kind == job[0] && entry.ID == id && (entry.Cat == "" || !entry.GenresKnown || !entry.RegionKnown || !entry.StudiosKnown) {
 				filled := *entry // entries are shared read-only once stored
 				if filled.Cat == "" {
 					filled.Cat = p.Cat
@@ -1700,6 +1724,10 @@ func (t *TMDB) enrichWork() {
 					filled.Region = p.Region
 				}
 				filled.RegionKnown = true
+				if len(p.Studios) > 0 {
+					filled.Studios = append([]string(nil), p.Studios...)
+				}
+				filled.StudiosKnown = true
 				if filled.Collection == 0 && p.Collection > 0 {
 					filled.Collection = p.Collection
 					filled.CollectionName = p.CollectionName

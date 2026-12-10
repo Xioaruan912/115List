@@ -6,7 +6,7 @@ import { useLocation } from "wouter";
 import { adult, isAdultPath } from "../api/adult";
 import * as fs from "../api/fs";
 import { libraryExtra, type LibraryList } from "../api/libraryExtra";
-import { categoryCounts, categoryOf, genreCounts, library, libraryNews, posterSrc, type Category, type LibraryItem, type NewsItem } from "../api/posters";
+import { categoryCounts, categoryOf, genreCounts, library, libraryNews, posterSrc, studioCounts, type Category, type LibraryItem, type NewsItem } from "../api/posters";
 import { libraryDuplicates, relocateLibraryItem, consolidateLibrary, watchlist, type ConsolidateItem, type LibraryDupCopy, type LibraryDupGroup, type MisplacedItem, type MissingEpisodeGap, type WatchlistItem } from "../api/watchlist";
 import { CategoryFilter } from "../components/CategoryFilter";
 import { CinemaDetailSheet, type CinemaTarget } from "../components/CinemaDetailSheet";
@@ -56,7 +56,12 @@ function sortItems(items: LibraryItem[], key: LibrarySort): LibraryItem[] {
 function matches(item: LibraryItem, query: string): boolean {
   if (!query) return true;
   const q = query.toLowerCase();
-  return item.title.toLowerCase().includes(q) || (item.original ?? "").toLowerCase().includes(q) || basename(item.path).toLowerCase().includes(q);
+  return (
+    item.title.toLowerCase().includes(q) ||
+    (item.original ?? "").toLowerCase().includes(q) ||
+    basename(item.path).toLowerCase().includes(q) ||
+    (item.studios ?? []).some(s => s.toLowerCase().includes(q))
+  );
 }
 
 function useProgressTick(): number {
@@ -293,6 +298,7 @@ interface LibraryView {
   sort: LibrarySort;
   cat: Category | "all";
   genre: string;
+  studio: string;
   status: StatusFilter;
   region: RegionFilter;
   decade: DecadeFilter;
@@ -849,6 +855,7 @@ function LibraryContent() {
   const [sort, setSort] = useState<LibrarySort>(saved.sort ?? "recent");
   const [cat, setCat] = useState<Category | "all">(saved.cat ?? "all");
   const [genre, setGenre] = useState<string>(saved.genre ?? "all");
+  const [studioFilter, setStudioFilter] = useState<string>(saved.studio ?? "all");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>(saved.status ?? "all");
   const [regionFilter, setRegionFilter] = useState<RegionFilter>(saved.region ?? "all");
   const [decadeFilter, setDecadeFilter] = useState<DecadeFilter>(saved.decade ?? "all");
@@ -891,6 +898,7 @@ function LibraryContent() {
       sort,
       cat,
       genre,
+      studio: studioFilter,
       status: statusFilter,
       region: regionFilter,
       decade: decadeFilter,
@@ -900,7 +908,7 @@ function LibraryContent() {
       visible,
       scroll: scrollAt.current,
     } satisfies LibraryView));
-  }, [viewKey, search, sort, cat, genre, statusFilter, regionFilter, decadeFilter, specFilter, listId, shelfDir, visible]);
+  }, [viewKey, search, sort, cat, genre, studioFilter, statusFilter, regionFilter, decadeFilter, specFilter, listId, shelfDir, visible]);
   useEffect(() => {
     const onScroll = (): void => { scrollAt.current = window.scrollY; };
     const saveScroll = () => sessionStorage.setItem(viewKey, JSON.stringify({ ...savedView(viewKey), scroll: scrollAt.current }));
@@ -930,13 +938,16 @@ function LibraryContent() {
   );
   const genres = useMemo(() => genreCounts(catPool), [catPool]);
   const chosenGenre = genres.some(([g]) => g === genre) ? genre : "all";
-  const extraFilterCount = (statusFilter !== "all" ? 1 : 0) + (regionFilter !== "all" ? 1 : 0) + (decadeFilter !== "all" ? 1 : 0) + (specFilter !== "all" ? 1 : 0);
+  const studios = useMemo(() => studioCounts(catPool), [catPool]);
+  const chosenStudio = studios.some(([s]) => s === studioFilter) ? studioFilter : "all";
+  const extraFilterCount = (statusFilter !== "all" ? 1 : 0) + (regionFilter !== "all" ? 1 : 0) + (decadeFilter !== "all" ? 1 : 0) + (specFilter !== "all" ? 1 : 0) + (chosenStudio !== "all" ? 1 : 0);
   const hasActiveFilter = !!deferred || !!shelfDir || chosen !== "all" || chosenGenre !== "all" || extraFilterCount > 0 || !!activeList;
   const resetFilters = (): void => {
     setVisible(GRID_STEP);
     setSearch("");
     setCat("all");
     setGenre("all");
+    setStudioFilter("all");
     setStatusFilter("all");
     setRegionFilter("all");
     setDecadeFilter("all");
@@ -948,6 +959,7 @@ function LibraryContent() {
     () => sortItems(
       catPool.filter(item => {
         if (chosenGenre !== "all" && !(item.genres ?? []).includes(chosenGenre)) return false;
+        if (chosenStudio !== "all" && !(item.studios ?? []).includes(chosenStudio)) return false;
         if (statusFilter !== "all") {
           const st = watchMap.get(item.path)?.status ?? "unwatched";
           if (st !== statusFilter) return false;
@@ -966,7 +978,7 @@ function LibraryContent() {
       }),
       sort,
     ),
-    [catPool, chosenGenre, statusFilter, regionFilter, decadeFilter, specFilter, watchMap, sort],
+    [catPool, chosenGenre, chosenStudio, statusFilter, regionFilter, decadeFilter, specFilter, watchMap, sort],
   );
   const individualHits = useMemo(
     () => categoryFiltered.filter(item => matches(item, deferred)),
@@ -1122,7 +1134,7 @@ function LibraryContent() {
           )}
           <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-[11px] bg-surface px-2.5 text-muted hairline focus-within:text-ink sm:w-72 sm:flex-none sm:px-3">
             <MagnifyingGlassIcon size={16} className="shrink-0" />
-            <input value={search} onChange={event => { setVisible(GRID_STEP); setSearch(event.target.value); }} placeholder="搜片名、原名" aria-label="搜索片库"
+            <input value={search} onChange={event => { setVisible(GRID_STEP); setSearch(event.target.value); }} placeholder="搜片名、原名、厂牌" aria-label="搜索片库"
               className="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink outline-none placeholder:text-faint" />
             {search && <button aria-label="清空" onClick={() => { setVisible(GRID_STEP); setSearch(""); }} className="text-faint hover:text-ink"><XIcon size={14} /></button>}
           </label>
@@ -1222,6 +1234,28 @@ function LibraryContent() {
                 ))}
               </div>
             </div>
+            {studios.length > 0 && (
+              <div className="flex items-baseline gap-2" role="group" aria-label="出品厂牌">
+                <span className="w-9 shrink-0 text-[12px] text-faint">厂牌</span>
+                <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                  <button type="button" aria-pressed={chosenStudio === "all"}
+                    onClick={() => { setVisible(GRID_STEP); setStudioFilter("all"); }}
+                    className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-10 ${chosenStudio === "all" ? "bg-raised font-medium text-ink hairline" : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
+                    全部厂牌
+                  </button>
+                  {studios.map(([s, n]) => {
+                    const active = chosenStudio === s;
+                    return (
+                      <button key={s} type="button" aria-pressed={active}
+                        onClick={() => { setVisible(GRID_STEP); setStudioFilter(active ? "all" : s); }}
+                        className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-10 ${active ? "bg-accent font-medium text-accent-ink" : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
+                        <span className="tabular">{s}<span className={`ml-1 text-[11px] ${active ? "opacity-75" : "text-faint"}`}>{n}</span></span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -1448,6 +1482,12 @@ function LibraryContent() {
         onClose={() => setCinemaTarget(null)}
         onOpenDir={dir => navigate(encodePath(dir))}
         onAddToList={it => setAddListTarget(it)}
+        onFilterStudio={studioName => {
+          setCinemaTarget(null);
+          setVisible(GRID_STEP);
+          setStudioFilter(studioName);
+          setMoreFiltersOpen(true);
+        }}
       />
       <LibraryStrmSheet open={strmOpen} onClose={() => setStrmOpen(false)} />
       <AddToListSheet item={addListTarget} lists={customLists} onClose={() => setAddListTarget(null)} />

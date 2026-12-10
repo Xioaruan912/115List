@@ -3,12 +3,14 @@ import {
   BellSimpleIcon,
   BookmarkSimpleIcon,
   BroomIcon,
+  BuildingsIcon,
   CaretDownIcon,
   CheckIcon,
   CopyIcon,
   DiscIcon,
   FilmSlateIcon,
   FolderOpenIcon,
+  FunnelIcon,
   LinkIcon,
   MagnetIcon,
   MonitorPlayIcon,
@@ -23,7 +25,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { follow } from "../api/follow";
 import * as fs from "../api/fs";
-import { libraryExtra, type LibraryExternalLinks, type PersonCredit } from "../api/libraryExtra";
+import { libraryExtra, type LibraryExternalLinks, type PersonCredit, type StudioCredit } from "../api/libraryExtra";
 import { posterSrc, type LibraryItem } from "../api/posters";
 import { series as fetchSeries, type FilmPart, type SeriesEpisode } from "../api/series";
 import { useResourceRoot } from "../hooks/useResourceRoot";
@@ -69,12 +71,13 @@ function aired(date?: string): boolean {
 let pTick = 0;
 subscribeProgress(() => { pTick++; });
 
-export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddToList }: {
+export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddToList, onFilterStudio }: {
   target: CinemaTarget | null;
   allItems: LibraryItem[];
   onClose: () => void;
   onOpenDir: (dir: string) => void;
   onAddToList?: (item: LibraryItem) => void;
+  onFilterStudio?: (studioName: string) => void;
 }) {
   useSyncExternalStore(subscribeProgress, () => pTick);
   const client = useQueryClient();
@@ -86,6 +89,8 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const [pickedSeasonDir, setPickedSeasonDir] = useState<string>("");
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [selectedPerson, setSelectedPerson] = useState<PersonCredit | null>(null);
+  const [selectedStudio, setSelectedStudio] = useState<StudioCredit | null>(null);
+  const [brokenLogos, setBrokenLogos] = useState<Record<string, boolean>>({});
   const [extMenu, setExtMenu] = useState<{ open: boolean; x: number; y: number; links: LibraryExternalLinks } | null>(null);
   const [extBusy, setExtBusy] = useState(false);
   const [preferredExt, setPreferredExt] = useState(() => loadPreferredExternal());
@@ -97,6 +102,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     setPickedSeasonDir("");
     setTrailerOpen(false);
     setSelectedPerson(null);
+    setSelectedStudio(null);
     setExtMenu(null);
   }, [target]);
   const activeDir = useMemo(() => {
@@ -146,6 +152,14 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     queryKey: ["library-person", selectedPerson?.id],
     queryFn: () => libraryExtra.person(selectedPerson!.id),
     enabled: !!selectedPerson && selectedPerson.id > 0,
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
+
+  const studioQuery = useQuery({
+    queryKey: ["library-studio", selectedStudio?.kind, selectedStudio?.id],
+    queryFn: () => libraryExtra.studio(selectedStudio!.kind, selectedStudio!.id, selectedStudio!.name),
+    enabled: !!selectedStudio && selectedStudio.id > 0,
     staleTime: 10 * 60_000,
     retry: false,
   });
@@ -373,6 +387,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const similarInLibrary = useMemo(() => {
     const recSet = new Set(meta?.recommendations ?? []);
     const genreSet = new Set(item.genres ?? []);
+    const studioSet = new Set([...(item.studios ?? []), ...(meta?.studios?.map(s => s.name) ?? [])]);
     const scored: { it: LibraryItem; score: number }[] = [];
     for (const cand of allItems) {
       if (cand.kind === item.kind && cand.id === item.id) continue;
@@ -382,6 +397,9 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
       if (cand.kind === item.kind) s += 8;
       for (const g of cand.genres ?? []) {
         if (genreSet.has(g)) s += 15;
+      }
+      for (const st of cand.studios ?? []) {
+        if (studioSet.has(st)) s += 30;
       }
       if (s > 15) scored.push({ it: cand, score: s + (cand.rating ?? 0) });
     }
@@ -394,6 +412,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     setPickedSeasonDir("");
     setTrailerOpen(false);
     setSelectedPerson(null);
+    setSelectedStudio(null);
     setExtMenu(null);
   };
 
@@ -429,7 +448,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     <Sheet open onClose={handleClose} width={860} title={isTV ? "剧集详情" : "影片详情"}>
       <div className="space-y-5">
         {(overrideItem || (target.kind === "collection" && activeMovie)) && (
-          <button type="button" className="btn btn-ghost h-9 px-3 text-[13.5px] text-muted" onClick={() => { setOverrideItem(null); setActiveMovie(null); setSelectedPerson(null); setTrailerOpen(false); }}>
+          <button type="button" className="btn btn-ghost h-9 px-3 text-[13.5px] text-muted" onClick={() => { setOverrideItem(null); setActiveMovie(null); setSelectedPerson(null); setSelectedStudio(null); setTrailerOpen(false); }}>
             {overrideItem ? "返回上一部" : `返回「${target.kind === "collection" ? target.name : ""}」合集`}
           </button>
         )}
@@ -556,6 +575,148 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
           </div>
         )}
 
+        {/* Studios & Networks strip */}
+        {(meta?.studios?.length || (metaQuery.isPending && item.studios?.length)) ? (
+          <div className="space-y-2.5">
+            <h3 className="text-[15px] font-semibold text-ink">出品与发行</h3>
+            <Strip className="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none]">
+              {meta?.studios?.length
+                ? meta.studios.map(st => {
+                    const key = `${st.kind}-${st.id}`;
+                    const active = selectedStudio?.kind === st.kind && selectedStudio?.id === st.id;
+                    const hasLogo = !!st.logo && !brokenLogos[key];
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => {
+                          setSelectedPerson(null);
+                          setSelectedStudio(active ? null : st);
+                        }}
+                        className={`flex shrink-0 items-center gap-2 rounded-full py-1.5 pl-2.5 pr-3.5 text-left transition-colors ${
+                          active ? "bg-accent text-accent-ink" : "bg-surface text-ink hairline hover:bg-[var(--hover)]"
+                        }`}
+                      >
+                        {hasLogo ? (
+                          <span className="inline-flex h-[22px] min-w-[28px] shrink-0 items-center justify-center rounded-[6px] bg-[#eceef2] px-1.5 shadow-[inset_0_0_0_1px_rgba(0,0,0,0.08)]">
+                            <img
+                              src={st.logo}
+                              alt=""
+                              onError={() => setBrokenLogos(p => ({ ...p, [key]: true }))}
+                              className="max-h-3.5 w-auto max-w-[52px] object-contain"
+                            />
+                          </span>
+                        ) : (
+                          <BuildingsIcon size={14} className={active ? "shrink-0 text-accent-ink" : "shrink-0 text-muted"} />
+                        )}
+                        <span className="max-w-[140px] truncate text-[13px] font-medium">{st.name}</span>
+                      </button>
+                    );
+                  })
+                : item.studios?.map(name => (
+                    <span key={name} className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-surface px-3 py-1.5 text-[13px] text-muted hairline">
+                      <BuildingsIcon size={14} className="text-faint" />
+                      {name}
+                    </span>
+                  ))}
+            </Strip>
+          </div>
+        ) : null}
+
+        {/* Inline Studio Filmography Drill-down */}
+        {selectedStudio && (
+          <div className="space-y-3 rounded-[14px] bg-surface p-4 hairline">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                {selectedStudio.logo && !brokenLogos[`${selectedStudio.kind}-${selectedStudio.id}`] ? (
+                  <span className="inline-flex h-7 min-w-[36px] shrink-0 items-center justify-center rounded-[7px] bg-[#eceef2] px-2 shadow-[inset_0_0_0_1px_rgba(0,0,0,0.08)]">
+                    <img src={selectedStudio.logo} alt="" className="max-h-4 w-auto max-w-[68px] object-contain" />
+                  </span>
+                ) : (
+                  <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[var(--hover)] text-muted">
+                    <BuildingsIcon size={16} />
+                  </span>
+                )}
+                <div className="min-w-0">
+                  <p className="truncate text-[14.5px] font-semibold text-ink">{selectedStudio.name} 作品</p>
+                  {(() => {
+                    const orig = selectedStudio.original_name && selectedStudio.original_name !== selectedStudio.name ? selectedStudio.original_name : "";
+                    const country = studioQuery.data?.origin_country || "";
+                    const sub = [orig, country].filter(Boolean).join(" · ");
+                    return sub ? <p className="truncate text-[12px] text-muted">{sub}</p> : null;
+                  })()}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {onFilterStudio && (studioQuery.data?.in_library.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => onFilterStudio(selectedStudio.name)}
+                    className="btn btn-line h-8 px-2.5 text-[12px]"
+                  >
+                    <FunnelIcon size={13} />在片库中筛选
+                  </button>
+                )}
+                <button type="button" aria-label="关闭厂牌作品墙" className="icon-btn size-8" onClick={() => setSelectedStudio(null)}>
+                  <XIcon size={15} />
+                </button>
+              </div>
+            </div>
+            {studioQuery.isPending && <p className="text-[13px] text-muted">正在读取厂牌作品…</p>}
+            {studioQuery.isError && <p className="text-[13px] text-muted">暂时无法读取厂牌作品</p>}
+            {studioQuery.data && (
+              <>
+                {studioQuery.data.in_library.length === 0 && studioQuery.data.missing.length === 0 && (
+                  <p className="text-[13px] text-muted">暂无代表作记录</p>
+                )}
+                {studioQuery.data.in_library.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-[12.5px] font-medium text-accent-text">片库已有 ({studioQuery.data.in_library.length})</p>
+                    <Strip className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none]">
+                      {studioQuery.data.in_library.map(w => (
+                        <button key={`${w.kind}-${w.id}`} type="button" onClick={() => switchToItem(w)} className="w-[96px] shrink-0 text-left group/sw">
+                          <div className="aspect-[2/3] overflow-hidden rounded-[9px] bg-[var(--hover)] hairline">
+                            {w.poster
+                              ? <img src={posterSrc(w.poster, "w185")} alt="" className="size-full object-cover transition-transform duration-300 group-hover/sw:scale-105" />
+                              : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={20} /></span>}
+                          </div>
+                          <p className="mt-1.5 truncate text-[12.5px] font-medium text-ink">{w.title}</p>
+                          <p className="text-[11.5px] text-muted tabular">{w.year || ""}</p>
+                        </button>
+                      ))}
+                    </Strip>
+                  </div>
+                )}
+                {studioQuery.data.missing.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-[12.5px] font-medium text-muted">未入库代表作 ({studioQuery.data.missing.length})</p>
+                    <Strip className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none]">
+                      {studioQuery.data.missing.map(w => (
+                        <div key={`${w.kind}-${w.id}`} className="w-[96px] shrink-0 text-left">
+                          <div className="relative aspect-[2/3] overflow-hidden rounded-[9px] bg-[var(--hover)] hairline opacity-80">
+                            {w.poster
+                              ? <img src={w.poster} alt="" className="size-full object-cover" />
+                              : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={20} /></span>}
+                            {finder.enabled && (
+                              <button type="button" onClick={() => openFinder(w.title, parent(seriesDir) || "/影视库")}
+                                className="absolute inset-x-1.5 bottom-1.5 flex items-center justify-center gap-1 rounded-full bg-black/75 py-1 text-[11px] font-medium text-white backdrop-blur-md hover:bg-black">
+                                <MagnetIcon size={11} />找资源
+                              </button>
+                            )}
+                          </div>
+                          <p className="mt-1.5 truncate text-[12.5px] font-medium text-ink">{w.title}</p>
+                          <p className="text-[11.5px] text-muted tabular">{w.year || ""}</p>
+                        </div>
+                      ))}
+                    </Strip>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
         {/* Director & Cast strip */}
         {peopleList.length > 0 && (
           <div className="space-y-2.5">
@@ -568,7 +729,10 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                     key={person.id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setSelectedPerson(active ? null : person)}
+                    onClick={() => {
+                      setSelectedStudio(null);
+                      setSelectedPerson(active ? null : person);
+                    }}
                     className={`flex shrink-0 items-center gap-2.5 rounded-full py-1.5 pl-1.5 pr-3.5 text-left transition-colors ${
                       active ? "bg-accent text-accent-ink" : "bg-surface text-ink hairline hover:bg-[var(--hover)]"
                     }`}
@@ -639,7 +803,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                         <div key={`${w.kind}-${w.id}`} className="w-[96px] shrink-0 text-left">
                           <div className="relative aspect-[2/3] overflow-hidden rounded-[9px] bg-[var(--hover)] hairline opacity-80">
                             {w.poster
-                              ? <img src={w.poster} alt="" loading="lazy" className="size-full object-cover" />
+                              ? <img src={w.poster} alt="" className="size-full object-cover" />
                               : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={20} /></span>}
                             {finder.enabled && (
                               <button type="button" onClick={() => openFinder(w.title, parent(seriesDir) || "/影视库")}

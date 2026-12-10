@@ -159,6 +159,7 @@ func Init(e *gin.Engine) {
 	auth.POST("/tgvio/library/consolidate", middlewares.AuthNotGuest, handles.TgvioLibraryConsolidate)
 	auth.GET("/tgvio/library/meta", middlewares.AuthNotGuest, handles.TgvioLibraryMeta)
 	auth.GET("/tgvio/library/person", middlewares.AuthNotGuest, handles.TgvioLibraryPerson)
+	auth.GET("/tgvio/library/studio", middlewares.AuthNotGuest, handles.TgvioLibraryStudio)
 	auth.GET("/tgvio/library/lists", middlewares.AuthNotGuest, handles.TgvioLibraryListsGet)
 	auth.POST("/tgvio/library/lists", middlewares.AuthNotGuest, handles.TgvioLibraryListsMutate)
 	auth.POST("/tgvio/library/lists/share", middlewares.AuthNotGuest, handles.TgvioLibraryListShare)

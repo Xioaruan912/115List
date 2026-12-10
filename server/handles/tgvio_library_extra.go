@@ -180,7 +180,96 @@ func TgvioLibraryMeta(c *gin.Context) {
 		ca.Avatar = posterURL("w185", ca.Avatar)
 		resp.Cast[i] = ca
 	}
+	resp.Studios = make([]tgvio.StudioCredit, len(meta.Studios))
+	for i, st := range meta.Studios {
+		st.Logo = posterURL("w185", st.Logo)
+		resp.Studios[i] = st
+	}
 	common.SuccessResp(c, resp)
+}
+
+// TgvioLibraryStudio: GET /api/tgvio/library/studio?kind=company|network&id=&name=
+func TgvioLibraryStudio(c *gin.Context) {
+	kind := strings.TrimSpace(c.Query("kind"))
+	id, err := strconv.Atoi(strings.TrimSpace(c.Query("id")))
+	if (kind != "company" && kind != "network") || id <= 0 {
+		common.ErrorStrResp(c, "kind and id are required", 400)
+		return
+	}
+	if !posters().Enabled() {
+		common.ErrorStrResp(c, "TMDB is not configured", 400)
+		return
+	}
+	profile, err := posters().Studio(c.Request.Context(), kind, id)
+	if err != nil || profile == nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	ownedMap := accessibleLibraryMap(c)
+	inLib := make([]libraryItem, 0)
+	missing := make([]tgvio.PersonWork, 0, 12)
+	seenOwned := map[string]bool{}
+	for _, w := range profile.Works {
+		key := w.Kind + "/" + strconv.Itoa(w.ID)
+		if own, ok := ownedMap[key]; ok {
+			if !seenOwned[key] {
+				seenOwned[key] = true
+				inLib = append(inLib, own.item)
+			}
+			continue
+		}
+		if len(missing) < 12 && w.Poster != "" {
+			cp := w
+			cp.Poster = posterURL("w342", cp.Poster)
+			missing = append(missing, cp)
+		}
+	}
+
+	// Include any other library items tagged with this canonical studio label
+	// (covers titles beyond page 1 of TMDB discover).
+	wantNames := map[string]bool{}
+	if n := strings.TrimSpace(profile.Name); n != "" {
+		wantNames[strings.ToLower(n)] = true
+	}
+	if qn := strings.TrimSpace(c.Query("name")); qn != "" {
+		wantNames[strings.ToLower(qn)] = true
+	}
+	var extraLib []libraryItem
+	for key, own := range ownedMap {
+		if seenOwned[key] {
+			continue
+		}
+		matched := false
+		for _, st := range own.item.Studios {
+			if wantNames[strings.ToLower(strings.TrimSpace(st))] {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			seenOwned[key] = true
+			extraLib = append(extraLib, own.item)
+		}
+	}
+	sort.Slice(extraLib, func(i, j int) bool {
+		if extraLib[i].Rating != extraLib[j].Rating {
+			return extraLib[i].Rating > extraLib[j].Rating
+		}
+		return extraLib[i].Year > extraLib[j].Year
+	})
+	inLib = append(inLib, extraLib...)
+
+	common.SuccessResp(c, gin.H{
+		"kind":           profile.Kind,
+		"id":             profile.ID,
+		"name":           profile.Name,
+		"original_name":  profile.OriginalName,
+		"logo":           posterURL("w185", profile.Logo),
+		"origin_country": profile.OriginCountry,
+		"headquarters":   profile.Headquarters,
+		"in_library":     inLib,
+		"missing":        missing,
+	})
 }
 
 // TgvioLibraryPerson: GET /api/tgvio/library/person?id=
@@ -950,6 +1039,7 @@ type libraryMovieNFO struct {
 	Rating        float64  `xml:"rating,omitempty"`
 	TMDBID        int      `xml:"tmdbid,omitempty"`
 	Genres        []string `xml:"genre,omitempty"`
+	Studios       []string `xml:"studio,omitempty"`
 }
 
 type libraryTVNFO struct {
@@ -961,6 +1051,7 @@ type libraryTVNFO struct {
 	Rating        float64  `xml:"rating,omitempty"`
 	TMDBID        int      `xml:"tmdbid,omitempty"`
 	Genres        []string `xml:"genre,omitempty"`
+	Studios       []string `xml:"studio,omitempty"`
 }
 
 type strmVirtualFile struct {
@@ -1075,6 +1166,7 @@ func buildLibraryStrmFiles(c *gin.Context, base string, withNFO bool, useToken b
 					Rating:        it.Rating,
 					TMDBID:        it.ID,
 					Genres:        it.Genres,
+					Studios:       it.Studios,
 				}, "", "  ")
 				files = append(files, strmVirtualFile{
 					relPath: pathJoinSlash("电影", folderName, "movie.nfo"),
@@ -1116,6 +1208,7 @@ func buildLibraryStrmFiles(c *gin.Context, base string, withNFO bool, useToken b
 				Rating:        it.Rating,
 				TMDBID:        it.ID,
 				Genres:        it.Genres,
+				Studios:       it.Studios,
 			}, "", "  ")
 			files = append(files, strmVirtualFile{
 				relPath: pathJoinSlash("剧集", folderName, "tvshow.nfo"),

@@ -18,6 +18,15 @@ export interface TrailerVideo {
   lang?: string;
 }
 
+export interface StudioCredit {
+  kind: "company" | "network";
+  id: number;
+  name: string;
+  original_name?: string;
+  logo?: string;
+  curated?: boolean;
+}
+
 export interface TitleMeta {
   kind: "movie" | "tv";
   id: number;
@@ -25,6 +34,7 @@ export interface TitleMeta {
   region?: string;
   directors?: PersonCredit[];
   cast?: PersonCredit[];
+  studios?: StudioCredit[];
   trailer?: TrailerVideo;
   recommendations?: number[];
 }
@@ -46,6 +56,18 @@ export interface PersonProfile {
   avatar?: string;
   known_for?: string;
   bio?: string;
+  in_library: LibraryItem[];
+  missing: PersonWork[];
+}
+
+export interface StudioProfile {
+  kind: "company" | "network";
+  id: number;
+  name: string;
+  original_name?: string;
+  logo?: string;
+  origin_country?: string;
+  headquarters?: string;
   in_library: LibraryItem[];
   missing: PersonWork[];
 }
@@ -86,6 +108,9 @@ export const libraryExtra = {
 
   person: (id: number) =>
     get<PersonProfile>("/tgvio/library/person", { id }),
+
+  studio: (kind: "company" | "network", id: number, name?: string) =>
+    get<StudioProfile>("/tgvio/library/studio", { kind, id, name }),
 
   lists: () =>
     get<{ lists: LibraryList[] }>("/tgvio/library/lists"),

@@ -10,6 +10,7 @@ vi.mock("../api/libraryExtra", () => ({
   libraryExtra: {
     meta: vi.fn(),
     person: vi.fn(),
+    studio: vi.fn(),
     external: vi.fn(),
   },
 }));
@@ -57,6 +58,10 @@ beforeEach(() => {
     region: "欧美",
     directors: [{ id: 525, name: "克里斯托弗·诺兰", job: "导演" }],
     cast: [{ id: 10297, name: "马修·麦康纳", role: "库珀" }],
+    studios: [
+      { kind: "company", id: 41077, name: "A24", logo: "/tgvio/poster/w185/a24.png", curated: true },
+      { kind: "company", id: 174, name: "华纳兄弟", original_name: "Warner Bros. Pictures", curated: true },
+    ],
     trailer: { key: "zSWdZVtXT7E", site: "YouTube", name: "Official Trailer", type: "Trailer", official: true },
     recommendations: [27205],
   });
@@ -66,6 +71,14 @@ beforeEach(() => {
     known_for: "Directing",
     in_library: [simItem],
     missing: [{ kind: "movie", id: 872585, title: "奥本海默", year: 2023 }],
+  });
+  vi.mocked(libraryExtra.studio).mockResolvedValue({
+    kind: "company",
+    id: 41077,
+    name: "A24",
+    origin_country: "US",
+    in_library: [baseItem],
+    missing: [{ kind: "movie", id: 493922, title: "遗传厄运", year: 2018, poster: "/tgvio/poster/w342/hereditary.jpg" }],
   });
   vi.mocked(libraryExtra.external).mockResolvedValue({
     stream_url: "https://example.com/play",
@@ -82,18 +95,38 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-it("renders director/cast strip, person filmography, inline trailer, external player menu, and similar titles", async () => {
+it("renders studio strip, studio filmography wall, director/cast strip, person filmography, inline trailer, external player menu, and similar titles", async () => {
+  const onFilterStudio = vi.fn();
+  const a24Item: LibraryItem = {
+    kind: "movie",
+    id: 545611,
+    title: "瞬息全宇宙",
+    year: 2022,
+    rating: 7.8,
+    studios: ["A24"],
+    path: "/影视库/瞬息全宇宙 (2022)",
+    at: 850,
+  };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={client}>
-      <CinemaDetailSheet target={{ kind: "item", item: baseItem }} allItems={[baseItem, simItem]} onClose={() => undefined} onOpenDir={() => undefined} />
+      <CinemaDetailSheet target={{ kind: "item", item: baseItem }} allItems={[baseItem, simItem, a24Item]} onClose={() => undefined} onOpenDir={() => undefined} onFilterStudio={onFilterStudio} />
     </QueryClientProvider>,
   );
 
   await screen.findByText("克里斯托弗·诺兰");
   expect(screen.getByText("169 分钟")).toBeTruthy();
+  expect(screen.getByText("出品与发行")).toBeTruthy();
+  expect(screen.getByText("A24")).toBeTruthy();
   expect(screen.getByText("库内相似推荐")).toBeTruthy();
   expect(screen.getByText("盗梦空间")).toBeTruthy();
+  expect(screen.getByText("瞬息全宇宙")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: /A24/ }));
+  await screen.findByText("A24 作品");
+  expect(await screen.findByText("遗传厄运")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /在片库中筛选/ }));
+  expect(onFilterStudio).toHaveBeenCalledWith("A24");
 
   fireEvent.click(screen.getByRole("button", { name: /看预告/ }));
   expect(await screen.findByTitle("Official Trailer")).toBeTruthy();

@@ -293,3 +293,60 @@ func TestPickBestTrailerPrefersOfficialChineseTrailer(t *testing.T) {
 		t.Fatalf("expected zh_trailer, got %#v", got)
 	}
 }
+
+func TestExtractStudiosAndPriority(t *testing.T) {
+	// 1. A24 at index 4 of production_companies must be promoted to #1.
+	eeao := ExtractStudios("movie", []RawStudio{
+		{ID: 93105, Name: "IAC Films"},
+		{ID: 106544, Name: "AGBO", LogoPath: "/agbo.png"},
+		{ID: 114130, Name: "Ley Line Entertainment"},
+		{ID: 161506, Name: "Year of the Rat"},
+		{ID: 41077, Name: "A24", LogoPath: "/1ZXsGaFPgrgS6ZZGS37AqD5uU12.png"},
+	}, nil)
+	if len(eeao) == 0 || eeao[0].Name != "A24" || !eeao[0].Curated {
+		t.Fatalf("expected A24 promoted to #1, got %#v", eeao)
+	}
+	labels := PosterStudioLabels(eeao)
+	if len(labels) != 1 || labels[0] != "A24" {
+		t.Fatalf("expected PosterStudioLabels [A24], got %#v", labels)
+	}
+
+	// 2. Marvel Studios canonicalizes to 漫威影业 with OriginalName preserved.
+	mcu := ExtractStudios("movie", []RawStudio{{ID: 420, Name: "Marvel Studios", LogoPath: "/hUzeosd33nzE5MCNsZxCGEKTXaQ.png"}}, nil)
+	if len(mcu) != 1 || mcu[0].Name != "漫威影业" || mcu[0].OriginalName != "Marvel Studios" {
+		t.Fatalf("expected 漫威影业, got %#v", mcu)
+	}
+
+	// 3. Company ID 174 (Warner Bros.) and Network ID 174 (AMC) must not collide.
+	wb := ExtractStudios("movie", []RawStudio{{ID: 174, Name: "Warner Bros. Pictures"}}, nil)
+	amc := ExtractStudios("tv", nil, []RawStudio{{ID: 174, Name: "AMC"}})
+	if len(wb) != 1 || wb[0].Name != "华纳兄弟" {
+		t.Fatalf("expected company 174 -> 华纳兄弟, got %#v", wb)
+	}
+	if len(amc) != 1 || amc[0].Name != "AMC" || amc[0].Kind != "network" {
+		t.Fatalf("expected network 174 -> AMC, got %#v", amc)
+	}
+
+	// 4. Anime with many regional Japanese TV stations suppresses them in favor of Madhouse & 东宝.
+	var regionalNets []RawStudio
+	for i, name := range []string{"YTV", "FBS", "Chukyo TV", "RNB", "HTV", "STV", "KTK", "RKC", "RAB", "TVI", "MMT", "FCT", "TeNY"} {
+		regionalNets = append(regionalNets, RawStudio{ID: 1000 + i, Name: name})
+	}
+	anime := ExtractStudios("tv", []RawStudio{
+		{ID: 3464, Name: "Madhouse", LogoPath: "/madhouse.png"},
+		{ID: 882, Name: "TOHO", LogoPath: "/toho.png"},
+		{ID: 2883, Name: "Aniplex", LogoPath: "/aniplex.png"},
+	}, regionalNets)
+	if len(anime) != 3 || anime[0].Name != "Madhouse" || anime[1].Name != "东宝" {
+		t.Fatalf("expected [Madhouse, 东宝, Aniplex], got %#v", anime)
+	}
+
+	// 5. HBO network + HBO company on TV deduplicates to one HBO credit preferring network.
+	hbo := ExtractStudios("tv",
+		[]RawStudio{{ID: 3268, Name: "HBO", LogoPath: "/hbo_comp.png"}},
+		[]RawStudio{{ID: 49, Name: "HBO", LogoPath: "/hbo_net.png"}},
+	)
+	if len(hbo) != 1 || hbo[0].Kind != "network" || hbo[0].ID != 49 {
+		t.Fatalf("expected single network HBO (49), got %#v", hbo)
+	}
+}

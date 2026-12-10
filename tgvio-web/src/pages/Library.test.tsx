@@ -214,9 +214,9 @@ it("keeps 刚入库 and 追剧与新片 collapsed by default, toggles on demand,
 it("filters by region, decade, and 4K spec in 更多筛选 and filters by custom list", async () => {
   vi.mocked(library).mockResolvedValue({
     items: [
-      film(1, { title: "流浪地球2", year: 2023, region: "华语", uhd: true, cat: "movie", genres: ["科幻"] }),
-      film(2, { title: "寄生虫", year: 2019, region: "日韩", uhd: false, cat: "movie", genres: ["剧情"] }),
-      film(3, { title: "教父", year: 1972, region: "欧美", iso: true, cat: "movie", genres: ["犯罪"] }),
+      film(1, { title: "流浪地球2", year: 2023, region: "华语", uhd: true, cat: "movie", genres: ["科幻"], studios: ["光线影业"] }),
+      film(2, { title: "寄生虫", year: 2019, region: "日韩", uhd: false, cat: "movie", genres: ["剧情"], studios: ["CJ 娱乐"] }),
+      film(3, { title: "瞬息全宇宙", year: 2022, region: "欧美", iso: true, cat: "movie", genres: ["科幻"], studios: ["A24"] }),
     ],
     blur: false,
   });
@@ -238,6 +238,16 @@ it("filters by region, decade, and 4K spec in 更多筛选 and filters by custom
   fireEvent.click(screen.getByRole("button", { name: "4K" }));
   await screen.findByText("1 / 3 部");
   expect(screen.getByText("流浪地球2")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+  fireEvent.click(screen.getByRole("button", { name: /A24/ }));
+  await screen.findByText("1 / 3 部");
+  expect(screen.getByText("瞬息全宇宙")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索片库" }), { target: { value: "A24" } });
+  await screen.findByText("1 / 3 部");
+  expect(screen.getByText("瞬息全宇宙")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
   fireEvent.click(await screen.findByRole("button", { name: /周末科幻/ }));

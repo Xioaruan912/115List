@@ -35,6 +35,7 @@ type TitleMeta struct {
 	Region          string         `json:"region,omitempty"`
 	Directors       []PersonCredit `json:"directors,omitempty"`
 	Cast            []PersonCredit `json:"cast,omitempty"`
+	Studios         []StudioCredit `json:"studios,omitempty"`
 	Trailer         *TrailerVideo  `json:"trailer,omitempty"`
 	Recommendations []int          `json:"recommendations,omitempty"`
 }
@@ -64,7 +65,7 @@ type PersonProfile struct {
 }
 
 var (
-	metaMemo   = newMemo[*TitleMeta]("meta")
+	metaMemo   = newMemo[*TitleMeta]("meta2")
 	personMemo = newMemo[*PersonProfile]("person")
 )
 
@@ -134,7 +135,9 @@ func (t *TMDB) TitleMeta(ctx context.Context, kind string, id int) (*TitleMeta, 
 			ProductionCountries []struct {
 				ISO string `json:"iso_3166_1"`
 			} `json:"production_countries"`
-			CreatedBy []struct {
+			ProductionCompanies []RawStudio `json:"production_companies"`
+			Networks            []RawStudio `json:"networks"`
+			CreatedBy           []struct {
 				ID          int    `json:"id"`
 				Name        string `json:"name"`
 				ProfilePath string `json:"profile_path"`
@@ -191,6 +194,7 @@ func (t *TMDB) TitleMeta(ctx context.Context, kind string, id int) (*TitleMeta, 
 			ID:      id,
 			Runtime: runtime,
 			Region:  RegionOf(raw.OriginalLanguage, countries),
+			Studios: ExtractStudios(kind, raw.ProductionCompanies, raw.Networks),
 			Trailer: pickBestTrailer(raw.Videos.Results, raw.OriginalLanguage),
 		}
 		seenDir := map[int]bool{}

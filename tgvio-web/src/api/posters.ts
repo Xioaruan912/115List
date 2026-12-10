@@ -20,6 +20,8 @@ export interface Poster {
   genres?: string[];
   /** Cultural/language region ("华语", "欧美", "日韩", "其他"). */
   region?: string;
+  /** Canonical production studios, distributors, or streaming networks. */
+  studios?: string[];
   /** TMDB collection id & name for multi-part movie series. */
   collection?: number;
   collection_name?: string;
@@ -47,6 +49,38 @@ export function categoryCounts(names: string[], items: Record<string, Poster>): 
 }
 
 export const GENRE_ORDER = ["科幻", "恐怖", "惊悚", "悬疑", "动作", "犯罪", "奇幻", "冒险", "喜剧", "爱情", "剧情", "战争", "历史", "家庭", "音乐", "西部"] as const;
+
+export const STUDIO_ORDER = [
+  "A24", "漫威影业", "DC 影业", "吉卜力", "皮克斯", "迪士尼",
+  "华纳兄弟", "环球影业", "派拉蒙", "索尼影业", "二十世纪影业",
+  "传奇影业", "梦工厂", "照明娱乐", "布伦屋", "探照灯影业", "NEON",
+  "狮门影业", "卢卡斯影业", "HBO", "Netflix", "Apple TV+",
+  "Disney+", "Prime Video", "MAPPA", "飞碟社", "京都动画", "Madhouse",
+  "骨头社", "WIT Studio", "CloverWorks", "A-1 Pictures", "Production I.G",
+  "CoMix Wave", "东映动画", "东宝", "Bilibili", "腾讯视频", "爱奇艺",
+  "优酷", "正午阳光", "追光动画", "银河映像", "邵氏兄弟", "tvN",
+] as const;
+
+/** Top canonical studios/networks in a listing, prioritizing curated brands by count. */
+export function studioCounts(items: Poster[], limit = 18): [string, number][] {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    if (!item.studios?.length) continue;
+    for (const s of item.studios) {
+      counts.set(s, (counts.get(s) ?? 0) + 1);
+    }
+  }
+  const rank = new Map<string, number>(STUDIO_ORDER.map((s, i) => [s, i]));
+  return [...counts.entries()]
+    .sort((a, b) => {
+      const ka = rank.has(a[0]);
+      const kb = rank.has(b[0]);
+      if (ka !== kb) return ka ? -1 : 1;
+      if (b[1] !== a[1]) return b[1] - a[1];
+      return (rank.get(a[0]) ?? 9999) - (rank.get(b[0]) ?? 9999);
+    })
+    .slice(0, limit);
+}
 
 /** How many titles in a listing carry each thematic genre, in display order. */
 export function genreCounts(items: Poster[]): [string, number][] {
