@@ -33,6 +33,7 @@ type posterOut struct {
 	Season         int      `json:"season,omitempty"`
 	Cat            string   `json:"cat,omitempty"`
 	Genres         []string `json:"genres,omitempty"`
+	Region         string   `json:"region,omitempty"`
 	Collection     int      `json:"collection,omitempty"`
 	CollectionName string   `json:"collection_name,omitempty"`
 }
@@ -53,7 +54,7 @@ func toPosterOut(p *tgvio.Poster) *posterOut {
 		col, colName = posters().CachedFilmCollection(p.ID)
 	}
 	return &posterOut{Kind: p.Kind, ID: p.ID, Title: p.Title, Original: p.Original, Year: p.Year,
-		Poster: posterURL("w342", p.Poster), Backdrop: posterURL("w1280", p.Backdrop), Overview: p.Overview, Rating: p.Rating, Manual: p.Manual, Season: p.Season, Cat: p.Cat, Genres: p.Genres,
+		Poster: posterURL("w342", p.Poster), Backdrop: posterURL("w1280", p.Backdrop), Overview: p.Overview, Rating: p.Rating, Manual: p.Manual, Season: p.Season, Cat: p.Cat, Genres: p.Genres, Region: p.Region,
 		Collection: col, CollectionName: colName}
 }
 

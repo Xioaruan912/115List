@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { libraryExtra } from "../api/libraryExtra";
 import { library, libraryNews, type LibraryItem } from "../api/posters";
 import { consolidateLibrary, libraryDuplicates } from "../api/watchlist";
 import Library from "./Library";
@@ -8,7 +9,18 @@ import { useSession } from "../stores/session";
 
 vi.mock("../api/posters", async importOriginal => ({
   ...await importOriginal<typeof import("../api/posters")>(),
-  library: vi.fn(), libraryNews: vi.fn().mockResolvedValue({ items: [] }),
+  library: vi.fn(), libraryNews: vi.fn().mockResolvedValue({ items: [], computing: false, at: "" }),
+}));
+vi.mock("../api/libraryExtra", () => ({
+  libraryExtra: {
+    lists: vi.fn().mockResolvedValue({ lists: [] }),
+    mutateList: vi.fn(),
+    shareList: vi.fn(),
+    strmStatus: vi.fn().mockResolvedValue({ is_admin: true, default_dir: "/tmp/strm" }),
+    strmExport: vi.fn(),
+    strmZipDownload: vi.fn(),
+    strmRotate: vi.fn(),
+  },
 }));
 vi.mock("../api/watchlist", () => ({
   libraryDuplicates: vi.fn(), consolidateLibrary: vi.fn(), relocateLibraryItem: vi.fn(), watchlist: { list: async () => ({items: []}) },
@@ -37,6 +49,7 @@ beforeEach(() => {
   useSession.setState({me:{id:1,username:"test",base_path:"/",role:2,disabled:false,permission:65535,otp:false}});
   vi.mocked(library).mockReset().mockResolvedValue({items:[film(1)], blur:false});
   vi.mocked(libraryNews).mockReset().mockResolvedValue({items:[], computing:false, at:""});
+  vi.mocked(libraryExtra.lists).mockReset().mockResolvedValue({lists:[]});
   vi.mocked(libraryDuplicates).mockReset().mockResolvedValue({groups:[]});
   vi.mocked(consolidateLibrary).mockReset().mockResolvedValue({actions:[], apply:false});
 });
@@ -196,4 +209,39 @@ it("keeps 刚入库 and 追剧与新片 collapsed by default, toggles on demand,
   const collapseButtons = screen.getAllByRole("button", { name: "收起" });
   fireEvent.click(collapseButtons[0]);
   expect(screen.queryByRole("region", { name: "刚入库" })).toBeNull();
+});
+
+it("filters by region, decade, and 4K spec in 更多筛选 and filters by custom list", async () => {
+  vi.mocked(library).mockResolvedValue({
+    items: [
+      film(1, { title: "流浪地球2", year: 2023, region: "华语", uhd: true, cat: "movie", genres: ["科幻"] }),
+      film(2, { title: "寄生虫", year: 2019, region: "日韩", uhd: false, cat: "movie", genres: ["剧情"] }),
+      film(3, { title: "教父", year: 1972, region: "欧美", iso: true, cat: "movie", genres: ["犯罪"] }),
+    ],
+    blur: false,
+  });
+  vi.mocked(libraryExtra.lists).mockResolvedValue({
+    lists: [{ id: "l1", name: "周末科幻", items: ["movie/1"], created_at: 1, updated_at: 1 }],
+  });
+  start();
+  await screen.findByText("流浪地球2");
+
+  fireEvent.click(screen.getByRole("button", { name: /更多筛选/ }));
+  fireEvent.click(screen.getByRole("button", { name: "华语" }));
+  await screen.findByText("1 / 3 部");
+  expect(screen.getByText("流浪地球2")).toBeTruthy();
+  expect(screen.queryByText("寄生虫")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+  await screen.findByText("3 部");
+
+  fireEvent.click(screen.getByRole("button", { name: "4K" }));
+  await screen.findByText("1 / 3 部");
+  expect(screen.getByText("流浪地球2")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "重置筛选" }));
+  fireEvent.click(await screen.findByRole("button", { name: /周末科幻/ }));
+  await screen.findByText("1 / 3 部");
+  expect(screen.getByText("流浪地球2")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /分享片单/ })).toBeTruthy();
 });

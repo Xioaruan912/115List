@@ -367,3 +367,63 @@ export function recentProgress(limit = 16): { path: string; progress: Progress }
     .slice(0, limit)
     .map(([path, progress]) => ({ path, progress }));
 }
+
+export type WatchStatus = "unwatched" | "watching" | "done";
+
+/**
+ * Resolve watch status ("unwatched" | "watching" | "done") and progress ratio
+ * across both file items and folder/series items (matching any progress entry
+ * at or under item.places / item.path) in O(P + N) time.
+ */
+export function watchStatusMap(items: { path: string; places?: string[] }[]): Map<string, { status: WatchStatus; ratio: number }> {
+  const out = new Map<string, { status: WatchStatus; ratio: number }>();
+  const entries = Object.entries(store);
+  if (!entries.length) return out;
+
+  // Map every prefix/exact path -> best matching progress entry for fast lookup.
+  const exact = new Map<string, { at: number; ratio: number; done: boolean; watching: boolean }>();
+  const dirBest = new Map<string, { at: number; ratio: number; done: boolean; watching: boolean }>();
+  const record = (map: Map<string, { at: number; ratio: number; done: boolean; watching: boolean }>, key: string, cand: { at: number; ratio: number; done: boolean; watching: boolean }) => {
+    const prev = map.get(key);
+    if (!prev || (cand.watching && !prev.watching) || (cand.watching === prev.watching && cand.at > prev.at)) {
+      map.set(key, cand);
+    }
+  };
+  for (const [p, prog] of entries) {
+    if (!p.startsWith("/")) continue;
+    const done = !!prog.done || (prog.duration > 0 && prog.duration - prog.time < 25);
+    const ratio = done ? 1 : prog.duration > 0 ? Math.min(1, prog.time / prog.duration) : 0;
+    const watching = !done && prog.time >= 15;
+    if (!done && !watching) continue;
+    const cand = { at: prog.at, ratio, done, watching };
+    record(exact, p, cand);
+    let cur = p;
+    while (cur.length > 1) {
+      const slash = cur.lastIndexOf("/");
+      if (slash <= 0) break;
+      cur = cur.slice(0, slash);
+      record(dirBest, cur, cand);
+    }
+  }
+
+  for (const item of items) {
+    let best: { at: number; ratio: number; done: boolean; watching: boolean } | undefined;
+    for (const place of item.places ?? [item.path]) {
+      const e = exact.get(place);
+      const d = dirBest.get(place);
+      for (const cand of [e, d]) {
+        if (!cand) continue;
+        if (!best || (cand.watching && !best.watching) || (cand.watching === best.watching && cand.at > best.at)) {
+          best = cand;
+        }
+      }
+    }
+    if (best) {
+      out.set(item.path, {
+        status: best.watching ? "watching" : best.done ? "done" : "unwatched",
+        ratio: best.ratio,
+      });
+    }
+  }
+  return out;
+}

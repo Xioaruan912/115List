@@ -32,9 +32,17 @@ import { SubtitleLayer, SubtitleMenu } from "./Subtitles";
  */
 
 /** Hand-off links for players that take a URL, per platform. */
-export function externalPlayers(url: string): { label: string; href: string }[] {
+function base64UrlUtf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export function externalPlayers(url: string, subUrl?: string): { label: string; href: string }[] {
   const ua = navigator.userAgent;
   const encoded = encodeURIComponent(url);
+  const mpvHref = `mpv://play/${base64UrlUtf8(url)}${subUrl ? `?subfile=${base64UrlUtf8(subUrl)}` : ""}`;
   if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) {
     return [
       { label: "Infuse", href: `infuse://x-callback-url/play?url=${encoded}` },
@@ -56,10 +64,15 @@ export function externalPlayers(url: string): { label: string; href: string }[] 
       { label: "IINA", href: `iina://weblink?url=${encoded}` },
       { label: "Infuse", href: `infuse://x-callback-url/play?url=${encoded}` },
       { label: "VidHub", href: `open-vidhub://x-callback-url/open?url=${encoded}` },
+      { label: "MPV", href: mpvHref },
       { label: "VLC", href: `vlc://${url}` },
     ];
   }
-  return [{ label: "PotPlayer", href: `potplayer://${url}` }, { label: "VLC", href: `vlc://${url}` }];
+  return [
+    { label: "PotPlayer", href: `potplayer://${url}` },
+    { label: "MPV", href: mpvHref },
+    { label: "VLC", href: `vlc://${url}` },
+  ];
 }
 
 type Phase = "loading" | "ready" | "blocked" | "failed";

@@ -59,6 +59,10 @@ type Poster struct {
 	// genres are not re-fetched repeatedly.
 	Genres      []string `json:"genres,omitempty"`
 	GenresKnown bool     `json:"genres_known,omitempty"`
+	// Region groups titles into broad cultural/language regions ("华语", "欧美",
+	// "日韩", "其他") from TMDB original_language and origin/production countries.
+	Region      string `json:"region,omitempty"`
+	RegionKnown bool   `json:"region_known,omitempty"`
 	// Collection: the film's TMDB series (from its details only; 0 in search results).
 	Collection     int    `json:"collection,omitempty"`
 	CollectionName string `json:"collection_name,omitempty"`
@@ -453,9 +457,14 @@ type tmdbItem struct {
 	BackdropPath  string  `json:"backdrop_path"`
 	Overview      string  `json:"overview"`
 	VoteAverage   float64 `json:"vote_average"`
-	VoteCount     int     `json:"vote_count"`
-	Popularity    float64 `json:"popularity"`
-	GenreIDs      []int   `json:"genre_ids"` // in search results
+	VoteCount           int      `json:"vote_count"`
+	Popularity          float64  `json:"popularity"`
+	OriginalLanguage    string   `json:"original_language"`
+	OriginCountry       []string `json:"origin_country"`
+	ProductionCountries []struct {
+		ISO string `json:"iso_3166_1"`
+	} `json:"production_countries"`
+	GenreIDs []int `json:"genre_ids"` // in search results
 	Genres        []struct {
 		ID int `json:"id"`
 	} `json:"genres"` // in details
@@ -538,6 +547,40 @@ func GenresOf(genres []int) []string {
 	return out
 }
 
+// RegionOf classifies a TMDB title into "华语", "欧美", "日韩", or "其他"
+// using its original language and origin/production country codes.
+func RegionOf(lang string, countries []string) string {
+	l := strings.ToLower(strings.TrimSpace(lang))
+	cset := make(map[string]bool, len(countries))
+	for _, c := range countries {
+		if code := strings.ToUpper(strings.TrimSpace(c)); code != "" {
+			cset[code] = true
+		}
+	}
+	if l == "zh" || l == "cn" || l == "yue" || l == "bo" || l == "za" || cset["CN"] || cset["HK"] || cset["TW"] || cset["MO"] {
+		return "华语"
+	}
+	if cset["SG"] && (l == "" || l == "zh" || l == "cn") {
+		return "华语"
+	}
+	if l == "ja" || l == "ko" || cset["JP"] || cset["KR"] {
+		return "日韩"
+	}
+	switch l {
+	case "en", "fr", "de", "es", "it", "ru", "pt", "sv", "da", "nl", "no", "pl":
+		return "欧美"
+	}
+	for _, code := range []string{"US", "GB", "FR", "DE", "CA", "AU", "ES", "IT", "SE", "DK", "NO", "NL", "BE", "IE", "NZ", "RU", "PL", "CH", "AT"} {
+		if cset[code] {
+			return "欧美"
+		}
+	}
+	if l == "" && len(cset) == 0 {
+		return ""
+	}
+	return "其他"
+}
+
 func (i tmdbItem) poster(kind string) *Poster {
 	if kind == "" {
 		kind = i.MediaType
@@ -557,9 +600,16 @@ func (i tmdbItem) poster(kind string) *Poster {
 	for _, g := range i.Genres {
 		genres = append(genres, g.ID)
 	}
+	countries := append([]string(nil), i.OriginCountry...)
+	for _, pc := range i.ProductionCountries {
+		if pc.ISO != "" {
+			countries = append(countries, pc.ISO)
+		}
+	}
+	region := RegionOf(i.OriginalLanguage, countries)
 	p := &Poster{Kind: kind, ID: i.ID, Title: title, Original: original, Year: year, Poster: i.PosterPath,
 		Backdrop: i.BackdropPath, Overview: i.Overview, Rating: i.VoteAverage, Cat: CategoryOf(kind, genres),
-		Genres: GenresOf(genres), GenresKnown: true, At: time.Now().Unix(), Rev: cleanerRev}
+		Genres: GenresOf(genres), GenresKnown: true, Region: region, RegionKnown: region != "", At: time.Now().Unix(), Rev: cleanerRev}
 	if i.BelongsToCollection != nil && i.BelongsToCollection.ID > 0 {
 		p.Collection, p.CollectionName = i.BelongsToCollection.ID, i.BelongsToCollection.Name
 	}
@@ -1582,15 +1632,15 @@ func (t *TMDB) Library() []Poster {
 // IsMediaFile reports whether a name is a video (or disc image) rather than a folder.
 func IsMediaFile(name string) bool { return mediaExt.MatchString(name) }
 
-// wantCategoryLocked queues an entry missing its category or genres for a
+// wantCategoryLocked queues an entry missing its category, genres, or region for a
 // details call (or fills it immediately from detailsMemo), reporting whether
 // enrichment is still pending.
 func (t *TMDB) wantCategoryLocked(entry *Poster) bool {
-	if entry.None || (entry.Cat != "" && entry.GenresKnown) || entry.ID == 0 || (entry.Kind != "movie" && entry.Kind != "tv") {
+	if entry.None || (entry.Cat != "" && entry.GenresKnown && entry.RegionKnown) || entry.ID == 0 || (entry.Kind != "movie" && entry.Kind != "tv") {
 		return false
 	}
 	key := entry.Kind + "/" + strconv.Itoa(entry.ID)
-	if cached, _, ok := detailsMemo.get(key + "/" + t.Config().Language); ok && cached != nil && !cached.None && cached.GenresKnown {
+	if cached, _, ok := detailsMemo.get(key + "/" + t.Config().Language); ok && cached != nil && !cached.None && cached.GenresKnown && cached.RegionKnown {
 		if entry.Cat == "" {
 			entry.Cat = cached.Cat
 		}
@@ -1598,6 +1648,10 @@ func (t *TMDB) wantCategoryLocked(entry *Poster) bool {
 			entry.Genres = append([]string(nil), cached.Genres...)
 		}
 		entry.GenresKnown = true
+		if cached.Region != "" {
+			entry.Region = cached.Region
+		}
+		entry.RegionKnown = true
 		if entry.Collection == 0 && cached.Collection > 0 {
 			entry.Collection = cached.Collection
 			entry.CollectionName = cached.CollectionName
@@ -1629,10 +1683,11 @@ func (t *TMDB) enrichWork() {
 			time.Sleep(5 * time.Second)
 			continue
 		}
+		p.RegionKnown = true
 		detailsMemo.put(job[0]+"/"+job[1]+"/"+t.Config().Language, p)
 		t.mu.Lock()
 		for key, entry := range t.entries {
-			if entry.Kind == job[0] && entry.ID == id && (entry.Cat == "" || !entry.GenresKnown) {
+			if entry.Kind == job[0] && entry.ID == id && (entry.Cat == "" || !entry.GenresKnown || !entry.RegionKnown) {
 				filled := *entry // entries are shared read-only once stored
 				if filled.Cat == "" {
 					filled.Cat = p.Cat
@@ -1641,6 +1696,10 @@ func (t *TMDB) enrichWork() {
 					filled.Genres = append([]string(nil), p.Genres...)
 				}
 				filled.GenresKnown = true
+				if p.Region != "" {
+					filled.Region = p.Region
+				}
+				filled.RegionKnown = true
 				if filled.Collection == 0 && p.Collection > 0 {
 					filled.Collection = p.Collection
 					filled.CollectionName = p.CollectionName

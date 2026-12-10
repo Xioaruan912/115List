@@ -199,6 +199,19 @@ func (n *NameIndex) Walk(fn func(dir string, entries []NameEntry)) {
 	}
 }
 
+// Entries returns a copy of the cached entries recorded for dir without hitting the drive.
+func (n *NameIndex) Entries(dir string) []NameEntry {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	d := n.dirs[cleanDir(dir)]
+	if d == nil || len(d.Entries) == 0 {
+		return nil
+	}
+	out := make([]NameEntry, len(d.Entries))
+	copy(out, d.Entries)
+	return out
+}
+
 func (n *NameIndex) dropTreeLocked(dir string) {
 	if d := n.dirs[dir]; d != nil {
 		n.total -= len(d.Entries)

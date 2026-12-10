@@ -252,3 +252,44 @@ func TestGenresOfMappingAndOrder(t *testing.T) {
 		t.Fatalf("unexpected documentary poster: cat=%q genres=%v known=%v", doc.Cat, doc.Genres, doc.GenresKnown)
 	}
 }
+
+func TestRegionOfClassification(t *testing.T) {
+	cases := []struct {
+		lang      string
+		countries []string
+		want      string
+	}{
+		{"zh", []string{"CN"}, "华语"},
+		{"cn", []string{"HK"}, "华语"},
+		{"ja", []string{"JP"}, "日韩"},
+		{"ko", []string{"KR"}, "日韩"},
+		{"en", []string{"US"}, "欧美"},
+		{"fr", []string{"FR"}, "欧美"},
+		{"hi", []string{"IN"}, "其他"},
+		{"", nil, ""},
+	}
+	for _, tc := range cases {
+		if got := RegionOf(tc.lang, tc.countries); got != tc.want {
+			t.Fatalf("RegionOf(%q, %v) = %q, want %q", tc.lang, tc.countries, got, tc.want)
+		}
+	}
+}
+
+func TestPickBestTrailerPrefersOfficialChineseTrailer(t *testing.T) {
+	videos := []struct {
+		Key      string `json:"key"`
+		Site     string `json:"site"`
+		Name     string `json:"name"`
+		Type     string `json:"type"`
+		Official bool   `json:"official"`
+		ISO639   string `json:"iso_639_1"`
+	}{
+		{Key: "vimeo1", Site: "Vimeo", Name: "Vimeo Trailer", Type: "Trailer", Official: true, ISO639: "zh"},
+		{Key: "en_teaser", Site: "YouTube", Name: "Teaser", Type: "Teaser", Official: true, ISO639: "en"},
+		{Key: "zh_trailer", Site: "YouTube", Name: "官方预告", Type: "Trailer", Official: true, ISO639: "zh"},
+	}
+	got := pickBestTrailer(videos, "en")
+	if got == nil || got.Key != "zh_trailer" {
+		t.Fatalf("expected zh_trailer, got %#v", got)
+	}
+}

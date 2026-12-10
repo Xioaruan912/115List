@@ -18,6 +18,8 @@ export interface Poster {
   cat?: Category;
   /** Thematic TMDB genres in curated Chinese labels (e.g. 科幻, 恐怖, 惊悚). */
   genres?: string[];
+  /** Cultural/language region ("华语", "欧美", "日韩", "其他"). */
+  region?: string;
   /** TMDB collection id & name for multi-part movie series. */
   collection?: number;
   collection_name?: string;
@@ -77,6 +79,8 @@ export interface LibraryItem extends Poster {
   file?: boolean;
   /** Disc image (.iso) that requires an external player or MKV wash-up. */
   iso?: boolean;
+  /** 4K / 2160p release detected from cached file or folder names. */
+  uhd?: boolean;
   /** Season folders found for a series. */
   seasons?: number;
   /** When it was first matched (ms). */

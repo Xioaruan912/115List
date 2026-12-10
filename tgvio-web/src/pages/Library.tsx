@@ -1,15 +1,18 @@
-import { ArrowLeftIcon, ArrowSquareOutIcon, ArrowUpRightIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CaretDownIcon, CaretUpIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, MagnetIcon, MagnifyingGlassIcon, ShuffleIcon, StackIcon, StarIcon, SubtitlesIcon, TextAaIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowLeftIcon, ArrowSquareOutIcon, ArrowUpRightIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CaretDownIcon, CaretUpIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, FunnelIcon, MagnetIcon, MagnifyingGlassIcon, PlusIcon, ShareNetworkIcon, ShuffleIcon, StackIcon, StarIcon, SubtitlesIcon, TelevisionSimpleIcon, TextAaIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
 import { lazy, memo, Suspense, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation } from "wouter";
 import { adult, isAdultPath } from "../api/adult";
 import * as fs from "../api/fs";
+import { libraryExtra, type LibraryList } from "../api/libraryExtra";
 import { categoryCounts, categoryOf, genreCounts, library, libraryNews, posterSrc, type Category, type LibraryItem, type NewsItem } from "../api/posters";
 import { libraryDuplicates, relocateLibraryItem, consolidateLibrary, watchlist, type ConsolidateItem, type LibraryDupCopy, type LibraryDupGroup, type MisplacedItem, type MissingEpisodeGap, type WatchlistItem } from "../api/watchlist";
 import { CategoryFilter } from "../components/CategoryFilter";
 import { CinemaDetailSheet, type CinemaTarget } from "../components/CinemaDetailSheet";
 import { ErrorState } from "../components/ErrorState";
+import { AddToListSheet, ShareListSheet } from "../components/LibraryListSheets";
+import { LibraryStrmSheet } from "../components/LibraryStrmSheet";
 import { Mark } from "../components/Mark";
 import { Menu, type MenuEntry } from "../components/Menu";
 import { Dialogs } from "../components/Dialogs";
@@ -22,7 +25,7 @@ import { formatBytes } from "../lib/format";
 import { can, hasBit, isAdmin, isGuest, Perm } from "../lib/perm";
 import { spring } from "../lib/motion";
 import { basename, encodePath, parent } from "../lib/path";
-import { clearProgress, formatClock, recentProgress, subscribeProgress, watched } from "../lib/progress";
+import { clearProgress, formatClock, recentProgress, subscribeProgress, watched, watchStatusMap, type WatchStatus } from "../lib/progress";
 import { toast, useToasts } from "../stores/toast";
 import { usePrefs } from "../stores/prefs";
 import { activeProfileOf, useProfiles } from "../stores/profiles";
@@ -62,14 +65,15 @@ function useProgressTick(): number {
 let tick = 0;
 subscribeProgress(() => { tick++; });
 
-const Card = memo(function Card({ item, index, onOpen, onContextMenu }: {
+const Card = memo(function Card({ item, index, watchInfo, onOpen, onContextMenu }: {
   item: LibraryItem;
   index: number;
+  watchInfo?: { status: WatchStatus; ratio: number };
   onOpen: (item: LibraryItem, element: HTMLElement) => void;
   onContextMenu?: (item: LibraryItem, event: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
-  useProgressTick();
-  const seen = item.file ? watched(item.path) : 0;
+  const seen = watchInfo ? watchInfo.ratio : (item.file ? watched(item.path) : 0);
+  const done = watchInfo ? watchInfo.status === "done" : seen >= 1;
   return (
     <motion.button type="button" className="tile group/card text-left" onClick={event => onOpen(item, event.currentTarget)}
       onContextMenu={event => {
@@ -83,7 +87,7 @@ const Card = memo(function Card({ item, index, onOpen, onContextMenu }: {
         {item.poster
           ? <img src={posterSrc(item.poster, "w342")} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
           : <span className="absolute inset-0 grid place-items-center text-faint"><FilmSlateIcon size={32} /></span>}
-        {seen >= 1 && (
+        {done && (
           <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/65 py-0.5 pl-2 pr-2.5 text-[12px] font-medium text-white backdrop-blur-md">
             <CheckIcon size={12} weight="bold" className="text-accent" />已看完
           </span>
@@ -94,8 +98,10 @@ const Card = memo(function Card({ item, index, onOpen, onContextMenu }: {
           <span className="absolute left-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/65 px-2.5 py-0.5 font-mono text-[12px] font-medium text-white backdrop-blur-md">
             <DiscIcon size={12} className="text-accent" />ISO
           </span>
+        ) : item.uhd ? (
+          <span className="absolute left-2 top-2 rounded-full bg-black/65 px-2 py-0.5 font-mono text-[11px] font-semibold text-accent backdrop-blur-md">4K</span>
         ) : null}
-        {seen > 0 && seen < 1 && (
+        {!done && seen > 0 && (
           <span className="absolute inset-x-2 bottom-2 h-[3px] overflow-hidden rounded-full bg-black/40">
             <span className="block h-full origin-left rounded-full bg-accent" style={{ transform: `scaleX(${seen})` }} />
           </span>
@@ -271,9 +277,31 @@ const GROUP_KEY = "tgvio-web:library-group";
 // What the library page was showing (filter, sort, search, an open series,
 // where it was scrolled to), kept for this tab: back from a folder or a film,
 // it shows the same again.
+type StatusFilter = "all" | WatchStatus;
+type RegionFilter = "all" | "华语" | "欧美" | "日韩" | "其他";
+type DecadeFilter = "all" | "2020s" | "2010s" | "2000s" | "classic";
+type SpecFilter = "all" | "4k" | "iso";
+const STATUS_OPTIONS: [StatusFilter, string][] = [["all", "全部"], ["unwatched", "未看"], ["watching", "观看中"], ["done", "已看完"]];
+const REGION_OPTIONS: [RegionFilter, string][] = [["all", "全部地区"], ["华语", "华语"], ["欧美", "欧美"], ["日韩", "日韩"], ["其他", "其他"]];
+const DECADE_OPTIONS: [DecadeFilter, string][] = [["all", "全部年代"], ["2020s", "2020后"], ["2010s", "2010s"], ["2000s", "2000s"], ["classic", "2000前"]];
+const SPEC_OPTIONS: [SpecFilter, string][] = [["all", "全部规格"], ["4k", "4K"], ["iso", "原盘 ISO"]];
+
 const GRID_STEP = 96;
 const VIEW_KEY = "tgvio-web:library-view";
-interface LibraryView { search: string; sort: LibrarySort; cat: Category | "all"; genre: string; shelfDir: string | null; scroll: number; visible: number }
+interface LibraryView {
+  search: string;
+  sort: LibrarySort;
+  cat: Category | "all";
+  genre: string;
+  status: StatusFilter;
+  region: RegionFilter;
+  decade: DecadeFilter;
+  spec: SpecFilter;
+  listId: string;
+  shelfDir: string | null;
+  scroll: number;
+  visible: number;
+}
 function savedView(key: string): Partial<LibraryView> {
   try { return JSON.parse(sessionStorage.getItem(key) ?? "{}") as Partial<LibraryView>; } catch { return {}; }
 }
@@ -786,6 +814,11 @@ function LibraryContent() {
       { heading: item.title },
       { label: "打开详情", icon: <ArrowSquareOutIcon size={15} />, run: () => setCinemaTarget({ kind: "item", item }) },
       ...(!isGuest(me) ? [{
+        label: "加入片单…",
+        icon: <BookmarkSimpleIcon size={15} />,
+        run: () => setAddListTarget(item),
+      }] : []),
+      ...(!isGuest(me) ? [{
         label: "找字幕…",
         icon: <SubtitlesIcon size={15} />,
         run: () => useUi.getState().openDialog({ kind: "subtitle-search", path: item.path, isDir: !item.file, title: item.title }),
@@ -816,6 +849,27 @@ function LibraryContent() {
   const [sort, setSort] = useState<LibrarySort>(saved.sort ?? "recent");
   const [cat, setCat] = useState<Category | "all">(saved.cat ?? "all");
   const [genre, setGenre] = useState<string>(saved.genre ?? "all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>(saved.status ?? "all");
+  const [regionFilter, setRegionFilter] = useState<RegionFilter>(saved.region ?? "all");
+  const [decadeFilter, setDecadeFilter] = useState<DecadeFilter>(saved.decade ?? "all");
+  const [specFilter, setSpecFilter] = useState<SpecFilter>(saved.spec ?? "all");
+  const [listId, setListId] = useState<string>(saved.listId ?? "");
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
+  const [strmOpen, setStrmOpen] = useState(false);
+  const [addListTarget, setAddListTarget] = useState<LibraryItem | null>(null);
+  const [shareListTarget, setShareListTarget] = useState<LibraryList | null>(null);
+  const [creatingList, setCreatingList] = useState(false);
+  const [newListName, setNewListName] = useState("");
+  const [renamingList, setRenamingList] = useState(false);
+  const [renameListValue, setRenameListValue] = useState("");
+  const listsQuery = useQuery({
+    queryKey: ["library-lists"],
+    queryFn: libraryExtra.lists,
+    enabled: !isGuest(me),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const customLists = useMemo(() => listsQuery.data?.lists ?? [], [listsQuery.data]);
   const [shelves, setShelves] = useState<ShelfState>(loadShelfState);
   const toggleShelf = (key: keyof ShelfState): void => {
     setShelves(prev => {
@@ -832,8 +886,21 @@ function LibraryContent() {
   // Kept as it changes; the scroll position as the page is left.
   const scrollAt = useRef(saved.scroll ?? 0);
   useEffect(() => {
-    sessionStorage.setItem(viewKey, JSON.stringify({ search, sort, cat, genre, shelfDir, visible, scroll: scrollAt.current } satisfies LibraryView));
-  }, [viewKey, search, sort, cat, genre, shelfDir, visible]);
+    sessionStorage.setItem(viewKey, JSON.stringify({
+      search,
+      sort,
+      cat,
+      genre,
+      status: statusFilter,
+      region: regionFilter,
+      decade: decadeFilter,
+      spec: specFilter,
+      listId,
+      shelfDir,
+      visible,
+      scroll: scrollAt.current,
+    } satisfies LibraryView));
+  }, [viewKey, search, sort, cat, genre, statusFilter, regionFilter, decadeFilter, specFilter, listId, shelfDir, visible]);
   useEffect(() => {
     const onScroll = (): void => { scrollAt.current = window.scrollY; };
     const saveScroll = () => sessionStorage.setItem(viewKey, JSON.stringify({ ...savedView(viewKey), scroll: scrollAt.current }));
@@ -848,31 +915,58 @@ function LibraryContent() {
   const viewerOpen = useUi(state => !!state.viewer);
   const [viewerWanted, setViewerWanted] = useState(viewerOpen);
   if (viewerOpen && !viewerWanted) setViewerWanted(true);
+  const progressTick = useProgressTick();
   const all = useMemo(() => query.data?.items ?? [], [query.data]);
+  const watchMap = useMemo(() => { void progressTick; return watchStatusMap(all); }, [all, progressTick]);
   const { items: newsItems, dismiss: dismissNews } = useActiveNews(!isKids);
   const byPath = useMemo(() => Object.fromEntries(all.map(item => [item.path, item])), [all]);
   const counts = useMemo(() => categoryCounts(all.map(item => item.path), byPath), [all, byPath]);
   const chosen = counts.some(([key]) => key === cat) ? cat : "all";
+  const activeList = useMemo(() => customLists.find(l => l.id === listId) ?? null, [customLists, listId]);
+  const activeListSet = useMemo(() => activeList ? new Set(activeList.items) : null, [activeList]);
   const catPool = useMemo(
-    () => all.filter(item => chosen === "all" || categoryOf(item) === chosen),
-    [all, chosen],
+    () => all.filter(item => (chosen === "all" || categoryOf(item) === chosen) && (!activeListSet || activeListSet.has(`${item.kind}/${item.id}`))),
+    [all, chosen, activeListSet],
   );
   const genres = useMemo(() => genreCounts(catPool), [catPool]);
   const chosenGenre = genres.some(([g]) => g === genre) ? genre : "all";
-  const hasActiveFilter = !!deferred || !!shelfDir || chosen !== "all" || chosenGenre !== "all";
+  const extraFilterCount = (statusFilter !== "all" ? 1 : 0) + (regionFilter !== "all" ? 1 : 0) + (decadeFilter !== "all" ? 1 : 0) + (specFilter !== "all" ? 1 : 0);
+  const hasActiveFilter = !!deferred || !!shelfDir || chosen !== "all" || chosenGenre !== "all" || extraFilterCount > 0 || !!activeList;
   const resetFilters = (): void => {
     setVisible(GRID_STEP);
     setSearch("");
     setCat("all");
     setGenre("all");
+    setStatusFilter("all");
+    setRegionFilter("all");
+    setDecadeFilter("all");
+    setSpecFilter("all");
+    setListId("");
     setShelfDir(null);
   };
   const categoryFiltered = useMemo(
     () => sortItems(
-      catPool.filter(item => chosenGenre === "all" || (item.genres ?? []).includes(chosenGenre)),
+      catPool.filter(item => {
+        if (chosenGenre !== "all" && !(item.genres ?? []).includes(chosenGenre)) return false;
+        if (statusFilter !== "all") {
+          const st = watchMap.get(item.path)?.status ?? "unwatched";
+          if (st !== statusFilter) return false;
+        }
+        if (regionFilter !== "all" && (item.region || "其他") !== regionFilter) return false;
+        if (decadeFilter !== "all") {
+          const y = item.year ?? 0;
+          if (decadeFilter === "2020s" && y < 2020) return false;
+          if (decadeFilter === "2010s" && (y < 2010 || y >= 2020)) return false;
+          if (decadeFilter === "2000s" && (y < 2000 || y >= 2010)) return false;
+          if (decadeFilter === "classic" && (y === 0 || y >= 2000)) return false;
+        }
+        if (specFilter === "4k" && !item.uhd) return false;
+        if (specFilter === "iso" && !item.iso) return false;
+        return true;
+      }),
       sort,
     ),
-    [catPool, chosenGenre, sort],
+    [catPool, chosenGenre, statusFilter, regionFilter, decadeFilter, specFilter, watchMap, sort],
   );
   const individualHits = useMemo(
     () => categoryFiltered.filter(item => matches(item, deferred)),
@@ -1004,6 +1098,12 @@ function LibraryContent() {
               )}
             </button>
           )}
+          {!isGuest(me) && (
+            <button type="button" className="icon-btn shrink-0 max-sm:hidden" title="STRM 媒体库导出" aria-label="STRM 媒体库导出"
+              onClick={() => setStrmOpen(true)}>
+              <TelevisionSimpleIcon size={17} />
+            </button>
+          )}
           <button type="button" className="icon-btn shrink-0" title="随便看一部" aria-label="随便看一部"
             disabled={!items.length}
             onClick={() => {
@@ -1039,18 +1139,24 @@ function LibraryContent() {
         <div className="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-2 sm:px-0">
           <div className="flex items-center gap-3">
             <p className="text-[13px] text-muted tabular">
-              {query.data ? (deferred || chosen !== "all" || chosenGenre !== "all" ? `${items.length} / ${all.length} 部` : `${all.length} 部`) : " "}
+              {query.data ? (hasActiveFilter ? `${items.length} / ${all.length} 部` : `${all.length} 部`) : " "}
             </p>
-            {(chosen !== "all" || chosenGenre !== "all" || deferred) && (
+            {hasActiveFilter && (
               <button type="button" onClick={resetFilters} className="text-[12.5px] text-accent-text hover:underline">
                 重置筛选
               </button>
             )}
           </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
             {counts.length > 1 && <CategoryFilter path="library" counts={counts} total={all.length} value={chosen} onChange={value => { setVisible(GRID_STEP); setCat(value); }} />}
+            <button type="button" aria-expanded={moreFiltersOpen} onClick={() => setMoreFiltersOpen(v => !v)}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] transition-colors touch:h-11 ${moreFiltersOpen || extraFilterCount > 0 ? "bg-raised font-medium text-ink hairline" : "text-muted hairline hover:text-ink"}`}>
+              <FunnelIcon size={14} />
+              <span>更多筛选</span>
+              {extraFilterCount > 0 && <span className="rounded-full bg-accent px-1.5 py-px font-mono text-[11px] font-semibold text-accent-ink tabular">{extraFilterCount}</span>}
+            </button>
             <button aria-pressed={grouped} onClick={() => { localStorage.setItem(GROUP_KEY, grouped ? "0" : "1"); setVisible(GRID_STEP); setGrouped(!grouped); setShelfDir(null); }}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] transition-colors touch:h-10 ${grouped ? "bg-accent text-accent-ink" : "text-muted hairline hover:text-ink"}`}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] transition-colors touch:h-11 ${grouped ? "bg-accent text-accent-ink" : "text-muted hairline hover:text-ink"}`}
               title="系列的电影合成一张卡片">
               <StackIcon size={14} />按系列
             </button>
@@ -1065,6 +1171,153 @@ function LibraryContent() {
             </div>
           </div>
         </div>
+
+        {moreFiltersOpen && (
+          <div className="mt-3 space-y-2 rounded-[14px] bg-surface p-3.5 hairline">
+            <div className="flex items-baseline gap-2" role="group" aria-label="观看状态">
+              <span className="w-9 shrink-0 text-[12px] text-faint">状态</span>
+              <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                {STATUS_OPTIONS.map(([k, label]) => (
+                  <button key={k} type="button" aria-pressed={statusFilter === k}
+                    onClick={() => { setVisible(GRID_STEP); setStatusFilter(k); }}
+                    className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-10 ${statusFilter === k ? (k === "all" ? "bg-raised font-medium text-ink hairline" : "bg-accent font-medium text-accent-ink") : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-baseline gap-2" role="group" aria-label="地区语种">
+              <span className="w-9 shrink-0 text-[12px] text-faint">地区</span>
+              <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                {REGION_OPTIONS.map(([k, label]) => (
+                  <button key={k} type="button" aria-pressed={regionFilter === k}
+                    onClick={() => { setVisible(GRID_STEP); setRegionFilter(k); }}
+                    className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-10 ${regionFilter === k ? (k === "all" ? "bg-raised font-medium text-ink hairline" : "bg-accent font-medium text-accent-ink") : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-baseline gap-2" role="group" aria-label="年代">
+              <span className="w-9 shrink-0 text-[12px] text-faint">年代</span>
+              <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                {DECADE_OPTIONS.map(([k, label]) => (
+                  <button key={k} type="button" aria-pressed={decadeFilter === k}
+                    onClick={() => { setVisible(GRID_STEP); setDecadeFilter(k); }}
+                    className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-10 ${decadeFilter === k ? (k === "all" ? "bg-raised font-medium text-ink hairline" : "bg-accent font-medium text-accent-ink") : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-baseline gap-2" role="group" aria-label="画质规格">
+              <span className="w-9 shrink-0 text-[12px] text-faint">规格</span>
+              <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                {SPEC_OPTIONS.map(([k, label]) => (
+                  <button key={k} type="button" aria-pressed={specFilter === k}
+                    onClick={() => { setVisible(GRID_STEP); setSpecFilter(k); }}
+                    className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-10 ${specFilter === k ? (k === "all" ? "bg-raised font-medium text-ink hairline" : "bg-accent font-medium text-accent-ink") : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {!isGuest(me) && (customLists.length > 0 || creatingList) && (
+          <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto scroll-px-2 px-2 pb-0.5 text-[12.5px] [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:px-0" role="group" aria-label="主题片单">
+            <span className="shrink-0 text-[12px] text-faint">片单</span>
+            {customLists.map(l => {
+              const active = listId === l.id;
+              return (
+                <button key={l.id} type="button" aria-pressed={active}
+                  onClick={() => { setVisible(GRID_STEP); setListId(active ? "" : l.id); }}
+                  className={`h-7 shrink-0 rounded-full px-3 transition-colors touch:h-10 ${active ? "bg-accent font-medium text-accent-ink" : "text-muted hairline hover:bg-[var(--hover)] hover:text-ink"}`}>
+                  <span className="tabular">{l.name}<span className={`ml-1 text-[11px] ${active ? "opacity-75" : "text-faint"}`}>{l.items.length}</span></span>
+                </button>
+              );
+            })}
+            {creatingList ? (
+              <form className="inline-flex items-center gap-1" onSubmit={async e => {
+                e.preventDefault();
+                const name = newListName.trim();
+                if (!name) return;
+                try {
+                  const res = await libraryExtra.mutateList({ action: "create", name });
+                  client.setQueryData(["library-lists"], { lists: res.lists });
+                  if (res.list) setListId(res.list.id);
+                  setNewListName("");
+                  setCreatingList(false);
+                } catch (err) { toast.error("创建片单失败", err); }
+              }}>
+                <input autoFocus value={newListName} onChange={e => setNewListName(e.target.value)} placeholder="片单名称" maxLength={40}
+                  className="h-7 w-28 rounded-full bg-surface px-3 text-[12.5px] text-ink outline-none hairline focus:ring-1 focus:ring-accent" />
+                <button type="submit" className="btn btn-primary h-7 px-2.5 text-[12px]">创建</button>
+                <button type="button" className="btn btn-ghost h-7 px-2 text-[12px]" onClick={() => { setCreatingList(false); setNewListName(""); }}>取消</button>
+              </form>
+            ) : (
+              <button type="button" onClick={() => setCreatingList(true)}
+                className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12px] text-muted hairline hover:bg-[var(--hover)] hover:text-ink touch:h-10">
+                <PlusIcon size={12} />新建片单
+              </button>
+            )}
+          </div>
+        )}
+        {!isGuest(me) && customLists.length === 0 && !creatingList && all.length > 0 && (
+          <div className="mt-2.5 flex items-center gap-2 px-2 sm:px-0">
+            <button type="button" onClick={() => setCreatingList(true)}
+              className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[12px] text-muted hairline hover:bg-[var(--hover)] hover:text-ink touch:h-10">
+              <PlusIcon size={12} />新建主题片单
+            </button>
+          </div>
+        )}
+
+        {activeList && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-[14px] bg-surface px-4 py-2.5 hairline">
+            <div className="flex min-w-0 items-center gap-2">
+              <BookmarkSimpleIcon size={16} weight="fill" className="shrink-0 text-accent-text" />
+              {renamingList ? (
+                <form className="flex items-center gap-1.5" onSubmit={async e => {
+                  e.preventDefault();
+                  const name = renameListValue.trim();
+                  if (!name) return;
+                  try {
+                    const res = await libraryExtra.mutateList({ action: "rename", id: activeList.id, name });
+                    client.setQueryData(["library-lists"], { lists: res.lists });
+                    setRenamingList(false);
+                  } catch (err) { toast.error("改名失败", err); }
+                }}>
+                  <input autoFocus value={renameListValue} onChange={e => setRenameListValue(e.target.value)} maxLength={40}
+                    className="h-8 rounded-lg bg-raised px-2.5 text-[13.5px] text-ink outline-none hairline" />
+                  <button type="submit" className="btn btn-primary h-8 px-2.5 text-[12.5px]">保存</button>
+                  <button type="button" className="btn btn-ghost h-8 px-2 text-[12.5px]" onClick={() => setRenamingList(false)}>取消</button>
+                </form>
+              ) : (
+                <>
+                  <span className="truncate text-[14px] font-semibold text-ink">{activeList.name}</span>
+                  <span className="text-[12.5px] text-muted tabular">{activeList.items.length} 部</span>
+                </>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {!activeProfileId && activeList.items.length > 0 && (
+                <button type="button" className="btn btn-primary h-8 px-3 text-[12.5px]" onClick={() => setShareListTarget(activeList)}>
+                  <ShareNetworkIcon size={14} />分享片单
+                </button>
+              )}
+              <button type="button" className="btn btn-ghost h-8 px-2.5 text-[12.5px]" onClick={() => { setRenameListValue(activeList.name); setRenamingList(true); }}>改名</button>
+              <button type="button" className="btn btn-ghost h-8 px-2.5 text-[12.5px] text-danger" onClick={async () => {
+                try {
+                  const res = await libraryExtra.mutateList({ action: "delete", id: activeList.id });
+                  client.setQueryData(["library-lists"], { lists: res.lists });
+                  setListId("");
+                  toast.info("已删除片单", activeList.name);
+                } catch (err) { toast.error("删除失败", err); }
+              }}>删除</button>
+            </div>
+          </div>
+        )}
 
         {genres.length > 0 && (
           <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto scroll-px-2 px-2 pb-0.5 text-[12.5px] [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:px-0"
@@ -1161,7 +1414,7 @@ function LibraryContent() {
           <div className={`${shelfDir ? "mt-5" : "mt-8"} grid grid-cols-3 gap-x-2.5 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-x-5 sm:gap-y-7`}>
             {view.slice(0, visible).map((entry, index) => "members" in entry
               ? <ShelfCard key={entry.key} shelf={entry} index={index} onOpen={openShelf} />
-              : <Card key={entry.path} item={entry} index={index} onOpen={open}
+              : <Card key={entry.path} item={entry} index={index} watchInfo={watchMap.get(entry.path)} onOpen={open}
                   onContextMenu={(item, event) => setCardMenu({ x: event.clientX, y: event.clientY, item })} />)}
           </div>
         )}
@@ -1194,7 +1447,11 @@ function LibraryContent() {
         allItems={all}
         onClose={() => setCinemaTarget(null)}
         onOpenDir={dir => navigate(encodePath(dir))}
+        onAddToList={it => setAddListTarget(it)}
       />
+      <LibraryStrmSheet open={strmOpen} onClose={() => setStrmOpen(false)} />
+      <AddToListSheet item={addListTarget} lists={customLists} onClose={() => setAddListTarget(null)} />
+      <ShareListSheet list={shareListTarget} onClose={() => setShareListTarget(null)} />
       {cardMenu && <Menu open={cardMenuEntries.length > 0} x={cardMenu.x} y={cardMenu.y} onClose={() => setCardMenu(null)} entries={cardMenuEntries} />}
       {/* The library is its own page: without this, 找资源 opened a dialog nothing showed. */}
       <Dialogs />

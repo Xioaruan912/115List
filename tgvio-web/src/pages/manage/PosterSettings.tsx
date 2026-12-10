@@ -7,6 +7,7 @@ import { useState, type ReactNode } from "react";
 import { posterAdmin, posters, type PosterLanguage, type PosterSettings as Settings } from "../../api/posters";
 import { subtitleAdmin } from "../../api/subtitles";
 import { FolderPicker } from "../../components/Dialogs";
+import { LibraryStrmSheet } from "../../components/LibraryStrmSheet";
 import { ResourceSettings } from "./ResourceSettings";
 import { ErrorState } from "../../components/ErrorState";
 import { Sheet } from "../../components/Sheet";
@@ -191,6 +192,7 @@ export default function PosterSettings() {
   const query = useQuery({ queryKey: ["poster-settings"], queryFn: posterAdmin.get, refetchInterval: q => (q.state.data?.stats.pending ? 2500 : false) });
   const [editingToken, setEditingToken] = useState(false);
   const [token, setToken] = useState("");
+  const [strmOpen, setStrmOpen] = useState(false);
   const [test, setTest] = useState<{ state: "idle" | "busy" | "ok" | "bad"; message?: string }>({ state: "idle" });
 
   const apply = (next: Settings): void => {
@@ -321,7 +323,14 @@ export default function PosterSettings() {
           <SureButton label={`清空 ${formatBytes(stats.image_bytes)}`} sure="确定清空" icon={<BroomIcon size={15} />} disabled={!stats.images}
             onRun={async () => { const r = await posterAdmin.reset("images"); apply(r.settings); toast.success("已清空图片缓存", `${r.cleared} 张`); }} />
         </Row>
+
+        <Row title="STRM 媒体库导出" hint="零网盘请求导出 .strm 与 .nfo 目录树，供 Infuse、VidHub、Emby / Jellyfin 直接挂载。">
+          <button type="button" className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => setStrmOpen(true)}>
+            打开导出面板
+          </button>
+        </Row>
       </div>
+      <LibraryStrmSheet open={strmOpen} onClose={() => setStrmOpen(false)} />
 
       {/* Names with no poster, each one click away from choosing one by hand. */}
       <section className="mt-6">

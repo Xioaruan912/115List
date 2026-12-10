@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
@@ -29,6 +30,7 @@ type libraryItem struct {
 	Path    string `json:"path"`
 	File    bool   `json:"file,omitempty"`    // a video file, not a folder
 	ISO     bool   `json:"iso,omitempty"`     // disc image (.iso)
+	UHD     bool   `json:"uhd,omitempty"`     // 4K / 2160p release detected from cached names
 	Seasons int    `json:"seasons,omitempty"` // season folders found for a series
 	At      int64  `json:"at"`
 	// Places: every folder or file the title was found as (season folders
@@ -36,7 +38,10 @@ type libraryItem struct {
 	Places []string `json:"places,omitempty"`
 }
 
-var explicitYearRe = regexp.MustCompile(`\((?:19|20)\d{2}\)\s*$`)
+var (
+	explicitYearRe = regexp.MustCompile(`\((?:19|20)\d{2}\)\s*$`)
+	uhdTagRe       = regexp.MustCompile(`(?i)(?:^|[^0-9a-z])(2160p|4k|uhd)(?:$|[^0-9a-z])`)
+)
 
 func hasExplicitYearSuffix(path string) bool {
 	return explicitYearRe.MatchString(stdpath.Base(path))
@@ -361,6 +366,14 @@ func TgvioLibrary(c *gin.Context) {
 				}
 			}
 		}
+		if entry.Region == "" {
+			for _, c := range cands[key] {
+				if c.entry.Region != "" {
+					entry.Region = c.entry.Region
+					break
+				}
+			}
+		}
 		if entry.Season > 0 {
 			// A card for the whole series: drop the season from its title.
 			if base := strings.TrimSpace(strings.SplitN(entry.Title, " 第", 2)[0]); base != "" {
@@ -386,7 +399,26 @@ func TgvioLibrary(c *gin.Context) {
 				isIso = false
 			}
 		}
-		items = append(items, libraryItem{posterOut: toPosterOut(&entry), Path: p.path, File: p.file, ISO: isIso, Seasons: len(p.seasons), At: p.first, Places: p.places})
+		isUHD := uhdTagRe.MatchString(p.path)
+		if !isUHD {
+			for _, pl := range p.places {
+				if uhdTagRe.MatchString(pl) {
+					isUHD = true
+					break
+				}
+			}
+		}
+		if !isUHD && share == nil && !p.file {
+			if realDir, rErr := user.JoinPath(p.path); rErr == nil {
+				for _, ne := range tgvio.Names(flags.DataDir).Entries(realDir) {
+					if !ne.Dir && tgvio.IsMediaFile(ne.Name) && uhdTagRe.MatchString(ne.Name) {
+						isUHD = true
+						break
+					}
+				}
+			}
+		}
+		items = append(items, libraryItem{posterOut: toPosterOut(&entry), Path: p.path, File: p.file, ISO: isIso, UHD: isUHD, Seasons: len(p.seasons), At: p.first, Places: p.places})
 	}
 	key := func(i int) libraryOrder { return libraryOrder{items[i].At, items[i].Kind, items[i].ID} }
 	sort.Slice(items, func(i, j int) bool { return key(i).compare(key(j)) < 0 })

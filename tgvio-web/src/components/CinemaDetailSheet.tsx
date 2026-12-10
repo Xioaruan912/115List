@@ -1,31 +1,44 @@
 import {
+  ArrowSquareOutIcon,
   BellSimpleIcon,
+  BookmarkSimpleIcon,
   BroomIcon,
+  CaretDownIcon,
   CheckIcon,
+  CopyIcon,
   DiscIcon,
   FilmSlateIcon,
   FolderOpenIcon,
+  LinkIcon,
   MagnetIcon,
+  MonitorPlayIcon,
   PlayIcon,
   StarIcon,
   SubtitlesIcon,
+  UserIcon,
+  VideoCameraIcon,
+  XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { follow } from "../api/follow";
 import * as fs from "../api/fs";
+import { libraryExtra, type LibraryExternalLinks, type PersonCredit } from "../api/libraryExtra";
 import { posterSrc, type LibraryItem } from "../api/posters";
 import { series as fetchSeries, type FilmPart, type SeriesEpisode } from "../api/series";
 import { useResourceRoot } from "../hooks/useResourceRoot";
 import { formatBytes } from "../lib/format";
 import { kindOf } from "../lib/kind";
+import { copyText } from "../lib/links";
 import { basename, join, parent } from "../lib/path";
+import { loadPreferredExternal, savePreferredExternal } from "../lib/playerPrefs";
 import { subscribeProgress, watched } from "../lib/progress";
 import { isGuest } from "../lib/perm";
 import { useSession } from "../stores/session";
 import { toast } from "../stores/toast";
 import { useUi } from "../stores/ui";
-import { cnNumeral } from "./SeriesPanel";
+import { Menu } from "./Menu";
+import { cnNumeral, Strip } from "./SeriesPanel";
 import { Sheet } from "./Sheet";
 
 export type CinemaTarget =
@@ -56,21 +69,36 @@ function aired(date?: string): boolean {
 let pTick = 0;
 subscribeProgress(() => { pTick++; });
 
-export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir }: {
+export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddToList }: {
   target: CinemaTarget | null;
   allItems: LibraryItem[];
   onClose: () => void;
   onOpenDir: (dir: string) => void;
+  onAddToList?: (item: LibraryItem) => void;
 }) {
   useSyncExternalStore(subscribeProgress, () => pTick);
   const client = useQueryClient();
   const me = useSession(state => state.me);
   const finder = useResourceRoot();
 
+  const [overrideItem, setOverrideItem] = useState<LibraryItem | null>(null);
   const [activeMovie, setActiveMovie] = useState<LibraryItem | null>(null);
   const [pickedSeasonDir, setPickedSeasonDir] = useState<string>("");
+  const [trailerOpen, setTrailerOpen] = useState(false);
+  const [selectedPerson, setSelectedPerson] = useState<PersonCredit | null>(null);
+  const [extMenu, setExtMenu] = useState<{ open: boolean; x: number; y: number; links: LibraryExternalLinks } | null>(null);
+  const [extBusy, setExtBusy] = useState(false);
+  const [preferredExt, setPreferredExt] = useState(() => loadPreferredExternal());
 
-  const currentItem = target?.kind === "item" ? target.item : activeMovie;
+  const currentItem = overrideItem ?? (target?.kind === "item" ? target.item : activeMovie);
+  useEffect(() => {
+    setOverrideItem(null);
+    setActiveMovie(null);
+    setPickedSeasonDir("");
+    setTrailerOpen(false);
+    setSelectedPerson(null);
+    setExtMenu(null);
+  }, [target]);
   const activeDir = useMemo(() => {
     if (!target) return "";
     if (currentItem) return currentItem.file ? parent(currentItem.path) : currentItem.path;
@@ -105,6 +133,22 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir }: {
     enabled: !!target,
   });
   const [followBusy, setFollowBusy] = useState(false);
+
+  const metaQuery = useQuery({
+    queryKey: ["library-meta", currentItem?.kind, currentItem?.id],
+    queryFn: () => libraryExtra.meta(currentItem!.kind, currentItem!.id),
+    enabled: !!currentItem && currentItem.id > 0,
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
+
+  const personQuery = useQuery({
+    queryKey: ["library-person", selectedPerson?.id],
+    queryFn: () => libraryExtra.person(selectedPerson!.id),
+    enabled: !!selectedPerson && selectedPerson.id > 0,
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
 
   const ownedById = useMemo(() => {
     const map = new Map<number, LibraryItem>();
@@ -297,12 +341,96 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir }: {
 
   const mainSeen = primaryVideoName ? watched(join(seriesDir, primaryVideoName)) : 0;
 
+  const meta = metaQuery.data;
+  const externalTargetPath = item.file ? item.path : primaryVideoName ? join(seriesDir, primaryVideoName) : seriesDir;
+  const openExternalMenu = async (e: React.MouseEvent<HTMLButtonElement>): Promise<void> => {
+    if (extBusy) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    setExtBusy(true);
+    try {
+      const links = await libraryExtra.external(externalTargetPath);
+      setExtMenu({ open: true, x: rect.left, y: rect.bottom + 6, links });
+    } catch (err) {
+      toast.error("获取外部播放地址失败", err);
+    } finally {
+      setExtBusy(false);
+    }
+  };
+
+  const peopleList = useMemo(() => {
+    if (!meta) return [];
+    const seen = new Set<number>();
+    const out: PersonCredit[] = [];
+    for (const d of meta.directors ?? []) {
+      if (!seen.has(d.id)) { seen.add(d.id); out.push({ ...d, role: d.job || "导演" }); }
+    }
+    for (const c of meta.cast ?? []) {
+      if (!seen.has(c.id)) { seen.add(c.id); out.push(c); }
+    }
+    return out;
+  }, [meta]);
+
+  const similarInLibrary = useMemo(() => {
+    const recSet = new Set(meta?.recommendations ?? []);
+    const genreSet = new Set(item.genres ?? []);
+    const scored: { it: LibraryItem; score: number }[] = [];
+    for (const cand of allItems) {
+      if (cand.kind === item.kind && cand.id === item.id) continue;
+      let s = 0;
+      if (recSet.has(cand.id)) s += 100;
+      if (item.collection && cand.collection === item.collection) s += 60;
+      if (cand.kind === item.kind) s += 8;
+      for (const g of cand.genres ?? []) {
+        if (genreSet.has(g)) s += 15;
+      }
+      if (s > 15) scored.push({ it: cand, score: s + (cand.rating ?? 0) });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, 12).map(x => x.it);
+  }, [allItems, item, meta]);
+
+  const switchToItem = (next: LibraryItem): void => {
+    setOverrideItem(next);
+    setPickedSeasonDir("");
+    setTrailerOpen(false);
+    setSelectedPerson(null);
+    setExtMenu(null);
+  };
+
+  const extOptions = (links: LibraryExternalLinks): { label: string; href: string }[] => {
+    const ua = navigator.userAgent;
+    const isAppleMobile = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    const isMac = /Macintosh/.test(ua) && !isAppleMobile;
+    const base = isAppleMobile
+      ? [
+          { label: "Infuse", href: links.infuse_url },
+          { label: "VidHub", href: links.vidhub_url },
+          { label: "SenPlayer", href: links.senplayer_url },
+          { label: "VLC", href: links.vlc_url },
+        ]
+      : isMac
+        ? [
+            { label: "IINA", href: links.iina_url },
+            { label: "Infuse", href: links.infuse_url },
+            { label: "VidHub", href: links.vidhub_url },
+            { label: "MPV", href: links.mpv_url },
+            { label: "VLC", href: links.vlc_url },
+          ]
+        : [
+            { label: "PotPlayer", href: links.potplayer_url },
+            { label: "MPV", href: links.mpv_url },
+            { label: "VLC", href: links.vlc_url },
+          ];
+    if (!preferredExt) return base;
+    return [...base].sort((a, b) => (a.label === preferredExt ? -1 : b.label === preferredExt ? 1 : 0));
+  };
+
   return (
     <Sheet open onClose={handleClose} width={860} title={isTV ? "剧集详情" : "影片详情"}>
       <div className="space-y-5">
-        {target.kind === "collection" && activeMovie && (
-          <button type="button" className="btn btn-ghost h-9 px-3 text-[13.5px] text-muted" onClick={() => setActiveMovie(null)}>
-            返回「{target.name}」合集
+        {(overrideItem || (target.kind === "collection" && activeMovie)) && (
+          <button type="button" className="btn btn-ghost h-9 px-3 text-[13.5px] text-muted" onClick={() => { setOverrideItem(null); setActiveMovie(null); setSelectedPerson(null); setTrailerOpen(false); }}>
+            {overrideItem ? "返回上一部" : `返回「${target.kind === "collection" ? target.name : ""}」合集`}
           </button>
         )}
 
@@ -319,6 +447,8 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir }: {
               <h2 className="text-[clamp(22px,3vw,30px)] font-semibold leading-tight tracking-tight">{displayTitle}</h2>
               <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px] text-white/80 tabular">
                 {year ? <span>{year}</span> : null}
+                {(meta?.region || item.region) ? <span>{meta?.region || item.region}</span> : null}
+                {meta?.runtime ? <span>{meta.runtime} 分钟</span> : null}
                 {rating ? <span className="inline-flex items-center gap-1"><StarIcon size={13} weight="fill" className="text-accent" />{rating.toFixed(1)}</span> : null}
                 {isTV && tv?.season ? <span>第 {tv.season} 季 · {tv.episodes.filter(e => e.file).length}/{tv.episodes.length} 集</span> : null}
                 {isTV && !tv?.season && tv?.seasons.length ? <span>共 {tv.seasons.filter(s => s.season > 0).length} 季</span> : null}
@@ -348,12 +478,31 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir }: {
                     </button>
                   );
                 })()}
+                {!isGuest(me) && (
+                  <button type="button" disabled={extBusy} className="btn h-10 bg-white/12 px-3.5 text-[14px] text-white hover:bg-white/20"
+                    onClick={e => void openExternalMenu(e)}>
+                    <MonitorPlayIcon size={15} />{extBusy ? "获取中…" : "外部播放器"}<CaretDownIcon size={12} />
+                  </button>
+                )}
+                {meta?.trailer && (
+                  <button type="button" aria-pressed={trailerOpen}
+                    className={`btn h-10 px-3.5 text-[14px] ${trailerOpen ? "bg-accent text-accent-ink" : "bg-white/12 text-white hover:bg-white/20"}`}
+                    onClick={() => setTrailerOpen(v => !v)}>
+                    <VideoCameraIcon size={15} />{trailerOpen ? "收起预告" : "看预告"}
+                  </button>
+                )}
                 {isTV && tv?.season ? (
                   <button type="button" disabled={followBusy} onClick={() => void toggleFollow()}
                     className="btn h-10 bg-white/12 px-4 text-[14px] text-white hover:bg-white/20">
                     {followed ? <CheckIcon size={15} /> : <BellSimpleIcon size={15} />}{followed ? "已追番" : "追番"}
                   </button>
                 ) : null}
+                {onAddToList && !isGuest(me) && (
+                  <button type="button" className="btn h-10 bg-white/12 px-3.5 text-[14px] text-white hover:bg-white/20"
+                    onClick={() => onAddToList(item)}>
+                    <BookmarkSimpleIcon size={15} />加入片单
+                  </button>
+                )}
                 <button type="button" className="btn h-10 bg-white/12 px-4 text-[14px] text-white hover:bg-white/20"
                   onClick={() => { handleClose(); onOpenDir(seriesDir); }}>
                   <FolderOpenIcon size={15} />打开目录
@@ -380,6 +529,136 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir }: {
             </div>
           </div>
         </div>
+
+        {/* Inline YouTube Trailer */}
+        {trailerOpen && meta?.trailer && (
+          <div className="overflow-hidden rounded-[14px] bg-stage hairline">
+            <div className="flex items-center justify-between gap-2 px-4 py-2.5 text-white">
+              <p className="truncate text-[13.5px] font-medium">{meta.trailer.name || "官方预告片"}</p>
+              <a
+                href={`https://www.youtube.com/watch?v=${encodeURIComponent(meta.trailer.key)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex shrink-0 items-center gap-1 text-[12.5px] text-white/75 hover:text-white"
+              >
+                去 YouTube 打开<ArrowSquareOutIcon size={13} />
+              </a>
+            </div>
+            <div className="aspect-video w-full bg-black">
+              <iframe
+                src={`https://www.youtube-nocookie.com/embed/${encodeURIComponent(meta.trailer.key)}?autoplay=1&rel=0`}
+                title={meta.trailer.name || "预告片"}
+                allow="autoplay; encrypted-media; picture-in-picture"
+                allowFullScreen
+                className="size-full border-0"
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Director & Cast strip */}
+        {peopleList.length > 0 && (
+          <div className="space-y-2.5">
+            <h3 className="text-[15px] font-semibold text-ink">导演与主演</h3>
+            <Strip className="flex gap-2.5 overflow-x-auto pb-1 [scrollbar-width:none]">
+              {peopleList.map(person => {
+                const active = selectedPerson?.id === person.id;
+                return (
+                  <button
+                    key={person.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSelectedPerson(active ? null : person)}
+                    className={`flex shrink-0 items-center gap-2.5 rounded-full py-1.5 pl-1.5 pr-3.5 text-left transition-colors ${
+                      active ? "bg-accent text-accent-ink" : "bg-surface text-ink hairline hover:bg-[var(--hover)]"
+                    }`}
+                  >
+                    <span className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--hover)]">
+                      {person.avatar
+                        ? <img src={person.avatar} alt="" loading="lazy" className="size-full object-cover" />
+                        : <UserIcon size={15} className={active ? "text-accent-ink" : "text-faint"} />}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block max-w-[120px] truncate text-[13px] font-medium leading-tight">{person.name}</span>
+                      {person.role && (
+                        <span className={`block max-w-[120px] truncate text-[11.5px] ${active ? "opacity-75" : "text-muted"}`}>{person.role}</span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </Strip>
+          </div>
+        )}
+
+        {/* Inline Person Filmography Drill-down */}
+        {selectedPerson && (
+          <div className="space-y-3 rounded-[14px] bg-surface p-4 hairline">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="grid size-9 shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--hover)]">
+                  {selectedPerson.avatar
+                    ? <img src={selectedPerson.avatar} alt="" className="size-full object-cover" />
+                    : <UserIcon size={16} className="text-faint" />}
+                </span>
+                <div className="min-w-0">
+                  <p className="truncate text-[14.5px] font-semibold text-ink">{selectedPerson.name} 的作品</p>
+                  {personQuery.data?.known_for && <p className="text-[12px] text-muted">{personQuery.data.known_for}</p>}
+                </div>
+              </div>
+              <button type="button" aria-label="关闭人物作品墙" className="icon-btn size-8" onClick={() => setSelectedPerson(null)}>
+                <XIcon size={15} />
+              </button>
+            </div>
+            {personQuery.isPending && <p className="text-[13px] text-muted">正在读取作品列表…</p>}
+            {personQuery.data && (
+              <>
+                {personQuery.data.in_library.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-[12.5px] font-medium text-accent-text">片库已有 ({personQuery.data.in_library.length})</p>
+                    <Strip className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none]">
+                      {personQuery.data.in_library.map(w => (
+                        <button key={`${w.kind}-${w.id}`} type="button" onClick={() => switchToItem(w)} className="w-[96px] shrink-0 text-left group/pw">
+                          <div className="aspect-[2/3] overflow-hidden rounded-[9px] bg-[var(--hover)] hairline">
+                            {w.poster
+                              ? <img src={posterSrc(w.poster, "w185")} alt="" loading="lazy" className="size-full object-cover transition-transform duration-300 group-hover/pw:scale-105" />
+                              : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={20} /></span>}
+                          </div>
+                          <p className="mt-1.5 truncate text-[12.5px] font-medium text-ink">{w.title}</p>
+                          <p className="text-[11.5px] text-muted tabular">{w.year || ""}</p>
+                        </button>
+                      ))}
+                    </Strip>
+                  </div>
+                )}
+                {personQuery.data.missing.length > 0 && (
+                  <div className="space-y-2">
+                    <p className="text-[12.5px] font-medium text-muted">未入库代表作 ({personQuery.data.missing.length})</p>
+                    <Strip className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none]">
+                      {personQuery.data.missing.map(w => (
+                        <div key={`${w.kind}-${w.id}`} className="w-[96px] shrink-0 text-left">
+                          <div className="relative aspect-[2/3] overflow-hidden rounded-[9px] bg-[var(--hover)] hairline opacity-80">
+                            {w.poster
+                              ? <img src={w.poster} alt="" loading="lazy" className="size-full object-cover" />
+                              : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={20} /></span>}
+                            {finder.enabled && (
+                              <button type="button" onClick={() => openFinder(w.title, parent(seriesDir) || "/影视库")}
+                                className="absolute inset-x-1.5 bottom-1.5 flex items-center justify-center gap-1 rounded-full bg-black/75 py-1 text-[11px] font-medium text-white backdrop-blur-md hover:bg-black">
+                                <MagnetIcon size={11} />找资源
+                              </button>
+                            )}
+                          </div>
+                          <p className="mt-1.5 truncate text-[12.5px] font-medium text-ink">{w.title}</p>
+                          <p className="text-[11.5px] text-muted tabular">{w.year || ""}</p>
+                        </div>
+                      ))}
+                    </Strip>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
 
         {/* Multi-version selector for movies */}
         {!isTV && videos.length > 1 && (
@@ -474,7 +753,57 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir }: {
             })}
           </div>
         )}
+        {/* Similar Titles in Library */}
+        {similarInLibrary.length > 0 && (
+          <div className="space-y-2.5 pt-1">
+            <h3 className="text-[15px] font-semibold text-ink">库内相似推荐</h3>
+            <Strip className="flex gap-3 overflow-x-auto pb-1 [scrollbar-width:none]">
+              {similarInLibrary.map(sim => (
+                <button key={`${sim.kind}-${sim.id}`} type="button" onClick={() => switchToItem(sim)} className="w-[104px] shrink-0 text-left group/sim">
+                  <div className="aspect-[2/3] overflow-hidden rounded-[10px] bg-surface hairline">
+                    {sim.poster
+                      ? <img src={posterSrc(sim.poster, "w185")} alt="" loading="lazy" className="size-full object-cover transition-transform duration-300 group-hover/sim:scale-105" />
+                      : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={22} /></span>}
+                  </div>
+                  <p className="mt-1.5 truncate text-[13px] font-medium text-ink">{sim.title}</p>
+                  <p className="text-[12px] text-muted tabular">{sim.year || ""}{sim.rating ? ` · ${sim.rating.toFixed(1)}` : ""}</p>
+                </button>
+              ))}
+            </Strip>
+          </div>
+        )}
       </div>
+      {extMenu?.open && (
+        <Menu
+          open
+          x={extMenu.x}
+          y={extMenu.y}
+          onClose={() => setExtMenu(null)}
+          entries={[
+            { heading: "用外部播放器打开" },
+            ...extOptions(extMenu.links).map(p => ({
+              label: p.label === preferredExt ? `${p.label}（常用）` : p.label,
+              icon: <MonitorPlayIcon size={15} />,
+              run: () => {
+                savePreferredExternal(p.label);
+                setPreferredExt(p.label);
+                window.location.href = p.href;
+              },
+            })),
+            "divider" as const,
+            {
+              label: "复制直链地址",
+              icon: <CopyIcon size={15} />,
+              run: () => { void copyText(extMenu.links.stream_url); toast.success("已复制直链地址"); },
+            },
+            {
+              label: "复制云端转码 (HLS)",
+              icon: <LinkIcon size={15} />,
+              run: () => { void copyText(extMenu.links.hls_url); toast.success("已复制 HLS 地址"); },
+            },
+          ]}
+        />
+      )}
     </Sheet>
   );
 }
