@@ -36,6 +36,7 @@ var (
 	autoTried        = map[string]time.Time{} // folder -> last look that left it to a person (or failed)
 	autoLanding      = map[string]time.Time{} // folder -> last look that found no video yet
 	autoLandingSince = map[string]time.Time{} // folder -> first look that found no video
+	autoMissingSince = map[string]time.Time{} // folder -> first look that got object not found
 	autoKick         = make(chan struct{}, 1)
 	// autoActive: what the organizer is doing with each folder now, for the
 	// page to say ("downloading", "waiting", "organizing"); guarded by autoMu.
@@ -244,6 +245,7 @@ func autoOrganizeRound() {
 		delete(autoTried, dir)
 		delete(autoLanding, dir)
 		delete(autoLandingSince, dir)
+		delete(autoMissingSince, dir)
 	}
 	autoForget = nil
 	autoMu.Unlock()
@@ -284,6 +286,22 @@ func autoOrganizeRound() {
 		}
 		setActive(dir, "organizing")
 		done, final, why, err := autoOrganize(ctx, dir)
+		if why.need == "missing" {
+			setActive(dir, "")
+			first, ok := autoMissingSince[dir]
+			if !ok {
+				autoMissingSince[dir] = time.Now()
+			} else if time.Since(first) > 5*time.Minute {
+				_ = organizeStore().Mark(dir, false)
+				delete(autoMissingSince, dir)
+				delete(autoLanding, dir)
+				delete(autoLandingSince, dir)
+				delete(autoTried, dir)
+				log.Infof("tgvio auto organize: dropped missing folder %s", dir)
+			}
+			continue
+		}
+		delete(autoMissingSince, dir)
 		if why.need == "busy" {
 			setActive(dir, "")
 			continue
@@ -373,9 +391,67 @@ func mergeIntoSeries(ctx context.Context, dir, final string) {
 	}
 }
 
+// findExistingSeasonTarget locates an existing TV season (or series) folder
+// under root for (tvID, season) using the in-memory poster library, avoiding
+// extra drive scans. exclude prevents matching the folder currently being moved.
+func findExistingSeasonTarget(ctx context.Context, root string, tvID, season int, exclude string) string {
+	if tvID <= 0 {
+		return ""
+	}
+	root = stdpath.Clean(root)
+	exclude = stdpath.Clean(exclude)
+	prefix := root + "/"
+	var seasonMatch, seriesMatch string
+	for _, entry := range posters().Library() {
+		if entry.None || entry.Kind != "tv" || entry.ID != tvID || entry.Dir == "" || entry.Name == "" || tgvio.IsVideo(entry.Name) {
+			continue
+		}
+		p := stdpath.Join(entry.Dir, entry.Name)
+		if !strings.HasPrefix(p, prefix) {
+			continue
+		}
+		if exclude != "" && (p == exclude || strings.HasPrefix(p, exclude+"/")) {
+			continue
+		}
+		st := entry.Season
+		if st == 0 {
+			st = tgvio.SeasonOf(entry.Name)
+		}
+		if season > 0 && st == season {
+			seasonMatch = p
+			break
+		}
+		if st == 0 && stdpath.Dir(p) == root && seriesMatch == "" {
+			seriesMatch = p
+		}
+	}
+	if seasonMatch != "" {
+		if obj, err := fs.Get(ctx, seasonMatch, &fs.GetArgs{NoLog: true}); err == nil && obj != nil && obj.IsDir() {
+			return seasonMatch
+		}
+	}
+	if seriesMatch != "" {
+		if obj, err := fs.Get(ctx, seriesMatch, &fs.GetArgs{NoLog: true}); err == nil && obj != nil && obj.IsDir() {
+			if season > 0 {
+				if kids, err := fs.List(ctx, seriesMatch, &fs.ListArgs{}); err == nil {
+					for _, k := range kids {
+						if k.IsDir() && tgvio.SeasonOf(k.GetName()) == season {
+							return stdpath.Join(seriesMatch, k.GetName())
+						}
+					}
+				}
+			}
+			return seriesMatch
+		}
+	}
+	return ""
+}
+
 // holdLooseVideos gives a video lying bare in a library root a folder of its
 // own (影视库/Other.Mommy…/), so it is a title like the rest and the organizer
-// can name it. A file written a moment ago (an upload still going) waits.
+// can name it. If a stray TV episode matches an existing series/season folder
+// under root, move it straight into that season folder instead of creating a
+// coverless orphan folder at the root. A file written a moment ago waits.
 func holdLooseVideos(ctx context.Context, root string, objs []model.Obj) []string {
 	var made []string
 	for _, obj := range objs {
@@ -384,6 +460,22 @@ func holdLooseVideos(ctx context.Context, root string, objs []model.Obj) []strin
 		}
 		if at := obj.ModTime(); !at.IsZero() && time.Since(at) < 30*time.Minute {
 			continue
+		}
+		if season, ep := tgvio.ParseEpisode(obj.GetName()); ep > 0 {
+			if found, _ := posters().Lookup(root, []string{obj.GetName()}); found != nil {
+				if p := found[obj.GetName()]; p != nil && !p.None && p.Kind == "tv" && p.ID > 0 {
+					if dst := findExistingSeasonTarget(ctx, root, p.ID, season, ""); dst != "" {
+						if existing, err := optionalOrganizeObj(ctx, stdpath.Join(dst, obj.GetName())); err == nil && existing == nil {
+							if err := moveRetrying(ctx, stdpath.Join(root, obj.GetName()), dst); err == nil {
+								posters().Moved(root, dst, obj.GetName())
+								made = append(made, dst)
+								log.Infof("tgvio auto organize: stray episode %s into %s", obj.GetName(), dst)
+								continue
+							}
+						}
+					}
+				}
+			}
 		}
 		name := tgvio.SafeName(tgvio.VideoStem(obj.GetName()))
 		if r := []rune(strings.TrimSpace(name)); len(r) > 100 {
@@ -452,6 +544,27 @@ func scanLibraryRoots(ctx context.Context) {
 			if !busyUnder(downloadingInto(), p) {
 				_ = organizeStore().Mark(p, true)
 				log.Infof("tgvio auto organize: new folder %s", p)
+			}
+		}
+		// Stray episode folders at root whose TV series/season already exists
+		// (e.g. from interrupted downloads or manual drops) are queued for
+		// absorption into their matching season folder.
+		busy := downloadingInto()
+		for _, name := range names {
+			season, ep := tgvio.ParseEpisode(name)
+			if ep <= 0 {
+				continue
+			}
+			pPath := stdpath.Join(root, name)
+			if busyUnder(busy, pPath) {
+				continue
+			}
+			if found, _ := posters().Lookup(root, []string{name}); found != nil {
+				if p := found[name]; p != nil && !p.None && p.Kind == "tv" && p.ID > 0 {
+					if findExistingSeasonTarget(ctx, root, p.ID, season, pPath) != "" {
+						_ = organizeStore().Mark(pPath, true)
+					}
+				}
 			}
 		}
 	}
@@ -562,6 +675,9 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 	defer release()
 	tree, err := renameTreeOf(ctx, root, true)
 	if err != nil {
+		if isNotFound(err) {
+			return false, root, autoWhy{need: "missing"}, nil
+		}
 		if transientList(err) {
 			return false, root, autoWhy{need: "busy"}, nil
 		}
@@ -709,6 +825,22 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 			}
 			moved, err := renameFolderTo(ctx, f.path, item.New, subject)
 			if err != nil {
+				// A stray TV episode folder sitting at a library root (e.g.
+				// "[Group] Show S02E07 ...") wants the series name that already
+				// exists: safely merge its contents into the matching season folder
+				// (content-verified dedup, differing versions preserved).
+				if f.depth == 0 && strings.Contains(err.Error(), "exists") &&
+					isLibraryRoot(stdpath.Dir(f.path)) && f.plan.Subject != nil && f.plan.Subject.Kind == "tv" && f.plan.Season > 0 {
+					if seasonDir := findExistingSeasonTarget(ctx, stdpath.Dir(f.path), f.plan.Subject.ID, f.plan.Season, f.path); seasonDir != "" {
+						if merr := mergeDirIntoExisting(ctx, f.path, seasonDir); merr == nil {
+							final = seasonDir
+							_ = organizeStore().Mark(seasonDir, true)
+							log.Infof("tgvio auto organize: absorbed stray episode folder %s -> %s", f.path, seasonDir)
+							pause()
+							continue
+						}
+					}
+				}
 				return false, final, why, err
 			}
 			record(batch, admin, &journalOp{Op: "folder", Dir: stdpath.Dir(f.path), Old: stdpath.Base(f.path), New: item.New}, 0)

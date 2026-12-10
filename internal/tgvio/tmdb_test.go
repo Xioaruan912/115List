@@ -179,3 +179,21 @@ func TestSampleDiverseBuckets(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanNameTruncatedTrailingBrackets(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"[Feibanyama] Black Clover S02E07 [IQIYI WebRip 2160p H2", "Black Clover"},
+		{"[Feibanyama] Black Clover S02E08 [CR WebRip 1080p H26", "Black Clover"},
+		{"[SubGroup] 某番剧 S01E05 (1080p WEB-DL AAC", "某番剧"},
+		{"[Group] Frieren S01E12 【简繁日内封 1080P", "Frieren"},
+	}
+	for _, tc := range cases {
+		got, _, _, _ := CleanName(tc.in)
+		if got != tc.want {
+			t.Errorf("CleanName(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

@@ -68,6 +68,7 @@ var (
 	yearTag     = regexp.MustCompile(`(?:^|[\s.\-_(\[（【])((?:19|20)\d{2})(?:$|[\s.\-_)\]）】])`)
 	brackets    = regexp.MustCompile(`[\[【{][^\]】}]*[\]】}]`)
 	parens      = regexp.MustCompile(`[(（][^)）]*[)）]`)
+	unclosedTag = regexp.MustCompile(`[\[【{(（][^\]】})）]*$`)
 	extension   = regexp.MustCompile(`(?i)\.(mp4|mkv|avi|mov|wmv|flv|ts|m2ts|rmvb|webm|iso|m4v)$`)
 	releaseJunk = regexp.MustCompile(`(?i)\b(2160p|1080p|720p|480p|4k|uhd|hdr10?\+?|hdr|dv|dolby ?vision|web-?dl|web-?rip|webrip|blu-?ray|bdrip|remux|x26[45]|h\.?26[45]|hevc|avc|aac|ddp?\d?\.?\d?|atmos|truehd|dts(-hd)?|10bit|ma|hmax|nf|amzn|dsnp|repack|proper|complete|s\d{1,2}(e\d{1,3})?|season ?\d{1,2})\b`)
 	// Chinese has no word boundaries: season and series markers go without \b.
@@ -90,7 +91,7 @@ var (
 // cleanerRev changes whenever CleanName or matching gets better: names that
 // found nothing under an older revision are looked up again, and matches found
 // by older rules are checked again when a folder is planned (never a choice made by hand).
-const cleanerRev = 11
+const cleanerRev = 12
 
 // CleanName reads a file or folder name for what a film database can search.
 func CleanName(name string) (query string, year int, tmdbID int, imdbID string) {
@@ -129,6 +130,7 @@ func CleanName(name string) (query string, year int, tmdbID int, imdbID string) 
 	}
 	cut := brackets.ReplaceAllString(name, " ")
 	cut = parens.ReplaceAllString(cut, " ")
+	cut = unclosedTag.ReplaceAllString(cut, " ")
 	if strings.Count(cut, ".") >= 2 && !strings.Contains(cut, " ") {
 		cut = strings.ReplaceAll(cut, ".", " ") // Release.Name.2025.2160p
 	}

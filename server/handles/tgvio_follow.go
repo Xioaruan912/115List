@@ -648,9 +648,9 @@ func checkFollows(ctx context.Context, force bool) ([]string, error) {
 					}
 				}
 				if !saved && pick.BestMag != nil {
-					dst := cfg.Folder
+					dst := it.Path
 					if dst == "" {
-						dst = it.Path
+						dst = cfg.Folder
 					}
 					t, err := tool.AddURL(ctx, &tool.AddURLArgs{URL: pick.BestMag.URL, DstDirPath: dst, Tool: "115 Cloud"})
 					if err != nil {
@@ -715,12 +715,16 @@ func checkFollows(ctx context.Context, force bool) ([]string, error) {
 			if err != nil || magnet == "" {
 				continue
 			}
-			t, err := tool.AddURL(ctx, &tool.AddURLArgs{URL: magnet, DstDirPath: cfg.Folder, Tool: "115 Cloud"})
+			dst := it.Path
+			if dst == "" {
+				dst = cfg.Folder
+			}
+			t, err := tool.AddURL(ctx, &tool.AddURLArgs{URL: magnet, DstDirPath: dst, Tool: "115 Cloud"})
 			if err != nil {
 				log.Warnf("tgvio follow %s: %v", seed.Title, err)
 				continue
 			}
-			go waitAndWrap(ctx, t, cfg.Folder, it.Path, seed.Title)
+			go waitAndWrap(ctx, t, dst, it.Path, seed.Title)
 			if it.Requested == nil {
 				it.Requested = map[string]int64{}
 			}
@@ -804,6 +808,13 @@ func waitAndWrap(ctx context.Context, t interface{ GetState() tache.State }, roo
 			return
 		case <-time.After(15 * time.Second):
 		}
+	}
+	// When the download already targeted the season folder directly, mark the
+	// season for auto-organize without fragile filename matching at root.
+	if season != "" && stdpath.Clean(root) == stdpath.Clean(season) {
+		_ = organizeStore().Mark(season, true)
+		KickAutoOrganize()
+		return
 	}
 	path := stdpath.Join(root, release)
 	obj, err := fs.Get(ctx, path, &fs.GetArgs{NoLog: true})
