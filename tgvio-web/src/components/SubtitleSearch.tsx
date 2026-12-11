@@ -1,7 +1,7 @@
 import { ArrowDownIcon, CaretLeftIcon, CheckIcon, FolderSimpleIcon, MagnifyingGlassIcon, SparkleIcon, StarIcon, SubtitlesIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { matchEpisodeSubtitles, onlineSubtitles, type SubtitleFile, type SubtitleResult } from "../api/subtitles";
+import { isMatchingEpisodeFile, matchEpisodeSubtitles, onlineSubtitles, type SubtitleFile, type SubtitleResult } from "../api/subtitles";
 import { passwordFor, useDir } from "../hooks/useDir";
 import * as actions from "../lib/actions";
 import { kindOf } from "../lib/kind";
@@ -36,8 +36,8 @@ export function SubtitleSearch({
   const [subDir, setSubDir] = useState<string | null>(null);
   const targetDir = isDir ? (subDir ?? path) : parent(path);
   const rootListing = useDir(path, isDir);
-  const activeListing = useDir(targetDir, isDir && targetDir !== path);
-  const listing = isDir ? (targetDir === path ? rootListing : activeListing) : null;
+  const activeListing = useDir(targetDir, !isDir || targetDir !== path);
+  const listing = isDir && targetDir === path ? rootListing : activeListing;
 
   const rootItems = rootListing.data?.content ?? [];
   const rootFolders = useMemo(
@@ -53,16 +53,17 @@ export function SubtitleSearch({
   }, [isDir, subDir, rootListing.isPending, rootHasVideos, rootFolders, path]);
 
   const dirItems = listing?.data?.content ?? [];
-  const videos = useMemo(() => {
-    if (!isDir) return [];
+  const folderVideos = useMemo(() => {
     const list = dirItems.filter(o => !o.is_dir && kindOf(o) === "video");
     const looksLikeEpisodes = list.some(o => /s\d{1,2}[._ -]?e\d{1,4}|第\s*\d+\s*[集话話]/i.test(o.name));
     if (list.length <= 2 && !looksLikeEpisodes) return [...list].sort((a, b) => b.size - a.size);
     return [...list].sort((a, b) => collator.compare(a.name, b.name));
-  }, [isDir, dirItems]);
+  }, [dirItems]);
+  const videos = isDir ? folderVideos : [];
+  const seasonVideos = folderVideos;
   const existingSubs = useMemo(
-    () => (isDir ? dirItems.filter(o => !o.is_dir && /\.(srt|vtt|ass|ssa|sub|sup|idx)$/i.test(o.name)) : []),
-    [isDir, dirItems],
+    () => dirItems.filter(o => !o.is_dir && /\.(srt|vtt|ass|ssa|sub|sup|idx)$/i.test(o.name)),
+    [dirItems],
   );
 
   const [pickedVideo, setPickedVideo] = useState("");
@@ -109,9 +110,22 @@ export function SubtitleSearch({
   });
 
   const matchedPairs = useMemo(
-    () => (isDir && videos.length > 1 && files.data?.items?.length ? matchEpisodeSubtitles(videos.map(v => v.name), files.data.items, basename(dir)) : []),
-    [isDir, videos, files.data, dir],
+    () => (seasonVideos.length > 1 && files.data?.items?.length ? matchEpisodeSubtitles(seasonVideos.map(v => v.name), files.data.items, basename(dir)) : []),
+    [seasonVideos, files.data, dir],
   );
+
+  const sortedPackFiles = useMemo(() => {
+    const raw = files.data?.items ?? [];
+    if (!raw.length || !activeVideoName) return raw.map(file => ({ file, matchesEpisode: false }));
+    const dirName = basename(dir);
+    const tagged = raw.map((file, idx) => ({
+      file,
+      idx,
+      matchesEpisode: isMatchingEpisodeFile(activeVideoName, file.name, dirName),
+    }));
+    tagged.sort((a, b) => Number(b.matchesEpisode) - Number(a.matchesEpisode) || a.idx - b.idx);
+    return tagged;
+  }, [files.data, activeVideoName, dir]);
 
   const saveBatchPack = async (result: SubtitleResult): Promise<void> => {
     if (!matchedPairs.length || batchBusy) return;
@@ -143,7 +157,7 @@ export function SubtitleSearch({
   };
 
   const runAutoSeason = async (): Promise<void> => {
-    if (!isDir || videos.length <= 1 || autoBusy) return;
+    if (seasonVideos.length <= 1 || autoBusy) return;
     setAutoBusy(true);
     try {
       const res = await onlineSubtitles.autoSeason(dir, passwordFor(dir), query || draft.trim(), replaceExisting);
@@ -162,7 +176,7 @@ export function SubtitleSearch({
     if (!activePath) return;
     setSaving(file.name);
     try {
-      const { name } = await onlineSubtitles.save(activePath, passwordFor(dir), result.id, file.name, result.lang ?? "");
+      const { name } = await onlineSubtitles.save(activePath, passwordFor(dir), result.id, file.name, result.lang ?? "", replaceExisting);
       preferSubtitle(name);
       await actions.reload(dir, true);
       toast.success("字幕已下载到同目录", name);
@@ -244,10 +258,10 @@ export function SubtitleSearch({
       </div>
 
       {/* One-click whole-season auto-match card */}
-      {isDir && videos.length > 1 && !tokenMissing && writable && (
+      {seasonVideos.length > 1 && !tokenMissing && writable && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-[12px] bg-surface px-3.5 py-2.5 hairline">
           <div className="min-w-0">
-            <p className="text-[13px] font-medium text-ink">整季一键配齐（共 {videos.length} 集）</p>
+            <p className="text-[13px] font-medium text-ink">整季一键配齐（共 {seasonVideos.length} 集）</p>
             <label className="mt-0.5 inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-muted">
               <input type="checkbox" checked={replaceExisting} onChange={e => setReplaceExisting(e.target.checked)} className="accent-[var(--accent)]" />
               <span>替换已有同名字幕</span>
@@ -274,9 +288,17 @@ export function SubtitleSearch({
         </label>
         <button className="btn btn-line h-10" type="submit" disabled={!activePath}>搜索</button>
       </form>
-      <p className="mt-2 text-[12.5px] text-muted">
-        {query ? `按「${query}」搜索` : "默认按当前视频文件名自动匹配，下载后按视频名保存在同目录（不覆盖已有文件）。"}
-      </p>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-muted">
+        <p>
+          {query ? `按「${query}」搜索` : "默认按当前视频文件名自动匹配，下载后按视频名保存在同目录。"}
+        </p>
+        {seasonVideos.length <= 1 && writable && !tokenMissing && (
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-muted">
+            <input type="checkbox" checked={replaceExisting} onChange={e => setReplaceExisting(e.target.checked)} className="accent-[var(--accent)]" />
+            <span>替换已有同名字幕</span>
+          </label>
+        )}
+      </div>
 
       {!chosen && tokenMissing && (
         <div className="mt-4 rounded-[14px] bg-surface p-4 hairline">
@@ -325,9 +347,9 @@ export function SubtitleSearch({
           {!writable && (
             <p className="mt-3 rounded-[10px] bg-surface px-3 py-2 text-[12.5px] text-muted hairline">当前账号或档案对该目录为只读，无法写入字幕文件。</p>
           )}
-          {isDir && videos.length > 1 && matchedPairs.length >= 2 && writable && (
+          {seasonVideos.length > 1 && matchedPairs.length >= 2 && writable && (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-accent-soft px-3.5 py-2.5">
-              <p className="text-[13px] font-medium text-accent-text tabular">已自动对应本季 {matchedPairs.length} / {videos.length} 集</p>
+              <p className="text-[13px] font-medium text-accent-text tabular">已自动对应本季 {matchedPairs.length} / {seasonVideos.length} 集</p>
               <button
                 type="button"
                 disabled={batchBusy || !!saving}
@@ -340,12 +362,15 @@ export function SubtitleSearch({
             </div>
           )}
           <ul className="mt-2 divide-y divide-line">
-            {files.data?.items?.map(file => {
+            {sortedPackFiles.map(({ file, matchesEpisode }) => {
               const savedKey = `${chosen.id}:${file.name}`;
               const savedName = savedNames[savedKey];
               return (
-                <li key={file.name} className="flex items-center gap-3 py-2.5">
+                <li key={file.name} className="flex items-center gap-2.5 py-2.5">
                   <span className="min-w-0 flex-1 truncate text-[13.5px]" title={file.name}>{file.name}</span>
+                  {matchesEpisode && (
+                    <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text">匹配当前集</span>
+                  )}
                   {file.size && <span className="shrink-0 text-[12px] text-faint">{file.size}</span>}
                   {savedName ? (
                     <span className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[10px] bg-accent-soft px-3 text-[12.5px] font-medium text-accent-text" title={savedName}>

@@ -19,7 +19,7 @@ import {
   LONG_SPEEDS, QUALITY_KEY, loadFit, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubDelay, loadSubStyle, nearestPreviewFrame, saveFit, saveSkipIntro, saveSkipOutro, saveSound, saveSpeed, saveSubDelay, saveSubStyle, swipeSeekSeconds, type PreviewFrame, type SubtitleStyle, type VideoFit,
 } from "../lib/playerPrefs";
 import { formatClock, resumeAt, saveProgress } from "../lib/progress";
-import { decodeSubtitle, setSubtitlesOff, subtitlesOff, takePreferred, type SubtitleTrack } from "../lib/subtitles";
+import { decodeSubtitle, rememberSubtitleTrack, rememberedSubtitleTrack, setSubtitlesOff, subtitlesOff, takePreferred, type SubtitleTrack } from "../lib/subtitles";
 import { useUi } from "../stores/ui";
 import { NextUp, type NextEpisode } from "./NextUp";
 import { SubtitleLayer, SubtitleMenu } from "./Subtitles";
@@ -365,21 +365,38 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     };
   }, [sidecarTracks, subtitles, cloudInfo?.ticket, cloudInfo?.subtitles, embeddedStreams]);
 
-  const [trackName, setTrackName] = useState<string | null>(() => (subtitlesOff() ? null : tracks[0]?.name ?? null));
+  const [trackName, setTrackName] = useState<string | null>(() => {
+    if (subtitlesOff()) return null;
+    const names = tracks.map(t => t.name);
+    const rem = rememberedSubtitleTrack(path);
+    return (rem && names.includes(rem)) ? rem : (tracks[0]?.name ?? null);
+  });
   const [localSub, setLocalSub] = useState<{ track: SubtitleTrack; content: string } | null>(null);
   const [savingLocalSub, setSavingLocalSub] = useState(false);
   const [subStyle, setSubStyle] = useState<SubtitleStyle>(loadSubStyle);
   const track = localSub?.track ?? tracks.find(item => item.name === trackName) ?? null;
   // A subtitle saved from the online search shows as soon as the folder lists it;
-  // cloud/embedded tracks also auto-attach when no sidecar track is active.
+  // cloud/embedded tracks also auto-attach when no sidecar track is active, and
+  // stale/deleted trackNames fall back to tracks[0] automatically.
   const trackNames = tracks.map(item => item.name).join("\n");
   useEffect(() => {
-    const savedSub = takePreferred(trackNames.split("\n"));
-    if (savedSub) { setLocalSub(null); setTrackName(savedSub); return; }
-    if (!subtitlesOff() && !trackName && tracks.length > 0) {
-      setTrackName(tracks[0].name);
+    const names = tracks.map(t => t.name);
+    const savedSub = takePreferred(names);
+    if (savedSub) {
+      setLocalSub(null);
+      setTrackName(savedSub);
+      rememberSubtitleTrack(path, savedSub);
+      return;
     }
-  }, [trackNames]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (subtitlesOff()) return;
+    const rem = rememberedSubtitleTrack(path);
+    if (rem && names.includes(rem)) {
+      if (trackName !== rem) setTrackName(rem);
+      return;
+    }
+    if (trackName && names.includes(trackName)) return;
+    setTrackName(tracks[0]?.name ?? null);
+  }, [trackNames, path]); // eslint-disable-line react-hooks/exhaustive-deps
   const folderKey = path.slice(0, Math.max(1, path.lastIndexOf("/")));
   const [subDelay, setSubDelay] = useState(() => loadSubDelay(folderKey));
   const [subMenu, setSubMenu] = useState(false);
@@ -1790,7 +1807,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
               delay={subDelay} style={subStyle} mobileSheet={!cssLandscape && isMobile} open={subMenu}
               embeddedHint={embeddedHint}
               onOpen={open => { if (open) closeAllMenus(); setSubMenu(open); }}
-              onPick={picked => { setLocalSub(null); setTrackName(picked?.name ?? null); setSubtitlesOff(!picked); setSubMenu(false); }}
+              onPick={picked => { setLocalSub(null); setTrackName(picked?.name ?? null); rememberSubtitleTrack(path, picked?.name ?? null); setSubtitlesOff(!picked); setSubMenu(false); }}
               onDelay={value => setSubDelay(saveSubDelay(folderKey, value))}
               onStyle={updateSubStyle}
               onPickLocal={onPickLocalSub}

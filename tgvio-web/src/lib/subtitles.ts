@@ -47,20 +47,44 @@ function describe(tag: string): { label: string; rank: number } {
  * with the video's own name. A folder with a single video takes every subtitle
  * in it (a "Movie.mkv" beside "简体.srt").
  */
-export function subtitlesFor(video: string, files: Pick<Obj, "name" | "is_dir">[]): SubtitleTrack[] {
+export function subtitlesFor(video: string, files: Pick<Obj, "name" | "is_dir" | "modified">[]): SubtitleTrack[] {
   const base = stem(video);
   const subtitles = files.filter(file => !file.is_dir && FORMAT[extname(file.name).toLowerCase()]);
   const videos = files.filter(file => !file.is_dir && /\.(mp4|mkv|avi|mov|webm|m4v|ts|flv|wmv|rmvb)$/i.test(file.name));
   let mine = subtitles.filter(file => file.name === `${base}.${extname(file.name)}` || file.name.startsWith(`${base}.`));
   if (!mine.length && videos.length === 1) mine = subtitles;
-  return mine.map(file => {
+  const ranked = mine.map(file => {
     const own = stem(file.name);
     const tag = own.startsWith(base) ? own.slice(base.length).replace(/^[.\s_-]+/, "") : own;
     const { label, rank } = describe(tag);
     const format = FORMAT[extname(file.name).toLowerCase()];
-    // ASS carries its look; at equal language prefer it.
-    return { name: file.name, format, label, rank: rank * 2 + (format === "ass" ? 1 : 0) };
-  }).sort((a, b) => b.rank - a.rank || a.name.localeCompare(b.name));
+    const modifiedMs = file.modified ? (Date.parse(file.modified) || 0) : 0;
+    const isAssrt = /(?:^|[._-])assrt(?:-\d+)?(?:$|[._-])/i.test(tag) ? 1 : 0;
+    // ASS carries its look; at equal language prefer newest / newly downloaded sidecar.
+    return { name: file.name, format, label, rank: rank * 2 + (format === "ass" ? 1 : 0), modifiedMs, isAssrt };
+  }).sort((a, b) =>
+    b.rank - a.rank
+    || b.modifiedMs - a.modifiedMs
+    || b.isAssrt - a.isAssrt
+    || a.name.localeCompare(b.name),
+  );
+
+  const labelCounts = new Map<string, number>();
+  for (const t of ranked) {
+    const key = `${t.label}\u0000${t.format}`;
+    labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1);
+  }
+  const seenLabels = new Map<string, number>();
+  return ranked.map(t => {
+    const key = `${t.label}\u0000${t.format}`;
+    let label = t.label;
+    if ((labelCounts.get(key) ?? 0) > 1) {
+      const n = (seenLabels.get(key) ?? 0) + 1;
+      seenLabels.set(key, n);
+      label = t.isAssrt ? `${t.label} · 新下载` : `${t.label} #${n}`;
+    }
+    return { name: t.name, format: t.format, label, rank: t.rank };
+  });
 }
 
 /** Text from bytes in UTF-8 / UTF-16 (by BOM), else GB18030, the usual non-Unicode fansub encoding. */
@@ -128,6 +152,7 @@ export function takePreferred(names: string[]): string | null {
 }
 
 const OFF_KEY = "tgvio-web:subtitles-off";
+const TRACK_KEY = "tgvio-web:video-sub-track";
 
 /** Whether the person turned subtitles off (remembered across videos). */
 export function subtitlesOff(): boolean {
@@ -136,4 +161,32 @@ export function subtitlesOff(): boolean {
 
 export function setSubtitlesOff(off: boolean): void {
   try { if (off) localStorage.setItem(OFF_KEY, "1"); else localStorage.removeItem(OFF_KEY); } catch { /* ignore */ }
+}
+
+/** Remember the user's chosen subtitle track per video path (capped to 120 entries). */
+export function rememberSubtitleTrack(videoPath: string, trackName: string | null): void {
+  if (!videoPath) return;
+  try {
+    const raw = localStorage.getItem(TRACK_KEY);
+    const map: Record<string, string> = raw ? JSON.parse(raw) : {};
+    delete map[videoPath];
+    if (trackName) map[videoPath] = trackName;
+    const keys = Object.keys(map);
+    if (keys.length > 120) {
+      for (const k of keys.slice(0, keys.length - 120)) delete map[k];
+    }
+    localStorage.setItem(TRACK_KEY, JSON.stringify(map));
+  } catch { /* ignore */ }
+}
+
+export function rememberedSubtitleTrack(videoPath: string): string | null {
+  if (!videoPath) return null;
+  try {
+    const raw = localStorage.getItem(TRACK_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, unknown>;
+    return typeof map[videoPath] === "string" ? map[videoPath] : null;
+  } catch {
+    return null;
+  }
 }

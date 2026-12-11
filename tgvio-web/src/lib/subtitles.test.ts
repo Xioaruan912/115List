@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { cuesAt, decodeSubtitle, parseCues, subtitlesFor } from "./subtitles";
+import { cuesAt, decodeSubtitle, parseCues, rememberSubtitleTrack, rememberedSubtitleTrack, subtitlesFor } from "./subtitles";
 
-const file = (name: string) => ({ name, is_dir: false });
+const file = (name: string, modified = "") => ({ name, is_dir: false, modified });
 
 describe("subtitlesFor", () => {
   it("takes the files named after the video, Chinese first, ASS before SRT", () => {
-    const files = ["Show - S01E01.mkv", "Show - S01E01.eng.srt", "Show - S01E01.chs.srt", "Show - S01E01.chs.ass", "Show - S01E02.mkv", "Show - S01E02.chs.ass"].map(file);
+    const files = ["Show - S01E01.mkv", "Show - S01E01.eng.srt", "Show - S01E01.chs.srt", "Show - S01E01.chs.ass", "Show - S01E02.mkv", "Show - S01E02.chs.ass"].map(n => file(n));
     const tracks = subtitlesFor("Show - S01E01.mkv", files);
     expect(tracks.map(t => t.name)).toEqual(["Show - S01E01.chs.ass", "Show - S01E01.chs.srt", "Show - S01E01.eng.srt"]);
     expect(tracks[0].label).toBe("简体中文");
@@ -14,6 +14,32 @@ describe("subtitlesFor", () => {
   it("gives a lone video every subtitle of its folder", () => {
     expect(subtitlesFor("Movie.mkv", [file("Movie.mkv"), file("简体.srt")]).map(t => t.label)).toEqual(["简体中文"]);
     expect(subtitlesFor("A.mkv", [file("A.mkv"), file("B.mkv"), file("x.srt")])).toEqual([]);
+  });
+  it("prefers newer sidecar and disambiguates duplicate labels", () => {
+    const files = [
+      file("Dexter - S01E02.mkv"),
+      file("Dexter - S01E02.chs&eng.ass", "2026-12-10T13:45:00Z"),
+      file("Dexter - S01E02.chs&eng.assrt.ass", "2026-12-10T14:40:00Z"),
+    ];
+    const tracks = subtitlesFor("Dexter - S01E02.mkv", files);
+    expect(tracks.map(t => t.name)).toEqual([
+      "Dexter - S01E02.chs&eng.assrt.ass",
+      "Dexter - S01E02.chs&eng.ass",
+    ]);
+    expect(tracks.map(t => t.label)).toEqual([
+      "中英双语 · 新下载",
+      "中英双语 #2",
+    ]);
+  });
+});
+
+describe("rememberSubtitleTrack", () => {
+  it("persists and clears per-video subtitle selection", () => {
+    const p = "/影视库/嗜血法医/S01E02.mkv";
+    rememberSubtitleTrack(p, "S01E02.chs&eng.ass");
+    expect(rememberedSubtitleTrack(p)).toBe("S01E02.chs&eng.ass");
+    rememberSubtitleTrack(p, null);
+    expect(rememberedSubtitleTrack(p)).toBeNull();
   });
 });
 

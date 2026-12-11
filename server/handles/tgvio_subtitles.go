@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	stdpath "path"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,12 +32,13 @@ func TgvioSubtitlesStatus(c *gin.Context) {
 }
 
 type subtitleReq struct {
-	Path     string `json:"path"` // the video, as the user sees it
-	Password string `json:"password"`
-	Query    string `json:"q"`
-	ID       int    `json:"id"`
-	File     string `json:"file"`
-	Lang     string `json:"lang"`
+	Path            string `json:"path"` // the video, as the user sees it
+	Password        string `json:"password"`
+	Query           string `json:"q"`
+	ID              int    `json:"id"`
+	File            string `json:"file"`
+	Lang            string `json:"lang"`
+	ReplaceExisting *bool  `json:"replace_existing"`
 }
 
 // subtitleVideo checks the user may read (and for saving, write) the video's
@@ -99,8 +101,49 @@ func TgvioSubtitlesFiles(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"items": files})
 }
 
-// TgvioSubtitlesSave: POST /api/tgvio/subtitles/save {path, id, file, lang}
-// downloads the file and saves it beside the video, never over an existing file.
+func existingVideoSubtitles(objs []model.Obj, videoName string) []string {
+	st := strings.ToLower(videoStem(videoName))
+	if st == "" {
+		return nil
+	}
+	var out []string
+	for _, o := range objs {
+		if o.IsDir() {
+			continue
+		}
+		n := o.GetName()
+		ext := strings.ToLower(stdpath.Ext(n))
+		if !isTextSubExt(ext) && ext != ".sub" && ext != ".sup" && ext != ".idx" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(n), st+".") {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func uniqueSubtitleFallbackName(baseName string, exists func(string) bool) string {
+	if !exists(baseName) {
+		return baseName
+	}
+	ext := stdpath.Ext(baseName)
+	stem := strings.TrimSuffix(baseName, ext)
+	alt := stem + ".assrt" + ext
+	if !exists(alt) {
+		return alt
+	}
+	for i := 2; i < 100; i++ {
+		cand := stem + ".assrt-" + strconv.Itoa(i) + ext
+		if !exists(cand) {
+			return cand
+		}
+	}
+	return alt
+}
+
+// TgvioSubtitlesSave: POST /api/tgvio/subtitles/save {path, id, file, lang, replace_existing}
+// downloads the file and saves it beside the video, replacing existing sidecars when requested.
 func TgvioSubtitlesSave(c *gin.Context) {
 	var req subtitleReq
 	if err := c.ShouldBindJSON(&req); err != nil || req.ID <= 0 || req.File == "" {
@@ -118,15 +161,31 @@ func TgvioSubtitlesSave(c *gin.Context) {
 		return
 	}
 	dir := stdpath.Dir(reqPath)
-	name := tgvio.SubtitleName(stdpath.Base(reqPath), req.File, req.Lang)
-	if obj, _ := fs.Get(ctx, stdpath.Join(dir, name), &fs.GetArgs{NoLog: true}); obj != nil {
-		ext := stdpath.Ext(name)
-		name = strings.TrimSuffix(name, ext) + ".assrt" + ext
+	videoName := stdpath.Base(reqPath)
+	name := tgvio.SubtitleName(videoName, req.File, req.Lang)
+	replace := req.ReplaceExisting == nil || *req.ReplaceExisting
+	if replace {
+		if objs, listErr := fs.List(ctx, dir, &fs.ListArgs{Refresh: true}); listErr == nil {
+			for _, oldSub := range existingVideoSubtitles(objs, videoName) {
+				_ = fs.Remove(ctx, stdpath.Join(dir, oldSub))
+			}
+		}
+	} else {
+		name = uniqueSubtitleFallbackName(name, func(cand string) bool {
+			obj, _ := fs.Get(ctx, stdpath.Join(dir, cand), &fs.GetArgs{NoLog: true})
+			return obj != nil
+		})
+	}
+	payload := data
+	mime := "text/plain"
+	if isTextSubExt(stdpath.Ext(name)) {
+		payload = []byte(tgvio.NormalizeSubtitleUTF8(data))
+		mime = "text/plain; charset=utf-8"
 	}
 	file := &stream.FileStream{
-		Obj:      &model.Object{Name: name, Size: int64(len(data)), Modified: time.Now()},
-		Reader:   bytes.NewReader(data),
-		Mimetype: "text/plain",
+		Obj:      &model.Object{Name: name, Size: int64(len(payload)), Modified: time.Now()},
+		Reader:   bytes.NewReader(payload),
+		Mimetype: mime,
 	}
 	if err := fs.PutDirectly(ctx, dir, file); err != nil {
 		common.ErrorResp(c, err, 500)
@@ -275,7 +334,7 @@ func TgvioSubtitlesSaveBatch(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	objs, err := fs.List(ctx, realDir, &fs.ListArgs{Refresh: false})
+	objs, err := fs.List(ctx, realDir, &fs.ListArgs{Refresh: req.ReplaceExisting})
 	if err != nil {
 		common.ErrorResp(c, err, 500)
 		return
@@ -324,7 +383,7 @@ func TgvioSubtitlesAutoSeason(c *gin.Context) {
 		return
 	}
 	ctx := c.Request.Context()
-	objs, err := fs.List(ctx, realDir, &fs.ListArgs{Refresh: false})
+	objs, err := fs.List(ctx, realDir, &fs.ListArgs{Refresh: req.ReplaceExisting})
 	if err != nil {
 		common.ErrorResp(c, err, 500)
 		return

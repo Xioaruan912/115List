@@ -64,6 +64,7 @@ describe("SubtitleSearch", () => {
       items: [{ name: "Manchester.chs&eng.ass", size: "120 KB" }],
     });
     mocks.save.mockResolvedValue({ name: "海边的曼彻斯特 (2016).zh.ass" });
+    mocks.listDir.mockResolvedValue({ content: [], total: 0, write: true, provider: "115 Cloud" });
     mocks.reload.mockResolvedValue(undefined);
     useSession.setState({
       me: { id: 2, username: "admin", role: Role.Admin, base_path: "/", permission: 1023, disabled: false, otp: false },
@@ -93,6 +94,7 @@ describe("SubtitleSearch", () => {
         101,
         "Manchester.chs&eng.ass",
         "双语",
+        true,
       );
     });
     expect(mocks.reload).toHaveBeenCalledWith("/115/影视库/海边的曼彻斯特 (2016)", true);
@@ -136,10 +138,41 @@ describe("SubtitleSearch", () => {
         101,
         "Manchester.chs&eng.ass",
         "双语",
+        true,
       );
     });
     // Multi-episode folder stays open and marks the downloaded item as 已下载.
     expect(await screen.findByText("已下载")).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("pins matching episode files to the top with a badge when opened for a single episode", async () => {
+    mocks.listDir.mockResolvedValue({
+      content: [
+        { name: "嗜血法医 - S01E01 - 德克斯特.mkv", size: 1000, is_dir: false, modified: "", type: 2 },
+        { name: "嗜血法医 - S01E02 - 鳄鱼.mkv", size: 1100, is_dir: false, modified: "", type: 2 },
+      ],
+      total: 2,
+      write: true,
+      provider: "115 Cloud",
+    });
+    mocks.files.mockResolvedValue({
+      items: [
+        { name: "Dexter.S01E01.1080p.BluRay.x265-RARBG.ass", size: "110 KB" },
+        { name: "Dexter.S01E02.1080p.BluRay.x265-RARBG.ass", size: "115 KB" },
+      ],
+    });
+
+    renderWithQuery(
+      <SubtitleSearch path="/115/影视库/嗜血法医 (2006)/嗜血法医 第一季 (2006)/嗜血法医 - S01E02 - 鳄鱼.mkv" onClose={vi.fn()} />,
+    );
+
+    expect(await screen.findByText("一键自动匹配整季字幕")).toBeTruthy();
+    fireEvent.click(await screen.findByText("海边的曼彻斯特 中英双语"));
+
+    expect(await screen.findByText("匹配当前集")).toBeTruthy();
+    const s02 = screen.getByText("Dexter.S01E02.1080p.BluRay.x265-RARBG.ass");
+    const s01 = screen.getByText("Dexter.S01E01.1080p.BluRay.x265-RARBG.ass");
+    expect(Boolean(s02.compareDocumentPosition(s01) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
   });
 });

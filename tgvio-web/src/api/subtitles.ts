@@ -17,8 +17,8 @@ export const onlineSubtitles = {
   status: () => get<{ enabled: boolean }>("/tgvio/subtitles/status"),
   search: (path: string, password: string, q = "") => post<{ items: SubtitleResult[] }>("/tgvio/subtitles/search", { path, password, q }),
   files: (id: number) => post<{ items: SubtitleFile[] | null }>("/tgvio/subtitles/files", { id }),
-  save: (path: string, password: string, id: number, file: string, lang = "") =>
-    post<{ name: string }>("/tgvio/subtitles/save", { path, password, id, file, lang }),
+  save: (path: string, password: string, id: number, file: string, lang = "", replace_existing = true) =>
+    post<{ name: string }>("/tgvio/subtitles/save", { path, password, id, file, lang, replace_existing }),
   saveBatch: (dir: string, password: string, id: number, lang: string, items: { video: string; file: string }[], replace_existing = true) =>
     post<SubtitleBatchResult>("/tgvio/subtitles/save-batch", { dir, password, id, lang, items, replace_existing }),
   autoSeason: (dir: string, password: string, q = "", replace_existing = true) =>
@@ -58,6 +58,17 @@ function subFileRank(name: string): number {
   if (/\.(ass|ssa)$/i.test(low)) score += 5;
   else if (/\.srt$/i.test(low)) score += 3;
   return score;
+}
+
+/** True when a subtitle filename matches the active episode (and season when both specify one). */
+export function isMatchingEpisodeFile(videoName: string, subFileName: string, dirName = ""): boolean {
+  const sMatch = EP_SEASON.exec(dirName);
+  const defSeason = sMatch ? Number(sMatch[1] || sMatch[2] || sMatch[3] || 0) : 0;
+  const v = parseEpisodeTag(videoName, defSeason);
+  const c = parseEpisodeTag(subFileName);
+  if (v.ep <= 0 || c.ep !== v.ep) return false;
+  if (v.season > 0 && c.season > 0 && c.season !== v.season) return false;
+  return true;
 }
 
 /** Client-side preview matching season episodes to subtitle files in a pack. */

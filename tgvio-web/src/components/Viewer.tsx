@@ -381,7 +381,15 @@ function ViewerBody({ session }: { session: ViewerSession }) {
     if (subFolder) {
       for (const item of subFiles) byName.set(`${subFolder.name}/${item.name}`, item);
     }
-    return { tracks, urlOf: (n: string) => proxyUrl(join(dir, n), byName.get(n) ?? { sign: "" }) };
+    return {
+      tracks,
+      urlOf: (n: string) => {
+        const item = byName.get(n);
+        const base = proxyUrl(join(dir, n), item ?? { sign: "" });
+        const ver = item && (item.modified || item.size) ? `${item.size ?? 0}-${item.modified ?? ""}` : "";
+        return ver ? `${base}${base.includes("?") ? "&" : "?"}v=${encodeURIComponent(ver)}` : base;
+      },
+    };
   }, [videoName, obj, files, subDirList.data, subFolder, dir]);
   const canWriteFolder = can(me, Perm.Write, list.data?.write);
   const canSearchSubtitles = canWriteFolder;
