@@ -90,3 +90,50 @@ it("keeps a keyboard seek on immediate close without waiting for timeupdate, the
   await screen.findByText("A");
   expect(screen.queryByRole("button",{name:"继续本次播放"})).toBeNull();
 });
+
+it("resumes only the original filtered queue and allows discarding the point", async () => {
+  vi.spyOn(shorts, "play").mockResolvedValue({ dir: "/demo", name: "A", origin_url: "/fixture-a" });
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  openLibrary();
+  await screen.findByText("A");
+  const search = screen.getByLabelText("筛选短视频");
+  fireEvent.change(search, { target: { value: "A" } });
+  fireEvent.click(screen.getByRole("button", { name: "顺序播" }));
+  const video = document.querySelector("video")!;
+  await waitFor(() => expect(video.src).toContain("/fixture-a"));
+  Object.defineProperty(video, "duration", { configurable: true, value: 30 });
+  fireEvent.loadedMetadata(video);
+  fireEvent.canPlay(video);
+  for (const name of ["快进 5 秒", "快进 5 秒", "快退 5 秒"]) fireEvent.click(screen.getByLabelText(name));
+  expect(video.currentTime).toBe(5);
+  fireEvent.click(screen.getByLabelText("关闭"));
+  fireEvent.change(search, { target: { value: "" } });
+  fireEvent.click(screen.getByLabelText("继续本次播放"));
+  expect(screen.queryByLabelText("下一条")).toBeNull();
+  fireEvent.click(screen.getByLabelText("关闭"));
+  fireEvent.click(screen.getByLabelText("移除本次续播"));
+  expect(screen.queryByLabelText("继续本次播放")).toBeNull();
+});
+
+it("pauses hidden clips and waits for an explicit play after returning", async () => {
+  vi.spyOn(shorts, "play").mockResolvedValue({ dir: "/demo", name: "A", origin_url: "/fixture-a" });
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
+  openLibrary();
+  await screen.findByText("A");
+  fireEvent.click(screen.getByRole("button", { name: "顺序播" }));
+  await waitFor(() => expect(play).toHaveBeenCalled());
+  pause.mockClear();
+  play.mockClear();
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  fireEvent(document, new Event("visibilitychange"));
+  expect(pause).toHaveBeenCalled();
+  hidden.mockReturnValue(false);
+  fireEvent(document, new Event("visibilitychange"));
+  expect(play).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByLabelText("继续播放"));
+  expect(play).toHaveBeenCalledTimes(1);
+});

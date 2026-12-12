@@ -1,5 +1,5 @@
 import {
-  ArrowsClockwiseIcon, CaretDownIcon, CaretLeftIcon, CaretUpIcon, CheckIcon, CornersInIcon, CornersOutIcon,
+  ArrowClockwiseIcon, ArrowCounterClockwiseIcon, ArrowsClockwiseIcon, CaretDownIcon, CaretLeftIcon, CaretUpIcon, CheckIcon, CornersInIcon, CornersOutIcon,
   EyeIcon, EyeSlashIcon, FastForwardIcon, FrameCornersIcon, HeartIcon, PauseIcon, PlayIcon, PlusIcon,
   RepeatIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerSlashIcon, StackIcon, TagIcon,
   TrashIcon, XIcon,
@@ -87,7 +87,7 @@ export function ShortsFeed({
   allItems: ShortItem[];
   allTags: string[];
   startIndex: number;
-  onClose: () => void;
+  onClose: (queue: ShortItem[]) => void;
   onMutate: () => void;
   onActiveKeyChange?: (key: string) => void;
   dataSaver?: boolean;
@@ -155,9 +155,10 @@ export function ShortsFeed({
   const { w: vw, h: vh } = useWindowSize();
   const dragY = useMotionValue(0);
 
+  const feedRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   // Source changes pause/load the element as teardown, not as a user decision.
-  const wantsPlayback = useRef(true);
+  const wantsPlayback = useRef(!document.hidden);
   const readyIdentity = useRef("");
   const failedOrigin = useRef("");
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
@@ -201,8 +202,8 @@ export function ShortsFeed({
     const v = videoRef.current;
     if (explicitSeek.current?.identity === identity) recordPosition(explicitSeek.current.seconds);
     else if (v && !v.ended && !v.seeking && readyIdentity.current === identity) recordPosition(v.currentTime);
-    onClose();
-  }, [identity, onClose, recordPosition]);
+    onClose(items);
+  }, [identity, items, onClose, recordPosition]);
   const readTime = (v: HTMLVideoElement | null): void => {
     const explicit = explicitSeek.current;
     const last = lastPosition.current;
@@ -238,6 +239,43 @@ export function ShortsFeed({
     const t = window.setTimeout(() => setNotice(""), 2200);
     return () => clearTimeout(t);
   }, [notice]);
+
+  useEffect(() => {
+    const previous = document.activeElement;
+    feedRef.current?.focus({ preventScroll: true });
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+
+  // A delayed single tap or hold must never act on a different clip.
+  useEffect(() => {
+    const cancelGestures = () => {
+      clearTimeout(tapRef.current.timer);
+      tapRef.current.at = 0;
+      clearTimeout(holdRef.current.timer);
+      holdRef.current.active = false;
+      gestureRef.current = null;
+    };
+    const pauseHidden = () => {
+      if (!document.hidden) return;
+      cancelGestures();
+      wantsPlayback.current = false;
+      videoRef.current?.pause();
+      setHold2x(false);
+      setWaiting(false);
+      setScrubTime(null);
+      setScrubBaseTime(null);
+      dragY.set(0);
+    };
+    setHold2x(false);
+    setNotice("");
+    document.addEventListener("visibilitychange", pauseHidden);
+    return () => {
+      cancelGestures();
+      document.removeEventListener("visibilitychange", pauseHidden);
+    };
+  }, [identity, dragY]);
 
   const getPlay = useCallback((item: ShortItem, signal?: AbortSignal) =>
     preloadCache.current.get(item, () => signal ? shorts.play(item.key, qualityPref, { signal }) : shorts.play(item.key, qualityPref), originOnly, signal), [qualityPref, originOnly]);
@@ -418,7 +456,7 @@ export function ShortsFeed({
   }, [attempt, reload]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Priority-gated neighbor byte prewarm: runs only while current stream is healthy.
-  const streamHealthy = hasFrame && (!waiting || bufferedEnd - time >= 2.5);
+  const streamHealthy = playing && hasFrame && (!waiting || bufferedEnd - time >= 2.5);
   useEffect(() => {
     if (dataSaver || !current || !streamHealthy || qualityPref === "origin" || items.length <= 1) return;
     const ctrl = new AbortController();
@@ -471,7 +509,7 @@ export function ShortsFeed({
       v.volume = volume;
       v.muted = muted;
       v.playbackRate = speed;
-      if (!wantsPlayback.current) return;
+      if (!wantsPlayback.current || document.hidden) { setWaiting(false); return; }
       v.play().catch((err: unknown) => {
         if (!cancelled && err instanceof DOMException && err.name === "NotAllowedError") {
           setBlocked(true);
@@ -611,9 +649,12 @@ export function ShortsFeed({
   const starred = current ? (localStar[current.key] ?? !!current.starred) : false;
   const tags = current ? (localTags[current.key] ?? (current.tags ?? [])) : [];
 
+  const pendingStars = useRef(new Set<string>());
   const toggleStar = useCallback(async (forceOn?: boolean): Promise<void> => {
     if (!current) return;
     const next = forceOn !== undefined ? forceOn : !starred;
+    if (pendingStars.current.has(current.key) || starred === next) return;
+    pendingStars.current.add(current.key);
     setLocalStar(s => ({ ...s, [current.key]: next }));
     client.setQueryData<ShortsListResp>(["shorts-list"], old => {
       if (!old) return old;
@@ -623,8 +664,13 @@ export function ShortsFeed({
     try {
       await shorts.star(current.key, next);
     } catch (e) {
-      setLocalStar(s => ({ ...s, [current.key]: !next }));
+      setLocalStar(s => ({ ...s, [current.key]: starred }));
+      client.setQueryData<ShortsListResp>(["shorts-list"], old => old && ({
+        ...old, items: old.items.map(x => x.key === current.key ? { ...x, starred } : x),
+      }));
       toast.error("收藏更新失败", e);
+    } finally {
+      pendingStars.current.delete(current.key);
     }
   }, [current, starred, client, vw, vh]);
 
@@ -638,7 +684,7 @@ export function ShortsFeed({
 
   const togglePlay = useCallback((): void => {
     const v = videoRef.current;
-    if (!v || failed) return;
+    if (!v || failed || document.hidden || !playInfo) return;
     if (v.paused || blocked) {
       wantsPlayback.current = true;
       if (blocked) { setBlocked(false); setWaiting(true); }
@@ -647,12 +693,13 @@ export function ShortsFeed({
       wantsPlayback.current = false;
       v.pause();
     }
-  }, [blocked, failed]);
+  }, [blocked, failed, playInfo]);
 
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (tagDrawer && e.target instanceof HTMLInputElement) return;
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+      if (e.key !== "Escape" && (tagDrawer || batchDrawer || settingsDrawer || e.target instanceof HTMLInputElement)) return;
       const k = e.key.toLowerCase();
       if (e.key === "Escape") {
         if (settingsDrawer) setSettingsDrawer(false);
@@ -710,7 +757,7 @@ export function ShortsFeed({
       setPlaylistItems(prev => {
         const nextList = prev.filter(it => it.key !== removedKey);
         if (nextList.length === 0) {
-          onClose();
+          onClose([]);
         } else {
           setIndex(cur => Math.min(cur, nextList.length - 1));
         }
@@ -798,7 +845,7 @@ export function ShortsFeed({
       togglePlay();
       return;
     }
-    tapRef.current.timer = window.setTimeout(togglePlay, 240);
+    tapRef.current.timer = window.setTimeout(togglePlay, 260);
   };
 
   const onFeedWheel = (e: React.WheelEvent): void => {
@@ -844,9 +891,12 @@ export function ShortsFeed({
     || ((current.width ?? 0) > (current.height ?? 0) && (current.height ?? 0) > 0);
   const scrubDelta = scrubTime !== null && scrubBaseTime !== null ? Math.round(scrubTime - scrubBaseTime) : null;
   const isDesktop = vw >= 640;
+  // Use the letterbox below widescreen footage when the phone has enough room.
+  const belowFrame = !isDesktop && !landscape && !cleanMode && fitMode === "contain"
+    && isHorizontalClip && vh / 2 - vw * 0.32 >= 270;
 
   return createPortal(
-    <div className="fixed inset-0 z-[75] select-none overflow-hidden bg-black text-white" role="dialog" aria-modal="true" aria-label="短视频刷片" onWheel={onFeedWheel}>
+    <div ref={feedRef} tabIndex={-1} className="fixed inset-0 z-[75] select-none overflow-hidden bg-black text-white outline-none" role="dialog" aria-modal="true" aria-label="短视频刷片" onWheel={onFeedWheel}>
       <motion.div
         className="absolute overflow-hidden bg-black"
         animate={landscape
@@ -856,6 +906,7 @@ export function ShortsFeed({
         transition={spring.soft}
         onTouchStart={e => {
           if (tagDrawer || batchDrawer || settingsDrawer || scrubTime !== null) return;
+          if (e.target instanceof Element && e.target.closest("button, input, [role=slider]")) return;
           const t = e.touches[0];
           if (!t) return;
           dragY.stop();
@@ -1007,7 +1058,12 @@ export function ShortsFeed({
                 }
               }}
               onLoadedData={() => setHasFrame(true)}
-              onPlay={e => { e.currentTarget.playbackRate = holdRef.current.active ? 2 : speed; setPlaying(true); setBlocked(false); }}
+              onPlay={e => {
+                if (document.hidden) { e.currentTarget.pause(); return; }
+                e.currentTarget.playbackRate = holdRef.current.active ? 2 : speed;
+                setPlaying(true);
+                setBlocked(false);
+              }}
               onPause={() => setPlaying(false)}
               onPlaying={() => { setHasFrame(true); setWaiting(false); setFailed(false); setBlocked(false); }}
               onWaiting={() => setWaiting(true)}
@@ -1034,7 +1090,7 @@ export function ShortsFeed({
               }}
               onEnded={() => {
                 if (playInfo) { explicitSeek.current = null; markWatchedOnce(current.key); recordPosition(0); }
-                if (!loop) go(1);
+                if (!loop && !document.hidden) go(1);
               }}
               onError={() => {
                 if (playInfo && !hlsRef.current && videoRef.current?.getAttribute("src")) nativeErrorRef.current?.();
@@ -1255,10 +1311,24 @@ export function ShortsFeed({
           </button>
         )}
         {!playing && !waiting && !blocked && !failed && (
-          <button type="button" onClick={togglePlay} aria-label="继续播放"
-            className="pointer-events-auto absolute left-1/2 top-1/2 z-10 -ml-8 -mt-8 grid size-16 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md">
-            <PlayIcon size={28} weight="fill" className="translate-x-0.5" />
-          </button>
+          <div className={`pointer-events-none absolute inset-x-0 z-10 flex items-center justify-center gap-2 sm:gap-5 ${belowFrame ? "top-[calc(50%+32vw+52px)]" : "inset-y-0"}`}>
+            {!cleanMode && duration >= 10 && (
+              <button type="button" aria-label="快退 5 秒" onClick={() => seekBy(-5)}
+                className="pointer-events-auto grid size-11 touch-manipulation place-items-center rounded-full bg-black/60 text-white backdrop-blur-md hover:bg-black/80">
+                <ArrowCounterClockwiseIcon size={29} /><span className="absolute mt-0.5 text-xs font-semibold">5</span>
+              </button>
+            )}
+            <button type="button" onClick={togglePlay} aria-label="继续播放"
+              className="pointer-events-auto grid size-16 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-black/80">
+              <PlayIcon size={28} weight="fill" className="translate-x-0.5" />
+            </button>
+            {!cleanMode && duration >= 10 && (
+              <button type="button" aria-label="快进 5 秒" onClick={() => seekBy(5)}
+                className="pointer-events-auto grid size-11 touch-manipulation place-items-center rounded-full bg-black/60 text-white backdrop-blur-md hover:bg-black/80">
+                <ArrowClockwiseIcon size={29} /><span className="absolute mt-0.5 text-xs font-semibold">5</span>
+              </button>
+            )}
+          </div>
         )}
         {failed && (
           <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center p-6">
@@ -1344,7 +1414,7 @@ export function ShortsFeed({
             </div>
 
             <div className="mt-3 flex items-center gap-3">
-              <button type="button" onClick={togglePlay} aria-label={playing ? "暂停" : "播放"} className="shrink-0 text-white">
+              <button type="button" onClick={togglePlay} aria-label={playing ? "暂停" : "播放"} className="-mx-2 grid size-10 shrink-0 place-items-center text-white">
                 {playing ? <PauseIcon size={18} weight="fill" /> : <PlayIcon size={18} weight="fill" />}
               </button>
               <div

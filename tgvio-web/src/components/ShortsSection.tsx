@@ -162,7 +162,7 @@ export function ShortsSection() {
   const [feedState, setFeedState] = useState<{ items: ShortItem[]; start: number; seconds?: number } | null>(null);
   type Resume = { identity: string; key: string; seconds: number };
   const pointInFeed = useRef<Resume | null>(null);
-  const [resume, setResume] = useState<Resume | null>(null);
+  const [resume, setResume] = useState<(Resume & { queue: string[] }) | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [dupOpen, setDupOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<Array<{ key: string; path: string }> | null>(null);
@@ -426,24 +426,36 @@ export function ShortsSection() {
     lastActiveKeyRef.current = clip.key;
     setFeedState({ items: list, start, seconds });
   };
-  const resumeIndex = resume && listQuery.isSuccess ? items.findIndex(it => shortIdentity(it) === resume.identity) : -1;
+  // Keep the exact session order, but resolve fresh metadata and skip deleted or replaced clips.
+  const resumeQueue = useMemo(() => {
+    if (!resume || !listQuery.isSuccess) return [];
+    const available = new Map(items.map(it => [shortIdentity(it), it]));
+    return resume.queue.map(id => available.get(id)).filter((it): it is ShortItem => !!it);
+  }, [resume, items, listQuery.isSuccess]);
+  const resumeIndex = resumeQueue.findIndex(it => it.key === resume?.key);
+  const resumeItem = resumeQueue[resumeIndex];
 
-  const handleCloseFeed = (): void => {
+  const handleCloseFeed = (queue: ShortItem[]): void => {
     const activeKey = lastActiveKeyRef.current;
     const point = pointInFeed.current;
-    if (point && point.key === activeKey) setResume(point);
+    const active = queue.find(it => it.key === activeKey);
+    if (active) {
+      const identity = shortIdentity(active);
+      setResume({ key: active.key, identity, seconds: point?.identity === identity ? point.seconds : 0, queue: queue.map(shortIdentity) });
+    } else setResume(null);
     setFeedState(null);
     if (!activeKey) return;
     const idx = displayCards.findIndex(c => c.lead.key === activeKey || c.batchItems?.some(b => b.key === activeKey));
     if (idx >= 0 && idx + 12 > visibleCount) {
       setVisibleCount(idx + 24);
     }
+    const cardKey = displayCards[idx]?.lead.key ?? activeKey;
     requestAnimationFrame(() => {
-      const cardEl = document.querySelector<HTMLElement>(`[data-short-key="${CSS.escape(activeKey)}"]`);
+      const cardEl = document.querySelector<HTMLElement>(`[data-short-key="${CSS.escape(cardKey)}"]`);
       if (cardEl) {
         cardEl.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
-        setFlashKey(activeKey);
-        window.setTimeout(() => setFlashKey(cur => (cur === activeKey ? "" : cur)), 1600);
+        setFlashKey(cardKey);
+        window.setTimeout(() => setFlashKey(cur => (cur === cardKey ? "" : cur)), 1600);
       }
     });
   };
@@ -510,27 +522,42 @@ export function ShortsSection() {
           <button type="button" className="btn btn-line h-10 px-3.5 text-[13.5px]" disabled={filtered.length === 0} onClick={() => openSequentialFeed(0)}>
             <PlayIcon size={15} weight="fill" />顺序播
           </button>
-          {resume && resumeIndex >= 0 && <button type="button" className="btn btn-line h-10 px-3.5 text-[13.5px]"
-            title="离开短视频分区或刷新后不保留" onClick={() => openSequentialFeed(resumeIndex, items, resume.seconds)}>继续本次播放</button>}
-          <div className="relative min-w-[200px] flex-1 sm:w-[260px] sm:flex-none">
-            <MagnifyingGlassIcon size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
-            <input
-              className="field h-10 pl-9 pr-8 text-[14px]"
-              value={q}
-              onChange={e => setQ(e.target.value)}
-              placeholder="搜标题、日期或标签…"
-              aria-label="筛选短视频"
-            />
-            {q && (
-              <button type="button" onClick={() => setQ("")} aria-label="清空搜索"
-                className="absolute right-2 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-full text-faint hover:bg-[var(--hover)] hover:text-ink">
-                <XIcon size={14} />
-              </button>
-            )}
+          <div className="flex w-full items-center gap-2 sm:w-auto sm:flex-1">
+            <div className="relative min-w-0 flex-1 sm:min-w-[150px] sm:max-w-[260px]">
+              <MagnifyingGlassIcon size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
+              <input
+                className="field h-10 pl-9 pr-8 text-[14px]"
+                value={q}
+                onChange={e => setQ(e.target.value)}
+                placeholder="搜标题、日期或标签…"
+                aria-label="筛选短视频"
+              />
+              {q && (
+                <button type="button" onClick={() => setQ("")} aria-label="清空搜索"
+                  className="absolute right-2 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-full text-faint hover:bg-[var(--hover)] hover:text-ink">
+                  <XIcon size={14} />
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              className={`btn h-10 px-3 text-[13px] ${selectMode ? "bg-accent font-medium text-accent-ink" : "btn-line"}`}
+              onClick={e => {
+                if (selectMode) {
+                  setSelectMode(false);
+                  setSelected(new Set());
+                  return;
+                }
+                const r = e.currentTarget.getBoundingClientRect();
+                setManageMenu({ x: r.right, y: r.bottom + 6 });
+              }}
+            >
+              <SlidersHorizontalIcon size={15} />{selectMode ? "退出多选" : "管理"}
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5 max-sm:[&>button]:px-2 max-sm:[&>button]:gap-1 max-[360px]:[&>button>svg]:hidden">
           {data?.scanning && (
             <span className="inline-flex h-9 items-center gap-1.5 rounded-full bg-surface px-3 text-[12.5px] text-muted hairline tabular">
               <ArrowsClockwiseIcon size={14} className="animate-spin text-accent-text" />
@@ -559,23 +586,24 @@ export function ShortsSection() {
               <ClockCounterClockwiseIcon size={15} />看过 ({watchedCount})
             </button>
           )}
-          <button
-            type="button"
-            className={`btn h-9 px-3 text-[13px] ${selectMode ? "bg-accent font-medium text-accent-ink" : "btn-line"}`}
-            onClick={e => {
-              if (selectMode) {
-                setSelectMode(false);
-                setSelected(new Set());
-                return;
-              }
-              const r = e.currentTarget.getBoundingClientRect();
-              setManageMenu({ x: r.right, y: r.bottom + 6 });
-            }}
-          >
-            <SlidersHorizontalIcon size={15} />{selectMode ? "退出多选" : "管理"}
-          </button>
         </div>
       </div>
+
+      {resume && resumeItem && !selectMode && (
+        <div className="mt-3 flex items-center gap-1 rounded-2xl bg-surface p-1.5 hairline">
+          <button type="button" aria-label="继续本次播放" title="继续本次播放" aria-describedby="short-resume-info"
+            className="flex min-w-0 flex-1 items-center gap-2 rounded-xl px-1 text-left hover:bg-accent-soft"
+            onClick={() => openSequentialFeed(resumeIndex, resumeQueue, resume.seconds)}>
+            <span className="grid size-10 shrink-0 place-items-center rounded-full bg-accent text-accent-ink"><PlayIcon size={18} weight="fill" /></span>
+            <span id="short-resume-info" className="min-w-0">
+              <span className="block truncate text-sm font-medium">{formatShortTitle(resumeItem)}</span>
+              <span className="block text-xs text-muted tabular">继续 {formatClock(resume.seconds)} · {resumeIndex + 1}/{resumeQueue.length}</span>
+            </span>
+          </button>
+          {resume.seconds > 0 && <button type="button" aria-label="从头播放" className="btn btn-line h-10 px-3" onClick={() => openSequentialFeed(resumeIndex, resumeQueue)}>从头</button>}
+          <button type="button" className="icon-btn size-10" aria-label="移除本次续播" title="移除本次续播" onClick={() => { pointInFeed.current = null; setResume(null); }}><XIcon size={16} /></button>
+        </div>
+      )}
 
       {/* Row 2: Clean Filter & Sort Strip */}
       <div className="mt-3.5 flex items-center gap-2 overflow-x-auto pb-1 [scrollbar-width:none]">
