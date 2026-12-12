@@ -82,9 +82,9 @@ describe("SubtitleSearch", () => {
       <SubtitleSearch path="/115/影视库/海边的曼彻斯特 (2016)/海边的曼彻斯特 (2016).mkv" onClose={onClose} />,
     );
 
-    expect(await screen.findByText("同目录：海边的曼彻斯特 (2016)")).toBeTruthy();
+    expect(await screen.findByText("海边的曼彻斯特 (2016).mkv")).toBeTruthy();
     fireEvent.click(await screen.findByText("海边的曼彻斯特 中英双语"));
-    const downloadBtn = await screen.findByRole("button", { name: "下载到同目录" });
+    const downloadBtn = await screen.findByRole("button", { name: "保存" });
     fireEvent.click(downloadBtn);
 
     await waitFor(() => {
@@ -94,7 +94,7 @@ describe("SubtitleSearch", () => {
         101,
         "Manchester.chs&eng.ass",
         "双语",
-        true,
+        false,
       );
     });
     expect(mocks.reload).toHaveBeenCalledWith("/115/影视库/海边的曼彻斯特 (2016)", true);
@@ -118,18 +118,18 @@ describe("SubtitleSearch", () => {
       <SubtitleSearch path="/115/影视库/某剧 第一季" isDir title="某剧 第一季" onClose={onClose} />,
     );
 
-    expect(await screen.findByText("已有 1 个字幕")).toBeTruthy();
+    expect(await screen.findByLabelText("选择视频")).toBeTruthy();
     await waitFor(() => {
       expect(mocks.search).toHaveBeenCalledWith("/115/影视库/某剧 第一季/Show.S01E01.mkv", "", "");
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Show.S01E02.mkv" }));
+    fireEvent.change(screen.getByLabelText("选择视频"), { target: { value: "Show.S01E02.mkv" } });
     await waitFor(() => {
       expect(mocks.search).toHaveBeenCalledWith("/115/影视库/某剧 第一季/Show.S01E02.mkv", "", "");
     });
 
     fireEvent.click(await screen.findByText("海边的曼彻斯特 中英双语"));
-    fireEvent.click(await screen.findByRole("button", { name: "下载到同目录" }));
+    fireEvent.click(await screen.findByRole("button", { name: "保存" }));
 
     await waitFor(() => {
       expect(mocks.save).toHaveBeenCalledWith(
@@ -138,12 +138,16 @@ describe("SubtitleSearch", () => {
         101,
         "Manchester.chs&eng.ass",
         "双语",
-        true,
+        false,
       );
     });
     // Multi-episode folder stays open and marks the downloaded item as 已下载.
     expect(await screen.findByText("已下载")).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("选择视频"), { target: { value: "Show.S01E01.mkv" } });
+    fireEvent.click(await screen.findByText("海边的曼彻斯特 中英双语"));
+    expect(await screen.findByRole("button", { name: "保存" })).toBeTruthy();
+    expect(screen.queryByText("已下载")).toBeNull();
   });
 
   it("pins matching episode files to the top with a badge when opened for a single episode", async () => {
@@ -167,12 +171,52 @@ describe("SubtitleSearch", () => {
       <SubtitleSearch path="/115/影视库/嗜血法医 (2006)/嗜血法医 第一季 (2006)/嗜血法医 - S01E02 - 鳄鱼.mkv" onClose={vi.fn()} />,
     );
 
-    expect(await screen.findByText("一键自动匹配整季字幕")).toBeTruthy();
+    expect(await screen.findByText("整季 · 2 集")).toBeTruthy();
     fireEvent.click(await screen.findByText("海边的曼彻斯特 中英双语"));
 
-    expect(await screen.findByText("匹配当前集")).toBeTruthy();
+    await screen.findByText("查看全部 2 个文件");
     const s02 = screen.getByText("Dexter.S01E02.1080p.BluRay.x265-RARBG.ass");
+    expect(screen.queryByText(/Dexter.S01E01/)).toBeNull();
+    fireEvent.click(screen.getByText("查看全部 2 个文件"));
+    expect(screen.getByText("本集")).toBeTruthy();
     const s01 = screen.getByText("Dexter.S01E01.1080p.BluRay.x265-RARBG.ass");
     expect(Boolean(s02.compareDocumentPosition(s01) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    fireEvent.click(screen.getByText("整季 · 2 集"));
+    expect(screen.queryByText("保存")).toBeNull();
+    mocks.autoSeason.mockResolvedValue({ saved: [], skipped: 2, errors: [] });
+    fireEvent.click(screen.getByText("自动匹配并保存整季"));
+    await waitFor(() => expect(mocks.autoSeason).toHaveBeenCalledWith("/115/影视库/嗜血法医 (2006)/嗜血法医 第一季 (2006)", "", "", false));
+    await screen.findByText("自动匹配并保存整季");
+    fireEvent.click(await screen.findByText("海边的曼彻斯特 中英双语"));
+    mocks.saveBatch.mockResolvedValue({ saved: [], skipped: 2 });
+    fireEvent.click(await screen.findByText("保存匹配的 2 / 2 集"));
+    await waitFor(() => expect(mocks.saveBatch).toHaveBeenCalledTimes(1));
+    expect(mocks.saveBatch.mock.calls[0][4]).toHaveLength(2);
+    expect(mocks.saveBatch.mock.calls[0][5]).toBe(false);
+  });
+
+  it("does not search without a configured provider", async () => {
+    mocks.status.mockResolvedValue({ enabled: false });
+    renderWithQuery(<SubtitleSearch path="/电影.mkv" onClose={vi.fn()} />);
+    expect(await screen.findByText(/配置射手网字幕令牌/)).toBeTruthy();
+    expect(mocks.search).not.toHaveBeenCalled();
+  });
+
+  it("keeps saves disabled for a read-only viewer", async () => {
+    useSession.setState({ me: { ...useSession.getState().me!, role: Role.General, permission: 0 } });
+    mocks.listDir.mockResolvedValue({ content: [], total: 0, write: false });
+    renderWithQuery(<SubtitleSearch path="/电影.mkv" onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByText("海边的曼彻斯特 中英双语"));
+    expect(await screen.findByText(/此目录只读/)).toBeTruthy();
+    expect((await screen.findByRole("button", { name: "保存" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows empty search results and lets the user refine the query", async () => {
+    mocks.search.mockResolvedValueOnce({ items: [] });
+    renderWithQuery(<SubtitleSearch path="/电影.mkv" onClose={vi.fn()} />);
+    expect(await screen.findByText(/没有找到/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("字幕关键词"), { target: { value: "曼彻斯特" } });
+    fireEvent.click(screen.getByText("搜索"));
+    expect(await screen.findByText("海边的曼彻斯特 中英双语")).toBeTruthy();
   });
 });

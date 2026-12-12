@@ -1,6 +1,6 @@
-import { ArrowDownIcon, CaretLeftIcon, CheckIcon, FolderSimpleIcon, MagnifyingGlassIcon, SparkleIcon, StarIcon, SubtitlesIcon } from "@phosphor-icons/react";
+import { ArrowDownIcon, CaretLeftIcon, CheckIcon, MagnifyingGlassIcon, SparkleIcon, StarIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { isMatchingEpisodeFile, matchEpisodeSubtitles, onlineSubtitles, type SubtitleFile, type SubtitleResult } from "../api/subtitles";
 import { passwordFor, useDir } from "../hooks/useDir";
 import * as actions from "../lib/actions";
@@ -77,10 +77,30 @@ export function SubtitleSearch({
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
   const [chosen, setChosen] = useState<SubtitleResult | null>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const lastResult = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (chosen) backButton.current?.focus();
+    else lastResult.current?.focus();
+  }, [chosen]);
+
   const [saving, setSaving] = useState("");
   const [batchBusy, setBatchBusy] = useState(false);
   const [autoBusy, setAutoBusy] = useState(false);
-  const [replaceExisting, setReplaceExisting] = useState(true);
+  const [replaceExisting, setReplaceExisting] = useState(false);
+  const [wholeSeason, setWholeSeason] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const busy = !!saving || batchBusy || autoBusy;
+  const multiple = seasonVideos.length > 1;
+  const season = writable && multiple && wholeSeason;
+  const changeTarget = () => {
+    lastResult.current = null;
+    setChosen(null);
+    setShowAll(false);
+    setReplaceExisting(false);
+    setDraft("");
+    setQuery("");
+  };
   const [savedNames, setSavedNames] = useState<Record<string, string>>({});
 
   useEffect(() => {
@@ -97,7 +117,7 @@ export function SubtitleSearch({
   const results = useQuery({
     queryKey: ["subtitle-search", activePath, query],
     queryFn: () => onlineSubtitles.search(activePath, passwordFor(dir), query),
-    enabled: !tokenMissing && !!activePath,
+    enabled: !!statusQuery.data?.enabled && !!activePath,
     staleTime: 10 * 60_000,
     retry: false,
   });
@@ -145,10 +165,13 @@ export function SubtitleSearch({
       const nextSaved: Record<string, string> = {};
       for (const pair of matchedPairs) {
         const hit = res.saved.find(s => s.video === pair.video);
-        if (hit) nextSaved[`${result.id}:${pair.file}`] = hit.name;
+        if (hit) nextSaved[`${join(dir, pair.video)}:${result.id}:${pair.file}`] = hit.name;
       }
       setSavedNames(prev => ({ ...prev, ...nextSaved }));
-      toast.success(`已批量下载 ${res.saved.length} 集字幕到同目录`, res.skipped ? `跳过 ${res.skipped} 集已有字幕` : undefined);
+      setReplaceExisting(false);
+      const summary = `已保存 ${res.saved.length} 集${res.skipped ? `，跳过 ${res.skipped} 集` : ""}`;
+      if (res.errors?.length) toast.error(`${summary}，${res.errors.length} 集失败`);
+      else toast.success(summary);
     } catch (error) {
       toast.error("批量下载字幕失败", error);
     } finally {
@@ -160,11 +183,14 @@ export function SubtitleSearch({
     if (seasonVideos.length <= 1 || autoBusy) return;
     setAutoBusy(true);
     try {
-      const res = await onlineSubtitles.autoSeason(dir, passwordFor(dir), query || draft.trim(), replaceExisting);
+      const res = await onlineSubtitles.autoSeason(dir, passwordFor(dir), draft.trim(), replaceExisting);
       const activeSaved = res.saved.find(s => s.video === activeVideoName);
       if (activeSaved) preferSubtitle(activeSaved.name);
       await actions.reload(dir, true);
-      toast.success(`整季字幕已自动匹配（${res.saved.length}/${res.total_videos} 集）`, res.pack_name);
+      setReplaceExisting(false);
+      const summary = `已保存 ${res.saved.length} 集${res.skipped ? `，跳过 ${res.skipped} 集` : ""}`;
+      if (res.errors?.length) toast.error(`${summary}，${res.errors.length} 集失败`);
+      else toast.success(summary);
     } catch (error) {
       toast.error("自动匹配整季字幕失败", error);
     } finally {
@@ -179,9 +205,10 @@ export function SubtitleSearch({
       const { name } = await onlineSubtitles.save(activePath, passwordFor(dir), result.id, file.name, result.lang ?? "", replaceExisting);
       preferSubtitle(name);
       await actions.reload(dir, true);
-      toast.success("字幕已下载到同目录", name);
+      setReplaceExisting(false);
+      toast.success("字幕已保存");
       if (isDir && videos.length > 1) {
-        setSavedNames(prev => ({ ...prev, [`${result.id}:${file.name}`]: name }));
+        setSavedNames(prev => ({ ...prev, [`${activePath}:${result.id}:${file.name}`]: name }));
       } else {
         onClose();
       }
@@ -192,124 +219,74 @@ export function SubtitleSearch({
     }
   };
 
-  const sheetTitle = title ? `找字幕 · ${title}` : "在线搜索字幕";
-
+  const packSaved = chosen && matchedPairs.length > 0 && matchedPairs.every(pair =>
+    savedNames[`${join(dir, pair.video)}:${chosen.id}:${pair.file}`]);
+  const matches = sortedPackFiles.filter(item => item.matchesEpisode);
+  const filtered = matches.length > 0 && matches.length < sortedPackFiles.length;
+  const visibleFiles = filtered && !showAll ? matches : sortedPackFiles;
+  const videoPrefix = activeVideoName.replace(/\.[^.]+$/, "").toLowerCase() + ".";
+  const canReplace = existingSubs.some(file => season || file.name.toLowerCase().startsWith(videoPrefix));
+  const selector = "h-11 min-w-0 w-full truncate rounded-[10px] bg-surface px-3 text-sm hairline";
   return (
-    <Sheet open onClose={onClose} width={640} title={sheetTitle}
-      footer={<p className="mr-auto text-[12px] text-faint">字幕来自 <a href="https://assrt.net" target="_blank" rel="noreferrer" className="underline hover:text-ink">射手网 assrt.net</a> · 直接保存至视频同目录</p>}>
-
-      {/* Season / subfolder switcher for TV series folders */}
-      {isDir && !rootHasVideos && rootFolders.length > 1 && (
-        <div className="mb-3 flex flex-wrap items-center gap-1.5">
-          {rootFolders.map(folder => {
-            const fp = join(path, folder.name);
-            const active = targetDir === fp;
-            return (
-              <button key={folder.name} type="button" onClick={() => { setSubDir(fp); setPickedVideo(""); setChosen(null); }}
-                className={`h-8 rounded-full px-3 text-[12.5px] font-medium transition-colors ${active ? "bg-accent text-accent-ink" : "bg-surface text-muted hairline hover:text-ink"}`}>
-                {folder.name}
+    <Sheet open onClose={onClose} width={600} title={<span className="line-clamp-2 break-all">{title ? `找字幕 · ${title}` : "找字幕"}</span>}>
+      <fieldset disabled={busy} className="min-w-0 space-y-3">
+        {isDir && !rootHasVideos && rootFolders.length > 1 && (
+          <select aria-label="剧季" className={selector} value={targetDir} onChange={e => {
+            changeTarget(); setPickedVideo(""); setSubDir(e.target.value);
+          }}>
+            {rootFolders.map(f => <option key={f.name} value={join(path, f.name)}>{f.name}</option>)}
+          </select>
+        )}
+        {listing.isPending && <div className="skeleton h-11 rounded-[10px]" />}
+        {listing.isError && <ErrorState compact error={listing.error} onRetry={() => listing.refetch()} />}
+        {isDir && listing.isSuccess && !activePath && <p className="py-6 text-center text-muted">此目录没有视频</p>}
+        {activePath && multiple && writable && !tokenMissing && (
+          <div className="flex gap-1 rounded-[14px] bg-surface p-1 hairline" role="group" aria-label="下载范围">
+            {[false, true].map(all => (
+              <button key={String(all)} type="button" aria-pressed={season === all}
+                className={`h-10 flex-1 rounded-[10px] text-sm font-medium ${season === all ? "bg-raised text-accent-text hairline" : "text-muted hover:text-ink"}`}
+                onClick={() => { if (all !== season) { changeTarget(); setWholeSeason(all); } }}>
+                {all ? `整季 · ${seasonVideos.length} 集` : "单集"}
               </button>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Target directory & video indicator */}
-      <div className="mb-3 rounded-[12px] bg-surface px-3.5 py-2.5 hairline">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px]">
-          <span className="inline-flex min-w-0 items-center gap-1.5 text-muted">
-            <FolderSimpleIcon size={14} className="shrink-0" />
-            <span className="truncate" title={dir}>同目录：{basename(dir) || dir}</span>
-          </span>
-          {isDir && existingSubs.length > 0 && (
-            <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[11.5px] font-medium text-accent-text tabular">
-              已有 {existingSubs.length} 个字幕
-            </span>
-          )}
-        </div>
-        {isDir && listing?.isPending && (
-          <div className="mt-2 skeleton h-7 rounded-lg" />
-        )}
-        {isDir && listing?.isError && (
-          <ErrorState compact className="mt-2" error={listing.error} onRetry={() => listing.refetch()} />
-        )}
-        {isDir && !listing?.isPending && !listing?.isError && videos.length === 0 && (
-          <p className="mt-1.5 text-[13px] text-muted">该目录里没有找到视频文件，请先进入具体影片或剧季文件夹再试。</p>
-        )}
-        {isDir && videos.length === 1 && (
-          <p className="mt-1 truncate text-[13px] font-medium text-ink" title={videos[0].name}>{videos[0].name}</p>
-        )}
-        {isDir && videos.length > 1 && (
-          <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1">
-            {videos.map(v => {
-              const active = v.name === activeVideoName;
-              return (
-                <button key={v.name} type="button" onClick={() => setPickedVideo(v.name)} title={v.name}
-                  className={`max-w-[240px] shrink-0 truncate rounded-[8px] px-2.5 py-1 text-[12.5px] transition-colors ${active ? "bg-accent font-medium text-accent-ink" : "bg-[var(--hover)] text-muted hover:text-ink"}`}>
-                  {v.name}
-                </button>
-              );
-            })}
+            ))}
           </div>
         )}
-        {!isDir && (
-          <p className="mt-1 truncate text-[13px] font-medium text-ink" title={basename(path)}>{basename(path)}</p>
-        )}
-      </div>
-
-      {/* One-click whole-season auto-match card */}
-      {seasonVideos.length > 1 && !tokenMissing && writable && (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2.5 rounded-[12px] bg-surface px-3.5 py-2.5 hairline">
-          <div className="min-w-0">
-            <p className="text-[13px] font-medium text-ink">整季一键配齐（共 {seasonVideos.length} 集）</p>
-            <label className="mt-0.5 inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-muted">
-              <input type="checkbox" checked={replaceExisting} onChange={e => setReplaceExisting(e.target.checked)} className="accent-[var(--accent)]" />
-              <span>替换已有同名字幕</span>
+        {activePath && (season || !isDir || !multiple
+          ? <p className="line-clamp-2 break-all text-sm font-medium">{season ? basename(dir) : activeVideoName}</p>
+          : <select className={selector} aria-label="选择视频" value={activeVideoName}
+              onChange={e => { changeTarget(); setPickedVideo(e.target.value); }}>
+              {videos.map(v => <option key={v.name}>{v.name}</option>)}
+            </select>)}
+        {activePath && statusQuery.isPending && <div aria-label="正在检查字幕服务" role="status" className="skeleton h-11 rounded-[10px]" />}
+        {statusQuery.isError && <ErrorState compact error={statusQuery.error} onRetry={() => statusQuery.refetch()} />}
+        {tokenMissing && <p className="py-5 text-sm">请在「管理 → 设置 → 影视库」配置射手网字幕令牌</p>}
+        {activePath && statusQuery.data?.enabled && <>
+          {!chosen && <form className="flex gap-2" onSubmit={event => {
+            event.preventDefault();
+            if (draft.trim() === query) void results.refetch();
+            else setQuery(draft.trim());
+          }}>
+            <label className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-[10px] bg-surface px-3 hairline focus-within:ring-2 focus-within:ring-accent">
+              <MagnifyingGlassIcon size={17} className="shrink-0 text-muted" />
+              <input value={draft} onChange={e => setDraft(e.target.value)} aria-label="字幕关键词"
+                placeholder="片名、年份或集数" className="min-w-0 flex-1 bg-transparent text-base outline-none sm:text-sm" />
             </label>
-          </div>
-          <button
-            type="button"
-            disabled={autoBusy || batchBusy}
-            onClick={() => void runAutoSeason()}
-            className="btn btn-primary h-9 shrink-0 px-3.5 text-[13px]"
-          >
-            <SparkleIcon size={14} weight="fill" />
-            {autoBusy ? "正在匹配整季…" : "一键自动匹配整季字幕"}
-          </button>
-        </div>
-      )}
-
-      <form className="flex items-center gap-2" onSubmit={event => { event.preventDefault(); setChosen(null); setQuery(draft.trim()); }}>
-        <label className="flex h-10 flex-1 items-center gap-2 rounded-[11px] bg-surface px-3 hairline focus-within:text-ink">
-          <MagnifyingGlassIcon size={16} className="shrink-0 text-muted" />
-          <input value={draft} onChange={event => setDraft(event.target.value)}
-            placeholder={activeVideoName ? `按文件名匹配：${activeVideoName}` : "输入片名或集数搜索字幕"} aria-label="字幕关键词"
-            className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-faint" />
-        </label>
-        <button className="btn btn-line h-10" type="submit" disabled={!activePath}>搜索</button>
-      </form>
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-muted">
-        <p>
-          {query ? `按「${query}」搜索` : "默认按当前视频文件名自动匹配，下载后按视频名保存在同目录。"}
-        </p>
-        {seasonVideos.length <= 1 && writable && !tokenMissing && (
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-muted">
-            <input type="checkbox" checked={replaceExisting} onChange={e => setReplaceExisting(e.target.checked)} className="accent-[var(--accent)]" />
-            <span>替换已有同名字幕</span>
-          </label>
-        )}
-      </div>
-
-      {!chosen && tokenMissing && (
-        <div className="mt-4 rounded-[14px] bg-surface p-4 hairline">
-          <p className="text-[14px] font-medium">尚未配置射手网 (assrt.net) 字幕令牌</p>
-          <p className="mt-1 text-[12.5px] leading-relaxed text-muted">
-            在线字幕搜索需要免费的 assrt API 令牌。前往「管理 → 设置 → 影视库」填入令牌后即可直接按片名/文件名匹配下载。
-          </p>
-        </div>
-      )}
-
-      {!chosen && !tokenMissing && activePath && (
+            <button className="btn btn-line h-11" type="submit">搜索</button>
+          </form>}
+          {writable && canReplace && (
+            <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm">
+              <input type="checkbox" checked={replaceExisting} onChange={e => setReplaceExisting(e.target.checked)} className="size-4 accent-[var(--accent)]" />
+              {season ? "替换整季已有字幕" : "替换该视频已有字幕"}
+            </label>
+          )}
+          {season && writable && !chosen && (
+            <button type="button" className="btn btn-primary h-11 w-full" onClick={() => void runAutoSeason()}>
+              <SparkleIcon size={17} weight="fill" />{autoBusy ? "正在匹配…" : "自动匹配并保存整季"}
+            </button>
+          )}
+        </>}
+      </fieldset>
+      {!chosen && statusQuery.data?.enabled && activePath && (
         <div className="mt-4">
           {results.isPending && <div className="space-y-2">{Array.from({ length: 4 }, (_, i) => <div key={i} className="skeleton h-14 rounded-[12px]" />)}</div>}
           {results.isError && <ErrorState compact error={results.error} onRetry={() => results.refetch()} />}
@@ -317,19 +294,19 @@ export function SubtitleSearch({
           <ul className="divide-y divide-line">
             {results.data?.items.filter(result => result.id > 0).map(result => (
               <li key={result.id}>
-                <button className="flex w-full items-start gap-3 py-3 text-left hover:bg-[var(--hover)] max-sm:-mx-1 max-sm:px-1 sm:rounded-[10px] sm:px-2" onClick={() => setChosen(result)}>
-                  <SubtitlesIcon size={18} className="mt-0.5 shrink-0 text-muted" />
+                <button className="flex w-full items-center gap-2 py-3 text-left hover:bg-[var(--hover)] max-sm:-mx-1 max-sm:px-1 sm:rounded-[10px] sm:px-2" disabled={busy} onClick={event => { lastResult.current = event.currentTarget; setShowAll(false); setChosen(result); }}>
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[14px] font-medium">{result.name}</span>
+                    <span className="line-clamp-2 [overflow-wrap:anywhere] text-[14px] font-medium">{result.name}</span>
                     {result.video && result.video !== result.name && <span className="block truncate text-[12px] text-faint">{result.video}</span>}
                   </span>
-                  <span className="flex shrink-0 flex-col items-end gap-1 text-[11.5px] text-muted">
-                    <span className="flex gap-1">
+                  <span className="flex max-w-[38%] flex-col items-end break-all gap-1 text-xs text-muted">
+                    <span className="flex flex-wrap justify-end gap-1">
                       {result.lang && <span className="rounded-[6px] px-1.5 py-0.5 hairline">{result.lang}</span>}
                       {result.type && <span className="rounded-[6px] px-1.5 py-0.5 font-mono hairline">{result.type}</span>}
                     </span>
                     {result.score ? <span className="inline-flex items-center gap-0.5 tabular"><StarIcon size={10} weight="fill" className="text-accent-text" />{result.score}</span> : null}
                   </span>
+                  <CaretRightIcon size={15} className="shrink-0 text-muted" />
                 </button>
               </li>
             ))}
@@ -339,52 +316,57 @@ export function SubtitleSearch({
 
       {chosen && (
         <div className="mt-4">
-          <button className="mb-2 inline-flex items-center gap-1 text-[13px] text-muted hover:text-ink" onClick={() => setChosen(null)}><CaretLeftIcon size={13} />返回结果</button>
+          <button ref={backButton} disabled={busy} className="mb-2 min-h-10 inline-flex items-center gap-1 text-[13px] text-muted hover:text-ink" onClick={() => setChosen(null)}><CaretLeftIcon size={13} />返回结果</button>
           <p className="truncate text-[14px] font-medium">{chosen.name}</p>
           {files.isPending && <div className="mt-3 skeleton h-12 rounded-[12px]" />}
           {files.isError && <ErrorState compact className="mt-3" error={files.error} onRetry={() => files.refetch()} />}
-          {files.data && !files.data.items?.length && <p className="mt-4 text-[13px] text-muted">这个字幕包里没有能直接用的字幕文件（可能是压缩包），换一个试试。</p>}
-          {!writable && (
-            <p className="mt-3 rounded-[10px] bg-surface px-3 py-2 text-[12.5px] text-muted hairline">当前账号或档案对该目录为只读，无法写入字幕文件。</p>
+          {files.data && !files.data.items?.length && <p className="mt-4 text-[13px] text-muted">这个字幕包没有可用文件</p>}
+          {!writable && listing.isSuccess && (
+            <p className="mt-3 rounded-[10px] bg-surface px-3 py-2 text-[12.5px] text-muted hairline">此目录只读，无法保存字幕。</p>
           )}
-          {seasonVideos.length > 1 && matchedPairs.length >= 2 && writable && (
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-accent-soft px-3.5 py-2.5">
-              <p className="text-[13px] font-medium text-accent-text tabular">已自动对应本季 {matchedPairs.length} / {seasonVideos.length} 集</p>
-              <button
-                type="button"
-                disabled={batchBusy || !!saving}
-                onClick={() => void saveBatchPack(chosen)}
-                className="btn btn-primary h-8 shrink-0 px-3 text-[12.5px]"
-              >
-                <ArrowDownIcon size={13} />
-                {batchBusy ? "正在批量下载…" : `一键下载全部 ${matchedPairs.length} 集到同目录`}
+          {season && !!files.data?.items?.length && writable && (
+            matchedPairs.length ? (
+              <button type="button" disabled={busy || !!packSaved} onClick={() => void saveBatchPack(chosen)}
+                className="btn btn-primary mt-3 h-11 w-full">
+                <ArrowDownIcon size={16} />
+                {packSaved ? "已保存" : batchBusy ? "正在保存…" : `保存匹配的 ${matchedPairs.length} / ${seasonVideos.length} 集`}
               </button>
-            </div>
+            ) : <p className="py-4 text-sm text-muted">没有匹配的集数，请换一个字幕包</p>
           )}
-          <ul className="mt-2 divide-y divide-line">
-            {sortedPackFiles.map(({ file, matchesEpisode }) => {
-              const savedKey = `${chosen.id}:${file.name}`;
+          {season && <ul className="mt-3 divide-y divide-line">
+            {matchedPairs.map(pair => <li key={pair.video} className="flex gap-3 py-3 text-sm">
+              <span className="shrink-0 tabular">第 {pair.ep} 集</span>
+              <span className="min-w-0 [overflow-wrap:anywhere] text-muted">{pair.file}</span>
+              {savedNames[`${join(dir, pair.video)}:${chosen.id}:${pair.file}`] && <CheckIcon aria-label="已保存" className="shrink-0 text-accent-text" />}
+            </li>)}
+          </ul>}
+          {!season && <ul className="mt-2 divide-y divide-line">
+            {visibleFiles.map(({ file, matchesEpisode }) => {
+              const savedKey = `${activePath}:${chosen.id}:${file.name}`;
               const savedName = savedNames[savedKey];
               return (
                 <li key={file.name} className="flex items-center gap-2.5 py-2.5">
-                  <span className="min-w-0 flex-1 truncate text-[13.5px]" title={file.name}>{file.name}</span>
-                  {matchesEpisode && (
-                    <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text">匹配当前集</span>
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere] text-[14px]" title={file.name}>{file.name}</span>
+                  {matchesEpisode && showAll && (
+                    <span className="shrink-0 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text">本集</span>
                   )}
-                  {file.size && <span className="shrink-0 text-[12px] text-faint">{file.size}</span>}
+
                   {savedName ? (
                     <span className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[10px] bg-accent-soft px-3 text-[12.5px] font-medium text-accent-text" title={savedName}>
                       <CheckIcon size={14} weight="bold" />已下载
                     </span>
                   ) : (
-                    <button className="btn btn-primary h-8 shrink-0 px-3 text-[13px]" disabled={!!saving || !writable} onClick={() => void save(chosen, file)}>
-                      <ArrowDownIcon size={14} />{saving === file.name ? "下载中…" : "下载到同目录"}
+                    <button className="btn btn-primary h-11 shrink-0 px-3 text-[13px]" disabled={busy || !writable || !listing.isSuccess} onClick={() => void save(chosen, file)}>
+                      <ArrowDownIcon size={14} />{saving === file.name ? "下载中…" : "保存"}
                     </button>
                   )}
                 </li>
               );
             })}
-          </ul>
+          </ul>}
+          {!season && filtered && <button className="btn btn-line mt-2 h-11 w-full" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+            {showAll ? "只看本集" : `查看全部 ${sortedPackFiles.length} 个文件`}
+          </button>}
         </div>
       )}
     </Sheet>

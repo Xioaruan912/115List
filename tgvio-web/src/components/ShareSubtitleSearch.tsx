@@ -51,17 +51,16 @@ export function ShareSubtitleSearch({ share, onClose, onUse }: {
   };
 
   return (
-    <Sheet open onClose={onClose} width={600} title="在线搜索字幕"
-      footer={<p className="mr-auto text-[12px] text-faint">字幕来自 <a href="https://assrt.net" target="_blank" rel="noreferrer" className="underline hover:text-ink">射手网 assrt.net</a>，只在这个播放器里用，不会存进分享。</p>}>
+    <Sheet open onClose={onClose} width={600} title="找字幕">
+      <p className="mb-3 line-clamp-2 break-all text-sm font-medium">{basename(share.path)}</p>
       <form className="flex items-center gap-2" onSubmit={event => { event.preventDefault(); setChosen(null); setQuery(draft.trim()); }}>
-        <label className="flex h-10 flex-1 items-center gap-2 rounded-[11px] bg-surface px-3 hairline focus-within:text-ink">
+        <label className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-[11px] bg-surface px-3 hairline focus-within:text-ink">
           <MagnifyingGlassIcon size={16} className="shrink-0 text-muted" />
-          <input value={draft} onChange={event => setDraft(event.target.value)} placeholder={`按文件名匹配：${basename(share.path)}`} aria-label="字幕关键词"
+          <input value={draft} onChange={event => setDraft(event.target.value)} placeholder="片名、年份或集数" aria-label="字幕关键词"
             className="min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-faint" />
         </label>
-        <button className="btn btn-line h-10" type="submit">搜索</button>
+        <button className="btn btn-line h-11" type="submit">搜索</button>
       </form>
-      <p className="mt-2 text-[12.5px] text-muted">{query ? `按「${query}」搜索` : "先按文件名匹配同一个版本的字幕；不准的话输入片名和集数再搜。"}</p>
 
       {!chosen && (
         <div className="mt-4">
@@ -97,14 +96,14 @@ export function ShareSubtitleSearch({ share, onClose, onUse }: {
           <p className="truncate text-[14px] font-medium">{chosen.name}</p>
           {files.isPending && <div className="mt-3 skeleton h-12 rounded-[12px]" />}
           {files.isError && <ErrorState compact className="mt-3" error={files.error} onRetry={() => files.refetch()} />}
-          {files.data && !files.data.items?.length && <p className="mt-4 text-[13px] text-muted">这个字幕包里没有能直接用的字幕文件（可能是压缩包），换一个试试。</p>}
+          {files.data && !files.data.items?.length && <p className="mt-4 text-[13px] text-muted">这个字幕包没有可用文件</p>}
           <ul className="mt-2 divide-y divide-line">
             {files.data?.items?.map(file => (
               <li key={file.name} className="flex items-center gap-3 py-2.5">
                 <span className="min-w-0 flex-1 truncate text-[13.5px]" title={file.name}>{file.name}</span>
                 {file.size && <span className="shrink-0 text-[12px] text-faint">{file.size}</span>}
                 <button className="btn btn-primary h-8 shrink-0 px-3 text-[13px]" disabled={!!busy} onClick={() => void use(chosen, file)}>
-                  <ArrowDownIcon size={14} />{busy === file.name ? "取字幕中…" : "用这个"}
+                  <ArrowDownIcon size={14} />{busy === file.name ? "取字幕中…" : "使用字幕"}
                 </button>
               </li>
             ))}

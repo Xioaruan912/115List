@@ -252,18 +252,18 @@ export function SubtitleMenu({
   const fileRef = useRef<HTMLInputElement>(null);
   if (!tracks.length && !onSearch && !onPickLocal && !embeddedHint) return null;
   const Icon = current ? SubtitlesIcon : SubtitlesSlashIcon;
-  const row = "flex w-full items-center justify-between gap-3 rounded-[8px] px-3 py-1.5 text-left text-[13px] hover:bg-white/12 touch:py-2.5";
+  const row = "flex w-full items-center justify-between min-h-10 gap-3 rounded-[10px] px-3 py-1.5 text-left text-sm touch:min-h-11 hover:bg-white/12 touch:py-2.5";
 
   const body = (
     <>
-      <p className="px-3 pb-1 pt-1 text-[11px] text-white/45">字幕</p>
+
       <div className="max-h-44 overflow-y-auto">
         {tracks.map(track => {
           const active = current?.name === track.name && !localName;
           return (
             <button key={track.name} type="button" className={`${row} ${active ? "text-accent" : "text-white"}`} title={track.name} onClick={() => onPick(track)}>
               <span className="min-w-0 truncate">{track.label}</span>
-              <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] uppercase text-white/40">{track.format}{active && <CheckIcon size={12} className="text-accent" />}</span>
+              <span className="flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] uppercase text-white/70">{track.format}{active && <CheckIcon size={12} className="text-accent" />}</span>
             </button>
           );
         })}
@@ -278,39 +278,29 @@ export function SubtitleMenu({
             关闭字幕{!current && <CheckIcon size={12} />}
           </button>
         )}
-        {!tracks.length && !localName && (
-          embeddedHint ? (
-            <div className="mx-1.5 my-1 space-y-1.5 rounded-[9px] bg-white/8 p-2.5 text-[12px] text-white/80">
-              <p className="font-medium text-accent">检测到内封字幕（{embeddedHint.label}）</p>
-              <p className="leading-relaxed text-white/65">云端转码流无法直接渲染内封图形字幕，可在线匹配整季文字字幕，或用外部播放器直连播放。</p>
-              {onOpenExternal && (
-                <button type="button" onClick={onOpenExternal} className="inline-flex items-center gap-1 rounded-full bg-white/12 px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-white/20">
-                  <MonitorPlayIcon size={12} />用外部播放器打开
-                </button>
-              )}
-            </div>
-          ) : (
-            <p className="px-3 pb-1 text-[12.5px] text-white/55">当前目录没有同名字幕</p>
-          )
+        {!tracks.length && !localName && embeddedHint && onOpenExternal && (
+          <button type="button" onClick={onOpenExternal} className={row}>
+            <span className="flex items-center gap-2"><MonitorPlayIcon size={16} />用外部播放器看内封字幕</span>
+          </button>
         )}
       </div>
 
       {(onPickLocal || onSearch || (localName && onSaveLocal)) && (
         <>
-          <div className="mx-2 my-1.5 h-px bg-white/10" />
+          {(tracks.length > 0 || localName || (embeddedHint && onOpenExternal)) && <div className="mx-2 my-1.5 h-px bg-white/10" />}
+          {onSearch && (
+            <button type="button" className={`${row} text-white`} onClick={onSearch}>
+              <span className="flex items-center gap-2"><MagnifyingGlassIcon size={14} />在线找字幕</span>
+            </button>
+          )}
           {onPickLocal && (
             <button type="button" className={`${row} text-white`} onClick={() => fileRef.current?.click()}>
-              <span className="flex items-center gap-2"><FileArrowUpIcon size={14} />加载本地字幕 (.srt / .ass)</span>
+              <span className="flex items-center gap-2"><FileArrowUpIcon size={14} />导入本地字幕</span>
             </button>
           )}
           {localName && onSaveLocal && (
             <button type="button" disabled={savingLocal} className={`${row} text-accent disabled:opacity-50`} onClick={onSaveLocal}>
-              <span className="flex items-center gap-2"><CloudArrowUpIcon size={14} />{savingLocal ? "正在保存到网盘…" : "保存到网盘同目录"}</span>
-            </button>
-          )}
-          {onSearch && (
-            <button type="button" className={`${row} text-white`} onClick={onSearch}>
-              <span className="flex items-center gap-2"><MagnifyingGlassIcon size={14} />在线搜索字幕…</span>
+              <span className="flex items-center gap-2"><CloudArrowUpIcon size={14} />{savingLocal ? "正在保存到网盘…" : "保存到网盘"}</span>
             </button>
           )}
         </>
@@ -394,7 +384,7 @@ export function SubtitleMenu({
               initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
               onClick={() => onOpen(false)}>
               <motion.div
-                className="w-full rounded-t-[22px] bg-[#141416]/96 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-white backdrop-blur-xl"
+                className="max-h-[88dvh] overflow-y-auto w-full rounded-t-[22px] bg-[#141416]/96 p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] text-white backdrop-blur-xl"
                 style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.12)" }}
                 initial={{ y: "100%" }} animate={{ y: 0 }} exit={{ y: "100%" }} transition={spring.snappy}
                 onClick={e => e.stopPropagation()}
@@ -409,7 +399,7 @@ export function SubtitleMenu({
       ) : (
         <AnimatePresence>
           {open && (
-            <motion.div className="absolute bottom-11 right-0 w-72 sm:touch:bottom-13 overflow-hidden rounded-[12px] bg-black/88 p-1.5 backdrop-blur-xl"
+            <motion.div className="absolute bottom-11 right-0 w-72 sm:touch:bottom-13 max-h-[min(70dvh,480px)] overflow-y-auto rounded-[12px] bg-black/88 p-1.5 backdrop-blur-xl"
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)", transformOrigin: "100% 100%" }}
               initial={{ opacity: 0, scale: 0.85, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.9 }} transition={spring.snappy}>
               {body}
