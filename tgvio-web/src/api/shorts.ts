@@ -25,6 +25,7 @@ export interface ShortItem {
   sha1?: string;
   sha256?: string;
   starred?: boolean;
+  folders?: string[];
   tags?: string[];
   thumb?: string;
   watched_at?: number;
@@ -137,7 +138,7 @@ export const shorts = {
     post<{ ok: boolean }>("/tgvio/shorts/watched", { key, ...extra }, shortsQuery()),
   clearWatched: () =>
     post<{ cleared: number }>("/tgvio/shorts/watched", { clear: true }, shortsQuery()),
-  batch: (keys: string[], action: "star" | "unstar" | "tag" | "delete", tags?: string[], confirmDelete = false) =>
+  batch: (keys: string[], action: "star" | "unstar" | "tag" | "folder-add" | "folder-remove" | "delete", tags?: string[], confirmDelete = false) =>
     post<{ done: number; failed?: number; unprocessed?: number; deleted_keys?: string[]; all_tags?: string[] }>(
       "/tgvio/shorts/batch", { keys, action, tags, ...(action === "delete" ? { confirm_delete: confirmDelete } : {}) }, shortsQuery()),
   warmThumbs: (stop = false) =>

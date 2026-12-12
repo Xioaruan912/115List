@@ -978,7 +978,7 @@ func TgvioShortsWatched(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"ok": ok})
 }
 
-// TgvioShortsBatch: POST /api/tgvio/shorts/batch {keys, action: "star"|"unstar"|"tag"|"delete", tags?}
+// TgvioShortsBatch: POST /api/tgvio/shorts/batch {keys, action: "star"|"unstar"|"tag"|"folder-add"|"folder-remove"|"delete", tags?}
 func TgvioShortsBatch(c *gin.Context) {
 	user, ok := requireAdultUnlocked(c)
 	if !ok {
@@ -1001,6 +1001,13 @@ func TgvioShortsBatch(c *gin.Context) {
 		common.SuccessResp(c, gin.H{"done": n})
 	case "unstar":
 		n := store.BatchStar(req.Keys, false)
+		common.SuccessResp(c, gin.H{"done": n})
+	case "folder-add", "folder-remove":
+		if len(req.Tags) != 1 || strings.TrimSpace(req.Tags[0]) == "" || len([]rune(req.Tags[0])) > 32 {
+			common.ErrorStrResp(c, "收藏夹名称须为 1 至 32 个字符", 400)
+			return
+		}
+		n := store.ChangeFolder(req.Keys, req.Tags[0], req.Action == "folder-add")
 		common.SuccessResp(c, gin.H{"done": n})
 	case "tag":
 		n := store.BatchAddTags(req.Keys, req.Tags)

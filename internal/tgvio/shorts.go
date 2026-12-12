@@ -34,6 +34,7 @@ type ShortItem struct {
 	Duration   float64  `json:"duration,omitempty"` // seconds
 	Sha1       string   `json:"sha1,omitempty"`
 	Sha256     string   `json:"sha256,omitempty"`
+	Folders    []string `json:"folders,omitempty"`
 	Starred    bool     `json:"starred,omitempty"`
 	Tags       []string `json:"tags,omitempty"`
 	WatchedAt  int64    `json:"watched_at,omitempty"` // unix ms when last watched
@@ -260,6 +261,7 @@ func (s *ShortsStore) Upsert(it ShortItem) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if existing, ok := s.items[it.Key]; ok {
+		it.Folders = existing.Folders
 		it.Starred = existing.Starred || it.Starred
 		it.Tags = mergeUniqueTags(existing.Tags, it.Tags)
 		if existing.WatchedAt > 0 && it.WatchedAt == 0 {
@@ -391,6 +393,7 @@ func (s *ShortsStore) Get(key string) (ShortItem, bool) {
 		return ShortItem{}, false
 	}
 	cp := *it
+	cp.Folders = append([]string(nil), it.Folders...)
 	if it.Tags != nil {
 		cp.Tags = append([]string(nil), it.Tags...)
 	}
@@ -404,6 +407,7 @@ func (s *ShortsStore) List() []ShortItem {
 	out := make([]ShortItem, 0, len(s.items))
 	for _, it := range s.items {
 		cp := *it
+		cp.Folders = append([]string(nil), it.Folders...)
 		if it.Tags != nil {
 			cp.Tags = append([]string(nil), it.Tags...)
 		}
@@ -435,6 +439,7 @@ func (s *ShortsStore) SetStar(key string, starred bool) (*ShortItem, bool) {
 	it.Starred = starred
 	s.scheduleSaveLocked()
 	cp := *it
+	cp.Folders = append([]string(nil), it.Folders...)
 	if it.Tags != nil {
 		cp.Tags = append([]string(nil), it.Tags...)
 	}
@@ -488,6 +493,38 @@ func (s *ShortsStore) BatchStar(keys []string, starred bool) int {
 	return n
 }
 
+// ChangeFolder updates membership without modifying the original file, tags or star.
+func (s *ShortsStore) ChangeFolder(keys []string, folder string, add bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	folder = strings.TrimSpace(folder)
+	if folder == "" || len([]rune(folder)) > 32 {
+		return 0
+	}
+	n := 0
+	for _, key := range keys {
+		it := s.items[key]
+		if it == nil {
+			continue
+		}
+		next := make([]string, 0, len(it.Folders)+1)
+		for _, name := range it.Folders {
+			if name != folder {
+				next = append(next, name)
+			}
+		}
+		if add {
+			next = append(next, folder)
+		}
+		it.Folders = next
+		n++
+	}
+	if n > 0 {
+		s.scheduleSaveLocked()
+	}
+	return n
+}
+
 // BatchAddTags appends tags onto multiple keys at once.
 func (s *ShortsStore) BatchAddTags(keys, tags []string) int {
 	s.mu.Lock()
@@ -523,6 +560,7 @@ func (s *ShortsStore) SetTags(key string, tags []string) (*ShortItem, bool) {
 	s.customTags = mergeUniqueTags(s.customTags, clean)
 	s.scheduleSaveLocked()
 	cp := *it
+	cp.Folders = append([]string(nil), it.Folders...)
 	if it.Tags != nil {
 		cp.Tags = append([]string(nil), it.Tags...)
 	}

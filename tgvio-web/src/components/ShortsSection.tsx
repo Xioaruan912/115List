@@ -1,5 +1,6 @@
+import { FolderEditor, folderNames, useShortPrivacy } from "./ShortTools";
 import {
-  ArrowsClockwiseIcon, ArrowUpIcon, BroomIcon, CalendarBlankIcon, CheckCircleIcon, CheckSquareIcon,
+  FolderIcon, ShieldCheckIcon, ArrowsClockwiseIcon, ArrowUpIcon, BroomIcon, CalendarBlankIcon, CheckCircleIcon, CheckSquareIcon,
   ClockCounterClockwiseIcon, EyeSlashIcon, FilmSlateIcon, FireIcon, HeartIcon, MagnifyingGlassIcon,
   PlayIcon, RectangleIcon, ShuffleIcon, SlidersHorizontalIcon, SquareHalfIcon, StackIcon, TagIcon,
   TrashIcon, XIcon,
@@ -15,7 +16,7 @@ import { formatBytes } from "../lib/format";
 import { preloadHlsModule } from "../lib/hlsPrewarm";
 import { QUALITY_KEY, loadShortsCardAspect, saveShortsCardAspect, type ShortsCardAspect } from "../lib/playerPrefs";
 import { formatClock } from "../lib/progress";
-import { loadShortsSaver, saveShortsSaver, shortIdentity } from "../lib/shortsPlayback";
+import { discoverShorts, loadShortsSaver, saveShortsSaver, shortIdentity } from "../lib/shortsPlayback";
 import { toast, useToasts } from "../stores/toast";
 import { ErrorState } from "./ErrorState";
 import { Menu } from "./Menu";
@@ -141,7 +142,14 @@ interface DisplayCard {
   sourceIndex: number;
 }
 
-export function ShortsSection() {
+export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
+  const privacy = useShortPrivacy(onLock);
+  const [panel, setPanel] = useState<"privacy" | "folders" | "add" | null>(null);
+  const [folder, setFolder] = useState("");
+  const signals = useRef(new Map<string, number>());
+  const onSignal = useCallback((key: string, ratio: number) => {
+    signals.current.set(key, ratio >= .75 ? 2 : ratio < .15 ? -1 : 0);
+  }, []);
   const client = useQueryClient();
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<ShortsFilter>("all");
@@ -243,6 +251,7 @@ export function ShortsSection() {
 
   const data = listQuery.data;
   const items = data?.items ?? [];
+  const folders = useMemo(() => folderNames(items), [items]);
   const allTags = useMemo(() => sortShortTags(data?.tags ?? []), [data?.tags]);
   const dates = data?.dates ?? [];
   const recentWatched = useMemo(() =>
@@ -256,6 +265,7 @@ export function ShortsSection() {
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const out = items.filter(it => {
+      if (folder && !it.folders?.includes(folder)) return false;
       if (filter === "unwatched" && (it.watched_at ?? 0) > 0) return false;
       if (filter === "starred" && !it.starred) return false;
       if (filter === "batch" && !(it.batch_total && it.batch_total > 1)) return false;
@@ -283,7 +293,7 @@ export function ShortsSection() {
       return copy;
     }
     return out;
-  }, [items, q, filter, tag, dateFilter, sortBy, randSeed]);
+  }, [items, q, filter, tag, dateFilter, sortBy, randSeed, folder]);
 
   const displayCards = useMemo<DisplayCard[]>(() => {
     if (!groupByBatch) {
@@ -338,8 +348,9 @@ export function ShortsSection() {
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
-  const hasActiveFilters = !!(q.trim() || filter !== "all" || tag || dateFilter);
+  const hasActiveFilters = !!(folder || q.trim() || filter !== "all" || tag || dateFilter);
   const resetFilters = (): void => {
+    setFolder("");
     setQ("");
     setFilter("all");
     setTag("");
@@ -403,17 +414,7 @@ export function ShortsSection() {
 
   const openShuffleFeed = (): void => {
     if (!filtered.length) return;
-    const shuffle = (arr: ShortItem[]): ShortItem[] => {
-      const a = [...arr];
-      for (let i = a.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [a[i], a[j]] = [a[j], a[i]];
-      }
-      return a;
-    };
-    const unwatched = filtered.filter(i => !(i.watched_at ?? 0));
-    const watched = filtered.filter(i => (i.watched_at ?? 0) > 0);
-    const ordered = [...shuffle(unwatched), ...shuffle(watched)];
+    const ordered = discoverShorts(filtered, items, signals.current);
     pointInFeed.current = null;
     lastActiveKeyRef.current = ordered[0]?.key ?? "";
     setFeedState({ items: ordered, start: 0 });
@@ -439,11 +440,12 @@ export function ShortsSection() {
     const activeKey = lastActiveKeyRef.current;
     const point = pointInFeed.current;
     const active = queue.find(it => it.key === activeKey);
-    if (active) {
+    if (active && !privacy.incognito) {
       const identity = shortIdentity(active);
       setResume({ key: active.key, identity, seconds: point?.identity === identity ? point.seconds : 0, queue: queue.map(shortIdentity) });
     } else setResume(null);
     setFeedState(null);
+    if (privacy.incognito) { pointInFeed.current = null; lastActiveKeyRef.current = ""; return; }
     if (!activeKey) return;
     const idx = displayCards.findIndex(c => c.lead.key === activeKey || c.batchItems?.some(b => b.key === activeKey));
     if (idx >= 0 && idx + 12 > visibleCount) {
@@ -516,12 +518,14 @@ export function ShortsSection() {
       {/* Row 1: Primary Playback Actions + Search + Compact Tools */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="flex flex-wrap items-center gap-2">
-          <button type="button" className="btn btn-primary h-10 px-4 text-[14px] font-medium tabular" disabled={filtered.length === 0} onClick={openShuffleFeed}>
-            <ShuffleIcon size={16} />随便刷（{filtered.length}）
+          <button type="button" className="btn btn-primary h-10 px-3 text-[14px] font-medium tabular" title="优先未看与感兴趣的视频，跳过重复文件" disabled={filtered.length === 0} onClick={openShuffleFeed}>
+            <ShuffleIcon size={16} />推荐刷
           </button>
           <button type="button" className="btn btn-line h-10 px-3.5 text-[13.5px]" disabled={filtered.length === 0} onClick={() => openSequentialFeed(0)}>
             <PlayIcon size={15} weight="fill" />顺序播
           </button>
+          <button type="button" className="btn btn-line size-10 px-0" aria-label="收藏夹" title="收藏夹" onClick={() => setPanel("folders")}><FolderIcon size={19} /></button>
+          <button type="button" className={`btn size-10 px-0 ${privacy.incognito ? "btn-primary" : "btn-line"}`} aria-label="隐私设置" title="隐私设置" onClick={() => setPanel("privacy")}><ShieldCheckIcon size={19} /></button>
           <div className="flex w-full items-center gap-2 sm:w-auto sm:flex-1">
             <div className="relative min-w-0 flex-1 sm:min-w-[150px] sm:max-w-[260px]">
               <MagnifyingGlassIcon size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
@@ -588,6 +592,37 @@ export function ShortsSection() {
           )}
         </div>
       </div>
+
+      {privacy.curtain}
+      {(folder || privacy.incognito) && <div className="mt-3 flex flex-wrap gap-2">
+        {folder && <button type="button" className="btn btn-line max-w-full" onClick={() => setFolder("")}><FolderIcon /><span className="truncate">{folder}</span><XIcon /></button>}
+        {privacy.incognito && <button type="button" className="btn btn-line" onClick={() => setPanel("privacy")}><ShieldCheckIcon />无痕播放中</button>}
+      </div>}
+      {panel && <Sheet open onClose={() => setPanel(null)} title={panel === "privacy" ? "隐私设置" : panel === "add" ? "加入收藏夹" : "收藏夹"}>
+        {panel === "privacy" ? <div className="space-y-4">
+          <label className="flex min-h-11 items-center justify-between gap-2">无痕播放
+            <input type="checkbox" className="size-5" checked={privacy.incognito} onChange={e => {
+              privacy.setIncognito(e.target.checked);
+              setResume(null);
+              pointInFeed.current = null;
+              setFlashKey("");
+            }} />
+          </label>
+          <p className="text-sm text-muted">不新增已看记录、续播位置或推荐偏好。主动收藏和打标签仍会保存。</p>
+          <label className="flex items-center justify-between">切到后台后上锁
+            <select className="field h-11 max-w-36" value={privacy.delay} onChange={e => privacy.changeDelay(Number(e.target.value))}>
+              <option value={30}>30 秒</option><option value={60}>1 分钟</option><option value={300}>5 分钟</option><option value={0}>仅遮挡</option>
+            </select>
+          </label>
+        </div> : panel === "add" ? <FolderEditor items={items} keys={[...selected]} onDone={() => { setPanel(null); setSelectMode(false); setSelected(new Set()); }} />
+        : <div className="space-y-2">
+          {!folders.length && <p className="py-3 text-sm text-muted">多选视频后点「收藏夹」，或从播放队列创建。</p>}
+          {folders.map(name => <button key={name} type="button" className="btn btn-line min-h-11 w-full justify-start" onClick={() => { resetFilters(); setFolder(name); setPanel(null); }}>
+            <FolderIcon /><span className="truncate">{name}</span>
+          </button>)}
+          <button className="btn btn-primary h-11 w-full" onClick={() => { setPanel(null); setSelectMode(true); }}>选择视频整理</button>
+        </div>}
+      </Sheet>}
 
       {resume && resumeItem && !selectMode && (
         <div className="mt-3 flex items-center gap-1 rounded-2xl bg-surface p-1.5 hairline">
@@ -877,6 +912,7 @@ export function ShortsSection() {
             )}
           </div>
           <div className="flex items-center gap-1.5">
+            <button type="button" className="btn btn-line h-9 px-3" disabled={!selected.size || batchBusy} onClick={() => setPanel("add")}>收藏夹</button>
             <button type="button" className="btn btn-line h-9 px-3 text-[13px]" disabled={selected.size === 0 || batchBusy}
               onClick={() => void runBatch("star")}>
               <HeartIcon size={14} />收藏
@@ -942,7 +978,10 @@ export function ShortsSection() {
           dataSaver={dataSaver}
           onDataSaverChange={setSaver}
           initialTime={feedState.seconds}
-          onResumePoint={recordResume}
+          incognito={privacy.incognito}
+          onLock={onLock}
+          onSignal={privacy.incognito ? undefined : onSignal}
+          onResumePoint={privacy.incognito ? undefined : recordResume}
           onMutate={() => void client.invalidateQueries({ queryKey: ["shorts-list"] })}
         />
       )}

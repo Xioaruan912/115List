@@ -1,5 +1,7 @@
+import { ShortPreview } from "./ShortPreview";
+import { ShortQueue } from "./ShortQueue";
 import {
-  ArrowClockwiseIcon, ArrowCounterClockwiseIcon, ArrowsClockwiseIcon, CaretDownIcon, CaretLeftIcon, CaretUpIcon, CheckIcon, CornersInIcon, CornersOutIcon,
+  ListBulletsIcon, LockOpenIcon, LockSimpleIcon, ArrowClockwiseIcon, ArrowCounterClockwiseIcon, ArrowsClockwiseIcon, CaretDownIcon, CaretLeftIcon, CaretUpIcon, CheckIcon, CornersInIcon, CornersOutIcon,
   EyeIcon, EyeSlashIcon, FastForwardIcon, FrameCornersIcon, HeartIcon, PauseIcon, PlayIcon, PlusIcon,
   RepeatIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerSlashIcon, StackIcon, TagIcon,
   TrashIcon, XIcon,
@@ -25,7 +27,7 @@ import {
   saveFit, saveShortsLoop, saveSound, saveSpeed, swipeSeekSeconds, type VideoFit,
 } from "../lib/playerPrefs";
 import { formatClock } from "../lib/progress";
-import { cheapestShortQuality, loadShortsSaver, mayRefreshShortTicket, saveShortsSaver, shortIdentity } from "../lib/shortsPlayback";
+import { cheapestShortQuality, loadShortsSaver, mayRefreshShortTicket, saveShortsSaver, shortIdentity, warmPlan } from "../lib/shortsPlayback";
 import { toast } from "../stores/toast";
 
 function pickQuality(qs?: CloudQuality[], preferred = ""): CloudQuality | null {
@@ -81,7 +83,7 @@ export function ShortsFeed({
   dataSaver: configuredSaver,
   onDataSaverChange,
   initialTime = 0,
-  onResumePoint,
+  onResumePoint, incognito = false, onLock, onSignal,
 }: {
   items: ShortItem[];
   allItems: ShortItem[];
@@ -93,6 +95,9 @@ export function ShortsFeed({
   dataSaver?: boolean;
   onDataSaverChange?: (enabled: boolean) => void;
   initialTime?: number;
+  incognito?: boolean;
+  onLock?: () => void;
+  onSignal?: (key: string, ratio: number) => void;
   onResumePoint?: (item: ShortItem, time: number) => void;
 }) {
   const client = useQueryClient();
@@ -107,6 +112,22 @@ export function ShortsFeed({
   const nextItem = items.length > 1 ? items[(index + 1) % items.length] : null;
 
   const [loop, setLoop] = useState(loadShortsLoop);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [brightness, setBrightness] = useState(1);
+  const [sideGestures, setSideGestures] = useState(true);
+  const resumeQueue = useRef(false);
+  const direction = useRef(1);
+  const viewing = useRef({ seconds: 0, last: 0, duration: 0 });
+  useEffect(() => {
+    const sample = { seconds: 0, last: 0, duration: 0 };
+    viewing.current = sample;
+    return () => {
+      if (current && sample.seconds > 0 && sample.duration > 0 && !incognito) {
+        onSignal?.(current.key, sample.seconds / sample.duration);
+      }
+    };
+  }, [current?.key, incognito, onSignal]);
   const [cleanMode, setCleanMode] = useState(false);
   const [speed, setSpeed] = useState(() => loadSpeed(SHORT_SPEEDS, 1));
   const [fitMode, setFitMode] = useState<VideoFit>(() => loadFit("short"));
@@ -162,13 +183,16 @@ export function ShortsFeed({
   const readyIdentity = useRef("");
   const failedOrigin = useRef("");
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
+  const warmedFrame = useRef<{ id: string; frame: HTMLCanvasElement } | null>(null);
   const preloadCache = useRef(new ShortPlayCache());
   const watchedSentRef = useRef<Set<string>>(new Set());
   const gestureRef = useRef<{
     x: number;
     y: number;
     at: number;
-    axis: "v" | "h" | null;
+    axis: "v" | "h" | "light" | "sound" | null;
+    light: number;
+    sound: number;
     baseTime: number;
     edge: boolean;
     startOffset: number;
@@ -261,6 +285,7 @@ export function ShortsFeed({
       if (!document.hidden) return;
       cancelGestures();
       wantsPlayback.current = false;
+      resumeQueue.current = false;
       videoRef.current?.pause();
       setHold2x(false);
       setWaiting(false);
@@ -317,6 +342,7 @@ export function ShortsFeed({
   };
 
   const go = useCallback((delta: number) => {
+    direction.current = delta < 0 ? -1 : 1;
     if (items.length > 1) wantsPlayback.current = true;
     setConfirmDel(false);
     setTagDrawer(false);
@@ -458,13 +484,25 @@ export function ShortsFeed({
   // Priority-gated neighbor byte prewarm: runs only while current stream is healthy.
   const streamHealthy = playing && hasFrame && (!waiting || bufferedEnd - time >= 2.5);
   useEffect(() => {
-    if (dataSaver || !current || !streamHealthy || qualityPref === "origin" || items.length <= 1) return;
+    if (dataSaver || !current || !streamHealthy || items.length <= 1 || document.hidden) return;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (connection?.saveData || connection?.effectiveType?.includes("2g")) return;
     const ctrl = new AbortController();
+    let probe: HTMLVideoElement | undefined;
+    const releaseProbe = () => {
+      if (!probe) return;
+      probe.onloadeddata = null;
+      probe.removeAttribute("src");
+      probe.load();
+      probe = undefined;
+    };
     const run = async () => {
-      const plan: Array<[number, number]> = [[1, 2], [2, 1], [-1, 1]];
-      for (const [offset, segs] of plan) {
-        if (ctrl.signal.aborted) return;
-        const near = items[(index + offset + items.length) % items.length];
+      const plan = warmPlan(items.length, index, direction.current);
+      const limited = connection?.effectiveType === "3g" || originOnly;
+      for (const [rank, target] of plan.slice(0, limited ? 1 : 3).entries()) {
+        if (ctrl.signal.aborted || document.hidden) return;
+        const segs = !limited && !rank ? 2 : 1;
+        const near = items[target];
         if (!near || near.key === current.key) continue;
         if (near.thumb) {
           const img = new Image();
@@ -473,14 +511,37 @@ export function ShortsFeed({
         try {
           const info = await getPlay(near, ctrl.signal);
           if (ctrl.signal.aborted) return;
-          await prefetchHlsSegments(info.ticket, info.qualities, qualityPref, segs, ctrl.signal);
+          // For direct playback only, ask the browser for metadata. Some engines
+          // decode the first frame too. Keep one downscaled frame in memory.
+          if (!rank && info.origin_url && (originOnly || !info.ticket) && connection?.effectiveType !== "3g"
+            && !incognito && warmedFrame.current?.id !== shortIdentity(near)) {
+            probe = document.createElement("video");
+            probe.preload = "metadata";
+            probe.muted = true;
+            probe.playsInline = true;
+            probe.onloadeddata = () => {
+              if (!probe || !probe.videoWidth || ctrl.signal.aborted) return;
+              const frame = document.createElement("canvas");
+              const scale = Math.min(1, 640 / Math.max(probe.videoWidth, probe.videoHeight));
+              frame.width = Math.round(probe.videoWidth * scale);
+              frame.height = Math.round(probe.videoHeight * scale);
+              const context = frame.getContext("2d");
+              if (context) {
+                context.drawImage(probe, 0, 0, frame.width, frame.height);
+                warmedFrame.current = { id: shortIdentity(near), frame };
+              }
+              releaseProbe();
+            };
+            probe.src = apiBase + info.origin_url;
+          }
+          if (!originOnly) await prefetchHlsSegments(info.ticket, info.qualities, qualityPref, segs, ctrl.signal);
         } catch {
           // Best-effort neighbor warm; never surface background errors.
         }
       }
     };
-    void run();
-    return () => ctrl.abort();
+    const timer = setTimeout(() => void run(), 180);
+    return () => { clearTimeout(timer); ctrl.abort(); releaseProbe(); };
   }, [dataSaver, streamHealthy, current?.key, index, items, qualityPref, getPlay]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Mid-clip stall rescue: downgrade fixed high bitrate to ABR auto if buffering stalls.
@@ -695,9 +756,33 @@ export function ShortsFeed({
     }
   }, [blocked, failed, playInfo]);
 
+  const openQueue = () => {
+    resumeQueue.current = wantsPlayback.current && !failed && !blocked;
+    wantsPlayback.current = false;
+    clearTimeout(tapRef.current.timer);
+    videoRef.current?.pause();
+    setQueueOpen(true);
+  };
+  const closeQueue = useCallback(() => {
+    setQueueOpen(false);
+    feedRef.current?.focus({ preventScroll: true });
+    if (resumeQueue.current && !document.hidden) {
+      wantsPlayback.current = true;
+      if (playInfo && !failed) void videoRef.current?.play().catch(() => setBlocked(true));
+    }
+    resumeQueue.current = false;
+  }, [failed, playInfo]);
+
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      if (locked || queueOpen) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          if (locked) setLocked(false); else closeQueue();
+        }
+        return;
+      }
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
       if (e.key !== "Escape" && (tagDrawer || batchDrawer || settingsDrawer || e.target instanceof HTMLInputElement)) return;
       const k = e.key.toLowerCase();
@@ -731,7 +816,7 @@ export function ShortsFeed({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [go, seekBy, duration, closeFeed, tagDrawer, batchDrawer, settingsDrawer, cleanMode, landscape, toggleMute, toggleStar, toggleLoop, togglePlay, cycleSpeed, toggleFit]);
+  }, [locked, queueOpen, closeQueue, go, seekBy, duration, closeFeed, tagDrawer, batchDrawer, settingsDrawer, cleanMode, landscape, toggleMute, toggleStar, toggleLoop, togglePlay, cycleSpeed, toggleFit]);
 
   if (!current) return null;
 
@@ -817,7 +902,7 @@ export function ShortsFeed({
   };
 
   const markWatchedOnce = useCallback((key: string) => {
-    if (watchedSentRef.current.has(key)) return;
+    if (incognito || watchedSentRef.current.has(key)) return;
     watchedSentRef.current.add(key);
     const nowMs = Date.now();
     client.setQueryData<ShortsListResp>(["shorts-list"], old => {
@@ -825,7 +910,7 @@ export function ShortsFeed({
       return { ...old, items: old.items.map(x => (x.key === key ? { ...x, watched_at: nowMs } : x)) };
     });
     void shorts.markWatched(key).catch(() => undefined);
-  }, [client]);
+  }, [client, incognito]);
 
   const onStageClick = (e: React.MouseEvent): void => {
     if (holdRef.current.active) return;
@@ -849,7 +934,7 @@ export function ShortsFeed({
   };
 
   const onFeedWheel = (e: React.WheelEvent): void => {
-    if (tagDrawer || batchDrawer || settingsDrawer || items.length <= 1) return;
+    if (queueOpen || locked || tagDrawer || batchDrawer || settingsDrawer || items.length <= 1) return;
     const now = performance.now();
     const st = wheelRef.current;
     const idle = now - st.last;
@@ -905,7 +990,7 @@ export function ShortsFeed({
         initial={false}
         transition={spring.soft}
         onTouchStart={e => {
-          if (tagDrawer || batchDrawer || settingsDrawer || scrubTime !== null) return;
+          if (locked || queueOpen || tagDrawer || batchDrawer || settingsDrawer || scrubTime !== null) return;
           if (e.target instanceof Element && e.target.closest("button, input, [role=slider]")) return;
           const t = e.touches[0];
           if (!t) return;
@@ -914,7 +999,7 @@ export function ShortsFeed({
             x: t.clientX,
             y: t.clientY,
             at: Date.now(),
-            axis: null,
+            axis: null, light: brightness, sound: muted ? 0 : volume,
             baseTime: videoRef.current?.currentTime ?? 0,
             edge: t.clientX < 24 || t.clientX > vw - 24,
             startOffset: dragY.get(),
@@ -930,11 +1015,27 @@ export function ShortsFeed({
           if (!st.axis && (Math.abs(local.x) > 12 || Math.abs(local.y) > 12)) {
             clearTimeout(holdRef.current.timer);
             st.axis = Math.abs(local.y) >= Math.abs(local.x) ? "v" : "h";
+            if (st.axis === "v" && sideGestures && !landscape && !cleanMode && !st.edge) {
+              if (st.x < vw * .2) st.axis = "light";
+              if (st.x > vw * .8) st.axis = "sound";
+            }
             if (st.axis === "h" && !st.edge && duration >= 8) {
               setScrubBaseTime(st.baseTime);
             }
           }
-          if (st.axis === "v") {
+          if (st.axis === "sound" || st.axis === "light") {
+            const light = st.axis === "light";
+            const level = Math.max(light ? .2 : 0, Math.min(1, (light ? st.light : st.sound) - local.y / (vh * .5)));
+            if (light) setBrightness(level);
+            else {
+              updateVolume(level);
+              if (videoRef.current && Math.abs(videoRef.current.volume - level) > .05) {
+                setNotice("请使用设备音量键");
+                return;
+              }
+            }
+            setNotice(`${light ? "画面亮度" : "音量"} ${Math.round(level*100)}%`);
+          } else if (st.axis === "v") {
             st.samples.push({ pos: local.y, t: performance.now() });
             if (st.samples.length > 6) st.samples.shift();
             const rawY = st.startOffset + local.y;
@@ -943,6 +1044,7 @@ export function ShortsFeed({
           } else if (st.axis === "h" && !st.edge && duration >= 8) {
             const deltaSec = swipeSeekSeconds(local.x, 0, false, duration);
             const target = Math.min(duration, Math.max(0, st.baseTime + deltaSec));
+            scrubValRef.current = target;
             setScrubTime(target);
           }
         }}
@@ -1003,7 +1105,8 @@ export function ShortsFeed({
           animate(dragY, 0, spring.fluid);
         }}
       >
-        <motion.div className="absolute inset-0" style={{ y: dragY }}>
+        <div className="absolute inset-0" inert={locked || queueOpen}>
+        <motion.div className="absolute inset-0" style={{ y: dragY, filter: brightness === 1 ? undefined : `brightness(${brightness})` }}>
           {items.length > 1 && (
             <div className="pointer-events-none absolute inset-x-0 -top-full h-full">
               {!dataSaver && <NeighborSlide item={prevItem} fitMode={fitMode} />}
@@ -1032,7 +1135,7 @@ export function ShortsFeed({
                 setDuration(dur);
                 if (v.videoWidth > 0 && v.videoHeight > 0) {
                   setNaturalSize({ w: v.videoWidth, h: v.videoHeight });
-                  if (!current.width || !current.height || !current.duration) {
+                  if (!incognito && (!current.width || !current.height || !current.duration)) {
                     client.setQueryData<ShortsListResp>(["shorts-list"], old => {
                       if (!old) return old;
                       return {
@@ -1076,6 +1179,11 @@ export function ShortsFeed({
                 const v = e.currentTarget;
                 if (readyIdentity.current !== identity || v.seeking || !playInfo) return;
                 const t = v.currentTime;
+                const sample = viewing.current;
+                const delta = t - sample.last;
+                if (!incognito && !v.paused && delta > 0 && delta < 1.5) sample.seconds += delta;
+                sample.last = t;
+                sample.duration = v.duration;
                 if (explicitSeek.current?.identity === identity) {
                   if (Math.abs(t - explicitSeek.current.seconds) > 1) return;
                   explicitSeek.current = null;
@@ -1090,7 +1198,7 @@ export function ShortsFeed({
               }}
               onEnded={() => {
                 if (playInfo) { explicitSeek.current = null; markWatchedOnce(current.key); recordPosition(0); }
-                if (!loop && !document.hidden) go(1);
+                if (!loop && !document.hidden && !queueOpen) go(1);
               }}
               onError={() => {
                 if (playInfo && !hlsRef.current && videoRef.current?.getAttribute("src")) nativeErrorRef.current?.();
@@ -1106,6 +1214,16 @@ export function ShortsFeed({
                 className={`pointer-events-none absolute inset-0 size-full transition-opacity duration-200 ${fitMode === "cover" ? "object-cover" : "object-contain"} ${hasFrame ? "opacity-0" : "opacity-100"}`}
               />
             )}
+
+            {!dataSaver && !failed && !hasFrame && warmedFrame.current?.id === identity &&
+              <canvas aria-hidden className={`pointer-events-none absolute inset-0 size-full ${fitMode === "cover" ? "object-cover" : "object-contain"}`}
+                ref={node => {
+                  const warm = warmedFrame.current;
+                  if (!node || warm?.id !== identity) return;
+                  node.width = warm.frame.width;
+                  node.height = warm.frame.height;
+                  node.getContext("2d")?.drawImage(warm.frame, 0, 0);
+                }} />}
 
             {/* Tap & Hold-2x Surface */}
             <div
@@ -1125,7 +1243,7 @@ export function ShortsFeed({
         </motion.div>
 
         {/* Mobile Inline Fullscreen Pill for Horizontal Clips */}
-        {vw < 640 && !landscape && !cleanMode && isHorizontalClip && !tagDrawer && !batchDrawer && !settingsDrawer && (
+        {vw < 640 && scrubTime === null && !landscape && !cleanMode && isHorizontalClip && !tagDrawer && !batchDrawer && !settingsDrawer && (
           <button
             type="button"
             onClick={() => setLandscape(true)}
@@ -1147,9 +1265,10 @@ export function ShortsFeed({
               >
                 {landscape ? <CaretLeftIcon size={19} weight="bold" /> : <XIcon size={19} />}
               </button>
-              <span className="rounded-full bg-black/50 px-3 py-1 font-mono text-[13px] text-white/90 backdrop-blur-md tabular">
-                {index + 1} / {items.length}
-              </span>
+              <button type="button" aria-label="播放队列" title="播放队列与收藏夹" onClick={openQueue}
+                className="flex h-10 shrink-0 items-center gap-1 rounded-full bg-black/55 px-2 text-xs text-white tabular">
+                <ListBulletsIcon className={incognito ? "text-accent" : ""} size={16} />{index + 1} / {items.length}
+              </button>
               {activeTagFeed && (
                 <button
                   type="button"
@@ -1263,12 +1382,14 @@ export function ShortsFeed({
         <AnimatePresence>
           {scrubTime !== null && duration > 0 && (
             <motion.div
-              className="pointer-events-none absolute bottom-32 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full bg-black/85 px-4 py-1.5 font-mono text-[15px] font-semibold text-white backdrop-blur-xl tabular"
+              className="pointer-events-none absolute bottom-32 left-1/2 z-20 flex whitespace-nowrap -translate-x-1/2 items-center gap-2 rounded-full bg-black/85 px-4 py-1.5 font-mono text-[15px] font-semibold text-white backdrop-blur-xl tabular"
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.14)" }}
               initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0 }}
             >
+              {!dataSaver && playInfo && !failed && <ShortPreview
+                src={usingOrigin ? apiBase + playInfo.origin_url : resolveCloudStream(playInfo.ticket, playInfo.qualities, sourcePref).playlistUrl}
+                hls={!usingOrigin} time={scrubTime} />}
               <span className="text-accent">{formatClock(scrubTime)}</span>
-              <span className="text-white/50">/ {formatClock(duration)}</span>
               {scrubDelta !== null && scrubDelta !== 0 && (
                 <span className="rounded-full bg-white/12 px-2 py-0.5 text-[12px] text-white/90">
                   {scrubDelta > 0 ? `+${scrubDelta}s` : `${scrubDelta}s`}
@@ -1310,7 +1431,7 @@ export function ShortsFeed({
             </span>
           </button>
         )}
-        {!playing && !waiting && !blocked && !failed && (
+        {!playing && !waiting && !blocked && !failed && scrubTime === null && (
           <div className={`pointer-events-none absolute inset-x-0 z-10 flex items-center justify-center gap-2 sm:gap-5 ${belowFrame ? "top-[calc(50%+32vw+52px)]" : "inset-y-0"}`}>
             {!cleanMode && duration >= 10 && (
               <button type="button" aria-label="快退 5 秒" onClick={() => seekBy(-5)}
@@ -1498,7 +1619,7 @@ export function ShortsFeed({
         <AnimatePresence>
           {settingsDrawer && (
             <motion.div
-              className="absolute inset-x-0 bottom-0 z-30 rounded-t-[22px] bg-[#141416]/95 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:top-16 sm:bottom-auto sm:left-auto sm:right-5 sm:w-[360px] sm:origin-top-right sm:rounded-[22px]"
+              className="absolute inset-x-0 bottom-0 z-30 max-h-[85%] overflow-y-auto overscroll-contain rounded-t-[22px] bg-[#141416]/95 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:top-16 sm:bottom-auto sm:left-auto sm:right-5 sm:w-[360px] sm:origin-top-right sm:rounded-[22px]"
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)" }}
               initial={isDesktop ? { opacity: 0, scale: 0.95, y: -6 } : { y: "100%" }}
               animate={isDesktop ? { opacity: 1, scale: 1, y: 0 } : { y: 0 }}
@@ -1515,6 +1636,13 @@ export function ShortsFeed({
               </div>
 
               <div className="mt-4 space-y-4">
+                <div className="flex gap-2">
+                  <button className="h-11 flex-1 rounded-xl bg-white/10 text-sm" onClick={() => { setSettingsDrawer(false); setLocked(true); }}><LockSimpleIcon className="mr-1 inline" />防误触</button>
+                  {onLock && <button className="h-11 flex-1 rounded-xl bg-white/10 text-sm" onClick={onLock}>立即上锁</button>}
+                </div>
+                <label className="flex min-h-10 items-center justify-between text-sm">两侧竖滑调节亮度和音量
+                  <input className="size-5" type="checkbox" checked={sideGestures} onChange={e => setSideGestures(e.target.checked)} />
+                </label>
                 <div className="flex items-center justify-between gap-3">
                   <p className="text-[13px] text-white/65">只加载当前视频，限 ≤720p，不自动播放原画</p>
                   <button type="button" aria-pressed={dataSaver} className="h-9 shrink-0 rounded-full bg-white/10 px-3.5 text-[13px]"
@@ -1604,7 +1732,7 @@ export function ShortsFeed({
         {/* Quick Tag Drawer */}
         <AnimatePresence>
           {tagDrawer && (
-            <motion.div className="absolute inset-x-0 bottom-0 z-30 rounded-t-[22px] bg-[#141416]/95 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:bottom-6 sm:left-auto sm:right-20 sm:w-[380px] sm:origin-bottom-right sm:rounded-[22px]"
+            <motion.div className="absolute inset-x-0 bottom-0 z-30 max-h-[85%] overflow-y-auto overscroll-contain rounded-t-[22px] bg-[#141416]/95 p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] backdrop-blur-xl sm:bottom-6 sm:left-auto sm:right-20 sm:w-[380px] sm:origin-bottom-right sm:rounded-[22px]"
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)" }}
               initial={isDesktop ? { opacity: 0, scale: 0.95, y: 6 } : { y: "100%" }}
               animate={isDesktop ? { opacity: 1, scale: 1, y: 0 } : { y: 0 }}
@@ -1691,6 +1819,22 @@ export function ShortsFeed({
             </motion.div>
           )}
         </AnimatePresence>
+        </div>
+        {locked && <div className="absolute inset-0 z-50 grid touch-none place-items-end p-6">
+          <button type="button" autoFocus className="flex min-h-12 items-center gap-2 rounded-full bg-black/70 px-5" onClick={() => setLocked(false)}>
+            <LockOpenIcon size={20} />解除防误触
+          </button>
+        </div>}
+        {queueOpen && <ShortQueue clips={items} library={allItems} index={index}
+          close={closeQueue} secure={onLock} lock={() => { closeQueue(); setLocked(true); }}
+          update={list => { setPlaylistItems(list); setIndex(list.findIndex(it => it.key === current.key)); }}
+          choose={target => {
+            if (target === index) { closeQueue(); return; }
+            resumeQueue.current = false;
+            closeQueue();
+            wantsPlayback.current = true;
+            setIndex(target);
+          }} />}
       </motion.div>
     </div>,
     document.body,

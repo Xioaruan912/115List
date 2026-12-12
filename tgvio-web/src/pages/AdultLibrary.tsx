@@ -471,6 +471,8 @@ export default function AdultLibrary() {
 
   const lockNow = async (): Promise<void> => {
     cancelLaunch();
+    client.removeQueries({ queryKey: ["shorts-list"] });
+    client.removeQueries({ queryKey: ["shorts-duplicates"] });
     const pendingLock = adult.lock();
     client.setQueryData(["adult-status"], { ...statusQuery.data, unlocked: false, paths: [] });
     resetAllFilters();
@@ -599,7 +601,7 @@ export default function AdultLibrary() {
       ]} />
 
       <main className="vault-main mx-auto max-w-[1400px] px-3 pb-24 pt-5 sm:px-8" data-masked={masked && section === "long" ? "" : undefined}>
-        {section === "shorts" ? <ShortsSection /> : <>
+        {section === "shorts" ? <ShortsSection onLock={() => void lockNow().catch(() => toast.info("本地已锁定"))} /> : <>
         <div className="vault-heading mb-4 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-baseline gap-2">
             <h1 className="text-[24px] font-semibold tracking-tight sm:text-[34px]">私密片库</h1>
