@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { libraryExtra } from "../api/libraryExtra";
 import type { LibraryItem } from "../api/posters";
@@ -140,4 +140,66 @@ it("renders studio strip, studio filmography wall, director/cast strip, person f
   fireEvent.click(screen.getByRole("button", { name: /外部播放/ }));
   await screen.findByText("复制直链地址");
   await screen.findByText("下载 .m3u 播放文件");
+});
+
+const show: LibraryItem = { ...baseItem, kind: "tv", path: "/影视库/某剧", title: "某剧" };
+function mountSeries() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(<QueryClientProvider client={client}>
+    <CinemaDetailSheet target={{ kind: "item", item: show }} allItems={[show]} onClose={vi.fn()} onOpenDir={vi.fn()} />
+  </QueryClientProvider>);
+}
+
+it("keeps season controls and sends the selected file to every playback entry", async () => {
+  const { series } = await import("../api/series");
+  const { useUi } = await import("../stores/ui");
+  const openViewer = vi.spyOn(useUi.getState(), "openViewer").mockImplementation(() => {});
+  const openDialog = vi.spyOn(useUi.getState(), "openDialog").mockImplementation(() => {});
+  vi.mocked(libraryExtra.external).mockClear();
+  vi.mocked(series).mockImplementation(async path => {
+    const season = path === show.path ? 0 : path.endsWith("一") ? 1 : 2;
+    return { series: {
+      base: show, subject: show, season, root: "", extra: null,
+      seasons: season ? [] : [1, 2].map(n => ({ season: n, name: String(n), episodes: 3, folder: n === 1 ? "季一" : "季二" })),
+      episodes: season ? [{ episode: 1 }, { episode: 2, file: "02.mkv" }, { episode: 3, file: "03.mkv" }] : [],
+    } };
+  });
+  mountSeries();
+  const episode = await screen.findByLabelText("选择集数") as HTMLSelectElement;
+  expect(episode.value).toBe("/影视库/某剧/季一/02.mkv");
+  fireEvent.change(screen.getByLabelText("选择季"), { target: { value: "/影视库/某剧/季二" } });
+  const path = "/影视库/某剧/季二/03.mkv";
+  fireEvent.change(await screen.findByLabelText("选择集数"), { target: { value: path } });
+  fireEvent.click(screen.getByText("找字幕"));
+  expect(openDialog).toHaveBeenCalledWith(expect.objectContaining({ path, kind: "subtitle-search" }));
+  fireEvent.click(screen.getByText("立即播放"));
+  expect(openViewer).toHaveBeenCalledWith("/影视库/某剧/季二", "03.mkv", null);
+  fireEvent.click(screen.getByText("外部播放"));
+  await screen.findByText("复制直链地址");
+  expect(libraryExtra.external).toHaveBeenCalledExactlyOnceWith(path, "");
+  expect(screen.getByLabelText("选择季")).toBeTruthy();
+  openViewer.mockRestore();
+  openDialog.mockRestore();
+});
+
+it("never requests a folder as an external video when there are no playable files", async () => {
+  const { series } = await import("../api/series");
+  const { listDir } = await import("../api/fs");
+  vi.mocked(series).mockResolvedValue({ series: null });
+  vi.mocked(listDir).mockResolvedValueOnce({ content: [], total: 0, write: true, provider: "115", readme: "", header: "" });
+  vi.mocked(libraryExtra.external).mockClear();
+  mountSeries();
+  await screen.findByText("没有可播放的视频");
+  expect(screen.queryByText("外部播放")).toBeNull();
+  expect(libraryExtra.external).not.toHaveBeenCalled();
+});
+
+it("shows one inline failure and clears it on successful retry", async () => {
+  vi.mocked(libraryExtra.external).mockRejectedValueOnce(new Error("no playable video found"));
+  mountSeries();
+  fireEvent.click(await screen.findByText("外部播放"));
+  await screen.findByRole("alert");
+  fireEvent.click(screen.getByText("外部播放"));
+  await screen.findByText("复制直链地址");
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });

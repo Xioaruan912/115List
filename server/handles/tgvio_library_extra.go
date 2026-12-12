@@ -767,6 +767,37 @@ func pickSubtitleName(names []string) string {
 	return fallback
 }
 
+// Prefer a sidecar belonging to this release. An unrelated subtitle from a
+// different episode must never be signed just because it is in the same folder.
+func libraryVideoSubtitle(video string, entries []tgvio.NameEntry) string {
+	prefix := strings.ToLower(strings.TrimSuffix(video, stdpath.Ext(video))) + "."
+	var own, other []string
+	single := true
+	for _, entry := range entries {
+		if entry.Dir {
+			continue
+		}
+		if tgvio.IsVideo(entry.Name) && !strings.EqualFold(entry.Name, video) {
+			single = false
+		}
+		if !isLibrarySubExt(entry.Name) {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(entry.Name), prefix) {
+			own = append(own, entry.Name)
+		} else {
+			other = append(other, entry.Name)
+		}
+	}
+	if len(own) > 0 {
+		return pickSubtitleName(own)
+	}
+	if single {
+		return pickSubtitleName(other)
+	}
+	return ""
+}
+
 func resolveLibraryVideoAndSub(ctx context.Context, realPath string, allowDriveList bool) (videoPath string, subPath string, err error) {
 	dirEntries := tgvio.Names(flags.DataDir).Entries(realPath)
 	if tgvio.IsMediaFile(realPath) && len(dirEntries) == 0 {
@@ -779,13 +810,7 @@ func resolveLibraryVideoAndSub(ctx context.Context, realPath string, allowDriveL
 				}
 			}
 		}
-		var subNames []string
-		for _, e := range entries {
-			if !e.Dir && isLibrarySubExt(e.Name) {
-				subNames = append(subNames, e.Name)
-			}
-		}
-		if sn := pickSubtitleName(subNames); sn != "" {
+		if sn := libraryVideoSubtitle(stdpath.Base(realPath), entries); sn != "" {
 			subPath = stdpath.Join(dir, sn)
 		}
 		return realPath, subPath, nil
@@ -803,16 +828,10 @@ func resolveLibraryVideoAndSub(ctx context.Context, realPath string, allowDriveL
 	}
 	var bestVideo string
 	var bestSize int64 = -1
-	var subNames []string
 	for _, e := range entries {
-		if e.Dir {
-			continue
-		}
-		if tgvio.IsVideo(e.Name) && e.Size >= bestSize {
+		if !e.Dir && tgvio.IsVideo(e.Name) && e.Size >= bestSize {
 			bestSize = e.Size
 			bestVideo = e.Name
-		} else if isLibrarySubExt(e.Name) {
-			subNames = append(subNames, e.Name)
 		}
 	}
 	if bestVideo == "" && !allowDriveList {
@@ -821,7 +840,7 @@ func resolveLibraryVideoAndSub(ctx context.Context, realPath string, allowDriveL
 	if bestVideo == "" && allowDriveList {
 		return "", "", fmt.Errorf("no playable video in folder")
 	}
-	if sn := pickSubtitleName(subNames); sn != "" {
+	if sn := libraryVideoSubtitle(bestVideo, entries); sn != "" {
 		subPath = stdpath.Join(realPath, sn)
 	}
 	return stdpath.Join(realPath, bestVideo), subPath, nil
