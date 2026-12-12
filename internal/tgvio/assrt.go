@@ -257,9 +257,28 @@ func (s assrtSub) result() (SubtitleResult, bool) {
 	return SubtitleResult{ID: id, Name: name, Video: video, Lang: strings.TrimSpace(lang), Type: kind, Score: score, Uploaded: uploaded}, true
 }
 
+// Assrt sometimes encodes zero matches as {} rather than []. Only accept
+// an empty object so an unexpected response shape still surfaces as an error.
+type assrtSubs []assrtSub
+
+func (subs *assrtSubs) UnmarshalJSON(raw []byte) error {
+	if len(raw) > 0 && raw[0] == '{' {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return err
+		}
+		if len(obj) == 0 {
+			*subs = assrtSubs{}
+			return nil
+		}
+		return errors.New("assrt: unexpected subtitle result object")
+	}
+	return json.Unmarshal(raw, (*[]assrtSub)(subs))
+}
+
 type assrtAnswer struct {
 	Sub struct {
-		Subs []assrtSub `json:"subs"`
+		Subs assrtSubs `json:"subs"`
 	} `json:"sub"`
 }
 
@@ -372,7 +391,7 @@ func (a *Assrt) SearchInDir(ctx context.Context, fileName, dirName, query string
 	}
 
 	seen := map[int]bool{}
-	var kept, others []SubtitleResult
+	kept, others := []SubtitleResult{}, []SubtitleResult{}
 	for i, qStr := range queries {
 		if len([]rune(qStr)) < 3 {
 			if i == 0 && len(queries) == 1 {

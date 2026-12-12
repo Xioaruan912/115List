@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+
+	"golang.org/x/time/rate"
 )
 
 func TestMatchSeasonSubtitlesStrictSeasonAndPreference(t *testing.T) {
@@ -78,4 +80,47 @@ func TestSearchInDirIncludesSeasonQuery(t *testing.T) {
 		t.Fatalf("expected season 1 bilingual pack first, got %#v", res)
 	}
 	_ = url.Values{}
+}
+
+func TestAssrtEmptySeasonFallsBackToTitle(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("q") {
+		case "愚者之夜 第一季":
+			fmt.Fprint(w, `{"status":0,"sub":{"subs":{}}}`)
+		case "愚者之夜":
+			fmt.Fprint(w, `{"status":0,"sub":{"subs":[{"id":123,"native_name":"愚者之夜"}]}}`)
+		default:
+			t.Errorf("unexpected query: %q", r.URL.Query().Get("q"))
+			w.WriteHeader(400)
+		}
+	}))
+	defer srv.Close()
+	a := &Assrt{http: srv.Client(), base: srv.URL + "/", token: "test", limiter: rate.NewLimiter(rate.Inf, 1)}
+	got, err := a.SearchInDir(context.Background(), "愚者之夜 - S01E01 - 彼岸花：放弃.mkv", "愚者之夜", "")
+	if err != nil || len(got) != 1 || got[0].ID != 123 {
+		t.Fatalf("fallback: got %v, err %v", got, err)
+	}
+}
+
+func TestAssrtEmptyResultsEncodeAsList(t *testing.T) {
+	for _, raw := range []string{"{}", "{ }", "[]", "null"} {
+		t.Run(raw, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"status":0,"sub":{"subs":%s}}`, raw)
+			}))
+			defer srv.Close()
+			a := &Assrt{http: srv.Client(), base: srv.URL + "/", token: "test", limiter: rate.NewLimiter(rate.Inf, 1)}
+			got, err := a.Search(context.Background(), "Example.S01E02.mkv", "")
+			if err != nil || got == nil || len(got) != 0 {
+				t.Fatalf("want empty list, got %#v, err %v", got, err)
+			}
+			if _, err = a.detail(context.Background(), 123); err != (AssrtError{20900}) {
+				t.Fatalf("unexpected detail error: %v", err)
+			}
+		})
+	}
+	var answer assrtAnswer
+	if json.Unmarshal([]byte(`{"sub":{"subs":{"invalid":true}}}`), &answer) == nil {
+		t.Fatal("non-empty malformed result ignored")
+	}
 }
