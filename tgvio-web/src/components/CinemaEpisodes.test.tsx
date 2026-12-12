@@ -1,0 +1,29 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { CinemaEpisodes } from "./CinemaEpisodes";
+
+afterEach(cleanup);
+
+it("opens the current episode range and distinguishes missing and future episodes", () => {
+  const play = vi.fn();
+  const find = vi.fn();
+  const episodes = Array.from({ length: 16 }, (_, i) => ({
+    episode: i + 1, file: i < 14 ? (i + 1) + ".mkv" : undefined, air: i === 15 ? "2999-12-30" : undefined,
+  }));
+  render(<CinemaEpisodes dir="/test" current="14.mkv" episodes={episodes} canFind onPlay={play} onFind={find} />);
+  expect((screen.getByLabelText("集数范围") as HTMLSelectElement).value).toBe("1");
+  fireEvent.click(screen.getByText("第 14 集"));
+  expect(play).toHaveBeenCalledWith("14.mkv");
+  expect(screen.getByText(/2999/).closest("button")?.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /缺集/ }));
+  expect(screen.queryByText(/2999/)).toBeNull();
+  fireEvent.click(screen.getByText("找本集"));
+  expect(find).toHaveBeenCalledWith(15);
+});
+
+it("offers no search actions when resources are disabled", () => {
+  render(<CinemaEpisodes dir="/test" episodes={[{episode: 1}]} canFind={false} onPlay={vi.fn()} onFind={vi.fn()} />);
+  expect(screen.getByText("未下载").closest("button")?.disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /未看完/ }));
+  expect(screen.getByRole("status").textContent).toContain("没有未看完");
+});

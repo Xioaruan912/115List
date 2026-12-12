@@ -203,3 +203,34 @@ it("shows one inline failure and clears it on successful retry", async () => {
   await screen.findByText("复制直链地址");
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
+
+it("passes the selected movie version to subtitles and both playback actions", async () => {
+  const { series } = await import("../api/series");
+  const { listDir } = await import("../api/fs");
+  const { useUi } = await import("../stores/ui");
+  const viewer = vi.spyOn(useUi.getState(), "openViewer").mockImplementation(() => {});
+  const dialog = vi.spyOn(useUi.getState(), "openDialog").mockImplementation(() => {});
+  vi.mocked(series).mockResolvedValue({ series: null });
+  vi.mocked(listDir).mockResolvedValueOnce({
+    content: ["4K.mkv", "HD.mkv"].map((name, i) => ({
+      name, size: 2000-i, is_dir: false, modified: "", created: "", sign: "", thumb: "", type: 2, hashinfo: "",
+    })),
+    total: 2, provider: "115", readme: "", header: "", write: true,
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}>
+    <CinemaDetailSheet target={{ kind: "item", item: baseItem }} allItems={[baseItem]} onClose={vi.fn()} onOpenDir={vi.fn()} />
+  </QueryClientProvider>);
+  fireEvent.click(await screen.findByText("HD.mkv"));
+  expect(screen.getByText("HD.mkv").closest("button")?.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByText("找字幕"));
+  const path = baseItem.path + "/HD.mkv";
+  expect(dialog).toHaveBeenCalledWith(expect.objectContaining({path, kind: "subtitle-search"}));
+  fireEvent.click(screen.getByText("立即播放"));
+  expect(viewer).toHaveBeenCalledWith(baseItem.path, "HD.mkv", null);
+  fireEvent.click(screen.getByText("外部播放"));
+  await screen.findByText("复制直链地址");
+  expect(libraryExtra.external).toHaveBeenLastCalledWith(path, "");
+  viewer.mockRestore();
+  dialog.mockRestore();
+});

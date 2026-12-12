@@ -1,3 +1,7 @@
+import { gsap } from "gsap";
+import { useLite } from "../lib/lite";
+import { CinemaEpisodes } from "./CinemaEpisodes";
+import "../styles/cinema-detail.css";
 import {
   ArrowSquareOutIcon,
   BellSimpleIcon,
@@ -23,12 +27,12 @@ import {
   XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { follow } from "../api/follow";
 import * as fs from "../api/fs";
 import { libraryExtra, type LibraryExternalLinks, type PersonCredit, type StudioCredit } from "../api/libraryExtra";
 import { posterSrc, type LibraryItem } from "../api/posters";
-import { series as fetchSeries, type FilmPart, type SeriesEpisode } from "../api/series";
+import { series as fetchSeries, type FilmPart } from "../api/series";
 import { passwordFor } from "../hooks/useDir";
 import { explain } from "../lib/errors";
 import { useResourceRoot } from "../hooks/useResourceRoot";
@@ -68,8 +72,28 @@ function extractTags(name: string): string[] {
   return out;
 }
 
-function aired(date?: string): boolean {
-  return !!date && date <= new Date().toISOString().slice(0, 10);
+function Synopsis({ text }: { text: string }) {
+  const paragraph = useRef<HTMLParagraphElement>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const el = paragraph.current;
+    if (!el || expanded) return;
+    const measure = () => setClipped(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [text, expanded]);
+  return (
+    <div className="detail-beat mt-3 max-w-[55ch] text-sm leading-relaxed text-white/85">
+      <p ref={paragraph} className={expanded ? "whitespace-pre-line" : "line-clamp-2"}>{text}</p>
+      {(expanded || clipped) && <button type="button" aria-expanded={expanded} className="min-h-11 text-accent" onClick={() => setExpanded(!expanded)}>
+        {expanded ? "收起简介" : "完整简介"}
+      </button>}
+    </div>
+  );
 }
 
 let pTick = 0;
@@ -105,6 +129,28 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const requestId = useRef(0);
   const [more, setMore] = useState(false);
   const currentItem = overrideItem ?? (target?.kind === "item" ? target.item : activeMovie);
+  const detail = useRef<HTMLDivElement>(null);
+  const lite = useLite();
+  const identity = currentItem?.path;
+  useLayoutEffect(() => {
+    const node = detail.current;
+    if (!node || !identity) return;
+    if (node.parentElement) node.parentElement.scrollTop = 0;
+    if (lite || typeof matchMedia !== "function") return;
+    const media = gsap.matchMedia();
+    media.add({ mobile: "(max-width: 639px)", desktop: "(min-width: 640px)", reduce: "(prefers-reduced-motion: reduce)" }, ctx => {
+      if (ctx.conditions?.reduce) return;
+      const timeline = gsap.timeline({ defaults: { ease: "power3.out" } });
+      const frame = node.querySelector(".detail-frame");
+      const cover = node.querySelector(".detail-poster");
+      if (frame) timeline.from(frame, { scale: 1.16, xPercent: 3, opacity: .4, duration: .95 }, 0);
+      if (cover && ctx.conditions?.desktop) timeline.from(cover, {
+        transformPerspective: 900, rotationY: -28, x: -18, y: 22, opacity: 0, duration: .64,
+      }, .06);
+      timeline.from(node.querySelectorAll(".detail-beat"), { opacity: 0, y: 14, stagger: .055, duration: .42 }, .08);
+    });
+    return () => media.revert();
+  }, [identity, lite]);
   useEffect(() => {
     setOverrideItem(null);
     setActiveMovie(null);
@@ -237,7 +283,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     ?? (resume ? basename(resume.path) : undefined)
     ?? files.find(name => watched(join(seriesDir, name)) < 1) ?? files[0];
   const playbackPath = primaryVideoName ? join(seriesDir, primaryVideoName) : "";
-  const selectedEpisode = playableEpisodes.find(ep => ep.file === primaryVideoName);
+  const selectedEpisode = currentItem?.file ? undefined : playableEpisodes.find(ep => ep.file === primaryVideoName);
   useEffect(() => {
     setExtMenu(null);
     setExtBusy(false);
@@ -247,7 +293,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   useEffect(() => {
     setMore(false);
     setSelection("");
-  }, [activeDir]);
+  }, [identity]);
 
   const meta = metaQuery.data;
   const peopleList = useMemo(() => {
@@ -443,6 +489,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const episodeLabel = selectedEpisode ? `${seasonNumber ? `第 ${seasonNumber} 季 ` : ""}第 ${selectedEpisode.episode} 集` : "";
   const playbackTitle = episodeLabel ? `${displayTitle} ${episodeLabel}` : displayTitle;
 
+  const runtime = isTV ? selectedEpisode?.runtime : meta?.runtime;
   const mainSeen = playbackPath ? watched(playbackPath) : 0;
 
   const openExternalMenu = async (e: React.MouseEvent<HTMLButtonElement>): Promise<void> => {
@@ -499,44 +546,43 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   };
 
   return (
-    <Sheet open onClose={handleClose} width={860} title={isTV ? "剧集详情" : "影片详情"}>
-      <div className="space-y-5">
+    <Sheet open onClose={handleClose} width={960} title={isTV ? "剧集详情" : "影片详情"}>
+      <div ref={detail} className="cinema-detail space-y-5">
         {(overrideItem || (target.kind === "collection" && activeMovie)) && (
           <button type="button" className="btn btn-ghost h-9 px-3 text-[13.5px] text-muted" onClick={() => { setOverrideItem(null); setPickedSeasonDir(""); setActiveMovie(null); setSelectedPerson(null); setSelectedStudio(null); setTrailerOpen(false); }}>
             {overrideItem ? "返回上一部" : `返回「${target.kind === "collection" ? target.name : ""}」合集`}
           </button>
         )}
 
-        <div className="relative overflow-hidden rounded-[16px] bg-stage p-5 text-white sm:p-6" style={{ boxShadow: "inset 0 0 0 1px var(--line)" }}>
-          {backdrop && (
-            <img src={posterSrc(backdrop, "w780")} alt="" className="absolute inset-0 size-full object-cover opacity-35" />
-          )}
-          <div className="absolute inset-0 bg-gradient-to-t from-stage via-stage/80 to-stage/35" />
-          <div className="relative flex gap-5">
-            {poster && (
-              <img src={posterSrc(poster, "w342")} alt="" className="hidden h-[174px] w-[116px] shrink-0 rounded-[10px] object-cover shadow-2xl sm:block" />
-            )}
+        <section className="detail-hero relative isolate overflow-hidden rounded-[18px] bg-stage text-white">
+          {backdrop && <div className="detail-depth absolute inset-0 -z-20">
+            <img key={backdrop} src={posterSrc(backdrop)} alt="" className="detail-frame size-full object-cover" onError={e => { e.currentTarget.hidden = true; }} />
+          </div>}
+          <div className="detail-content">
+            {poster && <img key={poster} src={posterSrc(poster, "w342")} onError={e => { e.currentTarget.style.display = "none"; }} alt="" className="detail-poster hidden rounded-xl shadow-2xl sm:block" />}
             <div className="min-w-0 flex-1">
-              <h2 className="text-[clamp(22px,3vw,30px)] font-semibold leading-tight tracking-tight">{displayTitle}</h2>
-              <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px] text-white/80 tabular">
+              <div className="detail-beat mb-2 flex items-center gap-2 text-[13px] font-medium text-accent">
+                <span className="h-0.5 w-5 bg-current" />{isTV ? "剧集" : "电影"}
+                {item.genres?.length ? <span className="text-white/85">{item.genres.slice(0,3).join(" · ")}</span> : null}
+              </div>
+              <h2 className="detail-beat text-[clamp(28px,4vw,46px)] font-semibold leading-tight tracking-tight [overflow-wrap:anywhere]">{displayTitle}</h2>
+              <p className="detail-beat mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px] text-white/80 tabular">
                 {year ? <span>{year}</span> : null}
                 {(meta?.region || item.region) ? <span>{meta?.region || item.region}</span> : null}
-                {meta?.runtime ? <span>{meta.runtime} 分钟</span> : null}
+                {runtime ? <span>{runtime} 分钟</span> : null}
                 {rating ? <span className="inline-flex items-center gap-1"><StarIcon size={13} weight="fill" className="text-accent" />{rating.toFixed(1)}</span> : null}
                 {isTV && tv?.season ? <span>第 {tv.season} 季 · {tv.episodes.filter(e => e.file).length}/{tv.episodes.length} 集</span> : null}
                 {isTV && !tv?.season && tv?.seasons.length ? <span>共 {tv.seasons.filter(s => s.season > 0).length} 季</span> : null}
-                {!isTV && files.length > 1 ? <span>{videos.length} 个版本</span> : null}
-                {item.genres && item.genres.length > 0 && (
-                  <span className="flex flex-wrap items-center gap-1.5">
-                    {item.genres.slice(0, 4).map(g => (
-                      <span key={g} className="rounded-full bg-white/12 px-2 py-0.5 text-[12px] text-white/85">{g}</span>
-                    ))}
-                  </span>
-                )}
+                {!isTV && files.length > 1 ? <span key={playbackPath} className="detail-quality text-accent">
+                  {primaryVideoName && (extractTags(primaryVideoName).join(" · ") || "版本 " + (files.indexOf(primaryVideoName) + 1))}
+                </span> : null}
               </p>
-              {overview && <p className="mt-3 line-clamp-2 text-[14px] leading-relaxed text-white/80 sm:line-clamp-3">{overview}</p>}
-              <div className="mt-4 space-y-2">
-                {(seasons.length > 0 || (primaryVideoName && (isTV || files.length > 1))) && <div className="flex gap-2">
+              {overview && <Synopsis key={item.path} text={overview} />}
+            </div>
+          </div>
+          <div className="detail-beat detail-console">
+              <div className="space-y-2">
+                {(seasons.length > 0 || (primaryVideoName && isTV)) && <div className="flex gap-2">
                   {seasons.length > 0 && (
                     <select aria-label="选择季" value={seriesDir} className="h-11 min-w-0 flex-1 rounded-[10px] bg-white/12 px-2 text-base [color-scheme:dark]"
                       onChange={e => { setPickedSeasonDir(e.target.value); setSelection(""); }}>
@@ -545,8 +591,8 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                       </option>)}
                     </select>
                   )}
-                  {primaryVideoName && (isTV || files.length > 1) && (
-                    <select aria-label={isTV ? "选择集数" : "选择版本"} value={playbackPath}
+                  {primaryVideoName && isTV && (
+                    <select aria-label="选择集数" value={playbackPath}
                       className="h-11 min-w-0 flex-[2] truncate rounded-[10px] bg-white/12 px-2 text-base [color-scheme:dark]"
                       onChange={e => setSelection(e.target.value)}>
                       {files.map((file, i) => {
@@ -557,6 +603,9 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                       })}
                     </select>
                   )}
+                </div>}
+                {mainSeen > 0 && mainSeen < 1 && <div role="progressbar" aria-label="观看进度" aria-valuenow={Math.round(mainSeen*100)} className="h-1 overflow-hidden rounded-full bg-white/20">
+                  <div className="h-full origin-left bg-accent" style={{ transform: "scaleX(" + mainSeen + ")" }} />
                 </div>}
                 {primaryVideoName ? (
                   <div className="flex flex-wrap gap-2">
@@ -575,14 +624,14 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                 ) : (
                   <div className="flex flex-wrap items-center justify-between gap-2 text-sm" role="status">
                     {dirQuery.isError ? explain(dirQuery.error).title : "没有可播放的视频"}
-                    <button className="btn h-11 bg-white/12" type="button" disabled={dirQuery.isFetching || seriesQuery.isFetching} onClick={refresh}>重新读取</button>
+                    <button className="btn h-11 bg-white/15 text-white" type="button" disabled={dirQuery.isFetching || seriesQuery.isFetching} onClick={refresh}>重新读取</button>
                   </div>
                 )}
                 {(externalError || (dirQuery.isError && primaryVideoName)) && <div role="alert" className="flex items-center justify-between gap-2 text-sm">
-                  {externalError || explain(dirQuery.error).title}<button type="button" disabled={dirQuery.isFetching} className="btn h-10 bg-white/12" onClick={refresh}>刷新文件</button>
+                  {externalError || explain(dirQuery.error).title}<button type="button" disabled={dirQuery.isFetching} className="btn h-11 bg-white/15 text-white" onClick={refresh}>刷新文件</button>
                 </div>}
               </div>
-              <div className="mt-2 flex flex-wrap items-center gap-1">
+              <div className="detail-actions mt-2 flex flex-wrap items-center gap-1">
                 {meta?.trailer && (
                   <button type="button" aria-pressed={trailerOpen}
                     className={`btn h-11 px-2 text-sm ${trailerOpen ? "bg-accent text-accent-ink" : "text-white/90 hover:bg-white/12"}`}
@@ -623,87 +672,8 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                   <BroomIcon size={15} />整理
                 </button>
               </div>}
-            </div>
           </div>
-        </div>
-
-        {/* Multi-version selector for movies */}
-        {!isTV && files.length > 1 && (
-          <div className="space-y-2">
-            <h3 className="text-[15px] font-semibold text-ink">可选版本 ({videos.length})</h3>
-            <div className="divide-y divide-line rounded-[14px] bg-surface hairline">
-              {videos.map(v => {
-                const tags = extractTags(v.name);
-                return (
-                  <button key={v.name} type="button" onClick={() => openViewerAt(seriesDir, v.name)}
-                    className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--hover)]">
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[14.5px] font-medium text-ink">{v.name}</p>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-muted tabular">
-                        <span>{formatBytes(v.size)}</span>
-                        {tags.map(t => (
-                          <span key={t} className="rounded-[6px] bg-accent-soft px-2 py-0.5 text-[12px] font-medium text-accent-text">{t}</span>
-                        ))}
-                      </div>
-                    </div>
-                    <span className="btn btn-line h-9 shrink-0 px-3.5 text-[13.5px]">
-                      <PlayIcon size={14} weight="fill" />播放
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* TV Episodes Grid */}
-        {isTV && tv && tv.episodes.length > 0 && (
-          <div key={seriesDir} className="grid max-h-[45dvh] grid-cols-2 gap-2 overflow-y-auto sm:grid-cols-3 lg:grid-cols-4">
-            {tv.episodes.map((ep: SeriesEpisode) => {
-              const seen = ep.file ? watched(join(seriesDir, ep.file)) : 0;
-              const canFindEp = !ep.file && aired(ep.air) && finder.enabled && tv.season > 0;
-              const epTag = `S${String(tv.season).padStart(2, "0")}E${String(ep.episode).padStart(2, "0")}`;
-              return (
-                <button key={ep.episode} type="button" disabled={!ep.file && !canFindEp}
-                  onClick={() => {
-                    if (ep.file) openViewerAt(seriesDir, ep.file);
-                    else if (canFindEp) openFinder(`${displayTitle} ${epTag}`, parent(seriesDir), basename(seriesDir));
-                  }}
-                  aria-current={ep.file && ep.file === primaryVideoName ? "true" : undefined}
-                  className={`aria-current:ring-2 aria-current:ring-inset aria-current:ring-accent group/ep min-w-0 rounded-[12px] bg-surface p-2 text-left hairline transition-colors ${ep.file || canFindEp ? "hover:bg-[var(--hover)]" : "opacity-55"}`}>
-                  <div className="relative aspect-video overflow-hidden rounded-[8px] bg-stage">
-                    {ep.still
-                      ? <img src={ep.still} alt="" loading="lazy" className="size-full object-cover transition-transform duration-300 group-hover/ep:scale-105" />
-                      : backdrop
-                        ? <img src={posterSrc(backdrop, "w780")} alt="" loading="lazy" className="size-full object-cover opacity-45" />
-                        : null}
-                    {!ep.still && (
-                      <span className="absolute inset-0 grid place-items-center text-[24px] font-semibold text-white/85 tabular">{ep.episode}</span>
-                    )}
-                    {seen >= 1 && (
-                      <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[12px] font-medium text-white backdrop-blur-md">
-                        <CheckIcon size={12} weight="bold" className="text-accent" />已看
-                      </span>
-                    )}
-                    {seen > 0 && seen < 1 && (
-                      <span className="absolute inset-x-0 bottom-0 h-1 bg-black/50">
-                        <span className="block h-full origin-left bg-accent" style={{ transform: `scaleX(${seen})` }} />
-                      </span>
-                    )}
-                    {!ep.file && (
-                      <span className="absolute bottom-2 left-2 rounded-full bg-black/70 px-2.5 py-0.5 text-[12px] font-medium text-white backdrop-blur-md">
-                        {canFindEp ? "未下载 · 找本集" : aired(ep.air) || !ep.air ? "未下载" : `${ep.air} 播出`}
-                      </span>
-                    )}
-                  </div>
-                  <p className="mt-2 truncate text-[14.5px] font-medium text-ink">
-                    <span className="text-muted tabular">{ep.episode}. </span>{ep.name || `第 ${ep.episode} 集`}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-        )}
+        </section>
         {/* Inline YouTube Trailer */}
         {trailerOpen && meta?.trailer && (
           <div className="overflow-hidden rounded-[14px] bg-stage hairline">
@@ -731,6 +701,49 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
           </div>
         )}
 
+        {/* Multi-version selector for movies */}
+        {!isTV && files.length > 1 && (
+          <div className="space-y-2">
+            <h3 className="text-[15px] font-semibold text-ink">选择版本</h3>
+            <div className="divide-y divide-line rounded-[14px] bg-surface hairline">
+              {videos.map(v => {
+                const tags = extractTags(v.name);
+                return (
+                  <div key={v.name} className="flex min-w-0 items-center gap-2 pr-3">
+                    <button type="button" aria-pressed={v.name === primaryVideoName} onClick={() => setSelection(join(seriesDir, v.name))}
+                      className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-3 py-3 text-left hover:bg-[var(--hover)]">
+                      <span className={v.name === primaryVideoName ? "version-dot selected" : "version-dot"}>
+                        {v.name === primaryVideoName && <CheckIcon size={13} weight="bold" />}
+                      </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[14.5px] font-medium text-ink">{v.name}</p>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-muted tabular">
+                        <span>{formatBytes(v.size)}</span>
+                        {tags.map(t => (
+                          <span key={t} className="rounded-[6px] bg-accent-soft px-2 py-0.5 text-[12px] font-medium text-accent-text">{t}</span>
+                        ))}
+                      </div>
+                    </div>
+                    </button>
+                    <button type="button" className="btn btn-line h-11 shrink-0 px-3 text-sm" aria-label={"播放 " + v.name} onClick={() => openViewerAt(seriesDir, v.name)}>
+                      <PlayIcon size={14} weight="fill" />播放
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {isTV && tv && tv.episodes.length > 0 && (
+          <CinemaEpisodes key={playbackPath || seriesDir} episodes={tv.episodes} dir={seriesDir}
+            current={primaryVideoName} canFind={finder.enabled && tv.season > 0}
+            onPlay={file => openViewerAt(seriesDir, file)}
+            onFind={number => {
+              const tag = `S${String(tv.season).padStart(2, "0")}E${String(number).padStart(2, "0")}`;
+              openFinder(displayTitle + " " + tag, parent(seriesDir), basename(seriesDir));
+            }} />
+        )}
         {/* Studios & Networks strip */}
         {(meta?.studios?.length || (metaQuery.isPending && item.studios?.length)) ? (
           <div className="space-y-2.5">
