@@ -49,7 +49,7 @@ export function measureDevice(): void {
   }, 2500);
 }
 
-const reducedQuery = typeof window !== "undefined" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
+const reducedQuery = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)") : null;
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
