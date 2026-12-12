@@ -1,0 +1,78 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as fs from "../api/fs";
+import { organize } from "../api/organize";
+import { posters } from "../api/posters";
+import { resources, type ResourceHit } from "../api/resources";
+import { share115 } from "../api/share115";
+import { ResourceFinder } from "./ResourceFinder";
+
+const hits: ResourceHit[] = [
+  { id: "1", kind: "115", title: "山海 中字", url: "https://example.com/share", source: "盘搜" },
+  { id: "2", kind: "magnet", title: "山海 中文字幕", url: "magnet:?xt=2", source: "BT", size: 200 },
+  { id: "3", kind: "magnet", title: "山海 原声", url: "magnet:?xt=3", source: "BT", size: 100 },
+];
+
+function mount(direct = true) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(["watchlist"], { items: [] });
+  client.setQueryData(["resources"], { folder: "/电影", sites: [], enabled: true, direct_search: direct });
+  render(<QueryClientProvider client={client}><ResourceFinder initialQuery="山海" onClose={vi.fn()} /></QueryClientProvider>);
+}
+
+beforeEach(() => {
+  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
+  vi.spyOn(resources, "search").mockResolvedValue({ items: hits, sources: [] });
+  vi.spyOn(posters, "search").mockResolvedValue({ query: "山海", results: [] });
+  vi.spyOn(fs, "mkdir").mockResolvedValue(null);
+  vi.spyOn(fs, "offlineTools").mockResolvedValue(["115 Cloud"]);
+  vi.spyOn(fs, "offlineDownload").mockResolvedValue({});
+  vi.spyOn(organize, "mark").mockResolvedValue(null);
+});
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+it("combines source and subtitle filters and submits only the visible selection", async () => {
+  mount();
+  fireEvent.click(await screen.findByText("多选"));
+  fireEvent.click(screen.getByLabelText("勾选 山海 原声"));
+  fireEvent.click(screen.getByText("磁力 2"));
+  expect(screen.getByText("保存 0 项")).toBeTruthy();
+  fireEvent.click(screen.getByText("只看中字"));
+  expect(screen.queryByText("山海 原声")).toBeNull();
+  expect(screen.queryByText("山海 中字")).toBeNull();
+  fireEvent.click(screen.getByLabelText("勾选 山海 中文字幕"));
+  fireEvent.click(screen.getByText("保存 1 项"));
+  await waitFor(() => expect(fs.offlineDownload).toHaveBeenCalledWith("/电影/山海", [hits[1].url], "115 Cloud", "delete_on_upload_succeed"));
+  expect((await screen.findByLabelText("已提交 山海 中文字幕") as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("sends the selected share directory and does not mark the whole share saved", async () => {
+  const snap = { title: "山海", password: "", code: "abc", count: 1 };
+  vi.spyOn(share115, "peek").mockImplementation(async (_link, _path, dir) => ({
+    ...snap, items: dir ? [{ name: "正片.mkv", id: "file", is_dir: false, size: 100 }] : [{ name: "第一季", id: "season", is_dir: true, size: 0 }],
+  }));
+  vi.spyOn(share115, "save").mockResolvedValue({ saved: 1 });
+  mount();
+  fireEvent.click(await screen.findByLabelText("选文件 山海 中字"));
+  fireEvent.click(await screen.findByText("第一季"));
+  fireEvent.click(await screen.findByLabelText("勾选 正片.mkv"));
+  fireEvent.click(screen.getByText("秒存 1 项"));
+  await waitFor(() => expect(share115.save).toHaveBeenCalledWith(hits[0].url, "/电影/山海", ["file"], "season"));
+  expect((await screen.findByLabelText("秒存 山海 中字") as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("opens paste tools instead of waiting for a disabled search", async () => {
+  mount(false);
+  expect(await screen.findByLabelText("粘贴磁力")).toBeTruthy();
+  expect(resources.search).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("正在搜索")).toBeNull();
+});
+
+it("distinguishes unavailable sources from empty results and retries", async () => {
+  vi.mocked(resources.search).mockResolvedValueOnce({ items: [], sources: [{ id: "a", name: "A", count: 0, error: "timeout" }] });
+  mount();
+  fireEvent.click(await screen.findByText("资源站暂不可用，重试"));
+  expect(await screen.findByText("多选")).toBeTruthy();
+});

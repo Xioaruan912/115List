@@ -13,7 +13,7 @@ import { watchlist } from "../api/watchlist";
 import { useLibraryScope } from "../hooks/useLibraryScope";
 import { rawMessage } from "../lib/errors";
 import { formatBytes } from "../lib/format";
-import { bookmarklet, describe, folderName, fromHTML, fromText, parseSize, rank, seasonNumeral, seasonOfTitle, seriesName, type Magnet, type Tag } from "../lib/magnets";
+import { bookmarklet, describe, folderName, fromHTML, fromText, parseSize, rank, seasonNumeral, seasonOfTitle, type Magnet, type Tag } from "../lib/magnets";
 import { spring } from "../lib/motion";
 import { join, parent } from "../lib/path";
 import { toast } from "../stores/toast";
@@ -72,7 +72,7 @@ function enrichHit(hit: ResourceHit): RankedHit {
   return { ...hit, bytes, computedTags: desc.tags, height: desc.height, collection: desc.collection, score: desc.score + bonus };
 }
 
-type Filter = "all" | "115" | "subs" | "magnet";
+type Filter = "all" | "115" | "magnet";
 type SortMode = "best" | "4k" | "pack" | "small";
 type DiscoverTab = "movies" | "tv" | "variety";
 
@@ -118,73 +118,64 @@ function Bookmarklet({ folder }: { folder: string }) {
   const code = useMemo(() => bookmarklet(location.origin, folder || "/"), [folder]);
   useEffect(() => { ref.current?.setAttribute("href", code); }, [code]);
   return (
-    <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] leading-relaxed text-faint">
-      <span>不想一条条复制：把</span>
+    <p className="mt-2 flex flex-wrap items-center gap-3 text-sm text-muted">
+
       <a ref={ref} className="inline-flex items-center gap-1 rounded-[8px] bg-accent-soft px-2 py-0.5 font-medium text-accent-text" onClick={event => event.preventDefault()} draggable>
-        <BookmarkSimpleIcon size={13} />送回影视库
+        <BookmarkSimpleIcon size={13} />送回影视库书签
       </a>
-      <span>拖到书签栏，在资源站页面点它，整页磁力直接送回来。</span>
-      <button className="underline hover:text-ink" onClick={() => void navigator.clipboard.writeText(decodeURIComponent(code)).then(() => toast.success("书签代码已复制", "手机上：收藏任意网页，把书签网址换成这段代码"), () => toast.error("没能复制"))}>
-        手机用：复制书签代码
+
+      <button className="underline hover:text-ink" onClick={() => void navigator.clipboard.writeText(decodeURIComponent(code)).then(() => toast.success("书签代码已复制"), () => toast.error("没能复制"))}>
+        复制书签代码
       </button>
     </p>
   );
 }
 
-function HitRow({ item, checked, saving, done, onToggle, onQuickSave, onPeek }: {
-  item: RankedHit; checked: boolean; saving: boolean; done: boolean;
+function HitRow({ item, checked, saving, done, multi, locked, onToggle, onQuickSave, onPeek }: {
+  item: RankedHit; checked: boolean; saving: boolean; done: boolean; multi: boolean; locked: boolean;
   onToggle: () => void; onQuickSave: () => void; onPeek?: () => void;
 }) {
   const is115 = item.kind === "115";
   const sizeLabel = item.bytes ? formatBytes(item.bytes) : (item.size_str ?? "");
+  const meta = [is115 ? "115" : "磁力", sizeLabel, ...item.computedTags.filter(tag =>
+    tag === "中字" || (["4K", "1080P", "720P", "合集"].includes(tag) && !item.title.toUpperCase().includes(tag))), item.source,
+    !is115 && item.seeders ? `${item.seeders} 做种` : ""].filter(Boolean);
+  const info = (
+    <span className="block min-w-0 flex-1 text-left [overflow-wrap:anywhere]">
+      <span className="line-clamp-2 text-[14px] font-medium leading-snug text-ink" title={item.title}>{item.title}</span>
+      <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted tabular">
+        {meta.map((label, index) => <span key={index} className={label === "中字" ? "font-medium text-accent-text" : ""}>{label}</span>)}
+      </span>
+    </span>
+  );
   return (
-    <li className={`flex items-center gap-2 rounded-[12px] px-2 py-2 transition-colors ${checked ? "bg-accent-soft" : "hover:bg-[var(--hover)]"}`}>
-      <button type="button" className="grid size-10 shrink-0 place-items-center" onClick={onToggle} aria-pressed={checked} aria-label={`勾选 ${item.title}`}>
-        <span className={`grid size-5 place-items-center rounded-[6px] ${checked ? "bg-accent text-accent-ink" : ""}`} style={checked ? undefined : { boxShadow: "inset 0 0 0 1.5px var(--line-strong)" }}>
-          {checked && <CheckIcon size={13} weight="bold" />}
-        </span>
-      </button>
-      <div className="min-w-0 flex-1 py-0.5">
-        <p className="line-clamp-2 break-words [overflow-wrap:anywhere] text-[13.5px] font-medium leading-snug text-ink" title={item.title}>{item.title}</p>
-        <div className="mt-1.5 flex flex-wrap items-center gap-1">
-          <span className={`rounded-[6px] px-1.5 py-px text-[11px] font-medium ${is115 ? "bg-accent text-accent-ink" : "text-muted hairline"}`}>
-            {is115 ? "115 秒存" : "磁力"}
+    <li className={`flex items-center gap-2 py-3 sm:gap-4 ${checked ? "bg-accent-soft" : ""}`}>
+      {multi ? (
+        <button type="button" className="flex min-h-11 w-full items-center gap-3 px-1 disabled:opacity-60" onClick={onToggle}
+          disabled={locked || done} aria-pressed={checked} aria-label={`勾选 ${item.title}`}>
+          <span className={`grid size-5 shrink-0 place-items-center rounded-[6px] ${checked ? "bg-accent text-accent-ink" : "border border-current"}`}>
+            {(checked || done) && <CheckIcon size={14} weight="bold" />}
           </span>
-          {item.computedTags.slice(0, 5).map(tag => (
-            <span key={tag} className={`rounded-[6px] px-1.5 py-px text-[11px] ${tag === "中字" ? "bg-accent-soft text-accent-text" : "text-muted hairline"}`}>{tag}</span>
-          ))}
-          <span className="ml-0.5 inline-flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-faint tabular">
-            <span>{item.source}</span>
-            {sizeLabel && <span>{sizeLabel}</span>}
-            {!is115 && item.seeders ? <span>{item.seeders} 做种</span> : null}
-          </span>
-        </div>
-      </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        {is115 && onPeek && (
-          <button
-            type="button"
-            disabled={saving}
-            onClick={onPeek}
-            title="展开挑文件 / 选季"
-            aria-label={`挑文件 ${item.title}`}
-            className="btn btn-line size-9 px-0 text-muted hover:border-[var(--accent)] hover:text-accent-text"
-          >
-            <FolderOpenIcon size={15} />
-          </button>
-        )}
-        <button
-          type="button"
-          disabled={saving || done}
-          onClick={onQuickSave}
-          className={`btn shrink-0 h-9 px-3 text-[12.5px] ${done ? "btn-line text-accent-text" : is115 ? "btn-primary" : "btn-line hover:border-[var(--accent)] hover:text-accent-text"}`}
-        >
-          {done ? <><CheckIcon size={14} weight="bold" />{is115 ? "已转存" : "已添加"}</>
-            : saving ? "处理中…"
-            : is115 ? <><LightningIcon size={14} weight="fill" />秒存</>
-            : <><CloudArrowDownIcon size={14} />离线</>}
+          {info}
+          {done && <span className="shrink-0 text-sm text-muted">已提交</span>}
         </button>
-      </div>
+      ) : <>
+        {info}
+        <div className="flex shrink-0 flex-col-reverse items-stretch gap-1 sm:flex-row sm:items-center sm:gap-2">
+          {onPeek && <button type="button" disabled={locked} data-peek={item.id} onClick={onPeek} aria-label={`选文件 ${item.title}`}
+            className="btn btn-line h-10 px-2.5 text-[13px]">
+            <FolderOpenIcon size={16} />选文件
+          </button>}
+          <button type="button" disabled={locked || done} onClick={onQuickSave}
+            aria-label={`${done ? "已提交" : saving ? "提交中" : is115 ? "秒存" : "离线"} ${item.title}`}
+            className={`btn h-10 px-3 text-[13px] ${done ? "btn-line text-accent-text" : is115 ? "btn-primary" : "btn-line"}`}>
+            {done ? <><CheckIcon size={14} weight="bold" />已提交</>
+              : saving ? "提交中…"
+              : is115 ? <><LightningIcon size={15} weight="fill" />秒存</>
+              : <><CloudArrowDownIcon size={16} />离线</>}
+          </button>
+        </div>
+      </>}
     </li>
   );
 }
@@ -230,7 +221,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   useEffect(() => { if (!query.trim()) setSearched(""); }, [query]);
 
   // Direct in-page unified search (triggered explicitly on submit or initialQuery, never mid-IME typing).
-  const directEnabled = sites.data?.direct_search !== false;
+  const directEnabled = !!sites.data && sites.data.direct_search !== false;
   const searchQuery = useQuery({
     queryKey: ["resource-direct-search", searched],
     queryFn: () => resources.search(searched),
@@ -266,16 +257,21 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
 
   const submitSearch = (override?: string): void => {
     const next = (override ?? query).trim();
-    if (!next) return;
+    if (!next || locked) return;
+    if (directEnabled) setMoreOpen(false);
     if (override !== undefined) setQuery(next);
+    if (!directEnabled) { setMoreOpen(true); return; }
     if (next === searched) {
       void searchQuery.refetch();
     } else {
+      setCustomName(null);
       setSearched(next);
     }
   };
 
   const [filter, setFilter] = useState<Filter>("all");
+  const [multi, setMulti] = useState(false);
+  const [subsOnly, setSubsOnly] = useState(false);
   const [sortMode, setSortMode] = useState<SortMode>("best");
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [savingIds, setSavingIds] = useState<Set<string>>(new Set());
@@ -293,6 +289,9 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   const [pastedGroup, setPastedGroup] = useState<Group | null>(() => initialItems?.length ? groupOf(initialItems) : null);
   const [pastedTicked, setPastedTicked] = useState<Set<string>>(() => new Set(initialItems?.length ? [rank(initialItems)[0].hash] : []));
   const [moreOpen, setMoreOpen] = useState(false);
+  useEffect(() => {
+    if (sites.data?.direct_search === false) setMoreOpen(true);
+  }, [sites.data?.direct_search]);
   const [draft, setDraft] = useState("");
 
   // Save destination.
@@ -304,8 +303,18 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   const [customName, setCustomName] = useState<string | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
 
+  const locked = batchBusy || peekSaving || savingIds.size > 0;
+  const listRef = useRef<HTMLDivElement>(null);
+  const locationButton = useRef<HTMLButtonElement>(null);
+  const panelButton = useRef<HTMLButtonElement>(null);
+  const previousHit = useRef("");
+  const clearSelection = () => { setCheckedIds(new Set()); setShowAll(false); };
+  useEffect(() => {
+    if (listRef.current) listRef.current.scrollTop = 0;
+  }, [searched, filter, subsOnly, sortMode]);
+
   // Reset per-query selection when query changes.
-  useEffect(() => { setFilter("all"); setSortMode("best"); setCheckedIds(new Set()); setShowAll(false); setPeekHit(null); }, [searched]);
+  useEffect(() => { setFilter("all"); setSortMode("best"); setSubsOnly(false); setMulti(false); clearSelection(); setPeekHit(null); }, [searched]);
 
   // Reset selection when drilling into another folder of a 115 share.
   useEffect(() => { setPeekSelected(new Set()); }, [peekHit?.id, peekDir]);
@@ -335,7 +344,6 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   const counts = useMemo(() => ({
     all: enrichedHits.length,
     s115: enrichedHits.filter(h => h.kind === "115").length,
-    subs: enrichedHits.filter(h => h.computedTags.includes("中字")).length,
     magnet: enrichedHits.filter(h => h.kind === "magnet").length,
   }), [enrichedHits]);
 
@@ -343,12 +351,11 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     const baseList = (() => {
       switch (filter) {
         case "115": return enrichedHits.filter(h => h.kind === "115");
-        case "subs": return enrichedHits.filter(h => h.computedTags.includes("中字"));
         case "magnet": return enrichedHits.filter(h => h.kind === "magnet");
         default: return enrichedHits;
       }
     })();
-    return [...baseList].sort((a, b) => {
+    return baseList.filter(h => !subsOnly || h.computedTags.includes("中字")).sort((a, b) => {
       switch (sortMode) {
         case "4k": {
           const ah = a.height ?? 0;
@@ -365,7 +372,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
           return b.score - a.score || (a.bytes ?? Infinity) - (b.bytes ?? Infinity);
       }
     });
-  }, [enrichedHits, filter, sortMode]);
+  }, [enrichedHits, filter, sortMode, subsOnly]);
 
   const wantsFolder = ownFolder ?? true;
   const inSeries = !!fixedBase && !!fixedFolder;
@@ -383,8 +390,13 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     return folderName(searched || plainTitle(titleHint));
   };
 
-  const previewFolder = resolvedFolderName(searched);
-  const previewDest = wantsFolder && previewFolder ? join(base, previewFolder) : base;
+  const selectedHits = filteredHits.filter(hit => checkedIds.has(hit.id) && !doneIds.has(hit.id));
+  const selectedFiles = (peekQuery.data?.items ?? []).filter(item => peekSelected.has(item.id));
+  const previewHint = peekHit ? (selectedFiles.length === 1 ? selectedFiles[0].name : peekHit.title)
+    : pastedGroup ? pastedGroup.items.find(item => pastedTicked.has(item.hash))?.title
+    : selectedHits[0]?.title;
+  const previewFolder = resolvedFolderName(previewHint || searched);
+  const previewDest = base && wantsFolder && previewFolder ? join(base, previewFolder) : base;
 
   const prepareTarget = async (titleHint: string): Promise<{ target: string; folder: string; own: string | null; createdFolder: boolean }> => {
     const folder = resolvedFolderName(titleHint);
@@ -408,7 +420,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
 
   const saveUrls = async (urls: string[], titleHint: string, label: string): Promise<boolean> => {
     if (!urls.length || !base) {
-      toast.error("还没有设置保存位置", "点击下方「保存到」选一个 115 文件夹");
+      setWhere(true);
       return false;
     }
     const { target, folder, own, createdFolder } = await prepareTarget(titleHint);
@@ -431,18 +443,18 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   };
 
   const savePeekedItems = async (): Promise<void> => {
-    if (!peekHit || !peekSelected.size) return;
+    if (!peekHit || !selectedFiles.length || locked) return;
     if (!base) {
-      toast.error("还没有设置保存位置", "点击下方「保存到」选一个 115 文件夹");
+      setWhere(true);
       return;
     }
     setPeekSaving(true);
     try {
-      const chosenItems = (peekQuery.data?.items ?? []).filter(i => peekSelected.has(i.id));
+      const chosenItems = selectedFiles;
       const hint = chosenItems.length === 1 ? chosenItems[0].name : peekHit.title;
       const { target, folder, own, createdFolder } = await prepareTarget(hint);
       try {
-        await share115.save(peekHit.url, target, [...peekSelected]);
+        await share115.save(peekHit.url, target, chosenItems.map(item => item.id), peekDir);
       } catch (error) {
         if (createdFolder && own) {
           await fs.remove(parent(target), [own]).catch(() => undefined);
@@ -450,8 +462,8 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
         throw error;
       }
       if (own) await organize.mark([target], true).catch(() => undefined);
-      setDoneIds(s => new Set(s).add(peekHit.id));
-      toast.success(`已秒存所选 ${peekSelected.size} 项`, wantsFolder && folder ? `已放进「${folder}」` : `已保存到 ${base}`);
+
+      toast.success(`已秒存所选 ${chosenItems.length} 项`, wantsFolder && folder ? `已放进「${folder}」` : `已保存到 ${base}`);
       setPeekHit(null);
       setPeekTrail([]);
     } catch (error) {
@@ -462,6 +474,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   };
 
   const quickSaveHit = async (hit: RankedHit): Promise<void> => {
+    if (locked || doneIds.has(hit.id)) return;
     setSavingIds(s => new Set(s).add(hit.id));
     try {
       const ok = await saveUrls([hit.url], hit.title, hit.kind === "115" ? "已提交 115 秒存" : "已开始离线下载");
@@ -474,7 +487,8 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   };
 
   const batchSaveChecked = async (): Promise<void> => {
-    const picked = enrichedHits.filter(h => checkedIds.has(h.id));
+    if (locked) return;
+    const picked = selectedHits;
     if (!picked.length) return;
     setBatchBusy(true);
     try {
@@ -482,6 +496,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
       if (ok) {
         setDoneIds(s => { const n = new Set(s); for (const h of picked) n.add(h.id); return n; });
         setCheckedIds(new Set());
+        setMulti(false);
       }
     } catch (error) {
       toast.error("批量添加没有成功", error);
@@ -494,12 +509,13 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     if (!found.length) return false;
     const merged = rank([...(pastedGroup?.items ?? []), ...found]);
     setPastedGroup(groupOf(merged, query.trim() || PASTED));
-    setPastedTicked(current => current.size ? current : new Set([merged[0].hash]));
-    toast.success(`收到 ${found.length} 个磁力`, found.some(item => item.tags.includes("中字")) ? "带中文字幕的排在前面" : undefined);
+    setPastedTicked(current => pastedGroup && current.size ? current : new Set([merged[0].hash]));
+
     return true;
   };
 
   const onPaste = (event: ClipboardEvent<HTMLDivElement>): void => {
+    if (locked || where || peekHit) return;
     const html = event.clipboardData.getData("text/html");
     const found = html ? fromHTML(html) : [];
     if (takePaste(found.length ? found : fromText(event.clipboardData.getData("text/plain")))) event.preventDefault();
@@ -529,6 +545,8 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   const shortPath = (p: string) => p.split("/").filter(Boolean).slice(-2).join(" / ") || "/";
   const visibleHits = showAll ? filteredHits : filteredHits.slice(0, 20);
   const sources = searchQuery.data?.sources ?? [];
+  const unavailable = sources.length > 0 && sources.every(src => src.error);
+  const canSearch = directEnabled && !!searched;
   const inLibrary = searchQuery.data?.in_library ?? [];
   const discoverItems = discoverQuery.data?.[discoverTab] ?? [];
   const hasDiscover = !!discoverQuery.data?.enabled && (
@@ -541,150 +559,178 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
 
   const subView = peekHit ? "peek" : pastedGroup ? "pasted" : "direct";
 
+  const previousView = useRef(subView);
+  useEffect(() => {
+    if (where || subView !== "direct") panelButton.current?.focus({ preventScroll: true });
+    else if (previousView.current === "peek") Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>("[data-peek]") ?? [])
+      .find(button => button.dataset.peek === previousHit.current)?.focus();
+    else if (previousView.current === "pasted") document.getElementById("resource-q")?.focus();
+    previousView.current = subView;
+  }, [subView, where]);
+
   return (
     <Sheet open onClose={onClose} width={720}
-      title={subView === "peek" && peekHit
-        ? <button className="-ml-1.5 inline-flex items-center gap-1 rounded-[8px] py-0.5 pl-1 pr-2 hover:bg-[var(--hover)]" onClick={() => { setPeekHit(null); setPeekTrail([]); }} aria-label="返回搜索">
-            <CaretLeftIcon size={16} className="shrink-0" /><span className="max-w-[56vw] truncate sm:max-w-[460px]">挑文件 · {peekHit.title}</span>
+      title={where ? "保存位置" : subView === "peek" && peekHit
+        ? <button ref={panelButton} disabled={locked} className="-ml-1.5 inline-flex items-center gap-1 rounded-[8px] py-0.5 pl-1 pr-2 hover:bg-[var(--hover)]" onClick={() => { setPeekHit(null); setPeekTrail([]); }} aria-label="返回搜索">
+            <CaretLeftIcon size={16} className="shrink-0" /><span className="max-w-[56vw] truncate sm:max-w-[460px]">选文件 · {peekHit.title}</span>
           </button>
         : subView === "pasted" && pastedGroup
-        ? <button className="-ml-1.5 inline-flex items-center gap-1 rounded-[8px] py-0.5 pl-1 pr-2 hover:bg-[var(--hover)]" onClick={() => setPastedGroup(null)} aria-label="返回搜索">
+        ? <button ref={panelButton} disabled={locked} className="-ml-1.5 inline-flex items-center gap-1 rounded-[8px] py-0.5 pl-1 pr-2 hover:bg-[var(--hover)]" onClick={() => setPastedGroup(null)} aria-label="返回搜索">
             <CaretLeftIcon size={16} className="shrink-0" /><span className="max-w-[50vw] truncate sm:max-w-[420px]">{pastedGroup.title}</span>
           </button>
-        : "找资源"}
-      footer={
+        : <span className="flex flex-wrap items-center gap-x-3">
+            找资源
+            {tmdbQuery.data && !inLibrary.length && searched && (() => {
+              const subject = tmdbQuery.data;
+              const active = savedKeys.has(`${subject.kind}:${subject.id}`);
+              return <button type="button" className="inline-flex min-h-10 items-center gap-1 text-sm font-medium text-muted hover:text-ink"
+                title={subject.title} aria-pressed={active} onClick={() => void toggleWatchlist(subject)}>
+                <BookmarkSimpleIcon size={16} weight={active ? "fill" : "regular"} />{active ? "已想看" : "加入想看"}
+              </button>;
+            })()}
+            <button type="button" disabled={locked} className="inline-flex min-h-10 items-center gap-1 text-sm font-medium text-muted hover:text-ink"
+              onClick={() => setMoreOpen(open => !open)} aria-expanded={moreOpen}>
+              <MagnetIcon size={16} />磁力与外站
+            </button>
+          </span>}
+      footer={where ? (
+        <button ref={panelButton} className="btn btn-primary h-11" onClick={() => {
+          setWhere(false);
+          requestAnimationFrame(() => locationButton.current?.focus());
+        }}>完成</button>
+      ) : (
         <>
-          <button className="mr-auto flex min-w-0 items-center gap-2 rounded-[10px] px-2 py-1.5 text-left text-[13px] hover:bg-[var(--hover)]" onClick={() => setWhere(open => !open)} aria-expanded={where} title={previewDest}>
+          <button aria-label={`保存到 ${previewDest || "选择文件夹"}`} ref={locationButton} disabled={locked} className="mr-auto min-h-11 flex min-w-0 items-center gap-2 rounded-[10px] px-2 py-1.5 text-left text-[13px] hover:bg-[var(--hover)]" onClick={() => setWhere(open => !open)} title={previewDest}>
             <FolderSimpleIcon size={17} weight="duotone" className="shrink-0 text-accent-text" />
             <span className="min-w-0 truncate"><span className="text-faint">保存到 </span>{previewDest ? shortPath(previewDest) : "（选个文件夹）"}</span>
-            <CaretDownIcon size={12} className={`shrink-0 text-faint transition-transform ${where ? "rotate-180" : ""}`} />
+            <CaretDownIcon size={12} className="shrink-0 text-muted" />
           </button>
           {subView === "peek" ? (
-            <button className="btn btn-primary" disabled={!peekSelected.size || !base || peekSaving} onClick={() => void savePeekedItems()}>
-              <LightningIcon size={15} weight="fill" />{peekSaving ? "转存中…" : `秒存所选 ${peekSelected.size} 项`}
+            <button className="btn btn-primary" disabled={!selectedFiles.length || selectedFiles.length > 500 || !base || peekSaving} onClick={() => void savePeekedItems()}>
+              <LightningIcon size={15} weight="fill" />{peekSaving ? "转存中…" : selectedFiles.length > 500 ? "最多 500 项" : `秒存 ${selectedFiles.length} 项`}
             </button>
           ) : subView === "pasted" ? (
             <button className="btn btn-primary" disabled={!pastedTicked.size || !base || batchBusy} onClick={() => void submitPasted()}>
               <DownloadSimpleIcon size={16} />{batchBusy ? "添加中…" : pastedTicked.size > 1 ? `下载 ${pastedTicked.size} 个` : "下载"}
             </button>
-          ) : checkedIds.size > 0 ? (
-            <button className="btn btn-primary" disabled={!base || batchBusy} onClick={() => void batchSaveChecked()}>
-              <DownloadSimpleIcon size={16} />{batchBusy ? "提交中…" : `一键存下 ${checkedIds.size} 个`}
+          ) : multi ? (
+            <button className="btn btn-primary" disabled={!base || locked || !selectedHits.length} onClick={() => void batchSaveChecked()}>
+              <DownloadSimpleIcon size={16} />{batchBusy ? "提交中…" : `保存 ${selectedHits.length} 项`}
             </button>
           ) : null}
         </>
-      }>
-      <div onPaste={onPaste}>
+      )}>
+      <div onPaste={onPaste} hidden={where} className="relative">
         <AnimatePresence mode="popLayout" initial={false}>
           {subView === "direct" ? (
             <motion.div key="direct" initial={{ opacity: 0, x: -16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -16 }} transition={spring.snappy}>
               {/* Search bar */}
               <form className="relative flex items-center gap-2" onSubmit={event => { event.preventDefault(); submitSearch(); }}>
-                <div className="relative flex-1">
+                <div className="relative min-w-0 flex-1">
                   <MagnifyingGlassIcon size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
                   <input id="resource-q" type="text" inputMode="search" enterKeyHint="search" className="field h-12 pl-10 pr-4 text-[16px]" value={query}
-                    onChange={event => setQuery(event.target.value)}
-                    placeholder="输入片名，按回车或点搜索直出资源…" autoFocus aria-label="片名" />
+                    disabled={locked} onChange={event => setQuery(event.target.value)}
+                    placeholder="搜索电影、剧集或综艺" autoFocus={!initialQuery} aria-label="片名" />
                 </div>
-                <button type="submit" className="btn btn-primary h-12 shrink-0 px-4 text-[14px]" disabled={!query.trim() || searchQuery.isFetching}>
-                  {searchQuery.isFetching ? "搜索中…" : "搜索"}
+                <button type="submit" className="btn btn-primary h-12 shrink-0 px-4 text-[14px]" disabled={!query.trim() || sites.isPending || locked || (searchQuery.isFetching && query.trim() === searched)}>
+                  {!directEnabled && !sites.isPending ? "外站" : searchQuery.isFetching && query.trim() === searched ? "搜索中" : "搜索"}
                 </button>
               </form>
 
-              {/* Filter & sort bar */}
-              {searched && !searchQuery.isPending && !searchQuery.isError && enrichedHits.length > 0 && (
+                {moreOpen && (
+                  <div className="my-3 space-y-3">
+                    {browserSites.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {browserSites.map(site => (
+                          <a key={site.id} className={`btn btn-line h-9 px-3.5 text-[13px] ${query.trim() ? "" : "pointer-events-none opacity-45"}`}
+                            href={query.trim() ? searchURL(site, query) : undefined} target="_blank" rel="noreferrer noopener">
+                            {site.name}<ArrowSquareOutIcon size={14} />
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                    <div>
+                      <textarea className="field text-base sm:text-sm" disabled={locked} rows={3} value={draft} aria-label="粘贴磁力"
+                        onChange={event => { if (takePaste(fromText(event.target.value))) setDraft(""); else setDraft(event.target.value); }}
+                        placeholder="粘贴磁力链接，支持多条" />
+                      <div className="mt-1.5 flex justify-end">
+                        <button type="button" className="btn btn-line h-10 text-sm" disabled={locked} onClick={() => void readClipboard()}><ClipboardTextIcon size={14} />读取剪贴板</button>
+                      </div>
+                      <Bookmarklet folder={defaultBase} />
+                    </div>
+                  </div>
+                )}
+              {sites.isError && <ErrorState compact error={sites.error} onRetry={() => sites.refetch()} />}
+              {canSearch && searchQuery.isSuccess && enrichedHits.length > 0 && (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap gap-1.5">
-                    {([
-                      ["all", "全部", counts.all],
-                      ["115", "115 秒存", counts.s115],
-                      ["subs", "中字", counts.subs],
-                      ["magnet", "磁力", counts.magnet],
-                    ] as const).filter(([, , n]) => n > 0).map(([key, label, n]) => (
-                      <button key={key} type="button" onClick={() => setFilter(key)}
-                        className={`rounded-full px-3 py-1 text-[12.5px] transition-colors tabular ${filter === key ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
+                  <div className="flex min-w-0 flex-wrap items-center gap-1 rounded-[14px] bg-surface p-1 hairline" role="group" aria-label="资源类型">
+                    {([["all", "全部", counts.all], ["115", "115", counts.s115], ["magnet", "磁力", counts.magnet]] as const)
+                      .filter(([key, , n]) => n > 0 || filter === key).map(([key, label, n]) => (
+                      <button key={key} type="button" aria-pressed={filter === key} disabled={locked}
+                        onClick={() => { if (filter !== key) { setFilter(key); clearSelection(); } }}
+                        className={`min-h-9 rounded-[10px] px-3 text-[13px] tabular ${filter === key ? "bg-raised text-accent-text font-medium hairline" : "text-muted hover:text-ink"}`}>
                         {label} {n}
                       </button>
                     ))}
                   </div>
-                  <div className="flex items-center gap-1 text-[12px]" role="group" aria-label="排序方式">
-                    {([
-                      ["best", "综合"],
-                      ["4k", "4K"],
-                      ["pack", "合集"],
-                      ["small", "小体积"],
-                    ] as const).map(([key, label]) => (
-                      <button key={key} type="button" onClick={() => setSortMode(key)}
-                        className={`rounded-[8px] px-2 py-0.5 transition-colors ${sortMode === key ? "bg-accent-soft font-medium text-accent-text" : "text-faint hover:text-ink"}`}>
-                        {label}
-                      </button>
-                    ))}
+                  <div className="flex items-center justify-between gap-3 max-sm:w-full">
+                    <button type="button" aria-pressed={subsOnly} disabled={locked}
+                      className={`inline-flex min-h-10 items-center gap-1 text-sm ${subsOnly ? "font-medium text-accent-text" : "text-muted hover:text-ink"}`}
+                      onClick={() => { setSubsOnly(!subsOnly); clearSelection(); }}>
+                      <span className={`grid size-4 place-items-center rounded-[5px] ${subsOnly ? "bg-accent text-accent-ink" : "border border-current"}`}>
+                        {subsOnly && <CheckIcon size={12} weight="bold" />}
+                      </span>只看中字
+                    </button>
+                    <select className="h-10 rounded-[10px] bg-raised px-1 text-sm" aria-label="排序方式"
+                      value={sortMode} onChange={e => setSortMode(e.target.value as SortMode)}>
+                      <option value="best">综合排序</option><option value="4k">高清优先</option>
+                      <option value="pack">合集优先</option><option value="small">小体积优先</option>
+                    </select>
+                    <button type="button" className="min-h-10 px-1 text-sm font-medium text-accent-text" aria-pressed={multi} disabled={locked}
+                      onClick={() => { setMulti(!multi); setCheckedIds(new Set()); }}>
+                      {multi ? "取消多选" : "多选"}
+                    </button>
                   </div>
                 </div>
               )}
-
-              {/* TMDB match + In-library duplicate notice */}
-              {searched && !searchQuery.isPending && !searchQuery.isError && (tmdbQuery.data || searchQuery.data?.alt_query || inLibrary.length > 0) && (
-                <div className="mt-2 space-y-1.5">
-                  {(tmdbQuery.data || searchQuery.data?.alt_query) && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-faint">
-                      <p>
-                        {tmdbQuery.data ? `已匹配 TMDB「${tmdbQuery.data.title}」` : ""}
-                        {searchQuery.data?.alt_query && searchQuery.data.alt_query.toLowerCase() !== searched.toLowerCase()
-                          ? `${tmdbQuery.data ? " · " : ""}已联动「${searchQuery.data.alt_query}」`
-                          : ""}
-                      </p>
-                      {tmdbQuery.data && inLibrary.length === 0 && (() => {
-                        const t = tmdbQuery.data;
-                        const active = savedKeys.has(`${t.kind}:${t.id}`);
-                        return (
-                          <button type="button" onClick={() => void toggleWatchlist(t)}
-                            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] transition-colors ${active ? "bg-accent-soft font-medium text-accent-text" : "text-muted hairline hover:text-ink"}`}>
-                            <BookmarkSimpleIcon size={12} weight={active ? "fill" : "regular"} />
-                            {active ? "已在想看" : "加入想看"}
-                          </button>
-                        );
-                      })()}
-                    </div>
-                  )}
-                  {inLibrary.length > 0 && (
-                    <div className="flex items-start gap-2 rounded-[10px] bg-accent-soft px-3 py-2 text-[12.5px] text-ink">
-                      <CheckCircleIcon size={16} weight="fill" className="mt-0.5 shrink-0 text-accent-text" />
-                      <p className="min-w-0 leading-snug">
-                        <span className="font-medium text-accent-text">片库已有：</span>
-                        {inLibrary.slice(0, 2).map(m => `${m.name}${m.path ? `（${shortPath(m.path)}）` : ""}`).join("、")}
-                        {inLibrary.length > 2 ? ` 等 ${inLibrary.length} 项` : ""}
-                      </p>
-                    </div>
-                  )}
+              {canSearch && inLibrary.length > 0 && (
+                <div className="mt-2 flex items-center gap-2 rounded-[10px] bg-accent-soft px-3 py-2 text-sm">
+                  <CheckCircleIcon size={16} weight="fill" className="shrink-0 text-accent-text" />
+                  <span className="truncate" title={inLibrary.map(item => item.path).join("、")}>片库已有《{inLibrary[0].name}》{inLibrary.length > 1 ? `等 ${inLibrary.length} 项` : ""}</span>
                 </div>
               )}
 
               {/* Results list */}
-              {searched && searchQuery.isPending && (
-                <ul className="mt-3 space-y-2">
+              {searched && (sites.isPending || (directEnabled && searchQuery.isPending)) && (
+                <ul className="mt-3 space-y-2" aria-label="正在搜索" aria-busy="true">
                   {Array.from({ length: 4 }, (_, i) => <li key={i} className="skeleton h-[68px] rounded-[12px]" style={{ opacity: 1 - i * 0.18 }} />)}
                 </ul>
               )}
 
-              {searched && searchQuery.isError && (
+              {canSearch && searchQuery.isError && (
                 <ErrorState compact className="mt-3" error={searchQuery.error} onRetry={() => searchQuery.refetch()} />
               )}
 
-              {searched && !searchQuery.isPending && !searchQuery.isError && filteredHits.length === 0 && (
-                <p className="mt-8 text-center text-[13.5px] text-muted">
-                  没有找到「{searched}」的相关资源，试试换个简短片名，或展开下方用外部网站搜。
-                </p>
+              {canSearch && searchQuery.isSuccess && !filteredHits.length && (
+                <div className="py-8 text-center text-sm text-muted" role="status">
+                  {enrichedHits.length > 0 ? (
+                    <button type="button" className="btn btn-line" onClick={() => { setSubsOnly(false); setFilter("all"); clearSelection(); }}>没有符合条件的资源，清除筛选</button>
+                  ) : unavailable ? (
+                    <button type="button" className="btn btn-line" onClick={() => void searchQuery.refetch()}>资源站暂不可用，重试</button>
+                  ) : "未找到资源，换个片名试试"}
+                </div>
               )}
 
-              {visibleHits.length > 0 && (
-                <div className="mt-2 max-h-[48dvh] overflow-y-auto pr-0.5">
-                  <ul className="space-y-1">
+              {canSearch && searchQuery.isSuccess && visibleHits.length > 0 && (
+                <div ref={listRef} className="mt-1 max-h-[48dvh] overflow-y-auto pr-1">
+                  <ul className="divide-y divide-line">
                     {visibleHits.map(item => (
                       <HitRow
                         key={item.id}
                         item={item}
-                        checked={checkedIds.has(item.id)}
+                        multi={multi}
+                        locked={locked}
+                        checked={multi && !doneIds.has(item.id) && checkedIds.has(item.id)}
                         saving={savingIds.has(item.id)}
                         done={doneIds.has(item.id)}
                         onToggle={() => setCheckedIds(prev => {
@@ -693,7 +739,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                           return next;
                         })}
                         onQuickSave={() => void quickSaveHit(item)}
-                        onPeek={item.kind === "115" ? () => { setPeekHit(item); setPeekTrail([]); } : undefined}
+                        onPeek={item.kind === "115" ? () => { if (!base) { setWhere(true); return; } previousHit.current = item.id; setPeekHit(item); setPeekTrail([]); } : undefined}
                       />
                     ))}
                   </ul>
@@ -705,26 +751,12 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                 </div>
               )}
 
-              {/* Quiet source summary */}
-              {searched && sources.length > 0 && !searchQuery.isPending && (
-                <p className="mt-2.5 flex flex-wrap gap-x-2.5 gap-y-1 text-[11.5px] text-faint tabular">
-                  {sources.map(src => (
-                    <span key={src.id} title={src.error || undefined}>
-                      {src.name} {src.error ? "不可用" : src.count}
-                    </span>
-                  ))}
-                </p>
-              )}
-
-              {/* Empty initial state: TMDB discovery shelf or concise hint */}
-              {!searched && (
-                hasDiscover ? (
+              {!searched && hasDiscover && (
                   <div className="mt-4">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="text-[12.5px] font-medium text-muted">片荒发现</span>
                         <button type="button" onClick={() => setDiscoverBatch(b => b + 1)} disabled={discoverQuery.isFetching}
-                          className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11.5px] text-faint transition-colors hover:text-ink disabled:opacity-50"
+                          className="inline-flex items-center gap-1 min-h-10 rounded-[10px] px-1 text-[13px] text-muted transition-colors hover:text-ink disabled:opacity-50"
                           title="换一批推荐">
                           <ArrowsClockwiseIcon size={12} className={discoverQuery.isFetching ? "animate-spin" : ""} />换一批
                         </button>
@@ -735,8 +767,8 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                           ["tv", "高分剧集"],
                           ["variety", "热门综艺"],
                         ] as const).map(([key, label]) => (
-                          <button key={key} type="button" onClick={() => setDiscoverTab(key)}
-                            className={`rounded-full px-2.5 py-0.5 text-[12px] transition-colors ${discoverTab === key ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
+                          <button key={key} type="button" aria-pressed={discoverTab === key} onClick={() => setDiscoverTab(key)}
+                            className={`min-h-10 rounded-[10px] px-2 text-[13px] transition-colors ${discoverTab === key ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
                             {label}
                           </button>
                         ))}
@@ -773,45 +805,11 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                       })}
                     </div>
                   </div>
-                ) : (
-                  <p className="mt-6 text-center text-[13px] leading-relaxed text-muted">
-                    输入电影、剧集、动漫或综艺名，内置盘搜与磁力源会直接列出结果，点右侧「秒存」或「离线」即可一键保存到 115。
-                  </p>
-                )
               )}
 
-              {/* Folded fallback: external browser sites + manual magnet paste */}
-              <div className="mt-4 border-t border-line pt-3">
-                <button type="button" className="inline-flex items-center gap-1.5 text-[12.5px] text-muted hover:text-ink" onClick={() => setMoreOpen(open => !open)} aria-expanded={moreOpen}>
-                  <MagnetIcon size={14} />外部网站 / 手动粘贴磁力<CaretDownIcon size={11} className={`transition-transform ${moreOpen ? "rotate-180" : ""}`} />
-                </button>
-                {moreOpen && (
-                  <div className="mt-2.5 space-y-3">
-                    {browserSites.length > 0 && (
-                      <div className="flex flex-wrap gap-2">
-                        {browserSites.map(site => (
-                          <a key={site.id} className={`btn btn-line h-9 px-3.5 text-[13px] ${query.trim() ? "" : "pointer-events-none opacity-45"}`}
-                            href={searchURL(site, query)} target="_blank" rel="noreferrer noopener">
-                            在 {site.name} 搜「{query.trim() || "…"}」<ArrowSquareOutIcon size={14} />
-                          </a>
-                        ))}
-                      </div>
-                    )}
-                    <div>
-                      <textarea className="field font-mono text-[12.5px]" rows={3} value={draft} aria-label="粘贴磁力"
-                        onChange={event => { if (takePaste(fromText(event.target.value))) setDraft(""); else setDraft(event.target.value); }}
-                        placeholder="magnet:?xt=…（一次可以粘贴很多条，也可以框选网页上的整个列表复制过来）" />
-                      <div className="mt-1.5 flex justify-end">
-                        <button type="button" className="inline-flex items-center gap-1 text-[12.5px] text-muted hover:text-ink" onClick={() => void readClipboard()}><ClipboardTextIcon size={14} />读取剪贴板</button>
-                      </div>
-                      <Bookmarklet folder={defaultBase} />
-                    </div>
-                  </div>
-                )}
-              </div>
             </motion.div>
           ) : subView === "peek" ? (
-            <motion.div key="peek" initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring.snappy}>
+            <motion.div key="peek" inert={peekSaving || undefined} initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring.snappy}>
               {/* Breadcrumb + select all */}
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
                 <div className="flex flex-wrap items-center gap-1 text-[12.5px] text-muted">
@@ -829,7 +827,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                   ))}
                 </div>
                 {peekItems.length > 0 && (
-                  <button type="button" className="text-[12px] text-accent-text hover:underline"
+                  <button type="button" className="min-h-10 text-sm text-accent-text hover:underline"
                     onClick={() => setPeekSelected(allPeekSelected ? new Set() : new Set(peekItems.map(i => i.id)))}>
                     {allPeekSelected ? "取消全选" : `全选 ${peekItems.length} 项`}
                   </button>
@@ -854,14 +852,14 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                       const on = peekSelected.has(item.id);
                       return (
                         <li key={item.id} className={`flex items-center gap-2 rounded-[10px] px-2 py-2 transition-colors ${on ? "bg-accent-soft" : "hover:bg-[var(--hover)]"}`}>
-                          <button type="button" className="grid size-8 shrink-0 place-items-center" aria-pressed={on} aria-label={`勾选 ${item.name}`}
+                          <button type="button" className="grid size-10 shrink-0 place-items-center" aria-pressed={on} aria-label={`勾选 ${item.name}`}
                             onClick={() => setPeekSelected(cur => { const n = new Set(cur); if (n.has(item.id)) n.delete(item.id); else n.add(item.id); return n; })}>
                             <span className={`grid size-5 place-items-center rounded-[6px] ${on ? "bg-accent text-accent-ink" : ""}`} style={on ? undefined : { boxShadow: "inset 0 0 0 1.5px var(--line-strong)" }}>
                               {on && <CheckIcon size={13} weight="bold" />}
                             </span>
                           </button>
                           {item.is_dir ? (
-                            <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                            <button type="button" className="flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left"
                               onClick={() => setPeekTrail(t => [...t, { id: item.id, name: item.name }])}>
                               <FolderSimpleIcon size={18} weight="duotone" className="shrink-0 text-accent-text" />
                               <span className="min-w-0 flex-1 truncate text-[13.5px] font-medium text-ink">{item.name}</span>
@@ -882,7 +880,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
               )}
             </motion.div>
           ) : (
-            <motion.div key="pasted" initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring.snappy}>
+            <motion.div key="pasted" inert={batchBusy || undefined} initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring.snappy}>
               <div className="max-h-[52dvh] overflow-y-auto">
                 <ul className="space-y-1">
                   {pastedGroup!.items.map(item => {
@@ -913,13 +911,12 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
           )}
         </AnimatePresence>
 
-        {/* Expandable save location picker */}
-        <AnimatePresence initial={false}>
+      </div>
+      <AnimatePresence initial={false}>
           {where && (
-            <motion.div className="overflow-hidden" initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={spring.soft}>
-              <div className="mt-3 rounded-[14px] p-3 hairline">
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={spring.soft}>
+              <div className="mt-3">
                 <FolderPicker start={base || library.paths[0] || "/"} value={base || "/"} onChange={setBase} />
-                {!library.has(base) && base && <p className="mt-2 text-[12px] text-faint">这个文件夹不在影视库的生效目录里，下载后不会配海报。</p>}
                 <label className="mt-3 flex cursor-pointer items-center gap-2.5 text-[13.5px]">
                   <button type="button" role="switch" aria-checked={wantsFolder} className="switch" onClick={() => setOwnFolder(!wantsFolder)} aria-label="放进单独的文件夹" />
                   放进单独的文件夹
@@ -930,11 +927,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
               </div>
             </motion.div>
           )}
-        </AnimatePresence>
-      </div>
+      </AnimatePresence>
     </Sheet>
   );
 }
-
-// Keep unused imports tree-shaken cleanly; seriesName used by callers if needed.
-void seriesName;
