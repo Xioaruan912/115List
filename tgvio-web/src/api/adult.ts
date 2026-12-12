@@ -95,29 +95,19 @@ export function isAdultPath(path: string): boolean {
   }
 }
 
+// Viewer opens in the same page. Never persist a private file path for a pending seek.
+let seekTarget: { path: string; at: number; ts: number } | null = null;
+try { sessionStorage.removeItem(SEEK_TARGET_KEY); } catch { /* legacy storage unavailable */ }
+
 export function setSeekTarget(path: string, at: number): void {
-  try { sessionStorage.setItem(SEEK_TARGET_KEY, JSON.stringify({ path, at, ts: Date.now() })); } catch { /* ignore */ }
+  seekTarget = { path, at, ts: Date.now() };
 }
 
 export function consumeSeekTarget(path: string): number | null {
-  try {
-    const raw = sessionStorage.getItem(SEEK_TARGET_KEY);
-    if (!raw) return null;
-    const data = JSON.parse(raw) as { path: string; at: number; ts: number };
-    if (Date.now() - data.ts > 60_000) {
-      sessionStorage.removeItem(SEEK_TARGET_KEY);
-      return null;
-    }
-    const clean = path.replace(/\/+$/, "");
-    const target = data.path.replace(/\/+$/, "");
-    if (clean === target || clean.startsWith(target + "/")) {
-      sessionStorage.removeItem(SEEK_TARGET_KEY);
-      return data.at;
-    }
-    return null;
-  } catch {
-    return null;
-  }
+  const pending = seekTarget;
+  seekTarget = null;
+  if (!pending || Date.now() - pending.ts > 60_000) return null;
+  return normalizeCleanPath(path) === normalizeCleanPath(pending.path) ? pending.at : null;
 }
 
 let adultTokenMem = "";
@@ -127,6 +117,7 @@ export function getAdultToken(): string {
 }
 
 export function setAdultToken(token: string): void {
+  if (!token || token !== adultTokenMem) seekTarget = null;
   adultTokenMem = token;
   try { sessionStorage.removeItem(ADULT_TOKEN_KEY); } catch { /* ignore */ }
 }

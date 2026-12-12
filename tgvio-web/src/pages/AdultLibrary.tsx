@@ -1,3 +1,4 @@
+import { isFinished, isInProgress, startTime } from "../lib/privatePlayback";
 import "../styles/vault.css";
 import { EyeIcon, EyeSlashIcon, FunnelIcon } from "@phosphor-icons/react";
 import { useLite } from "../lib/lite";
@@ -55,14 +56,6 @@ const CONTINUE_KEY = "tgvio-web:adult-continue-watching";
 
 function readShowContinue(): boolean {
   try { return localStorage.getItem(CONTINUE_KEY) === "1"; } catch { return false; }
-}
-
-function isFinished(it: AdultItem): boolean {
-  return !!it.dur && !!it.pos && it.pos >= it.dur * 0.9;
-}
-
-function isInProgress(it: AdultItem): boolean {
-  return !!it.dur && !!it.pos && it.pos > 15 && !isFinished(it);
 }
 
 function VaultGate({ onUnlocked }: { onUnlocked: () => void }) {
@@ -260,18 +253,29 @@ export default function AdultLibrary() {
     prevViewerOpen.current = viewerOpen;
   }, [viewerOpen, client]);
 
+  const [opening, setOpening] = useState("");
+  const launch = useRef<symbol | null>(null);
+  const cancelLaunch = () => { launch.current = null; setOpening(""); };
+  useEffect(() => () => { launch.current = null; }, []);
+
   const playItem = async (item: AdultItem, at?: number): Promise<void> => {
+    if (launch.current) return;
+    const request = Symbol();
+    const token = getAdultToken();
+    launch.current = request;
+    setOpening(item.key);
     try {
       const target = await adult.play(item.key);
+      if (launch.current !== request || getAdultToken() !== token) return;
       if (target.password) rememberPassword(target.dir, target.password);
       const fullPath = join(target.dir, target.name);
-      const seekAt = at !== undefined && at > 0
-        ? at
-        : (isInProgress(item) && item.pos ? item.pos : undefined);
-      if (seekAt) setSeekTarget(fullPath, seekAt);
+      setSeekTarget(fullPath, startTime(item, at));
+      setActiveItem(null);
       useUi.getState().openViewer(target.dir, target.name, null);
     } catch (e) {
-      toast.error("打开播放失败", e);
+      if (launch.current === request) toast.error("打开播放失败", e);
+    } finally {
+      if (launch.current === request) cancelLaunch();
     }
   };
 
@@ -466,6 +470,7 @@ export default function AdultLibrary() {
   };
 
   const lockNow = async (): Promise<void> => {
+    cancelLaunch();
     const pendingLock = adult.lock();
     client.setQueryData(["adult-status"], { ...statusQuery.data, unlocked: false, paths: [] });
     resetAllFilters();
@@ -756,7 +761,7 @@ export default function AdultLibrary() {
                   return (
                     <div key={item.key}
                       className="group relative flex w-[196px] shrink-0 items-center gap-2 rounded-[10px] bg-surface p-1.5 pr-7 hairline transition-colors hover:border-[var(--line-strong)] sm:w-[218px]">
-                      <button type="button" onClick={() => void playItem(item, item.pos)} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                      <button type="button" disabled={!!opening} onClick={() => void playItem(item, item.pos)} className="flex min-w-0 flex-1 items-center gap-2 text-left">
                         <div className="relative h-[38px] w-[58px] shrink-0 overflow-hidden rounded-[6px] bg-bg">
                           {img && <img src={img} alt="" loading="lazy" className="size-full object-cover" />}
                           <span className="absolute inset-x-0 bottom-0 h-[2.5px] bg-black/50">
@@ -933,7 +938,7 @@ export default function AdultLibrary() {
                       {[item.actors?.slice(0, 2).join("、"), item.year || "", item.studio, item.size ? formatBytes(item.size) : ""].filter(Boolean).join(" · ")}
                     </p>
                     <div className="mt-4 flex items-center gap-2">
-                      <button type="button" className="btn btn-primary h-10 flex-1 text-[13.5px]" onClick={() => void playItem(item)}>
+                      <button type="button" className="btn btn-primary h-10 flex-1 text-[13.5px]" disabled={!!opening} onClick={() => void playItem(item)}>
                         <PlayIcon size={15} weight="fill" />{isInProgress(item) ? `继续 ${formatClock(item.pos ?? 0)}` : "播放"}
                       </button>
                       <button type="button" className={`btn btn-line h-10 px-3 ${item.starred ? "text-amber-400" : ""}`}
@@ -958,8 +963,8 @@ export default function AdultLibrary() {
               const pct = item.dur && item.pos ? Math.min(100, Math.round((item.pos / item.dur) * 100)) : 0;
               const img = adultImageSrc(aspect === "portrait" ? (item.thumb || item.cover) : (item.cover || item.thumb));
               return (
-                <motion.div key={item.key} role="button" tabIndex={0} onClick={() => setActiveItem(item)}
-                  onKeyDown={e => { if (e.currentTarget === e.target && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); setActiveItem(item); } }}
+                <motion.div key={item.key} role="button" tabIndex={0} onClick={() => { cancelLaunch(); setActiveItem(item); }}
+                  onKeyDown={e => { if (e.currentTarget === e.target && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); cancelLaunch(); setActiveItem(item); } }}
                   className="vault-tile tile group/card cursor-pointer text-left"
                   layout={!lite && idx < 36 ? "position" : undefined}
                   initial={lite || idx >= 24 ? false : { opacity: 0, y: 18, scale: .97 }}
@@ -975,6 +980,11 @@ export default function AdultLibrary() {
                         {item.code}
                       </span>
                     )}
+                    <button type="button" aria-label={(isInProgress(item) ? "继续播放 " : "播放 ") + (item.title || item.name)}
+                      disabled={!!opening} onClick={event => { event.stopPropagation(); void playItem(item); }}
+                      className="absolute bottom-2 left-2 flex h-10 min-w-10 items-center justify-center gap-1 rounded-full bg-black/65 px-3 text-xs text-white tabular backdrop-blur-md transition-colors hover:bg-black/85">
+                      {opening === item.key ? "加载中" : <><PlayIcon size={16} weight="fill" />{isInProgress(item) && aspect === "landscape" && <span className="max-[400px]:hidden">{formatClock(item.pos!)}</span>}</>}
+                    </button>
                     <button type="button" onClick={e => void quickStar(e, item)} aria-label={item.starred ? "取消收藏" : "收藏"}
                       className={`absolute bottom-2 right-2 grid size-10 place-items-center rounded-full backdrop-blur-md transition-opacity touch:opacity-100 focus-visible:opacity-100 ${item.starred ? "bg-black/65 text-amber-400 opacity-100" : "bg-black/50 text-white/80 opacity-0 group-hover/card:opacity-100"}`}>
                       <StarIcon size={14} weight={item.starred ? "fill" : "regular"} />
@@ -1007,14 +1017,14 @@ export default function AdultLibrary() {
       </main>
 
       {currentActiveItem && (
-        <AdultDetailSheet item={currentActiveItem} allItems={items} actorGroups={actorsQuery.data?.actors}
+        <AdultDetailSheet key={currentActiveItem.key} opening={!!opening} item={currentActiveItem} allItems={items} actorGroups={actorsQuery.data?.actors}
           onPlay={(it, at) => void playItem(it, at)}
-          onSelectRelated={next => setActiveItem(next)}
-          onFindActor={a => { setActiveItem(null); setActorWorksTarget(a); }}
-          onSearchCode={code => { setActiveItem(null); setPlaylistTarget(""); setFinderQuery(code); }}
-          onOpenPlaylist={listId => { setActiveItem(null); setPlaylistTarget(listId); setFinderQuery(""); }}
-          onFilterTag={tf => { setActiveItem(null); setTagFilter(tf); if (viewMode === "actors") setViewMode("grid"); }}
-          onClose={() => setActiveItem(null)}
+          onSelectRelated={next => { cancelLaunch(); setActiveItem(next); }}
+          onFindActor={a => { cancelLaunch(); setActiveItem(null); setActorWorksTarget(a); }}
+          onSearchCode={code => { cancelLaunch(); setActiveItem(null); setPlaylistTarget(""); setFinderQuery(code); }}
+          onOpenPlaylist={listId => { cancelLaunch(); setActiveItem(null); setPlaylistTarget(listId); setFinderQuery(""); }}
+          onFilterTag={tf => { cancelLaunch(); setActiveItem(null); setTagFilter(tf); if (viewMode === "actors") setViewMode("grid"); }}
+          onClose={() => { cancelLaunch(); setActiveItem(null); }}
           onUpdated={() => void client.invalidateQueries({ queryKey: ["adult-library"] })} />
       )}
       {finderQuery !== null && (

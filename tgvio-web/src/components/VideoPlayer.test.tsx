@@ -213,6 +213,19 @@ it.each([["catalog", 18], ["private", 29]] as const)("preserves %s resume when p
   expect(play).toHaveBeenCalledTimes(2);
 });
 
+it("flushes the final private position before the video ref detaches", async () => {
+  const path = "/synthetic/exit.mp4";
+  vi.spyOn(adult, "library").mockResolvedValue({ items: [], blur: true, aspect: "landscape", paths: [] });
+  const write = vi.spyOn(adult, "progress").mockResolvedValue({ ok: true });
+  const view = render(player(vi.fn().mockResolvedValue({ ...entry("exit"), private: true }), path));
+  await ticketAt("exit");
+  fireEvent.loadedMetadata(video());
+  video().currentTime = 31;
+  const duration = video().duration;
+  view.unmount();
+  await waitFor(() => expect(write).toHaveBeenCalledWith({ path }, 31, duration));
+});
+
 it("keeps a deliberate return to zero after metadata instead of restoring old history", async () => {
   const path = "/synthetic/deliberate-zero.mp4";
   saveProgress(path, 43, 90);

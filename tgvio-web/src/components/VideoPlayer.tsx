@@ -1,11 +1,13 @@
+import { savePrivatePosition } from "../lib/privatePlayback";
+import { queryClient } from "../lib/query";
 import "../styles/playback.css";
 import {
   ArrowCounterClockwiseIcon, ArrowClockwiseIcon, BookmarkSimpleIcon, CameraIcon, CaretLeftIcon, CheckIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, FlipHorizontalIcon, FrameCornersIcon, LockOpenIcon, LockSimpleIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, RepeatIcon, ScreencastIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { adult, adultImageSrc, consumeSeekTarget, isAdultPath, type AdultBookmark } from "../api/adult";
+import { adult, adultImageSrc, getAdultToken, consumeSeekTarget, isAdultPath, type AdultBookmark } from "../api/adult";
 import { videoStreams, type CloudQuality, type CloudVideo, type EmbeddedSubStream } from "../api/fs";
 import { hasExplicitPassword } from "../hooks/useDir";
 import { useIsMobile } from "../hooks/useMedia";
@@ -822,9 +824,18 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     return () => clearInterval(timer);
   }, [waiting, duration, phase, source, reloadCloud]);
 
-  useEffect(() => () => {
-    const v = video();
-    if (v && v.currentTime > 0) persistProgressRef.current(v.currentTime, v.duration);
+  // Read the element before React detaches it and the source cleanup clears its timeline.
+  useLayoutEffect(() => () => {
+    const v = ref.current;
+    if (!v || !(v.currentTime > 0) || outroTriggeredRef.current) return;
+    if (!latest.current.adultVideo) {
+      persistProgressRef.current(v.currentTime, v.duration);
+      return;
+    }
+    const token = getAdultToken();
+    void savePrivatePosition(path, v.currentTime, v.duration).then(() => {
+      if (token && token === getAdultToken()) void queryClient.invalidateQueries({ queryKey: ["adult-library"] });
+    });
   }, [path]);
 
   useEffect(() => {
@@ -957,15 +968,20 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
 
   // Load saved adult bookmarks & cached storyboard preview frames for the scrubber.
   useEffect(() => {
-    if (!adultVideo) { setBookmarks([]); setPreviewFrames([]); adultBookmarksRef.current = null; return; }
+    setBookmarks([]);
+    setPreviewFrames([]);
+    adultBookmarksRef.current = null;
+    if (!adultVideo) return;
     let alive = true;
     adult.library().then(lib => {
       if (!alive) return;
       const clean = path.replace(/\/+$/, "");
       const match = lib.items.find(it => it.path === clean || (it.is_dir && clean.startsWith(it.path + "/")));
       const list = match?.bookmarks ?? [];
-      adultBookmarksRef.current = list;
-      setBookmarks(list);
+      if (!adultBookmarksRef.current) {
+        adultBookmarksRef.current = list;
+        setBookmarks(list);
+      }
       if (match?.key) {
         void adult.storyboard(match.key).then(sb => {
           if (!alive || !sb.ready || !sb.frames?.length) return;
@@ -978,7 +994,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
 
   const persistProgress = useCallback((pos: number, dur: number) => {
     if (adultVideo) {
-      if (pos > 0 && dur > 0) void adult.progress({ path }, pos, dur).catch(() => undefined);
+      if (pos > 0 && dur > 0) void savePrivatePosition(path, pos, dur);
       return;
     }
     saveProgress(path, pos, dur);
@@ -1030,9 +1046,11 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     }
   }, [meta?.title, mirrored, path]);
 
+  const bookmarkWrite = useRef<string | null>(null);
   const addAdultBookmark = useCallback(async () => {
     const v = ref.current;
-    if (!v || !adultVideo) return;
+    if (!v || !adultVideo || bookmarkWrite.current) return;
+    bookmarkWrite.current = path;
     const at = Math.max(0, Math.floor(v.currentTime));
     try {
       let existing = adultBookmarksRef.current;
@@ -1042,13 +1060,20 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
         const match = lib.items.find(it => it.path === clean || (it.is_dir && clean.startsWith(it.path + "/")));
         existing = match?.bookmarks ?? [];
       }
-      const nextList = [...existing.filter(b => Math.abs(b.at - at) >= 5), { at, label: formatClock(at) }].sort((a, b) => a.at - b.at);
+      if (existing.some(b => Math.floor(b.at) === at)) {
+        setNotice("该时间已有书签");
+        return;
+      }
+      const nextList = [...existing, { at, label: formatClock(at) }].sort((a, b) => a.at - b.at);
+      await adult.bookmarks({ path }, nextList);
+      if (ref.current !== v) return;
       adultBookmarksRef.current = nextList;
       setBookmarks(nextList);
-      await adult.bookmarks({ path }, nextList);
       setNotice(`已添加书签 ${formatClock(at)}`);
     } catch {
       setNotice("书签保存失败");
+    } finally {
+      bookmarkWrite.current = null;
     }
   }, [adultVideo, path]);
 

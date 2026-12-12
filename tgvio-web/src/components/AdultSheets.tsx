@@ -1,5 +1,6 @@
+import { bookmarkSeconds, isInProgress } from "../lib/privatePlayback";
 import {
-  ArrowsClockwiseIcon, BellIcon, BookmarkSimpleIcon, BroadcastIcon, CaretLeftIcon, CaretRightIcon, ChatCenteredTextIcon, CheckIcon, CloudArrowDownIcon, CopyIcon, EyeIcon, FilmSlateIcon, FilmStripIcon, FolderOpenIcon, FolderSimpleIcon, HeartIcon, ImageIcon, LinkIcon, ListBulletsIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, PlusIcon, SparkleIcon, StarIcon, SubtitlesIcon, TrashIcon, UserIcon, UserPlusIcon, XIcon,
+  ArrowCounterClockwiseIcon, ArrowsClockwiseIcon, BellIcon, BookmarkSimpleIcon, BroadcastIcon, CaretLeftIcon, CaretRightIcon, ChatCenteredTextIcon, CheckIcon, CloudArrowDownIcon, CopyIcon, EyeIcon, FilmSlateIcon, FilmStripIcon, FolderOpenIcon, FolderSimpleIcon, HeartIcon, ImageIcon, LinkIcon, ListBulletsIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, PlusIcon, SparkleIcon, StarIcon, SubtitlesIcon, TrashIcon, UserIcon, UserPlusIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -1279,8 +1280,8 @@ export function AdultFollowsSheet({ onClose, onSearchCode }: {
   );
 }
 
-export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelectRelated, onFindActor, onSearchCode, onFilterTag, onOpenPlaylist, onClose, onUpdated }: {
-  item: AdultItem; allItems: AdultItem[]; actorGroups?: AdultActorCard[]; onPlay: (item: AdultItem, at?: number) => void;
+export function AdultDetailSheet({ opening, item, allItems, actorGroups, onPlay, onSelectRelated, onFindActor, onSearchCode, onFilterTag, onOpenPlaylist, onClose, onUpdated }: {
+  opening: boolean; item: AdultItem; allItems: AdultItem[]; actorGroups?: AdultActorCard[]; onPlay: (item: AdultItem, at?: number) => void;
   onSelectRelated: (next: AdultItem) => void; onFindActor?: (actor: string) => void;
   onSearchCode?: (code: string) => void;
   onFilterTag?: (tag: { kind: "studio" | "series" | "genre"; value: string }) => void;
@@ -1407,8 +1408,7 @@ export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelect
   }, [allItems, displayItem, actorGroups]);
 
   const playAt = (at?: number): void => {
-    onClose();
-    onPlay(item, at);
+    if (!opening) onPlay(item, at);
   };
 
   const toggleStar = async (): Promise<void> => {
@@ -1423,16 +1423,21 @@ export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelect
     }
   };
 
+  const [savingBookmark, setSavingBookmark] = useState(false);
+  const [timeError, setTimeError] = useState("");
+  const readTime = () => {
+    const sec = bookmarkSeconds(bmTime, displayItem.dur || sbQuery.data?.dur);
+    setTimeError(sec === null ? "请输入片长内的时间，例如 01:15" : "");
+    return sec;
+  };
   const addBookmark = async (): Promise<void> => {
-    const parts = bmTime.trim().split(":").map(Number);
-    let sec = NaN;
-    if (parts.length === 2 && parts.every(n => !isNaN(n))) sec = parts[0] * 60 + parts[1];
-    else if (parts.length === 3 && parts.every(n => !isNaN(n))) sec = parts[0] * 3600 + parts[1] * 60 + parts[2];
-    else if (parts.length === 1 && !isNaN(parts[0])) sec = parts[0] * 60;
-    if (isNaN(sec) || sec < 0) {
-      toast.info("请输入有效时间点", "例如 32:15 或 1:05:20");
+    const sec = readTime();
+    if (sec === null || savingBookmark) return;
+    if (bookmarks.some(b => b.at === sec)) {
+      toast.info("该时间已有书签");
       return;
     }
+    setSavingBookmark(true);
     const next = [...bookmarks, { at: sec, label: bmLabel.trim() || formatClock(sec) }].sort((a, b) => a.at - b.at);
     try {
       await adult.bookmarks({ key: item.key }, next);
@@ -1441,15 +1446,19 @@ export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelect
       setBmLabel("");
       onUpdated();
     } catch (e) { toast.error("保存书签失败", e); }
+    finally { setSavingBookmark(false); }
   };
 
   const removeBookmark = async (idx: number): Promise<void> => {
+    if (savingBookmark) return;
+    setSavingBookmark(true);
     const next = bookmarks.filter((_, i) => i !== idx);
     try {
       await adult.bookmarks({ key: item.key }, next);
       setBookmarks(next);
       onUpdated();
     } catch (e) { toast.error("删除书签失败", e); }
+    finally { setSavingBookmark(false); }
   };
 
   const searchSubs = async (): Promise<void> => {
@@ -1545,14 +1554,19 @@ export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelect
   return (
     <Sheet open onClose={onClose} width={660} title={displayItem.code || displayItem.name}
       footer={<>
-        <button className="btn btn-line" onClick={() => { onClose(); navigate(encodePath(displayItem.dir)); }}>
-          <FolderOpenIcon size={15} />所在目录
+        <button className="btn btn-line h-11 max-sm:w-10 max-sm:px-0" title="所在目录" aria-label="所在目录" onClick={() => { onClose(); navigate(encodePath(displayItem.dir)); }}>
+          <FolderOpenIcon size={18} /><span className="max-sm:hidden">所在目录</span>
         </button>
-        <button className={`btn ${starred ? "btn-line text-amber-400" : "btn-line"}`} onClick={() => void toggleStar()}>
-          <StarIcon size={15} weight={starred ? "fill" : "regular"} />{starred ? "已收藏" : "收藏"}
+        <button className={`btn btn-line h-11 max-sm:w-10 max-sm:px-0 ${starred ? "text-amber-400" : ""}`} aria-label="收藏" aria-pressed={starred} onClick={() => void toggleStar()}>
+          <StarIcon size={18} weight={starred ? "fill" : "regular"} /><span className="max-sm:hidden">{starred ? "已收藏" : "收藏"}</span>
         </button>
-        <button className="btn btn-primary ml-auto" onClick={() => playAt()}>
-          <PlayIcon size={15} weight="fill" />{displayItem.pos && displayItem.dur && displayItem.pos > 15 && displayItem.pos < displayItem.dur * 0.92 ? `继续播放 ${formatClock(displayItem.pos)}` : "立即播放"}
+        {isInProgress(displayItem) && (
+          <button className="btn btn-line h-11 max-sm:px-2" disabled={opening} title="从头播放" aria-label="从头播放" onClick={() => playAt(0)}>
+            <ArrowCounterClockwiseIcon size={16} className="max-sm:hidden" /><span>从头<span className="max-sm:hidden">播放</span></span>
+          </button>
+        )}
+        <button className="btn btn-primary h-11 flex-1 px-2 tabular" disabled={opening} onClick={() => playAt()}>
+          <PlayIcon size={15} weight="fill" />{opening ? "打开中…" : isInProgress(displayItem) ? `继续 ${formatClock(displayItem.pos!)}` : "立即播放"}
         </button>
       </>}>
 
@@ -1636,34 +1650,66 @@ export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelect
         </div>
       )}
 
+      {/* Timestamp Bookmarks */}
+      <div className="mt-4 border-t border-line pt-4">
+        <p className="flex items-center gap-1.5 text-[12.5px] font-medium text-muted">
+          <BookmarkSimpleIcon size={14} />跳转与书签
+        </p>
+        {bookmarks.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {bookmarks.map((bm, idx) => (
+              <span key={`${bm.at}-${idx}`} className="inline-flex items-center gap-1 rounded-full bg-accent-soft pl-2.5 pr-1 py-0.5 text-[12px] text-accent-text tabular">
+                <button type="button" disabled={opening} onClick={() => playAt(bm.at)} className="min-h-9 break-all hover:underline">
+                  {formatClock(bm.at)}{bm.label && bm.label !== formatClock(bm.at) ? ` ${bm.label}` : ""}
+                </button>
+                <button type="button" disabled={savingBookmark} onClick={() => void removeBookmark(idx)} aria-label="删除书签" className="rounded-full p-2 hover:bg-black/15">
+                  <XIcon size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <form className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-2 sm:grid-cols-[1fr_auto_1fr_auto]" onFocus={e => e.currentTarget.scrollIntoView({ block: "nearest" })} onSubmit={event => { event.preventDefault(); void addBookmark(); }}>
+          <input aria-label="书签时间" className="field h-10 min-w-0 tabular" value={bmTime} disabled={savingBookmark} aria-invalid={!!timeError} onChange={e => { setBmTime(e.target.value); setTimeError(""); }} placeholder="分:秒 或 时:分:秒" />
+          <button type="button" disabled={opening} className="btn btn-line h-10" onClick={() => { const at = readTime(); if (at !== null) playAt(at); }}>
+            <PlayIcon size={14} />跳转
+          </button>
+          <input aria-label="书签备注" className="field h-10 min-w-0" value={bmLabel} disabled={savingBookmark} onChange={e => setBmLabel(e.target.value)} placeholder="备注（可选）" />
+          <button type="submit" disabled={savingBookmark} className="btn btn-line h-10">
+            <PlusIcon size={14} />添加书签
+          </button>
+        </form>
+        {timeError && <p role="alert" className="mt-2 text-sm text-danger">{timeError}</p>}
+      </div>
+
       {/* Quick Action Bar: Find Actor Other Works + Upgrade Magnet + Trailer + Reviews + Subtitles + External Player */}
-      <div className="mt-4 flex flex-wrap gap-2">
+      <div className="mt-4 flex flex-wrap gap-2 sm:gap-1.5">
         {displayItem.actors && displayItem.actors.length > 0 && onFindActor && (
-          <button type="button" className="btn btn-primary h-8 px-3 text-[12.5px]" onClick={() => onFindActor(displayItem.actors![0])}>
-            <MagnifyingGlassIcon size={14} />找「{displayItem.actors[0]}」的其他作品
+          <button type="button" className="btn btn-primary h-8 px-3 sm:px-2 text-[12.5px]" onClick={() => onFindActor(displayItem.actors![0])}>
+            <MagnifyingGlassIcon size={14} />找「{displayItem.actors[0]}」的作品
           </button>
         )}
         {displayItem.code && onSearchCode && (
-          <button type="button" className="btn btn-line h-8 px-3 text-[12.5px]" onClick={() => onSearchCode(displayItem.code)}>
+          <button type="button" className="btn btn-line h-8 px-3 sm:px-2 text-[12.5px]" onClick={() => onSearchCode(displayItem.code)}>
             <MagnetIcon size={14} />搜洗版资源
           </button>
         )}
         {displayItem.trailer_url && (
-          <button type="button" className={`btn h-8 px-3 text-[12.5px] ${trailerOpen ? "btn-primary" : "btn-line"}`} onClick={() => setTrailerOpen(v => !v)}>
+          <button type="button" className={`btn h-8 px-3 sm:px-2 text-[12.5px] ${trailerOpen ? "btn-primary" : "btn-line"}`} onClick={() => setTrailerOpen(v => !v)}>
             <FilmSlateIcon size={14} />{trailerOpen ? "收起预告片" : "预告片"}
           </button>
         )}
         {(displayItem.code || displayItem.javdb_id) && (
-          <button type="button" className={`btn h-8 px-3 text-[12.5px] ${reviewsOpen ? "btn-primary" : "btn-line"}`} onClick={() => setReviewsOpen(v => !v)}>
+          <button type="button" className={`btn h-8 px-3 sm:px-2 text-[12.5px] ${reviewsOpen ? "btn-primary" : "btn-line"}`} onClick={() => setReviewsOpen(v => !v)}>
             <ChatCenteredTextIcon size={14} />短评与片单
           </button>
         )}
         {displayItem.code && (
-          <button type="button" className="btn btn-line h-8 px-3 text-[12.5px]" onClick={() => void searchSubs()} disabled={subLoading}>
-            <SubtitlesIcon size={14} />{subLoading ? "搜字幕中…" : "搜外挂中文字幕"}
+          <button type="button" className="btn btn-line h-8 px-3 sm:px-2 text-[12.5px]" onClick={() => void searchSubs()} disabled={subLoading}>
+            <SubtitlesIcon size={14} />{subLoading ? "搜字幕中…" : "搜中文字幕"}
           </button>
         )}
-        <button type="button" className="btn btn-line h-8 px-3 text-[12.5px]" onClick={() => void toggleMpv()} disabled={mpvLoading}>
+        <button type="button" className="btn btn-line h-8 px-3 sm:px-2 text-[12.5px]" onClick={() => void toggleMpv()} disabled={mpvLoading}>
           <LinkIcon size={14} />{mpvLoading ? "生成中…" : "外部播放"}
         </button>
       </div>
@@ -1861,34 +1907,6 @@ export function AdultDetailSheet({ item, allItems, actorGroups, onPlay, onSelect
           )}
         </div>
       )}
-
-      {/* Timestamp Bookmarks */}
-      <div className="mt-4 border-t border-line pt-4">
-        <p className="flex items-center gap-1.5 text-[12.5px] font-medium text-muted">
-          <BookmarkSimpleIcon size={14} />精彩时间点书签
-        </p>
-        {bookmarks.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {bookmarks.map((bm, idx) => (
-              <span key={`${bm.at}-${idx}`} className="inline-flex items-center gap-1 rounded-full bg-accent-soft pl-2.5 pr-1 py-0.5 text-[12px] text-accent-text tabular">
-                <button type="button" onClick={() => playAt(bm.at)} className="hover:underline">
-                  {formatClock(bm.at)}{bm.label && bm.label !== formatClock(bm.at) ? ` ${bm.label}` : ""}
-                </button>
-                <button type="button" onClick={() => void removeBookmark(idx)} aria-label="删除书签" className="rounded-full p-0.5 hover:bg-black/15">
-                  <XIcon size={11} />
-                </button>
-              </span>
-            ))}
-          </div>
-        )}
-        <div className="mt-2 flex gap-1.5">
-          <input className="field h-8 w-24 font-mono text-[12px]" value={bmTime} onChange={e => setBmTime(e.target.value)} placeholder="32:15" />
-          <input className="field h-8 flex-1 text-[12px]" value={bmLabel} onChange={e => setBmLabel(e.target.value)} placeholder="备注（可选）" />
-          <button type="button" className="btn btn-line h-8 shrink-0 px-2.5 text-[12px]" onClick={() => void addBookmark()}>
-            <PlusIcon size={13} />添加
-          </button>
-        </div>
-      </div>
 
       {/* Related movies (alias-aware actor / series / studio / genre weighted) */}
       {related.length > 0 && (

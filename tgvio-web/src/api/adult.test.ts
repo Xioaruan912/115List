@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { post } from "../lib/api";
-import { adult, getAdultToken, setAdultToken } from "./adult";
+import { adult, consumeSeekTarget, getAdultToken, setAdultToken, setSeekTarget } from "./adult";
 
 vi.mock("../lib/api", () => ({ post: vi.fn() }));
 afterEach(() => { setAdultToken(""); vi.clearAllMocks(); });
@@ -16,4 +16,16 @@ it("locks immediately and keeps a later unlock when the old lock request finishe
   finish();
   await request;
   expect(getAdultToken()).toBe("second-session");
+});
+
+it("keeps private seeks in memory for one opening and clears them on lock", () => {
+  setAdultToken("session");
+  const path = "/sample/one.mp4";
+  setSeekTarget(path, 0);
+  expect(sessionStorage.getItem("tgvio_seek_to")).toBeNull();
+  expect(consumeSeekTarget(path)).toBe(0);
+  expect(consumeSeekTarget(path)).toBeNull();
+  setSeekTarget(path, 31);
+  setAdultToken("");
+  expect(consumeSeekTarget(path)).toBeNull();
 });
