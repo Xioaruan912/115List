@@ -129,6 +129,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     queryFn: () => fetchSeries(activeDir, passwordFor(activeDir)),
     enabled: !!activeDir,
     staleTime: 60_000,
+    refetchOnWindowFocus: true,
     retry: false,
   });
   const rootSeries = rootQuery.data?.series;
@@ -144,6 +145,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     queryFn: () => fetchSeries(seriesDir, passwordFor(seriesDir)),
     enabled: !!seriesDir && seriesDir !== activeDir,
     staleTime: 60_000,
+    refetchOnWindowFocus: true,
     retry: false,
   });
   const seriesQuery = seriesDir === activeDir ? rootQuery : seasonQuery;
@@ -152,6 +154,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     queryFn: ({ signal }) => fs.listDir(seriesDir, passwordFor(seriesDir), false, signal),
     enabled: !!seriesDir && !!currentItem,
     staleTime: 30_000,
+    refetchOnWindowFocus: true,
     retry: false,
   });
 

@@ -1,3 +1,4 @@
+import { syncLibrary } from "../lib/librarySync";
 import { CaretLeftIcon, CheckIcon, MagnifyingGlassIcon, ProhibitIcon, StarIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
@@ -99,6 +100,7 @@ export function PosterPicker({ name, dir, then, onClose }: { name: string; dir?:
     try {
       await posters.set(name, choice ? { kind: choice.kind, id: choice.id, season: season || undefined } : null, dir);
       await client.invalidateQueries({ queryKey: ["posters"] });
+      void syncLibrary(client);
       void client.invalidateQueries({ queryKey: ["poster-settings"] });
       toast.success(choice ? `封面换成了「${choice.title}${season ? ` 第 ${season} 季` : ""}」` : "不再显示海报");
       window.setTimeout(() => then ? useUi.getState().openDialog(then) : onClose(), 380);

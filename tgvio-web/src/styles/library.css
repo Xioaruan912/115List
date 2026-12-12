@@ -1,0 +1,45 @@
+.cinema-stage {
+  --edge: clamp(32px, 4vw, 64px);
+  min-height: clamp(350px, 32vw, 490px);
+  padding: var(--edge);
+  border-radius: 22px;
+  touch-action: pan-y pinch-zoom;
+}
+.cinema-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: linear-gradient(90deg, rgb(6 9 12 / .85), transparent 85%), linear-gradient(0deg, rgb(5 6 7 / .65), transparent 68%);
+}
+.cinema-controls { right: var(--edge); bottom: var(--edge); }
+.cinema-copy { width: 65%; }
+@media(max-width:639px) {
+  .cinema-stage { --edge: 18px; min-height: clamp(236px, 64vw, 340px); border-radius: 16px; }
+  .cinema-stage::before { background: linear-gradient(0deg, rgb(6 7 8 / .94), rgb(6 7 8 / .6) 42%, transparent 92%); }
+  .cinema-copy { width: 100%; }
+}
+@media(max-width:365px) { .cinema-controls span {display:none} }
+.library-search:focus-within {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+@media (max-width: 767px) {
+  .library-search:focus-within {
+    position: absolute;
+    inset-inline: 14px;
+    z-index: 2;
+    width: auto;
+    height: 44px;
+    background: var(--surface);
+  }
+  .library-search input { font-size: 16px; }
+}
+@media (max-width: 639px) {
+  .library-tools > div:first-child { max-width: 100%; }
+  .library-tools > div:last-child { width: 100%; }
+  .library-tools select { margin-left: auto; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .library-search:focus-within { animation: library-focus .22s ease-out; }
+  @keyframes library-focus { from { opacity: .7; transform: scale(.98); } }
+}

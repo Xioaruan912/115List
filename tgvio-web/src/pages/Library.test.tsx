@@ -1,3 +1,4 @@
+import { syncLibrary } from "../lib/librarySync";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -254,4 +255,18 @@ it("filters by region, decade, and 4K spec in 更多筛选 and filters by custom
   await screen.findByText("1 / 3 部");
   expect(screen.getByText("流浪地球2")).toBeTruthy();
   expect(screen.getByRole("button", { name: /分享片单/ })).toBeTruthy();
+});
+
+it("updates an active search after import without resetting the filter", async () => {
+  const { client } = start();
+  await screen.findByText("1 部");
+  const input = screen.getByRole("textbox", { name: "搜索片库" });
+  fireEvent.change(input, { target: { value: "影片2" } });
+  await screen.findByText("0 / 1 部");
+  vi.mocked(library).mockResolvedValue({ items: [film(1), film(2)], blur: false });
+  await act(async () => { await syncLibrary(client); });
+  await screen.findByText("1 / 2 部");
+  expect((input as HTMLInputElement).value).toBe("影片2");
+  fireEvent.keyDown(input, { key: "Escape" });
+  await screen.findByText("2 部");
 });

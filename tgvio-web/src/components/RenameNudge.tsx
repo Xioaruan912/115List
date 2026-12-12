@@ -1,3 +1,4 @@
+import { syncLibrary } from "../lib/librarySync";
 import { CheckCircleIcon, CircleNotchIcon, SparkleIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
@@ -38,6 +39,7 @@ export function RenameNudge({ path, items }: { path: string; items: Obj[] }) {
       void client.invalidateQueries({ queryKey: dirKey(path) });
       void client.invalidateQueries({ queryKey: ["organize"] });
       void client.invalidateQueries({ queryKey: ["posters"] });
+      void syncLibrary(client);
       void client.invalidateQueries({ queryKey: ["series"] });
     }
     was.current = active?.state;

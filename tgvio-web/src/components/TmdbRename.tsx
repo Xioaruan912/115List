@@ -1,3 +1,4 @@
+import { syncLibrary } from "../lib/librarySync";
 import { CheckIcon, FileIcon, FilmSlateIcon, SealCheckIcon, SubtitlesIcon, FolderSimpleIcon, FilmStripIcon, WarningIcon, TrashIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
@@ -315,6 +316,7 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
     setFinished(true);
     for (const path of touched) void actions.reload(path, false);
     void client.invalidateQueries({ queryKey: ["posters"] });
+    void syncLibrary(client);
     void recoveryHistory.refetch();
     if (recoverable > 0 && failed === 0 && reversible === 0) toast.success("整理好了", `完成 ${done} 项，可在整理任务记录恢复原名`);
     else if (reversible > 0) useToasts.getState().push({

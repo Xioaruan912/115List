@@ -1,6 +1,9 @@
-import { ArrowLeftIcon, ArrowSquareOutIcon, ArrowUpRightIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CaretDownIcon, CaretUpIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, FunnelIcon, MagnetIcon, MagnifyingGlassIcon, PlusIcon, ShareNetworkIcon, ShuffleIcon, StackIcon, StarIcon, SubtitlesIcon, TelevisionSimpleIcon, TextAaIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
+import { LibrarySpotlight } from "../components/LibrarySpotlight";
+import "../styles/library.css";
+import { syncLibrary } from "../lib/librarySync";
+import { ArrowsClockwiseIcon, ArrowLeftIcon, ArrowSquareOutIcon, ArrowUpRightIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CaretDownIcon, CaretUpIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, FunnelIcon, MagnetIcon, MagnifyingGlassIcon, PlusIcon, ShareNetworkIcon, ShuffleIcon, StackIcon, StarIcon, SubtitlesIcon, TelevisionSimpleIcon, TextAaIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { motion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 import { lazy, memo, Suspense, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation } from "wouter";
 import { adult, isAdultPath } from "../api/adult";
@@ -77,6 +80,7 @@ const Card = memo(function Card({ item, index, watchInfo, onOpen, onContextMenu 
   onOpen: (item: LibraryItem, element: HTMLElement) => void;
   onContextMenu?: (item: LibraryItem, event: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
+  const reduce = useReducedMotion();
   const seen = watchInfo ? watchInfo.ratio : (item.file ? watched(item.path) : 0);
   const done = watchInfo ? watchInfo.status === "done" : seen >= 1;
   return (
@@ -86,7 +90,10 @@ const Card = memo(function Card({ item, index, watchInfo, onOpen, onContextMenu 
         event.preventDefault();
         onContextMenu(item, event);
       }}
-      initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.soft, delay: Math.min(index, 24) * 0.02 }}>
+      layout={!reduce && index < 48 ? "position" : undefined}
+      initial={reduce || index >= 24 ? false : { opacity: 0, y: 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ ...spring.snappy, delay: Math.min(index, 10) * 0.016, layout: spring.snappy }}>
       <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] group-hover/card:-translate-y-1"
         style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}>
         {item.poster
@@ -136,10 +143,14 @@ function ownerOf(item: LibraryItem): string {
 }
 
 const ShelfCard = memo(function ShelfCard({ shelf, index, onOpen }: { shelf: Shelf; index: number; onOpen: (shelf: Shelf) => void }) {
+  const reduce = useReducedMotion();
   const cover = [...shelf.members].sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999))[0];
   return (
     <motion.button type="button" className="tile group/card text-left" onClick={() => onOpen(shelf)}
-      initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.soft, delay: Math.min(index, 24) * 0.02 }}>
+      layout={!reduce && index < 48 ? "position" : undefined}
+      initial={reduce || index >= 24 ? false : { opacity: 0, y: 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ ...spring.snappy, delay: Math.min(index, 10) * 0.016, layout: spring.snappy }}>
       <div className="relative aspect-[2/3]">
         {/* A stack of the series' films: two cards behind the first one fan out on hover. */}
         <span className="absolute inset-0 rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] [transform:translate(6px,-6px)_rotate(3deg)] group-hover/card:[transform:translate(10px,-10px)_rotate(5deg)]"
@@ -801,7 +812,14 @@ function LibraryContent() {
   const mayConsolidate = !!me && !activeProfileId && isAdmin(me) && (me.base_path.trim() || "/") === "/" &&
     [Perm.Rename, Perm.Move, Perm.Remove].every(bit => hasBit(me.permission, bit));
   const viewKey = `${VIEW_KEY}:${userId ?? "guest"}:${activeProfileId ?? ""}`;
-  const query = useQuery({ queryKey: ["library", userId, activeProfileId], queryFn: ({signal}) => library(signal), staleTime: 60_000 });
+  const viewerOpen = useUi(state => !!state.viewer);
+  const query = useQuery({
+    queryKey: ["library", userId, activeProfileId],
+    queryFn: ({ signal }) => library(signal),
+    refetchOnWindowFocus: "always",
+    refetchOnMount: "always",
+    refetchInterval: viewerOpen ? false : q => (q.state.data?.items.length ?? 0) > 1000 ? 60_000 : 30_000,
+  });
   const profileItems = useProfiles(state => state.items);
   const activeProf = activeProfileOf({ activeId: activeProfileId, items: profileItems });
   const isKids = !!activeProf?.kids;
@@ -920,7 +938,6 @@ function LibraryContent() {
       saveScroll();
     };
   }, [viewKey]);
-  const viewerOpen = useUi(state => !!state.viewer);
   const [viewerWanted, setViewerWanted] = useState(viewerOpen);
   if (viewerOpen && !viewerWanted) setViewerWanted(true);
   const progressTick = useProgressTick();
@@ -1078,6 +1095,20 @@ function LibraryContent() {
     setCinemaTarget({ kind: "collection", name: shelf.name, dir: shelf.dir, members: shelf.members });
   };
 
+  const reduce = useReducedMotion();
+  const searchBox = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const focus = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented ||
+          document.querySelector('[aria-modal="true"]') || viewerOpen ||
+          (e.target instanceof HTMLElement && e.target.closest("input,textarea,select,[contenteditable]"))) return;
+      e.preventDefault();
+      searchBox.current?.focus();
+    };
+    window.addEventListener("keydown", focus);
+    return () => window.removeEventListener("keydown", focus);
+  }, [viewerOpen]);
+  const picks = useMemo(() => all.filter(item => item.backdrop).slice(0, 5), [all]);
   const recentCount = Math.min(all.length, 14);
   const hasRecentArrival = useMemo(() => {
     const weekAgo = Math.floor(Date.now() / 1000) - 7 * 86400;
@@ -1096,7 +1127,7 @@ function LibraryContent() {
           </button>
           {/* Out of the library, back to the files: plain words, the way 管理 does it. */}
           <button className="btn btn-ghost h-9 shrink-0 px-2.5 text-[13.5px] max-sm:px-2" aria-label="返回文件" onClick={() => navigate("/")}>
-            <ArrowUUpLeftIcon size={17} /><span>文件</span>
+            <ArrowUUpLeftIcon size={17} /><span className="max-sm:hidden">文件</span>
           </button>
           <span className="hidden flex-1 sm:block" />
           {!isKids && (
@@ -1132,9 +1163,15 @@ function LibraryContent() {
               <MagnetIcon size={14} /><span className="max-sm:hidden">找资源</span>
             </button>
           )}
-          <label className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-[11px] bg-surface px-2.5 text-muted hairline focus-within:text-ink sm:w-72 sm:flex-none sm:px-3">
+          <label className="library-search flex h-9 min-w-0 flex-1 items-center gap-2 rounded-[11px] bg-surface px-2.5 text-muted hairline focus-within:text-ink sm:w-72 sm:flex-none sm:px-3">
             <MagnifyingGlassIcon size={16} className="shrink-0" />
-            <input value={search} onChange={event => { setVisible(GRID_STEP); setSearch(event.target.value); }} placeholder="搜片名、原名、厂牌" aria-label="搜索片库"
+            <input ref={searchBox} value={search} onKeyDown={e => {
+              if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+                e.stopPropagation();
+                setSearch("");
+                e.currentTarget.blur();
+              }
+            }} onChange={event => { document.documentElement.scrollTop = 0; setVisible(GRID_STEP); setSearch(event.target.value); }} placeholder="搜索" title="搜片名、原名、厂牌" aria-label="搜索片库"
               className="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink outline-none placeholder:text-faint" />
             {search && <button aria-label="清空" onClick={() => { setVisible(GRID_STEP); setSearch(""); }} className="text-faint hover:text-ink"><XIcon size={14} /></button>}
           </label>
@@ -1142,25 +1179,63 @@ function LibraryContent() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-[1400px] px-3 pb-24 pt-6 sm:px-8 sm:pt-10" data-poster-blur={query.data?.blur ? "" : undefined}>
+      <main className="mx-auto w-full max-w-[1400px] px-3 pb-24 pt-3 sm:px-8 sm:pt-5" data-poster-blur={query.data?.blur ? "" : undefined}>
+        {!deferred && query.isPending && <div className="cinema-stage skeleton" aria-hidden />}
+        {!deferred && !shelfDir && picks.length > 0 && <LibrarySpotlight items={picks} onOpen={open} />}
+        {query.data && !hasActiveFilter && <ContinueRow items={all} scopePaths={scope.paths} onPlay={path => {
+          useUi.getState().openViewer(parent(path), basename(path), null);
+        }} />}
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2 sm:mt-8">
+          <div className="flex items-center gap-2">
         <h1
           {...libStealth.pointerProps}
           onClick={() => libStealth.handleClick()}
-          className="inline-block select-none px-2 text-[clamp(30px,5.4vw,56px)] font-semibold leading-[1.06] tracking-[-0.04em] sm:px-0"
-        >片库</h1>
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 px-2 sm:px-0">
-          <div className="flex items-center gap-3">
+          className="select-none text-[22px] font-semibold leading-tight tracking-tight sm:text-[28px]"
+        >影视库</h1>
             <p className="text-[13px] text-muted tabular">
               {query.data ? (hasActiveFilter ? `${items.length} / ${all.length} 部` : `${all.length} 部`) : " "}
             </p>
+            {all.length > 0 && <button type="button" className="icon-btn" disabled={query.isFetching} aria-label="刷新片库" title="刷新片库" onClick={() => void syncLibrary(client)}>
+              <ArrowsClockwiseIcon size={18} className={query.isFetching ? "motion-safe:animate-spin" : ""} />
+            </button>}
             {hasActiveFilter && (
               <button type="button" onClick={resetFilters} className="text-[12.5px] text-accent-text hover:underline">
                 重置筛选
               </button>
             )}
           </div>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
+        {query.data && !hasActiveFilter && (recentCount > 0 || newsItems.length > 0) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {recentCount > 0 && (
+              <button type="button" aria-expanded={shelves.recent} onClick={() => toggleShelf("recent")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] transition-colors touch:h-11 ${shelves.recent ? "bg-raised font-medium text-ink hairline" : "text-muted hairline hover:bg-[var(--hover)] hover:text-ink"}`}>
+                {hasRecentArrival && <span className="size-1.5 rounded-full bg-accent" aria-hidden />}
+                <span>刚入库</span>
+                <span className="text-[11.5px] text-faint tabular">{recentCount}</span>
+                {shelves.recent ? <CaretUpIcon size={12} /> : <CaretDownIcon size={12} />}
+              </button>
+            )}
+            {newsItems.length > 0 && (
+              <button type="button" aria-expanded={shelves.news} onClick={() => toggleShelf("news")}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] transition-colors touch:h-11 ${shelves.news ? "bg-raised font-medium text-ink hairline" : "text-muted hairline hover:bg-[var(--hover)] hover:text-ink"}`}>
+                <span>追剧与新片</span>
+                <span className="text-[11.5px] text-accent-text tabular">{newsItems.length}</span>
+                {shelves.news ? <CaretUpIcon size={12} /> : <CaretDownIcon size={12} />}
+              </button>
+            )}
+          </div>
+        )}
+        </div>
+        {query.data && !hasActiveFilter && shelves.recent && <RecentRow items={all} onOpen={open} onCollapse={() => toggleShelf("recent")} />}
+
+        {query.data && !hasActiveFilter && shelves.news && <NewsRow items={newsItems} onDismiss={dismissNews} onOpen={dir => navigate(encodePath(dir))} onCollapse={() => toggleShelf("news")} />}
+
+        {query.data && !hasActiveFilter && <WatchlistRow onOpenDir={dir => navigate(encodePath(dir))} />}
+
+        <div className={all.length || query.isPending ? "library-tools mt-3 flex flex-wrap items-center justify-between gap-2 sm:mt-4 sm:gap-3" : "hidden"}>
             {counts.length > 1 && <CategoryFilter path="library" counts={counts} total={all.length} value={chosen} onChange={value => { setVisible(GRID_STEP); setCat(value); }} />}
+          <div className="flex flex-wrap items-center gap-2">
             <button type="button" aria-expanded={moreFiltersOpen} onClick={() => setMoreFiltersOpen(v => !v)}
               className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] transition-colors touch:h-11 ${moreFiltersOpen || extraFilterCount > 0 ? "bg-raised font-medium text-ink hairline" : "text-muted hairline hover:text-ink"}`}>
               <FunnelIcon size={14} />
@@ -1172,20 +1247,15 @@ function LibraryContent() {
               title="系列的电影合成一张卡片">
               <StackIcon size={14} />按系列
             </button>
-            <div className="flex items-center gap-1 text-[13px]" role="group" aria-label="排序">
-              {SORTS.map(([key, label]) => (
-                <button key={key} aria-pressed={sort === key} onClick={() => { setVisible(GRID_STEP); setSort(key); }}
-                  className={`relative h-8 rounded-lg px-2.5 transition-colors ${sort === key ? "text-ink" : "text-muted hover:text-ink"}`}>
-                  {sort === key && <motion.span layoutId="library-sort" className="absolute inset-0 rounded-lg bg-[var(--hover)]" transition={spring.snappy} />}
-                  <span className="relative">{label}</span>
-                </button>
-              ))}
-            </div>
+            <select aria-label="排序" value={sort} className="h-8 rounded-full bg-surface px-3 text-[13px] text-ink hairline touch:h-11"
+              onChange={event => { setVisible(GRID_STEP); setSort(event.target.value as LibrarySort); }}>
+              {SORTS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
           </div>
         </div>
 
-        {moreFiltersOpen && (
-          <div className="mt-3 space-y-2 rounded-[14px] bg-surface p-3.5 hairline">
+        {all.length > 0 && moreFiltersOpen && (
+          <motion.div initial={reduce ? false : { opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={spring.snappy} className="mt-3 space-y-2 rounded-[14px] bg-surface p-3.5 hairline">
             <div className="flex items-baseline gap-2" role="group" aria-label="观看状态">
               <span className="w-9 shrink-0 text-[12px] text-faint">状态</span>
               <div className="flex flex-1 flex-wrap items-center gap-1.5">
@@ -1256,7 +1326,15 @@ function LibraryContent() {
                 </div>
               </div>
             )}
+        {!isGuest(me) && customLists.length === 0 && !creatingList && all.length > 0 && (
+          <div className="mt-2.5 flex items-center gap-2 px-2 sm:px-0">
+            <button type="button" onClick={() => setCreatingList(true)}
+              className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[12px] text-muted hairline hover:bg-[var(--hover)] hover:text-ink touch:h-10">
+              <PlusIcon size={12} />新建主题片单
+            </button>
           </div>
+        )}
+          </motion.div>
         )}
 
         {!isGuest(me) && (customLists.length > 0 || creatingList) && (
@@ -1296,14 +1374,6 @@ function LibraryContent() {
                 <PlusIcon size={12} />新建片单
               </button>
             )}
-          </div>
-        )}
-        {!isGuest(me) && customLists.length === 0 && !creatingList && all.length > 0 && (
-          <div className="mt-2.5 flex items-center gap-2 px-2 sm:px-0">
-            <button type="button" onClick={() => setCreatingList(true)}
-              className="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[12px] text-muted hairline hover:bg-[var(--hover)] hover:text-ink touch:h-10">
-              <PlusIcon size={12} />新建主题片单
-            </button>
           </div>
         )}
 
@@ -1374,38 +1444,6 @@ function LibraryContent() {
           </div>
         )}
 
-        {query.data && !hasActiveFilter && (recentCount > 0 || newsItems.length > 0) && (
-          <div className="mt-4 flex flex-wrap items-center gap-2 px-2 sm:px-0">
-            {recentCount > 0 && (
-              <button type="button" aria-expanded={shelves.recent} onClick={() => toggleShelf("recent")}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] transition-colors touch:h-11 ${shelves.recent ? "bg-raised font-medium text-ink hairline" : "text-muted hairline hover:bg-[var(--hover)] hover:text-ink"}`}>
-                {hasRecentArrival && <span className="size-1.5 rounded-full bg-accent" aria-hidden />}
-                <span>刚入库</span>
-                <span className="text-[11.5px] text-faint tabular">{recentCount}</span>
-                {shelves.recent ? <CaretUpIcon size={12} /> : <CaretDownIcon size={12} />}
-              </button>
-            )}
-            {newsItems.length > 0 && (
-              <button type="button" aria-expanded={shelves.news} onClick={() => toggleShelf("news")}
-                className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] transition-colors touch:h-11 ${shelves.news ? "bg-raised font-medium text-ink hairline" : "text-muted hairline hover:bg-[var(--hover)] hover:text-ink"}`}>
-                <span>追剧与新片</span>
-                <span className="text-[11.5px] text-accent-text tabular">{newsItems.length}</span>
-                {shelves.news ? <CaretUpIcon size={12} /> : <CaretDownIcon size={12} />}
-              </button>
-            )}
-          </div>
-        )}
-
-        {query.data && !hasActiveFilter && <ContinueRow items={all} scopePaths={scope.paths} onPlay={path => {
-          useUi.getState().openViewer(parent(path), basename(path), null);
-        }} />}
-
-        {query.data && !hasActiveFilter && shelves.recent && <RecentRow items={all} onOpen={open} onCollapse={() => toggleShelf("recent")} />}
-
-        {query.data && !hasActiveFilter && shelves.news && <NewsRow items={newsItems} onDismiss={dismissNews} onOpen={dir => navigate(encodePath(dir))} onCollapse={() => toggleShelf("news")} />}
-
-        {query.data && !hasActiveFilter && <WatchlistRow onOpenDir={dir => navigate(encodePath(dir))} />}
-
         {query.isPending && (
           <div className="mt-8 grid grid-cols-3 gap-x-2.5 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-x-5 sm:gap-y-7">
             {Array.from({ length: 12 }, (_, i) => <div key={i} className="skeleton aspect-[2/3] rounded-[12px]" style={{ opacity: 1 - i * 0.06 }} />)}
@@ -1417,7 +1455,7 @@ function LibraryContent() {
           <div className="grid place-items-center py-24 text-center">
             <FilmSlateIcon size={40} className="text-faint" />
             <p className="mt-3 text-[15px] font-medium">片库还是空的</p>
-            <p className="mt-1 max-w-[36ch] text-[13px] text-muted">{scope.paths.length ? "打开下面的目录，再进入存放电影或剧集的文件夹。匹配到 TMDB 海报后，回到这里刷新即可。" : "请先确认管理员已在「管理 → 设置 → 影视库」开启 TMDB 并添加生效目录，再打开存放影片的文件夹。"}</p>
+            <p className="mt-1 max-w-[36ch] text-[13px] text-muted">{scope.paths.length ? "打开下面的目录，再进入存放电影或剧集的文件夹。匹配到 TMDB 海报后，影片会自动显示。" : "请先确认管理员已在「管理 → 设置 → 影视库」开启 TMDB 并添加生效目录，再打开存放影片的文件夹。"}</p>
             <div className="mt-4 flex flex-wrap justify-center gap-2">
               <button className="btn btn-line" onClick={() => navigate(encodePath(scope.paths[0] || "/"))}><FolderOpenIcon size={16} />{scope.paths.length ? "打开片库目录" : "浏览文件"}</button>
               <button className="btn btn-ghost" disabled={query.isFetching} onClick={() => void query.refetch()}>{query.isFetching ? "刷新中…" : "刷新片库"}</button>
@@ -1445,7 +1483,7 @@ function LibraryContent() {
           </div>
         )}
         {view.length > 0 && (
-          <div className={`${shelfDir ? "mt-5" : "mt-8"} grid grid-cols-3 gap-x-2.5 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-x-5 sm:gap-y-7`}>
+          <div className={`${shelfDir ? "mt-5" : "mt-4 sm:mt-8"} grid grid-cols-3 gap-x-2.5 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-x-5 sm:gap-y-7`}>
             {view.slice(0, visible).map((entry, index) => "members" in entry
               ? <ShelfCard key={entry.key} shelf={entry} index={index} onOpen={openShelf} />
               : <Card key={entry.path} item={entry} index={index} watchInfo={watchMap.get(entry.path)} onOpen={open}

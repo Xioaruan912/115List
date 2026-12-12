@@ -1,3 +1,4 @@
+import { syncLibrary } from "../lib/librarySync";
 import {
   ArrowSquareOutIcon, ArrowsClockwiseIcon, BookmarkSimpleIcon, CaretDownIcon, CaretLeftIcon, CaretRightIcon, CheckCircleIcon, CheckIcon, ClipboardTextIcon, CloudArrowDownIcon, DownloadSimpleIcon, FileIcon, FolderOpenIcon, FolderSimpleIcon, LightningIcon, MagnetIcon, MagnifyingGlassIcon,
 } from "@phosphor-icons/react";
@@ -436,6 +437,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
       throw error;
     }
     if (own) await organize.mark([target], true).catch(() => undefined);
+    void syncLibrary(client);
     toast.success(label, wantsFolder && folder
       ? (sites.data?.auto_organize ? `已放进「${folder}」，完成后会自动整理命名` : `已放进「${folder}」`)
       : `已保存到 ${base}`);
@@ -462,6 +464,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
         throw error;
       }
       if (own) await organize.mark([target], true).catch(() => undefined);
+      void syncLibrary(client);
 
       toast.success(`已秒存所选 ${chosenItems.length} 项`, wantsFolder && folder ? `已放进「${folder}」` : `已保存到 ${base}`);
       setPeekHit(null);

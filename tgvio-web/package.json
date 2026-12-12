@@ -18,6 +18,7 @@
     "@tanstack/react-virtual": "^3.14.15",
     "assjs": "^0.1.10",
     "dompurify": "^3.4.16",
+    "gsap": "^3.15.1",
     "hls.js": "^1.7.3",
     "marked": "^18.1.0",
     "motion": "^14.1.0",
