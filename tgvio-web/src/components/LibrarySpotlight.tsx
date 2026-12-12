@@ -78,7 +78,7 @@ export function LibrarySpotlight({ items, onOpen }: {
         <picture key={item.path} className="cinema-frame block size-full">
           <source media="(max-width:639px)" srcSet={posterSrc(item.backdrop || item.poster, "w780")} />
           <img src={posterSrc(item.backdrop || item.poster)} alt="" fetchPriority="high" decoding="async"
-            className="thumb size-full object-cover object-center sm:object-[center_12%]" onLoad={() => { if (!lite && window.matchMedia) ScrollTrigger.refresh(); }}
+            className="thumb size-full object-cover object-center sm:object-[center_12%]" onLoad={() => { if (!lite && typeof window.matchMedia === "function") ScrollTrigger.refresh(); }}
             onError={e => {
               const img = e.currentTarget;
               img.parentElement?.querySelector("source")?.removeAttribute("srcset");
