@@ -402,10 +402,13 @@ function ViewerBody({ session }: { session: ViewerSession }) {
   const strip = media && gallery.length > 1 && gallery.some(item => item.thumb) && !mobile && vh >= 500;
   const [aspects, setAspects] = useState<Record<string, number>>({});
   const [landscapeFull, setLandscapeFull] = useState(false);
+  const [controlsShown, setControlsShown] = useState(true);
   const [playerLocked, setPlayerLocked] = useState(false);
   // Videos start 16:9 (the tile they came from may be a square icon) until the metadata says otherwise.
   const aspect = obj ? aspects[obj.name] ?? (origin && kind !== "video" ? origin.width / origin.height : 16 / 9) : 16 / 9;
-  const box = media ? fit(aspect, vw, vh, mobile, strip) : panelBox(vw, vh, mobile);
+  const box = kind === "video" && mobile && vh > vw
+    ? { left: 0, top: 0, width: vw, height: vh }
+    : media ? fit(aspect, vw, vh, mobile, strip) : panelBox(vw, vh, mobile);
 
   const x = useMotionValue(0);
   const y = useMotionValue(0);
@@ -628,6 +631,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
   // which immediately returns empty qualities for non-115 storages.
   const cloudCapable = !list.data?.provider || list.data.provider === "unknown" || /115/.test(list.data.provider);
   const darkStage = media;
+  const showHeader = (kind === "video" ? controlsShown : chrome) && !closing && !landscapeFull && !playerLocked;
   // Chrome over a dark stage is white; over the light scrim (documents) it follows the theme.
   const tone = darkStage
     ? { bar: "bg-gradient-to-b from-black/60 to-transparent text-white", text: "text-white", sub: "text-white/60", chip: "bg-white/10", hover: "hover:bg-white/15", danger: "text-[#ff8a7e]" }
@@ -705,6 +709,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
             {kind === "image" && <ImageView key={obj.name} src={src} fallback={fallback} thumb={obj.thumb} zoom={zoom} panX={panX} panY={panY} onAspect={setAspect} />}
             {kind === "video" && <VideoPlayer key={obj.name} path={path} src={src} subtitles={subtitles}
               onLandscapeChange={setLandscapeFull}
+              onControlsChange={setControlsShown}
               onLockedChange={setPlayerLocked}
               onToggleChrome={() => bumpChrome(!chrome)}
               onSearchSubtitles={canSearchSubtitles ? () => openDialog({ kind: "subtitle-search", path }) : undefined}
@@ -745,9 +750,9 @@ function ViewerBody({ session }: { session: ViewerSession }) {
       <motion.header
         className={`absolute inset-x-0 top-0 z-[2] flex items-center gap-2 ${tone.bar} px-3 pb-8 pt-[max(0.6rem,env(safe-area-inset-top))] ${tone.text} sm:px-5`}
         initial={{ opacity: 0, y: -16 }}
-        animate={{ opacity: chrome && !closing && !landscapeFull && !playerLocked ? 1 : 0, y: chrome && !closing && !landscapeFull && !playerLocked ? 0 : -16 }}
+        animate={{ opacity: showHeader ? 1 : 0, y: showHeader ? 0 : -16 }}
         transition={spring.snappy}
-        style={{ pointerEvents: chrome && !landscapeFull && !playerLocked ? "auto" : "none" }}
+        style={{ pointerEvents: showHeader ? "auto" : "none" }}
       >
         <button type="button" data-close-viewer className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.chip} backdrop-blur-md transition-transform ${tone.hover} active:scale-90`} onClick={close} aria-label="关闭"><XIcon size={18} /></button>
         <div className="min-w-0 flex-1 px-1">
@@ -799,9 +804,9 @@ function ViewerBody({ session }: { session: ViewerSession }) {
             {zoomed ? <MagnifyingGlassMinusIcon size={18} /> : <MagnifyingGlassPlusIcon size={18} />}
           </button>
         )}
-        <a className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover}`} href={src} target="_blank" rel="noreferrer" aria-label="新标签页打开"><ArrowSquareOutIcon size={18} /></a>
-        <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover}`} onClick={() => actions.download(dir, obj)} aria-label="下载"><DownloadSimpleIcon size={18} /></button>
-        <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover}`} onClick={() => void actions.copyLinks(dir, [obj])} aria-label="复制链接"><LinkIcon size={18} /></button>
+        <a className={`${kind === "video" ? "max-sm:hidden" : ""} grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover}`} href={src} target="_blank" rel="noreferrer" aria-label="新标签页打开"><ArrowSquareOutIcon size={18} /></a>
+        <button className={`${kind === "video" ? "max-sm:hidden" : ""} grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover}`} onClick={() => actions.download(dir, obj)} aria-label="下载"><DownloadSimpleIcon size={18} /></button>
+        <button className={`${kind === "video" ? "max-sm:hidden" : ""} grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover}`} onClick={() => void actions.copyLinks(dir, [obj])} aria-label="复制链接"><LinkIcon size={18} /></button>
         {can(me, Perm.Share) && (
           <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.hover} max-sm:hidden`} onClick={() => openDialog({ kind: "share", dir, names: [obj.name] })} aria-label="分享"><ShareNetworkIcon size={18} /></button>
         )}
@@ -848,6 +853,10 @@ function ViewerBody({ session }: { session: ViewerSession }) {
         { heading: obj.name },
         ...(kind === "video" || isIso ? [{ label: "外部播放器打开", icon: <MonitorPlayIcon size={15} />, run: () => setExtMenu({ open: true, x: more.x, y: more.y }) }] : []),
         ...(kind === "image" && imageFiles.length > 1 ? [{ label: comicMode ? "退出长图模式" : "长图/漫画模式", icon: <RowsIcon size={15} />, run: () => { resetZoom(); setComicMode(m => !m); } }] : []),
+        ...(kind === "video" ? [
+          { label: "下载", icon: <DownloadSimpleIcon size={15} />, run: () => actions.download(dir, obj) },
+          { label: "复制链接", icon: <LinkIcon size={15} />, run: () => void actions.copyLinks(dir, [obj]) },
+        ] : []),
         { label: "属性", icon: <InfoIcon size={15} />, run: () => openDialog({ kind: "info", dir, obj }) },
         { label: "在新标签页打开", icon: <ArrowSquareOutIcon size={15} />, run: () => { window.open(src, "_blank", "noopener"); } },
         ...(can(me, Perm.Share) ? [{ label: "分享", icon: <ShareNetworkIcon size={15} />, run: () => openDialog({ kind: "share", dir, names: [obj.name] }) }] : []),

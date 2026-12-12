@@ -154,9 +154,9 @@ const SIZE_CLASS: Record<SubtitleSize, string> = {
 };
 
 const BOTTOM_CLASS: Record<SubtitleBottom, { rest: string; lifted: string }> = {
-  low: { rest: "bottom-[3.5%]", lifted: "bottom-[82px]" },
-  mid: { rest: "bottom-[6.5%]", lifted: "bottom-[96px]" },
-  high: { rest: "bottom-[13%]", lifted: "bottom-[118px]" },
+  low: { rest: "bottom-[3.5%]", lifted: "bottom-[max(82px,calc(var(--transport-height,0px)+0px))]" },
+  mid: { rest: "bottom-[6.5%]", lifted: "bottom-[max(96px,calc(var(--transport-height,0px)+14px))]" },
+  high: { rest: "bottom-[13%]", lifted: "bottom-[max(118px,calc(var(--transport-height,0px)+36px))]" },
 };
 
 function CueLayer({ video, content, delay, lifted, previewTime, style }: {
@@ -399,7 +399,7 @@ export function SubtitleMenu({
       ) : (
         <AnimatePresence>
           {open && (
-            <motion.div className="absolute bottom-11 right-0 w-72 sm:touch:bottom-13 max-h-[min(70dvh,480px)] overflow-y-auto rounded-[12px] bg-black/88 p-1.5 backdrop-blur-xl"
+            <motion.div className="transport-captions absolute bottom-11 right-0 w-72 sm:touch:bottom-13 max-h-[min(70dvh,480px)] overflow-y-auto rounded-[12px] bg-black/88 p-1.5 backdrop-blur-xl"
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)", transformOrigin: "100% 100%" }}
               initial={{ opacity: 0, scale: 0.85, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.9 }} transition={spring.snappy}>
               {body}

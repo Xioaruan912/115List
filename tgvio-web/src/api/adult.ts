@@ -447,8 +447,9 @@ export const adult = {
     return res.token;
   },
   lock: async (): Promise<void> => {
-    await post("/tgvio/adult/lock", {}, adultQuery()).catch(() => undefined);
+    const query = adultQuery();
     setAdultToken("");
+    await post("/tgvio/adult/lock", {}, query).catch(() => undefined);
   },
   library: () => get<{ items: AdultItem[]; blur: boolean; aspect: "landscape" | "portrait"; paths: string[]; pending_thumbs?: number }>("/tgvio/adult/library", adultQuery()),
   enrichItem: (key: string) => post<{ item: AdultItem }>("/tgvio/adult/item/enrich", { key }, adultQuery()),

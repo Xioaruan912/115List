@@ -27,7 +27,7 @@ export function NextUp({ next, onPlay, onCancel }: { next: NextEpisode; onPlay: 
   const r = 15;
   const length = 2 * Math.PI * r;
   return (
-    <motion.div className="absolute bottom-[92px] right-3 z-[1] w-[min(86vw,340px)] overflow-hidden rounded-[16px] bg-black/75 text-white backdrop-blur-xl sm:right-5"
+    <motion.div className="transport-next-up absolute bottom-[92px] right-3 z-[1] w-[min(86vw,340px)] overflow-hidden rounded-[16px] bg-black/75 text-white backdrop-blur-xl sm:right-5"
       style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12), 0 24px 60px -24px rgb(0 0 0 / 0.8)" }}
       initial={{ opacity: 0, y: 18, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 10 }} transition={spring.soft}
       role="status" aria-live="polite">

@@ -1,3 +1,6 @@
+import "../styles/vault.css";
+import { EyeIcon, EyeSlashIcon, FunnelIcon } from "@phosphor-icons/react";
+import { useLite } from "../lib/lite";
 import {
   ArrowLeftIcon, ArrowsClockwiseIcon, BellIcon, CardsIcon, ClockCounterClockwiseIcon, CloudArrowDownIcon, DotsThreeIcon, FilmSlateIcon, KeyIcon, LockSimpleIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, RectangleIcon, ShuffleIcon, SparkleIcon, SquareHalfIcon, SquaresFourIcon, StarIcon, UserIcon, UsersIcon, XIcon,
 } from "@phosphor-icons/react";
@@ -6,7 +9,7 @@ import { motion } from "motion/react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { tasks } from "../api/admin";
-import { adult, adultImageSrc, getAdultToken, setAdultPaths, setAdultToken, setSeekTarget, type AdultItem } from "../api/adult";
+import { adult, adultImageSrc, getAdultToken, setAdultPaths, setSeekTarget, type AdultItem } from "../api/adult";
 import { AdultActorWorksSheet, AdultDetailSheet, AdultFollowsSheet, AdultOrganizeSheet, AdultResourceSheet } from "../components/AdultSheets";
 import { ErrorState } from "../components/ErrorState";
 import { Menu } from "../components/Menu";
@@ -23,12 +26,13 @@ import { useUi } from "../stores/ui";
 
 const Viewer = lazy(() => import("../components/Viewer").then(m => ({ default: m.Viewer })));
 
-type AdultFilter = "all" | "starred" | "unwatched" | "watched" | "unscraped" | "中字" | "4K" | "破解" | "无码";
+type AdultFilter = "watching" | "all" | "starred" | "unwatched" | "watched" | "unscraped" | "中字" | "4K" | "破解" | "无码";
 type AdultSort = "recent" | "date" | "rating" | "code" | "runtime";
 
 const BASE_FILTERS: [AdultFilter, string][] = [
   ["all", "全部"],
   ["starred", "收藏"],
+  ["watching", "在看"],
   ["unwatched", "未看"],
   ["watched", "历史"],
   ["中字", "中字"],
@@ -36,6 +40,8 @@ const BASE_FILTERS: [AdultFilter, string][] = [
   ["破解", "破解"],
   ["无码", "无码"],
 ];
+
+const quickFilters = new Set<AdultFilter>(["all", "starred", "watching", "unwatched", "watched"]);
 
 const SORTS: [AdultSort, string][] = [
   ["recent", "最近添加"],
@@ -56,7 +62,7 @@ function isFinished(it: AdultItem): boolean {
 }
 
 function isInProgress(it: AdultItem): boolean {
-  return !!it.dur && !!it.pos && it.pos > 15 && it.pos < it.dur * 0.92;
+  return !!it.dur && !!it.pos && it.pos > 15 && !isFinished(it);
 }
 
 function VaultGate({ onUnlocked }: { onUnlocked: () => void }) {
@@ -83,7 +89,7 @@ function VaultGate({ onUnlocked }: { onUnlocked: () => void }) {
 
   return (
     <div className="grid min-h-dvh place-items-center px-4">
-      <motion.div className="w-full max-w-[380px] rounded-[var(--radius-sheet)] bg-surface p-6 hairline"
+      <motion.div className="vault-gate w-full max-w-[380px] rounded-[var(--radius-sheet)] bg-surface p-6 hairline"
         style={{ boxShadow: "var(--shadow-float)" }}
         initial={{ opacity: 0, y: 18, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={spring.soft}>
         <div className="flex items-center justify-between">
@@ -94,12 +100,11 @@ function VaultGate({ onUnlocked }: { onUnlocked: () => void }) {
             <ArrowLeftIcon size={15} />返回文件
           </button>
         </div>
-        <h1 className="mt-4 text-[19px] font-semibold tracking-[-0.02em]">输入访问口令</h1>
-        <p className="mt-1 text-[13px] leading-relaxed text-muted">验证口令后继续</p>
+        <h1 className="mt-6 text-[25px] font-semibold tracking-[-0.02em]">输入访问口令</h1>
         <form className="mt-5 space-y-3" onSubmit={e => void submit(e)}>
-          <input type="password" className="field h-11 text-[15px]" placeholder="访问口令"
+          <input type="password" className="field h-12 text-base" placeholder="访问口令"
             value={pwd} onChange={e => { setPwd(e.target.value); setErr(""); }} autoFocus aria-label="访问口令" />
-          {err && <p className="text-[12.5px] text-danger">{err}</p>}
+          {err && <p role="alert" className="text-[12.5px] text-danger">{err}</p>}
           <button type="submit" className="btn btn-primary h-11 w-full text-[14px]" disabled={!pwd.trim() || busy}>
             {busy ? "验证中…" : "继续"}
           </button>
@@ -116,6 +121,7 @@ export default function AdultLibrary() {
   const statusQuery = useQuery({
     queryKey: ["adult-status"],
     queryFn: adult.status,
+    refetchOnWindowFocus: "always",
     staleTime: 0,
     gcTime: 0,
     retry: false,
@@ -125,8 +131,8 @@ export default function AdultLibrary() {
   useEffect(() => {
     const lockQuietly = (): void => {
       if (!getAdultToken()) return;
+      client.setQueryData(["adult-status"], (status: Awaited<ReturnType<typeof adult.status>> | undefined) => status && { ...status, unlocked: false, paths: [] });
       void adult.lock().catch(() => undefined);
-      setAdultToken("");
     };
     window.addEventListener("pagehide", lockQuietly);
     return () => {
@@ -143,17 +149,18 @@ export default function AdultLibrary() {
   }, [client]);
 
   const enabled = statusQuery.data?.enabled ?? false;
-  const unlocked = statusQuery.data?.unlocked ?? false;
+  const unlocked = !!statusQuery.data?.unlocked && (!statusQuery.data.has_password || !!getAdultToken());
 
   const libQuery = useQuery({
     queryKey: ["adult-library"],
     queryFn: adult.library,
     enabled: enabled && unlocked,
     staleTime: 60_000,
+    refetchOnWindowFocus: "always",
     retry: false,
     refetchInterval: q => {
       const data = q.state.data;
-      return data && (data.pending_thumbs ?? 0) > 0 && q.state.dataUpdateCount < 25 ? 4000 : false;
+      return data && (data.pending_thumbs ?? 0) > 0 && q.state.dataUpdateCount < 25 ? 4000 : useUi.getState().viewer ? false : 60_000;
     },
   });
 
@@ -212,6 +219,10 @@ export default function AdultLibrary() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [aspectOverride, setAspectOverride] = useState<"landscape" | "portrait" | null>(null);
   const [viewMode, setViewMode] = useState<"grid" | "deck" | "actors">("grid");
+  const lite = useLite();
+  const [advanced, setAdvanced] = useState(false);
+  const [maskOverride, setMaskOverride] = useState<boolean | null>(null);
+  const masked = maskOverride ?? (libQuery.data?.blur ?? statusQuery.data?.blur ?? false);
   const [scanning, setScanning] = useState(false);
   const [activeItem, setActiveItem] = useState<AdultItem | null>(null);
   const [finderQuery, setFinderQuery] = useState<string | null>(null);
@@ -388,10 +399,11 @@ export default function AdultLibrary() {
     const list = items.filter(it => {
       if (activeMatchSet && !(it.actors ?? []).some(a => activeMatchSet.has(a))) return false;
       if (filter === "starred" && !it.starred) return false;
+      if (filter === "watching" && !isInProgress(it)) return false;
       if (filter === "unwatched" && (isFinished(it) || isInProgress(it))) return false;
       if (filter === "watched" && !(it.watched_at || (it.pos ?? 0) > 0)) return false;
       if (filter === "unscraped" && it.scraped) return false;
-      if (filter !== "all" && filter !== "starred" && filter !== "unwatched" && filter !== "watched" && filter !== "unscraped" && !(it.file_tags ?? []).includes(filter)) return false;
+      if (filter !== "all" && filter !== "watching" && filter !== "starred" && filter !== "unwatched" && filter !== "watched" && filter !== "unscraped" && !(it.file_tags ?? []).includes(filter)) return false;
       if (tagFilter) {
         if (tagFilter.kind === "studio" && it.studio !== tagFilter.value) return false;
         if (tagFilter.kind === "series" && it.series !== tagFilter.value) return false;
@@ -454,16 +466,30 @@ export default function AdultLibrary() {
   };
 
   const lockNow = async (): Promise<void> => {
-    await adult.lock();
-    void client.invalidateQueries({ queryKey: ["adult-status"] });
+    const pendingLock = adult.lock();
+    client.setQueryData(["adult-status"], { ...statusQuery.data, unlocked: false, paths: [] });
+    resetAllFilters();
+    setMaskOverride(null);
+    setActiveItem(null);
+    setAdvanced(false);
+    setMobileMenu(false);
+    client.removeQueries({ queryKey: ["adult-follows"] });
+    client.removeQueries({ queryKey: ["adult-offline-undone"] });
     void client.removeQueries({ queryKey: ["adult-library"] });
     void client.removeQueries({ queryKey: ["adult-actors"] });
     void client.removeQueries({ queryKey: ["adult-wishlist"] });
     toast.info("已锁定");
+    await pendingLock;
   };
 
   if (statusQuery.isPending) {
     return <div className="grid min-h-dvh place-items-center"><span className="loader-bars" aria-hidden><i /><i /><i /><i /></span></div>;
+  }
+
+  if (statusQuery.isError && !statusQuery.data) {
+    return <main className="grid min-h-dvh place-items-center p-5">
+      <ErrorState title="无法读取访问状态" error={statusQuery.error} onRetry={() => statusQuery.refetch()} />
+    </main>;
   }
 
   if (!enabled) {
@@ -488,7 +514,7 @@ export default function AdultLibrary() {
 
   return (
     <div className="min-h-dvh">
-      <header className="glass sticky top-0 z-30 flex h-14 items-center gap-1 px-2 sm:gap-2 sm:px-6"
+      <header className="vault-top glass sticky top-0 z-30 flex h-14 items-center gap-1 px-2 sm:gap-2 sm:px-6"
         style={{ borderBottom: "1px solid var(--line)" }}>
         <button className="icon-btn max-sm:size-8" onClick={() => navigate("/")} title="返回文件" aria-label="返回文件">
           <ArrowLeftIcon size={17} />
@@ -505,9 +531,6 @@ export default function AdultLibrary() {
               短视频
             </button>
           </div>
-          {section === "long" && (
-            <span className="hidden shrink-0 text-[12px] text-faint tabular sm:inline">{items.length}</span>
-          )}
           {activeOffline.length > 0 && (
             <span className="hidden items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text sm:inline-flex tabular">
               <CloudArrowDownIcon size={12} />离线中 {activeOffline.length}
@@ -525,7 +548,7 @@ export default function AdultLibrary() {
                 <ShuffleIcon size={16} />
               </button>
               <button className="btn btn-primary h-8 shrink-0 px-2.5 text-[12px] sm:h-9 sm:px-3 sm:text-[12.5px]" onClick={() => setFinderQuery("")} aria-label="找资源">
-                <MagnetIcon size={14} /><span>找资源</span>
+                <MagnetIcon size={14} /><span className="max-[370px]:hidden">找资源</span>
               </button>
               <button className="icon-btn max-sm:hidden" onClick={() => setOrganizeOpen(true)} title="整理（扁平化 / 归档 / 去重 / 命名）" aria-label="整理片库">
                 <SparkleIcon size={16} />
@@ -540,15 +563,6 @@ export default function AdultLibrary() {
               </button>
               <button className="icon-btn max-sm:hidden" onClick={() => void triggerScan()} disabled={scanning} title="扫描新片" aria-label="扫描新片">
                 <ArrowsClockwiseIcon size={16} className={scanning ? "animate-spin" : ""} />
-              </button>
-              <button className={`icon-btn max-sm:hidden ${viewMode === "actors" ? "text-accent-text" : ""}`}
-                onClick={() => setViewMode(m => m === "actors" ? "grid" : "actors")}
-                title={viewMode === "actors" ? "返回影片列表" : "演员墙视图"} aria-label="演员墙视图">
-                <UsersIcon size={16} weight={viewMode === "actors" ? "fill" : "regular"} />
-              </button>
-              <button className="icon-btn max-sm:hidden" onClick={() => setViewMode(m => m === "deck" ? "grid" : "deck")}
-                title={viewMode === "deck" ? "切换网格模式" : "切换横滑大卡模式"} aria-label="切换浏览模式">
-                {viewMode === "deck" ? <SquaresFourIcon size={16} /> : <CardsIcon size={16} />}
               </button>
               <button className="icon-btn max-sm:hidden" onClick={() => setAspectOverride(aspect === "landscape" ? "portrait" : "landscape")}
                 title={aspect === "landscape" ? "切换竖版海报" : "切换横版封面"} aria-label="切换封面比例">
@@ -579,8 +593,139 @@ export default function AdultLibrary() {
         { label: viewMode === "deck" ? "切换网格模式" : "切换横滑大卡模式", icon: viewMode === "deck" ? <SquaresFourIcon size={15} /> : <CardsIcon size={15} />, run: () => setViewMode(m => m === "deck" ? "grid" : "deck") },
       ]} />
 
-      <main className="mx-auto max-w-[1400px] px-3 pb-24 pt-5 sm:px-8">
+      <main className="vault-main mx-auto max-w-[1400px] px-3 pb-24 pt-5 sm:px-8" data-masked={masked && section === "long" ? "" : undefined}>
         {section === "shorts" ? <ShortsSection /> : <>
+        <div className="vault-heading mb-4 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-baseline gap-2">
+            <h1 className="text-[24px] font-semibold tracking-tight sm:text-[34px]">私密片库</h1>
+            {libQuery.data && <span className="text-sm text-muted tabular" role="status">
+              {viewMode === "actors" ? actorCards.length + " 人" : filtered.length + " 部"}
+            </span>}
+          </div>
+          <div className="flex items-center gap-1">
+            <button type="button" className="icon-btn" title={masked ? "显示封面" : "隐藏封面"}
+              aria-label={masked ? "显示封面" : "隐藏封面"} aria-pressed={masked} onClick={() => setMaskOverride(!masked)}>
+              {masked ? <EyeSlashIcon size={19} /> : <EyeIcon size={19} />}
+            </button>
+            <div className="flex rounded-xl bg-surface p-1 hairline" role="group" aria-label="浏览方式">
+              {([["grid", "网格", SquaresFourIcon], ["deck", "横滑", CardsIcon], ["actors", "演员", UsersIcon]] as const).map(([id, label, Icon]) =>
+                <button key={id} type="button" aria-label={label} title={label} aria-pressed={viewMode === id}
+                  className="relative grid h-9 w-10 place-items-center rounded-lg text-muted aria-pressed:text-ink sm:w-12"
+                  onClick={() => setViewMode(id)}>
+                  {viewMode === id && <motion.span layoutId="vault-view" transition={spring.snappy} className="absolute inset-0 rounded-lg bg-raised shadow-sm" />}
+                  <Icon size={18} className="relative" weight={viewMode === id ? "fill" : "regular"} />
+                </button>)}
+            </div>
+          </div>
+        </div>
+        <div className="vault-tools mb-4">
+          <div className="flex items-center gap-2">
+          <div className="relative min-w-0 flex-1">
+            <MagnifyingGlassIcon size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
+            <input ref={searchInputRef} className="field h-11 pl-9 pr-9 text-base" value={q} onChange={e => setQ(e.target.value)} onKeyDown={e => { if (e.key === "Escape" && !e.nativeEvent.isComposing) { setQ(""); e.currentTarget.blur(); } }}
+              placeholder={viewMode === "actors" ? "搜演员" : "搜片名、番号"} aria-label="筛选私密片库" />
+            {q ? (
+              <button type="button" onClick={() => setQ("")} aria-label="清除搜索"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 grid size-6 place-items-center rounded-full text-faint hover:bg-[var(--hover)] hover:text-ink">
+                <XIcon size={13} />
+              </button>
+            ) : (
+              <kbd className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded-[5px] bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-faint hairline sm:inline-block">/</kbd>
+            )}
+          </div>
+          {viewMode !== "actors" && <>
+            <button className="btn btn-line h-11 shrink-0 px-3" aria-expanded={advanced} aria-label="更多筛选" onClick={() => setAdvanced(!advanced)}>
+              <FunnelIcon weight={advanced || tagFilter || actor ? "fill" : "regular"} size={17} /><span className="hidden sm:inline">筛选</span>
+            </button>
+            {filter !== "watched" && <select aria-label="私密片库排序" value={sortBy} onChange={e => setSortBy(e.target.value as AdultSort)}
+              className="h-11 max-w-28 rounded-xl bg-surface px-2 text-sm hairline">
+              {SORTS.map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+            </select>}
+          </>}
+          </div>
+          {viewMode !== "actors" && <>
+            <div className="vault-chips mt-3 flex items-center gap-2 overflow-x-auto py-0.5 [scrollbar-width:none]">
+            {filterOptions.filter(([key]) => quickFilters.has(key)).map(([key, label]) => (
+              <button key={key} type="button" aria-pressed={filter === key} onClick={() => setFilter(key)}
+                className={`h-10 shrink-0 rounded-full px-4 text-sm transition-colors ${filter === key ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
+                {label}
+              </button>
+            ))}
+            </div>
+            {hasActiveFilters && !advanced && <div className="mt-2 flex items-center gap-3 text-sm">
+              {!quickFilters.has(filter) && <span>{filterOptions.find(([key]) => key === filter)?.[1]}</span>}
+              {(actor || tagFilter) && <span className="truncate">{[actor,tagFilter?.value].filter(Boolean).join(" · ")}</span>}
+              <button className="shrink-0 py-2 text-accent-text" onClick={resetAllFilters}>重置筛选</button>
+            </div>}
+            {advanced && <motion.div className="vault-filters mt-2 rounded-xl bg-surface px-3 py-2 hairline"
+              initial={lite ? false : { opacity: 0, y: -10 }} animate={{ opacity: 1, y: 0 }} transition={spring.snappy}>
+              <div className="flex flex-wrap gap-2">
+                {filterOptions.filter(([key]) => !quickFilters.has(key)).map(([key, label]) =>
+                  <button key={key} type="button" className="rounded-full px-3 text-sm hairline aria-pressed:bg-accent-soft"
+                    aria-pressed={filter === key} onClick={() => setFilter(filter === key ? "all" : key)}>{label}</button>)}
+              </div>
+        {/* Active Filter Indicator + Top Genres Strip */}
+        {(hasActiveFilters || topGenres.length > 0) && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {tagFilter && (
+              <button type="button" onClick={() => setTagFilter(null)}
+                className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 text-[12px] font-medium text-accent-ink">
+                {tagFilter.kind === "studio" ? "片商" : tagFilter.kind === "series" ? "系列" : "题材"}：{tagFilter.value}
+                <XIcon size={11} weight="bold" />
+              </button>
+            )}
+            {hasActiveFilters && (
+              <button type="button" onClick={resetAllFilters}
+                className="rounded-full bg-surface px-2.5 py-0.5 text-[12px] text-muted hairline hover:text-ink">
+                重置筛选
+              </button>
+            )}
+            {topGenres.map(([g, cnt]) => {
+              const active = tagFilter?.kind === "genre" && tagFilter.value === g;
+              return (
+                <button key={g} type="button"
+                  onClick={() => setTagFilter(active ? null : { kind: "genre", value: g })}
+                  className={`rounded-full px-2.5 py-0.5 text-[11.5px] transition-colors tabular ${active ? "bg-accent-soft font-medium text-accent-text" : "text-faint hairline hover:text-ink"}`}>
+                  #{g} {cnt}
+                </button>
+              );
+            })}
+          </div>
+        )}
+        {/* Actor quick chips */}
+        {topActors.length > 0 && (
+          <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none]">
+            <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-faint"><UserIcon size={13} /></span>
+            {actor && (
+              <>
+                <button type="button" onClick={() => { setActor(""); setActorMatchNames([]); }} className="shrink-0 rounded-full bg-surface px-2.5 py-0.5 text-[12px] text-muted hairline hover:text-ink">
+                  全部
+                </button>
+                <button type="button" onClick={() => setActorWorksTarget(actor)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-[12px] font-medium text-accent-text hover:opacity-90">
+                  <MagnifyingGlassIcon size={12} />找「{actor}」的其他作品
+                </button>
+              </>
+            )}
+            {topActors.map(([name, cnt, matchNames]) => (
+              <button key={name} type="button" onClick={() => {
+                if (actor === name) {
+                  setActor("");
+                  setActorMatchNames([]);
+                } else {
+                  setActor(name);
+                  setActorMatchNames([...matchNames]);
+                }
+              }}
+                className={`shrink-0 rounded-full px-2.5 py-0.5 text-[12px] transition-colors tabular ${actor === name ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
+                {name} {cnt}
+              </button>
+            ))}
+          </div>
+        )}
+            </motion.div>}
+          </>}
+        </div>
         {/* Continue Watching (Isolated private progress, default OFF, compact strip) */}
         {showContinue && !q && filter === "all" && !actor && (
           <section className="mb-4">
@@ -657,67 +802,6 @@ export default function AdultLibrary() {
           </section>
         )}
 
-        {/* Search + Filter + Sort */}
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="relative max-w-[360px] flex-1">
-            <MagnifyingGlassIcon size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
-            <input ref={searchInputRef} className="field h-10 pl-9 pr-10 text-[14px]" value={q} onChange={e => setQ(e.target.value)}
-              placeholder="搜番号、演员、片商或题材…" aria-label="筛选私密片库" />
-            {q ? (
-              <button type="button" onClick={() => setQ("")} aria-label="清除搜索"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 grid size-6 place-items-center rounded-full text-faint hover:bg-[var(--hover)] hover:text-ink">
-                <XIcon size={13} />
-              </button>
-            ) : (
-              <kbd className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 rounded-[5px] bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-faint hairline sm:inline-block">/</kbd>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {filterOptions.map(([key, label]) => (
-              <button key={key} type="button" onClick={() => setFilter(key)}
-                className={`rounded-full px-3 py-1 text-[12.5px] transition-colors ${filter === key ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
-                {label}
-              </button>
-            ))}
-            <span className="my-0.5 h-px w-full bg-line sm:mx-1 sm:my-0 sm:h-4 sm:w-px" />
-            {SORTS.map(([key, label]) => (
-              <button key={key} type="button" onClick={() => setSortBy(key)}
-                className={`rounded-[8px] px-2 py-1 text-[12px] transition-colors ${sortBy === key ? "bg-accent-soft font-medium text-accent-text" : "text-faint hover:text-ink"}`}>
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Active Filter Indicator + Top Genres Strip */}
-        {(hasActiveFilters || topGenres.length > 0) && (
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            {tagFilter && (
-              <button type="button" onClick={() => setTagFilter(null)}
-                className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 text-[12px] font-medium text-accent-ink">
-                {tagFilter.kind === "studio" ? "片商" : tagFilter.kind === "series" ? "系列" : "题材"}：{tagFilter.value}
-                <XIcon size={11} weight="bold" />
-              </button>
-            )}
-            {hasActiveFilters && (
-              <button type="button" onClick={resetAllFilters}
-                className="rounded-full bg-surface px-2.5 py-0.5 text-[12px] text-muted hairline hover:text-ink">
-                重置筛选
-              </button>
-            )}
-            {topGenres.map(([g, cnt]) => {
-              const active = tagFilter?.kind === "genre" && tagFilter.value === g;
-              return (
-                <button key={g} type="button"
-                  onClick={() => setTagFilter(active ? null : { kind: "genre", value: g })}
-                  className={`rounded-full px-2.5 py-0.5 text-[11.5px] transition-colors tabular ${active ? "bg-accent-soft font-medium text-accent-text" : "text-faint hairline hover:text-ink"}`}>
-                  #{g} {cnt}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
         {/* Watch History contextual bar */}
         {filter === "watched" && filtered.length > 0 && (
           <div className="mt-3 flex items-center justify-between rounded-[10px] bg-surface px-3 py-2 hairline">
@@ -726,43 +810,6 @@ export default function AdultLibrary() {
               className="rounded-md px-2.5 py-1 text-[12px] text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink">
               清空观看记录
             </button>
-          </div>
-        )}
-
-        {/* Actor quick chips */}
-        {topActors.length > 0 && (
-          <div className="mt-3 flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none]">
-            <button type="button" onClick={() => setViewMode(m => m === "actors" ? "grid" : "actors")}
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[12px] transition-colors ${viewMode === "actors" ? "bg-accent text-accent-ink font-medium" : "bg-surface text-muted hairline hover:text-ink"}`}>
-              <UsersIcon size={12} weight={viewMode === "actors" ? "fill" : "regular"} />演员墙
-            </button>
-            <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-faint"><UserIcon size={13} /></span>
-            {actor && (
-              <>
-                <button type="button" onClick={() => { setActor(""); setActorMatchNames([]); }} className="shrink-0 rounded-full bg-surface px-2.5 py-0.5 text-[12px] text-muted hairline hover:text-ink">
-                  全部
-                </button>
-                <button type="button" onClick={() => setActorWorksTarget(actor)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-accent-soft px-2.5 py-0.5 text-[12px] font-medium text-accent-text hover:opacity-90">
-                  <MagnifyingGlassIcon size={12} />找「{actor}」的其他作品
-                </button>
-              </>
-            )}
-            {topActors.map(([name, cnt, matchNames]) => (
-              <button key={name} type="button" onClick={() => {
-                if (actor === name) {
-                  setActor("");
-                  setActorMatchNames([]);
-                } else {
-                  setActor(name);
-                  setActorMatchNames([...matchNames]);
-                }
-                if (viewMode === "actors") setViewMode("grid");
-              }}
-                className={`shrink-0 rounded-full px-2.5 py-0.5 text-[12px] transition-colors tabular ${actor === name ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
-                {name} {cnt}
-              </button>
-            ))}
           </div>
         )}
 
@@ -857,7 +904,7 @@ export default function AdultLibrary() {
 
         {/* Swipe Deck Mode (horizontal large-card browsing) */}
         {filtered.length > 0 && viewMode === "deck" && (
-          <div className="mt-5 flex snap-x snap-mandatory gap-4 overflow-x-auto pb-4 [scrollbar-width:none]">
+          <div className="vault-deck mt-5 flex snap-x snap-mandatory gap-4 overflow-x-auto pb-4 [scrollbar-width:none]">
             {filtered.map(item => {
               const img = adultImageSrc(item.cover || item.thumb);
               const pct = item.dur && item.pos ? Math.min(100, Math.round((item.pos / item.dur) * 100)) : 0;
@@ -912,11 +959,14 @@ export default function AdultLibrary() {
               const img = adultImageSrc(aspect === "portrait" ? (item.thumb || item.cover) : (item.cover || item.thumb));
               return (
                 <motion.div key={item.key} role="button" tabIndex={0} onClick={() => setActiveItem(item)}
-                  onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setActiveItem(item); } }}
-                  className="tile group/card cursor-pointer text-left"
-                  initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.soft, delay: Math.min(idx, 18) * 0.02 }}>
+                  onKeyDown={e => { if (e.currentTarget === e.target && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); setActiveItem(item); } }}
+                  className="vault-tile tile group/card cursor-pointer text-left"
+                  layout={!lite && idx < 36 ? "position" : undefined}
+                  initial={lite || idx >= 24 ? false : { opacity: 0, y: 18, scale: .97 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }} transition={{ ...spring.snappy, delay: Math.min(idx, 10) * .022, layout: spring.snappy }}>
                   <div className={`relative overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 group-hover/card:-translate-y-0.5 ${aspect === "landscape" ? "aspect-[16/10]" : "aspect-[2/3]"}`}
                     style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}>
+                    {masked && <span className="absolute inset-0 grid place-items-center text-muted"><EyeSlashIcon size={28} /></span>}
                     {img
                       ? <img src={img} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
                       : <span className="absolute inset-0 grid place-items-center text-faint"><FilmSlateIcon size={28} /></span>}
@@ -926,7 +976,7 @@ export default function AdultLibrary() {
                       </span>
                     )}
                     <button type="button" onClick={e => void quickStar(e, item)} aria-label={item.starred ? "取消收藏" : "收藏"}
-                      className={`absolute bottom-2 right-2 grid size-7 place-items-center rounded-full backdrop-blur-md transition-opacity ${item.starred ? "bg-black/65 text-amber-400 opacity-100" : "bg-black/50 text-white/80 opacity-0 group-hover/card:opacity-100"}`}>
+                      className={`absolute bottom-2 right-2 grid size-10 place-items-center rounded-full backdrop-blur-md transition-opacity touch:opacity-100 focus-visible:opacity-100 ${item.starred ? "bg-black/65 text-amber-400 opacity-100" : "bg-black/50 text-white/80 opacity-0 group-hover/card:opacity-100"}`}>
                       <StarIcon size={14} weight={item.starred ? "fill" : "regular"} />
                     </button>
                     {(item.file_tags ?? []).length > 0 && (

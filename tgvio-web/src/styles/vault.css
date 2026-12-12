@@ -1,0 +1,66 @@
+.vault-gate { position:relative; isolation:isolate; overflow:hidden; }
+.vault-gate::before {
+  content:""; position:absolute; inset:-85% 0 0 -50%; z-index:-1;
+  background:radial-gradient(ellipse at center, var(--accent-soft),transparent 51%);
+  pointer-events:none;
+}
+.vault-main[data-masked] img { visibility:hidden; }
+.vault-main[data-masked] .tile > div:first-child {
+  background:repeating-linear-gradient(130deg, var(--surface) 0 12px, var(--hover) 12px 13px);
+}
+.vault-filters button { min-height:36px; color:var(--ink); }
+.vault-tools input { width:100%; }
+.vault-chips { scroll-snap-type:x proximity; }
+.vault-chips button { scroll-snap-align:start; }
+@media(min-width:960px) {
+  .vault-tools { display:flex; flex-wrap:wrap; gap:14px; align-items:center; }
+  .vault-tools > :first-child { flex:1 1 370px; }
+  .vault-tools > .vault-chips { margin-top:0; max-width:100%; }
+  .vault-tools > :nth-child(3) { flex-basis:100%; }
+}
+@media(prefers-reduced-motion:no-preference) {
+  html:not([data-motion=lite]) .vault-gate svg:first-child { animation: vault-key .68s var(--ease-expo) both; }
+  html:not([data-motion=lite]) .vault-heading, html:not([data-motion=lite]) .vault-tools { animation:vault-appear .4s var(--ease-expo) backwards; }
+  html:not([data-motion=lite]) .vault-tools { animation-delay:.06s; }
+  html:not([data-motion=lite]) .vault-main:not([data-masked]) .tile img { transition:transform .65s var(--ease-expo); }
+}
+@media(hover:hover) and (prefers-reduced-motion:no-preference) {
+  html:not([data-motion=lite]) .vault-main .tile:hover img { transform:scale(1.06); }
+}
+@keyframes vault-key { from { transform:rotate(-42deg) scale(.6); opacity:0; } }
+@keyframes vault-appear { from { transform:translateY(12px); opacity:0; } }
+@media(max-width:639px) {
+  .vault-chips { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); }
+  .vault-chips button { padding-inline:0; }
+  .vault-heading h1 { font-size:22px; }
+  .vault-tools input { padding-right:26px; }
+  .vault-tools input::placeholder { font-size:14px; }
+}
+@media(max-width:359px) {
+  .vault-heading button { width:32px; }
+  .vault-heading h1 { font-size:19px; }
+}
+@supports (animation-timeline:view(inline)) {
+  @media(prefers-reduced-motion:no-preference) {
+    html:not([data-motion=lite]) .vault-deck article {
+      animation: vault-turn linear both;
+      animation-timeline:view(inline);
+    }
+    @keyframes vault-turn {
+      0% { transform:perspective(900px) rotateY(-16deg) scale(.93); }
+      35%,65% { transform:perspective(900px) rotateY(0deg) scale(1); }
+      100% { transform:perspective(900px) rotateY(16deg) scale(.93); }
+    }
+  }
+}
+@media(max-width:370px) {
+  .vault-top [role=tab] { padding-inline:10px; }
+  .vault-top [aria-label="找资源"] { padding-inline:10px; }
+  .vault-tools input:not(:focus)::placeholder { font-size:12px; }
+}
+@media(min-width:640px) and (max-width:820px) {
+  .vault-top { padding-inline:8px; gap:2px; }
+  .vault-top .icon-btn { width:32px; }
+  .vault-top [role=tab] { padding-inline:10px; }
+  .vault-top [role=tablist] + span { display:none; }
+}

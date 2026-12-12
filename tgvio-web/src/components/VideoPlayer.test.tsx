@@ -282,3 +282,24 @@ it("lets a narrow-screen player reach picture-in-picture from playback options",
     expect(requestPiP).toHaveBeenCalledTimes(1);
   } finally { Reflect.deleteProperty(document, "pictureInPictureEnabled"); }
 });
+
+it("keeps paused seeking, percentage jumps and lock controls consistent", async () => {
+  render(player());
+  fireEvent.loadedMetadata(video());
+  fireEvent.keyDown(window, { key: "5" });
+  expect(video().currentTime).toBe(900);
+  fireEvent.click(screen.getByLabelText("前进 10 秒"));
+  expect(video().currentTime).toBe(910);
+  fireEvent.click(screen.getByLabelText("后退 10 秒"));
+  expect(video().currentTime).toBe(900);
+  fireEvent.click(screen.getByLabelText("显示剩余时间"));
+  expect(screen.getByLabelText("显示总时长").textContent).toContain("−15:00");
+  fireEvent.click(screen.getByLabelText("锁定屏幕防误触"));
+  fireEvent.keyDown(window, { key: "0" });
+  expect(video().currentTime).toBe(900);
+  fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.keyDown(window, { key: "Home" });
+  expect(video().currentTime).toBe(0);
+  fireEvent.click(screen.getByLabelText("后退 10 秒"));
+  expect(video().currentTime).toBe(0);
+});
