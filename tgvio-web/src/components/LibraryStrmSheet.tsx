@@ -1,7 +1,8 @@
-import { ArrowsClockwiseIcon, CheckCircleIcon, DownloadSimpleIcon, FolderSimpleIcon, TelevisionSimpleIcon } from "@phosphor-icons/react";
+import { ArrowsClockwiseIcon, CheckCircleIcon, CopyIcon, DownloadSimpleIcon, FolderSimpleIcon, LinkIcon, TelevisionSimpleIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { libraryExtra } from "../api/libraryExtra";
+import { copyText } from "../lib/links";
 import { toast } from "../stores/toast";
 import { Sheet } from "./Sheet";
 
@@ -69,16 +70,59 @@ export function LibraryStrmSheet({ open, onClose }: { open: boolean; onClose: ()
     }
   };
 
+  const webdavURL = st?.webdav_url || (typeof window !== "undefined" ? `${window.location.origin}/dav/@strm/` : "/dav/@strm/");
+  const copyWebdav = async (): Promise<void> => {
+    try {
+      await copyText(webdavURL);
+      toast.success("已复制虚拟挂载地址", "使用当前账号密码登录 WebDAV 即可实时同步");
+    } catch {
+      toast.error("复制失败，请手动复制地址");
+    }
+  };
+
   return (
-    <Sheet open={open} onClose={onClose} width={560} title="STRM 媒体库导出">
+    <Sheet open={open} onClose={onClose} width={560} title="STRM 媒体库与虚拟挂载">
       <div className="space-y-5">
+        <div className="space-y-3 rounded-[14px] bg-surface p-4 hairline">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <LinkIcon size={20} className="mt-0.5 shrink-0 text-accent-text" />
+              <div className="min-w-0 space-y-1">
+                <p className="text-[14px] font-medium text-ink">免导出实时 WebDAV 挂载（推荐 · 零 115 请求）</p>
+                <p className="text-[12.5px] leading-relaxed text-muted">
+                  基于本地索引实时映射电影与剧集目录树，Infuse、VidHub、小幻影视或 Kodi 挂载一次即可秒扫全库，新片入库自动可见。
+                </p>
+              </div>
+            </div>
+            {typeof st?.title_count === "number" && (
+              <span className="shrink-0 rounded-full bg-accent-soft px-2.5 py-0.5 font-mono text-[11.5px] font-medium text-accent-text tabular">
+                {st.title_count} 部
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              readOnly
+              value={webdavURL}
+              aria-label="虚拟 STRM WebDAV 挂载地址"
+              onClick={e => e.currentTarget.select()}
+              className="field h-9 min-w-0 flex-1 font-mono text-[12px]"
+            />
+            <button type="button" className="btn btn-primary h-9 shrink-0 px-3.5 text-[13px]" onClick={() => void copyWebdav()}>
+              <CopyIcon size={15} />复制地址
+            </button>
+          </div>
+          <p className="text-[12px] text-faint">使用当前站点的用户名与密码登录 WebDAV；此挂载点为只读媒体树，绝不触发 115 目录遍历。</p>
+        </div>
+
         <div className="rounded-[14px] bg-surface p-4 hairline">
           <div className="flex items-start gap-3">
             <TelevisionSimpleIcon size={20} className="mt-0.5 shrink-0 text-accent-text" />
             <div className="min-w-0 space-y-1">
-              <p className="text-[14px] font-medium text-ink">零网盘风控快速刮削</p>
+              <p className="text-[14px] font-medium text-ink">离线打包 / 本地目录导出</p>
               <p className="text-[13px] leading-relaxed text-muted">
-                基于本地已缓存的海报库与目录索引直接生成标准目录树，不触发任何 115 目录遍历。适合 Infuse、VidHub、Emby 或 Jellyfin 挂载播放原盘 4K HDR。
+                如需离线保存或给 Emby / Jellyfin 挂载服务器本地路径，也可直接导出标准 STRM 与 NFO 文件。
               </p>
             </div>
           </div>

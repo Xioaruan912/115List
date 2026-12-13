@@ -103,3 +103,18 @@ func TestUniqueSubtitleFallbackName(t *testing.T) {
 		t.Fatalf("uniqueSubtitleFallbackName() = %q, want %q", got, "Show.chs&eng.assrt-2.ass")
 	}
 }
+
+func TestSubtitleWriterStripsExistingRevisionStem(t *testing.T) {
+	w := newSubtitleWriter(context.Background(), "/fixture", []model.Obj{
+		&model.Object{Name: "Show.chs.assrt-r1700000000000000000-42.srt"},
+	})
+	w.put = func(file *stream.FileStream) error { return nil }
+	got, err := w.save("Show.chs.assrt-r1700000000000000000-42.srt", []byte(testSubtitleText), true, false)
+	if err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+	wantRe := regexp.MustCompile(`^Show\.chs\.assrt-r[0-9]{19}-` + fmt.Sprint(len(testSubtitleText)) + `\.srt$`)
+	if !wantRe.MatchString(got) {
+		t.Fatalf("expected single revision suffix, got %q", got)
+	}
+}

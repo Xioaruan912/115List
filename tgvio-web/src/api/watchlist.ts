@@ -1,5 +1,7 @@
 import { get, post } from "../lib/api";
 
+export type RadarSpec = "any" | "4k" | "4k_cnsub";
+
 export interface WatchlistItem {
   key: string;
   kind: "movie" | "tv";
@@ -13,6 +15,15 @@ export interface WatchlistItem {
   added_at: number;
   in_library?: boolean;
   library_path?: string;
+  auto_grab?: boolean;
+  target_spec?: RadarSpec;
+  target_dir?: string;
+  radar_state?: "" | "watching" | "grabbed" | "error";
+  grabbed_title?: string;
+  grabbed_kind?: "115" | "magnet";
+  grabbed_at?: number;
+  last_checked?: number;
+  last_error?: string;
 }
 
 export const watchlist = {
@@ -21,6 +32,14 @@ export const watchlist = {
     post<{ items: WatchlistItem[] }>("/tgvio/watchlist", { action: "add", item }),
   remove: (key: string) => post<{ items: WatchlistItem[] }>("/tgvio/watchlist", { action: "remove", key }),
   clearOwned: () => post<{ items: WatchlistItem[] }>("/tgvio/watchlist", { action: "clear_owned" }),
+  setRadar: (body: {
+    key?: string;
+    auto_grab: boolean;
+    target_spec?: RadarSpec;
+    target_dir?: string;
+    item?: Omit<WatchlistItem, "key" | "added_at" | "in_library" | "library_path">;
+  }) => post<{ items: WatchlistItem[] }>("/tgvio/watchlist", { action: "set_radar", ...body }),
+  checkNow: (key?: string) => post<{ items: WatchlistItem[]; grabbed?: string[] }>("/tgvio/watchlist", { action: "check_now", key }),
 };
 
 export interface LibraryDupCopy {

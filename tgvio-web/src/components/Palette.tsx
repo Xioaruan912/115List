@@ -1,6 +1,6 @@
 import {
-  ArrowRightIcon, ClockCounterClockwiseIcon, CloudArrowDownIcon, FilmReelIcon, FolderIcon, LinkIcon, DesktopIcon, EyeIcon, EyeSlashIcon, FolderPlusIcon, GaugeIcon, GearIcon, HardDrivesIcon,
-  ListBulletsIcon, ListChecksIcon, MagnifyingGlassIcon, MoonIcon, PushPinIcon, SignOutIcon, SquaresFourIcon, SunIcon, UploadSimpleIcon, UsersIcon,
+  ArrowRightIcon, ChartBarIcon, ClockCounterClockwiseIcon, CloudArrowDownIcon, FilmReelIcon, FolderIcon, LinkIcon, DesktopIcon, EyeIcon, EyeSlashIcon, FolderPlusIcon, GaugeIcon, GearIcon, HardDrivesIcon,
+  ListBulletsIcon, ListChecksIcon, MagnifyingGlassIcon, MoonIcon, PushPinIcon, SignOutIcon, SquaresFourIcon, SunIcon, TelevisionSimpleIcon, UploadSimpleIcon, UsersIcon,
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
@@ -274,6 +274,8 @@ function PaletteBody({ path }: { path: string }) {
       { id: "switch-profile", label: "切换观影档案", icon: <UsersIcon size={16} />, run: () => { close(); useProfiles.getState().openSwitcher(); } },
       { id: "manage-profile", label: "管理观影档案", icon: <GearIcon size={16} />, run: () => { close(); useProfiles.getState().openManager(); } },
       { id: "go-library", label: "打开影视片库", icon: <FilmReelIcon size={16} />, run: () => { close(); navigate("/@library"); } },
+      { id: "go-insights", label: "观影足迹与空间洞察", icon: <ChartBarIcon size={16} />, run: () => { close(); navigate("/@library?panel=insights"); } },
+      { id: "go-strm", label: "STRM 媒体库与虚拟挂载", icon: <TelevisionSimpleIcon size={16} />, run: () => { close(); navigate("/@library?panel=strm"); } },
       { id: "go-root", label: "返回网盘根目录", icon: <FolderIcon size={16} />, run: () => { close(); navigate("/"); } },
       { id: "view", label: view === "grid" ? "切换到列表视图" : "切换到网格视图", icon: view === "grid" ? <ListBulletsIcon size={16} /> : <SquaresFourIcon size={16} />, run: () => { usePrefs.getState().setView(view === "grid" ? "list" : "grid"); close(); } },
       { id: "blur", label: blur ? "显示封面" : "模糊封面", icon: blur ? <EyeIcon size={16} /> : <EyeSlashIcon size={16} />, run: () => { usePrefs.getState().setBlur(!blur); close(); } },

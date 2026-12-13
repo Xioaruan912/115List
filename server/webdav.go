@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/subtle"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
 	"github.com/OpenListTeam/OpenList/v4/internal/stream"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
+	"github.com/OpenListTeam/OpenList/v4/server/handles"
 	"github.com/OpenListTeam/OpenList/v4/server/middlewares"
 	"github.com/OpenListTeam/OpenList/v4/server/webdav"
 	"github.com/gin-gonic/gin"
@@ -44,6 +46,25 @@ func WebDav(dav *gin.RouterGroup) {
 }
 
 func ServeWebDAV(c *gin.Context) {
+	basePrefix := ""
+	if conf.URL != nil {
+		basePrefix = conf.URL.Path
+	}
+	prefix := path.Join(basePrefix, "/dav")
+	rel := strings.TrimPrefix(c.Request.URL.Path, prefix)
+	if handles.IsStrmVirtualDAVPath(rel) {
+		handles.ServeStrmWebDAV(c)
+		return
+	}
+	if dest := c.GetHeader("Destination"); dest != "" {
+		if u, err := url.Parse(dest); err == nil {
+			dRel := strings.TrimPrefix(u.Path, prefix)
+			if handles.IsStrmVirtualDAVPath(dRel) {
+				c.Status(http.StatusForbidden)
+				return
+			}
+		}
+	}
 	handler.ServeHTTP(c.Writer, c.Request)
 }
 

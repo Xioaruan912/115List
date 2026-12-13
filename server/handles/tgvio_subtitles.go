@@ -148,7 +148,7 @@ func (w *subtitleWriter) save(name string, data []byte, replace, local bool) (st
 	}
 	exists := func(n string) bool { return w.taken[strings.ToLower(n)] }
 	now := time.Now()
-	stem := videoStem(name)
+	stem := subtitleRevisionRe.ReplaceAllString(videoStem(name), "")
 	if replace && text {
 		// The web player ranks explicit revisions by creation order, even on
 		// drives with coarse timestamps. Size lets it ignore partial writes.
@@ -480,14 +480,15 @@ func TgvioSubtitlesAutoSeason(c *gin.Context) {
 }
 
 type subtitleUploadReq struct {
-	Path     string `json:"path"`
-	Password string `json:"password"`
-	Filename string `json:"filename"`
-	Content  string `json:"content"`
+	Path            string `json:"path"`
+	Password        string `json:"password"`
+	Filename        string `json:"filename"`
+	Content         string `json:"content"`
+	ReplaceExisting bool   `json:"replace_existing"`
 }
 
-// TgvioSubtitlesUpload: POST /api/tgvio/subtitles/upload {path, password, filename, content}
-// saves a user-supplied local subtitle file beside the video without overwriting existing files.
+// TgvioSubtitlesUpload: POST /api/tgvio/subtitles/upload {path, password, filename, content, replace_existing}
+// saves a user-supplied or calibrated subtitle file beside the video without overwriting existing files.
 func TgvioSubtitlesUpload(c *gin.Context) {
 	var req subtitleUploadReq
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Filename) == "" || len(req.Content) == 0 {
@@ -512,13 +513,16 @@ func TgvioSubtitlesUpload(c *gin.Context) {
 	}
 	ctx := c.Request.Context()
 	dir := stdpath.Dir(reqPath)
-	name := tgvio.SubtitleName(stdpath.Base(reqPath), req.Filename, "")
+	rawName := strings.TrimSpace(req.Filename)
+	cleanStem := subtitleRevisionRe.ReplaceAllString(videoStem(rawName), "")
+	cleanFilename := cleanStem + stdpath.Ext(rawName)
+	name := tgvio.SubtitleName(stdpath.Base(reqPath), cleanFilename, "")
 	objs, err := fs.List(ctx, dir, &fs.ListArgs{Refresh: true})
 	if err != nil {
 		common.ErrorResp(c, err, 500)
 		return
 	}
-	name, err = newSubtitleWriter(ctx, dir, objs).save(name, []byte(req.Content), false, true)
+	name, err = newSubtitleWriter(ctx, dir, objs).save(name, []byte(req.Content), req.ReplaceExisting, !req.ReplaceExisting)
 	if err != nil {
 		common.ErrorResp(c, err, 500)
 		return

@@ -100,6 +100,8 @@ export interface LibraryStrmStatus {
   last_dir?: string;
   last_exported?: number;
   last_at?: number;
+  webdav_url?: string;
+  title_count?: number;
 }
 
 export const libraryExtra = {

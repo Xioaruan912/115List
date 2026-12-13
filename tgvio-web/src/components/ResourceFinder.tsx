@@ -1,6 +1,6 @@
 import { syncLibrary } from "../lib/librarySync";
 import {
-  ArrowSquareOutIcon, ArrowsClockwiseIcon, BookmarkSimpleIcon, CaretDownIcon, CaretLeftIcon, CaretRightIcon, CheckCircleIcon, CheckIcon, ClipboardTextIcon, CloudArrowDownIcon, DownloadSimpleIcon, FileIcon, FolderOpenIcon, FolderSimpleIcon, LightningIcon, MagnetIcon, MagnifyingGlassIcon,
+  ArrowSquareOutIcon, ArrowsClockwiseIcon, BookmarkSimpleIcon, BroadcastIcon, CaretDownIcon, CaretLeftIcon, CaretRightIcon, CheckCircleIcon, CheckIcon, ClipboardTextIcon, CloudArrowDownIcon, DownloadSimpleIcon, FileIcon, FolderOpenIcon, FolderSimpleIcon, LightningIcon, MagnetIcon, MagnifyingGlassIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
@@ -196,24 +196,42 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   const sites = useQuery({ queryKey: ["resources"], queryFn: resources.list, staleTime: 5 * 60_000 });
   const watchlistQuery = useQuery({ queryKey: ["watchlist"], queryFn: watchlist.list, staleTime: 60_000, retry: false });
   const savedKeys = useMemo(() => new Set((watchlistQuery.data?.items ?? []).map(i => i.key)), [watchlistQuery.data]);
-  const toggleWatchlist = async (item: Poster): Promise<void> => {
+  const radarKeys = useMemo(() => new Set((watchlistQuery.data?.items ?? []).filter(i => i.auto_grab).map(i => i.key)), [watchlistQuery.data]);
+  const toggleWatchlist = async (item: Poster, autoGrab = false): Promise<void> => {
     const key = `${item.kind}:${item.id}`;
     const has = savedKeys.has(key);
     try {
-      const res = has
-        ? await watchlist.remove(key)
-        : await watchlist.add({
-            kind: item.kind,
-            id: item.id,
-            title: item.title,
-            original: item.original,
-            year: item.year,
-            poster: item.poster,
-            rating: item.rating,
-            cat: item.cat,
-          });
+      const res = autoGrab
+        ? await watchlist.setRadar({
+            key,
+            auto_grab: !radarKeys.has(key),
+            target_spec: "any",
+            item: {
+              kind: item.kind,
+              id: item.id,
+              title: item.title,
+              original: item.original,
+              year: item.year,
+              poster: item.poster,
+              rating: item.rating,
+              cat: item.cat,
+            },
+          })
+        : has
+          ? await watchlist.remove(key)
+          : await watchlist.add({
+              kind: item.kind,
+              id: item.id,
+              title: item.title,
+              original: item.original,
+              year: item.year,
+              poster: item.poster,
+              rating: item.rating,
+              cat: item.cat,
+            });
       client.setQueryData(["watchlist"], res);
-      toast.success(has ? "已移出想看" : "已加入想看清单", item.title);
+      if (autoGrab) toast.success(!radarKeys.has(key) ? "已加入想看并开启自动蹲守" : "已关闭自动蹲守", item.title);
+      else toast.success(has ? "已移出想看" : "已加入想看清单", item.title);
     } catch (e) {
       toast.error("操作失败", e);
     }
@@ -601,10 +619,19 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
             {tmdbQuery.data && !inLibrary.length && searched && (() => {
               const subject = tmdbQuery.data;
               const active = savedKeys.has(`${subject.kind}:${subject.id}`);
-              return <button type="button" className="inline-flex min-h-10 items-center gap-1 text-sm font-medium text-muted hover:text-ink"
-                title={subject.title} aria-pressed={active} onClick={() => void toggleWatchlist(subject)}>
-                <BookmarkSimpleIcon size={16} weight={active ? "fill" : "regular"} />{active ? "已想看" : "加入想看"}
-              </button>;
+              const radarOn = radarKeys.has(`${subject.kind}:${subject.id}`);
+              return (
+                <>
+                  <button type="button" className="inline-flex min-h-10 items-center gap-1 text-sm font-medium text-muted hover:text-ink"
+                    title={subject.title} aria-pressed={active} onClick={() => void toggleWatchlist(subject)}>
+                    <BookmarkSimpleIcon size={16} weight={active ? "fill" : "regular"} />{active ? "已想看" : "加入想看"}
+                  </button>
+                  <button type="button" className={`inline-flex min-h-10 items-center gap-1 text-sm font-medium ${radarOn ? "text-accent-text" : "text-muted hover:text-ink"}`}
+                    title="有高清或 4K 资源后自动转存入库" aria-pressed={radarOn} onClick={() => void toggleWatchlist(subject, true)}>
+                    <BroadcastIcon size={15} />{radarOn ? "蹲守中" : "想看并自动蹲守"}
+                  </button>
+                </>
+              );
             })()}
             <button type="button" disabled={locked} className="inline-flex min-h-10 items-center gap-1 text-sm font-medium text-muted hover:text-ink"
               onClick={() => setMoreOpen(open => !open)} aria-expanded={moreOpen}>

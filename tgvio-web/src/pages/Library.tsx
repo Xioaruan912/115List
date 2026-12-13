@@ -1,7 +1,7 @@
 import { LibrarySpotlight } from "../components/LibrarySpotlight";
 import "../styles/library.css";
 import { libraryQuery, syncLibrary } from "../lib/librarySync";
-import { ArrowsClockwiseIcon, ArrowLeftIcon, ArrowSquareOutIcon, ArrowUpRightIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CaretDownIcon, CaretUpIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, FunnelIcon, MagnetIcon, MagnifyingGlassIcon, PlusIcon, ShareNetworkIcon, ShuffleIcon, StackIcon, StarIcon, SubtitlesIcon, TelevisionSimpleIcon, TextAaIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowsClockwiseIcon, ArrowLeftIcon, ArrowSquareOutIcon, ArrowUpRightIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroadcastIcon, BroomIcon, CaretDownIcon, CaretUpIcon, ChartBarIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, FunnelIcon, MagnetIcon, MagnifyingGlassIcon, PlusIcon, ShareNetworkIcon, ShuffleIcon, StackIcon, StarIcon, SubtitlesIcon, TelevisionSimpleIcon, TextAaIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
 import { lazy, memo, Suspense, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -10,11 +10,12 @@ import { adult, isAdultPath } from "../api/adult";
 import * as fs from "../api/fs";
 import { libraryExtra, type LibraryList } from "../api/libraryExtra";
 import { categoryCounts, categoryOf, genreCounts, libraryNews, posterSrc, studioCounts, type Category, type LibraryItem, type NewsItem } from "../api/posters";
-import { libraryDuplicates, relocateLibraryItem, consolidateLibrary, watchlist, type ConsolidateItem, type LibraryDupCopy, type LibraryDupGroup, type MisplacedItem, type MissingEpisodeGap, type WatchlistItem } from "../api/watchlist";
+import { libraryDuplicates, relocateLibraryItem, consolidateLibrary, watchlist, type ConsolidateItem, type LibraryDupCopy, type LibraryDupGroup, type MisplacedItem, type MissingEpisodeGap, type RadarSpec, type WatchlistItem } from "../api/watchlist";
 import { CategoryFilter } from "../components/CategoryFilter";
 import { CinemaDetailSheet, type CinemaTarget } from "../components/CinemaDetailSheet";
 import { ErrorState } from "../components/ErrorState";
 import { AddToListSheet, ShareListSheet } from "../components/LibraryListSheets";
+import { LibraryInsightsSheet } from "../components/LibraryInsightsSheet";
 import { LibraryStrmSheet } from "../components/LibraryStrmSheet";
 import { Mark } from "../components/Mark";
 import { Menu, type MenuEntry } from "../components/Menu";
@@ -433,14 +434,25 @@ function RecentRow({ items, onOpen, onCollapse }: { items: LibraryItem[]; onOpen
   );
 }
 
-/** 想看清单: cross-device watchlist; items already in the library show an owned badge. */
+const RADAR_SPEC_LABELS: Record<RadarSpec, string> = {
+  any: "高清",
+  "4k": "4K",
+  "4k_cnsub": "4K 中字",
+};
+
+/** 想看清单: cross-device watchlist with automated release / 4K upgrade radar. */
 function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
   const client = useQueryClient();
   const resourceRoot = useResourceRoot();
+  const me = useSession(state => state.me);
   const query = useQuery({ queryKey: ["watchlist"], queryFn: watchlist.list, staleTime: 60_000, retry: false });
+  const [checkingRadar, setCheckingRadar] = useState(false);
+  const [busyKey, setBusyKey] = useState("");
   const items: WatchlistItem[] = query.data?.items ?? [];
   if (!items.length) return null;
   const ownedCount = items.filter(i => i.in_library).length;
+  const watchingCount = items.filter(i => i.auto_grab).length;
+  const canRadar = !isGuest(me) && can(me, Perm.Write);
 
   const removeOne = async (item: WatchlistItem): Promise<void> => {
     try {
@@ -456,21 +468,69 @@ function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
       toast.success(`已清理 ${ownedCount} 部已入库影片`);
     } catch (e) { toast.error("操作失败", e); }
   };
+  const cycleRadar = async (item: WatchlistItem): Promise<void> => {
+    if (!canRadar || busyKey === item.key) return;
+    setBusyKey(item.key);
+    const order: (RadarSpec | null)[] = ["any", "4k", "4k_cnsub", null];
+    const currentIdx = item.auto_grab ? order.indexOf(item.target_spec ?? "any") : -1;
+    const next = order[(currentIdx + 1) % order.length];
+    try {
+      const res = await watchlist.setRadar({
+        key: item.key,
+        auto_grab: next !== null,
+        target_spec: next ?? undefined,
+      });
+      client.setQueryData(["watchlist"], res);
+      toast.success(next ? `已开启自动蹲守（${RADAR_SPEC_LABELS[next]}）` : "已关闭自动蹲守", item.title);
+    } catch (e) {
+      toast.error("设置蹲守失败", e);
+    } finally {
+      setBusyKey("");
+    }
+  };
+  const checkRadarNow = async (): Promise<void> => {
+    if (checkingRadar) return;
+    setCheckingRadar(true);
+    try {
+      const res = await watchlist.checkNow();
+      client.setQueryData(["watchlist"], { items: res.items });
+      const n = res.grabbed?.length ?? 0;
+      if (n > 0) toast.success(`蹲守命中 ${n} 部资源`, res.grabbed!.join("；"));
+      else toast.info("巡检完成", "暂未发现符合规格的新资源");
+    } catch (e) {
+      toast.error("巡检失败", e);
+    } finally {
+      setCheckingRadar(false);
+    }
+  };
 
   return (
     <section className="mt-8">
-      <div className="mb-3 flex items-center justify-between gap-2 px-2 sm:px-0">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 px-2 sm:px-0">
         <div className="flex items-baseline gap-2">
           <h2 className="inline-flex items-center gap-1.5 text-[17px] font-semibold tracking-tight">
             <BookmarkSimpleIcon size={17} weight="fill" className="text-accent-text" />想看清单
           </h2>
           <span className="text-[12px] text-faint tabular">{items.length} 部</span>
+          {watchingCount > 0 && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-accent-soft px-2 py-0.5 text-[11px] font-medium text-accent-text tabular">
+              <BroadcastIcon size={11} />蹲守 {watchingCount}
+            </span>
+          )}
         </div>
-        {ownedCount > 0 && (
-          <button type="button" className="rounded-lg px-2.5 py-1 text-[12.5px] text-accent-text hover:bg-[var(--hover)]" onClick={() => void clearOwned()}>
-            清理已入库 ({ownedCount})
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          {canRadar && watchingCount > 0 && (
+            <button type="button" disabled={checkingRadar} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[12.5px] text-muted hover:bg-[var(--hover)] hover:text-ink disabled:opacity-50" onClick={() => void checkRadarNow()}>
+              <ArrowsClockwiseIcon size={13} className={checkingRadar ? "spin" : ""} />
+              <span>{checkingRadar ? "巡检中…" : "立即巡检"}</span>
+            </button>
+          )}
+          {ownedCount > 0 && (
+            <button type="button" className="rounded-lg px-2.5 py-1 text-[12.5px] text-accent-text hover:bg-[var(--hover)]" onClick={() => void clearOwned()}>
+              清理已入库 ({ownedCount})
+            </button>
+          )}
+        </div>
       </div>
       <Strip className="-mx-3 flex snap-x scroll-px-3 gap-3 overflow-x-auto px-3 pb-2 [scrollbar-width:none] sm:-mx-8 sm:scroll-px-8 sm:px-8">
         {items.map((item, index) => (
@@ -492,7 +552,12 @@ function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
                 <span>{item.kind === "tv" ? "剧集" : "电影"}</span>
                 {item.rating ? <span className="inline-flex items-center gap-0.5"><StarIcon size={10} weight="fill" className="text-accent-text" />{item.rating.toFixed(1)}</span> : null}
               </p>
-              <div className="mt-auto flex items-center gap-1.5 pt-2">
+              {item.radar_state === "grabbed" && item.grabbed_title ? (
+                <p className="mt-1 truncate text-[11px] text-accent-text" title={item.grabbed_title}>已命中：{item.grabbed_title}</p>
+              ) : item.radar_state === "error" && item.last_error ? (
+                <p className="mt-1 truncate text-[11px] text-danger" title={item.last_error}>{item.last_error}</p>
+              ) : null}
+              <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-2">
                 {item.in_library && item.library_path ? (
                   <button type="button" className="btn btn-line h-8 px-2.5 text-[12px] text-accent-text" onClick={() => onOpenDir(item.library_path!)}>
                     <CheckCircleIcon size={14} weight="fill" />打开片库
@@ -506,6 +571,18 @@ function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
                     <MagnetIcon size={14} />找资源
                   </button>
                 ) : null}
+                {canRadar && (
+                  <button
+                    type="button"
+                    disabled={busyKey === item.key}
+                    onClick={() => void cycleRadar(item)}
+                    title="点击切换蹲守规格：高清 / 4K / 4K 中字 / 关闭"
+                    className={`inline-flex h-8 items-center gap-1 rounded-[9px] px-2 text-[11.5px] font-medium transition-colors ${item.auto_grab ? "bg-accent-soft text-accent-text" : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}
+                  >
+                    <BroadcastIcon size={13} />
+                    <span>{item.auto_grab ? `蹲守 ${RADAR_SPEC_LABELS[item.target_spec ?? "any"]}` : "蹲守"}</span>
+                  </button>
+                )}
               </div>
             </div>
             <button type="button" aria-label={`移出想看 ${item.title}`} title="移出想看" onClick={() => void removeOne(item)}
@@ -881,6 +958,12 @@ function LibraryContent() {
   const [listId, setListId] = useState<string>(saved.listId ?? "");
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
   const [strmOpen, setStrmOpen] = useState(false);
+  const [insightsOpen, setInsightsOpen] = useState(false);
+  useEffect(() => {
+    const panel = new URLSearchParams(window.location.search).get("panel");
+    if (panel === "insights" && !isGuest(me)) setInsightsOpen(true);
+    else if (panel === "strm" && !isGuest(me)) setStrmOpen(true);
+  }, [me]);
   const [addListTarget, setAddListTarget] = useState<LibraryItem | null>(null);
   const [shareListTarget, setShareListTarget] = useState<LibraryList | null>(null);
   const [creatingList, setCreatingList] = useState(false);
@@ -1142,7 +1225,13 @@ function LibraryContent() {
             </button>
           )}
           {!isGuest(me) && (
-            <button type="button" className="icon-btn shrink-0 max-sm:hidden" title="STRM 媒体库导出" aria-label="STRM 媒体库导出"
+            <button type="button" className="icon-btn shrink-0 max-sm:hidden" title="观影足迹与空间洞察" aria-label="观影足迹与空间洞察"
+              onClick={() => setInsightsOpen(true)}>
+              <ChartBarIcon size={17} />
+            </button>
+          )}
+          {!isGuest(me) && (
+            <button type="button" className="icon-btn shrink-0 max-sm:hidden" title="STRM 媒体库与虚拟挂载" aria-label="STRM 媒体库与虚拟挂载"
               onClick={() => setStrmOpen(true)}>
               <TelevisionSimpleIcon size={17} />
             </button>
@@ -1205,8 +1294,22 @@ function LibraryContent() {
               </button>
             )}
           </div>
-        {query.data && !hasActiveFilter && (recentCount > 0 || newsItems.length > 0) && (
+        {query.data && !hasActiveFilter && (recentCount > 0 || newsItems.length > 0 || !isGuest(me)) && (
           <div className="flex flex-wrap items-center gap-2">
+            {!isGuest(me) && (
+              <>
+                <button type="button" onClick={() => setInsightsOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] text-muted hairline transition-colors hover:bg-[var(--hover)] hover:text-ink sm:hidden touch:h-11">
+                  <ChartBarIcon size={13} />
+                  <span>洞察</span>
+                </button>
+                <button type="button" onClick={() => setStrmOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] text-muted hairline transition-colors hover:bg-[var(--hover)] hover:text-ink sm:hidden touch:h-11">
+                  <TelevisionSimpleIcon size={13} />
+                  <span>STRM</span>
+                </button>
+              </>
+            )}
             {recentCount > 0 && (
               <button type="button" aria-expanded={shelves.recent} onClick={() => toggleShelf("recent")}
                 className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] transition-colors touch:h-11 ${shelves.recent ? "bg-raised font-medium text-ink hairline" : "text-muted hairline hover:bg-[var(--hover)] hover:text-ink"}`}>
@@ -1528,6 +1631,21 @@ function LibraryContent() {
         }}
       />
       <LibraryStrmSheet open={strmOpen} onClose={() => setStrmOpen(false)} />
+      <LibraryInsightsSheet
+        open={insightsOpen}
+        isKids={isKids}
+        onClose={() => setInsightsOpen(false)}
+        onOpenDir={dir => navigate(encodePath(dir))}
+        onFilterGenre={g => {
+          setVisible(GRID_STEP);
+          setGenre(g);
+        }}
+        onFilterStudio={studioName => {
+          setVisible(GRID_STEP);
+          setStudioFilter(studioName);
+          setMoreFiltersOpen(true);
+        }}
+      />
       <AddToListSheet item={addListTarget} lists={customLists} onClose={() => setAddListTarget(null)} />
       <ShareListSheet list={shareListTarget} onClose={() => setShareListTarget(null)} />
       {cardMenu && <Menu open={cardMenuEntries.length > 0} x={cardMenu.x} y={cardMenu.y} onClose={() => setCardMenu(null)} entries={cardMenuEntries} />}

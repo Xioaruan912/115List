@@ -29,18 +29,27 @@ import (
 
 // WatchlistItem is a user-saved film/series to watch or grab later, synced across devices.
 type WatchlistItem struct {
-	Key         string  `json:"key"` // "<kind>:<id>"
-	Kind        string  `json:"kind"`
-	ID          int     `json:"id"`
-	Title       string  `json:"title"`
-	Original    string  `json:"original,omitempty"`
-	Year        int     `json:"year,omitempty"`
-	Poster      string  `json:"poster,omitempty"`
-	Rating      float64 `json:"rating,omitempty"`
-	Cat         string  `json:"cat,omitempty"`
-	AddedAt     int64   `json:"added_at"`
-	InLibrary   bool    `json:"in_library,omitempty"`
-	LibraryPath string  `json:"library_path,omitempty"`
+	Key          string  `json:"key"` // "<kind>:<id>"
+	Kind         string  `json:"kind"`
+	ID           int     `json:"id"`
+	Title        string  `json:"title"`
+	Original     string  `json:"original,omitempty"`
+	Year         int     `json:"year,omitempty"`
+	Poster       string  `json:"poster,omitempty"`
+	Rating       float64 `json:"rating,omitempty"`
+	Cat          string  `json:"cat,omitempty"`
+	AddedAt      int64   `json:"added_at"`
+	InLibrary    bool    `json:"in_library,omitempty"`
+	LibraryPath  string  `json:"library_path,omitempty"`
+	AutoGrab     bool    `json:"auto_grab,omitempty"`
+	TargetSpec   string  `json:"target_spec,omitempty"` // "any" | "4k" | "4k_cnsub"
+	TargetDir    string  `json:"target_dir,omitempty"`
+	RadarState   string  `json:"radar_state,omitempty"` // "" | "watching" | "grabbed" | "error"
+	GrabbedTitle string  `json:"grabbed_title,omitempty"`
+	GrabbedKind  string  `json:"grabbed_kind,omitempty"` // "115" | "magnet"
+	GrabbedAt    int64   `json:"grabbed_at,omitempty"`
+	LastChecked  int64   `json:"last_checked,omitempty"`
+	LastError    string  `json:"last_error,omitempty"`
 }
 
 type watchlistStore struct {
@@ -161,12 +170,33 @@ func (s *watchlistStore) addForProfile(uid uint, profileID string, item Watchlis
 	for i := range list {
 		if list[i].Key == item.Key {
 			item.AddedAt = list[i].AddedAt
+			if !item.AutoGrab && list[i].AutoGrab {
+				item.AutoGrab = list[i].AutoGrab
+				item.TargetSpec = list[i].TargetSpec
+				item.TargetDir = list[i].TargetDir
+				item.RadarState = list[i].RadarState
+			}
+			if item.GrabbedTitle == "" {
+				item.GrabbedTitle = list[i].GrabbedTitle
+				item.GrabbedKind = list[i].GrabbedKind
+				item.GrabbedAt = list[i].GrabbedAt
+			}
+			if item.LastChecked == 0 {
+				item.LastChecked = list[i].LastChecked
+				item.LastError = list[i].LastError
+			}
 			list[i] = item
 			found = true
 			break
 		}
 	}
 	if !found {
+		if item.AutoGrab {
+			if item.TargetSpec == "" {
+				item.TargetSpec = "any"
+			}
+			item.RadarState = "watching"
+		}
 		list = append([]WatchlistItem{item}, list...)
 		if len(list) > 300 {
 			list = list[:300]
@@ -198,6 +228,60 @@ func (s *watchlistStore) removeForProfile(uid uint, profileID, key string) []Wat
 	out := make([]WatchlistItem, len(next))
 	copy(out, next)
 	return out
+}
+
+func (s *watchlistStore) setRadarForProfile(uid uint, profileID, key string, autoGrab bool, targetSpec, targetDir string) ([]WatchlistItem, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := s.getBucketLocked(uid, profileID)
+	found := false
+	for i := range list {
+		if list[i].Key == key {
+			list[i].AutoGrab = autoGrab
+			if targetSpec != "" {
+				list[i].TargetSpec = targetSpec
+			} else if list[i].TargetSpec == "" {
+				list[i].TargetSpec = "any"
+			}
+			if targetDir != "" {
+				list[i].TargetDir = targetDir
+			}
+			if autoGrab {
+				list[i].RadarState = "watching"
+				list[i].LastError = ""
+			} else if list[i].RadarState == "watching" || list[i].RadarState == "error" {
+				list[i].RadarState = ""
+			}
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, false
+	}
+	s.setBucketLocked(uid, profileID, list)
+	s.saveLocked()
+	out := make([]WatchlistItem, len(list))
+	copy(out, list)
+	return out, true
+}
+
+func (s *watchlistStore) updateRadarItem(uid uint, key string, fn func(*WatchlistItem)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := s.getBucketLocked(uid, "")
+	changed := false
+	for i := range list {
+		if list[i].Key == key {
+			fn(&list[i])
+			changed = true
+			break
+		}
+	}
+	if changed {
+		s.setBucketLocked(uid, "", list)
+		s.saveLocked()
+	}
 }
 
 func (s *watchlistStore) removeKeys(uid uint, drop map[string]bool) []WatchlistItem {
@@ -276,20 +360,25 @@ func TgvioWatchlistGet(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"items": items})
 }
 
-// TgvioWatchlistMutate: POST /api/tgvio/watchlist {action: "add"|"remove"|"clear_owned", key?, item?}
+// TgvioWatchlistMutate: POST /api/tgvio/watchlist {action: "add"|"remove"|"clear_owned"|"set_radar"|"check_now", ...}
 func TgvioWatchlistMutate(c *gin.Context) {
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
 	profID := activeProfileID(c)
 	var req struct {
-		Action string         `json:"action"`
-		Key    string         `json:"key"`
-		Item   *WatchlistItem `json:"item"`
+		Action     string         `json:"action"`
+		Key        string         `json:"key"`
+		Item       *WatchlistItem `json:"item"`
+		AutoGrab   bool           `json:"auto_grab"`
+		TargetSpec string         `json:"target_spec"`
+		TargetDir  string         `json:"target_dir"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ErrorResp(c, err, 400)
 		return
 	}
+	spec := normalizeRadarSpec(req.TargetSpec)
 	var items []WatchlistItem
+	var extraGrabbed []string
 	switch req.Action {
 	case "add":
 		if req.Item == nil || req.Item.ID <= 0 || strings.TrimSpace(req.Item.Title) == "" {
@@ -301,6 +390,14 @@ func TgvioWatchlistMutate(c *gin.Context) {
 			it.Kind = "movie"
 		}
 		it.Key = fmt.Sprintf("%s:%d", it.Kind, it.ID)
+		if it.AutoGrab {
+			if isSubProfileRequest(c) || !userCanUseRadar(user) {
+				common.ErrorStrResp(c, "permission denied", 403)
+				return
+			}
+			it.TargetSpec = normalizeRadarSpec(it.TargetSpec)
+			it.RadarState = "watching"
+		}
 		items = watchlists().addForProfile(user.ID, profID, it)
 	case "remove":
 		if strings.TrimSpace(req.Key) == "" {
@@ -317,11 +414,65 @@ func TgvioWatchlistMutate(c *gin.Context) {
 			}
 		}
 		items = watchlists().removeKeysForProfile(user.ID, profID, drop)
+	case "set_radar":
+		if isSubProfileRequest(c) || !userCanUseRadar(user) {
+			common.ErrorStrResp(c, "permission denied", 403)
+			return
+		}
+		key := strings.TrimSpace(req.Key)
+		if key == "" && req.Item != nil && req.Item.ID > 0 {
+			kind := req.Item.Kind
+			if kind != "tv" {
+				kind = "movie"
+			}
+			key = fmt.Sprintf("%s:%d", kind, req.Item.ID)
+		}
+		if key == "" {
+			common.ErrorStrResp(c, "key is required", 400)
+			return
+		}
+		var ok bool
+		items, ok = watchlists().setRadarForProfile(user.ID, profID, key, req.AutoGrab, spec, strings.TrimSpace(req.TargetDir))
+		if !ok && req.Item != nil && req.Item.ID > 0 && strings.TrimSpace(req.Item.Title) != "" {
+			it := *req.Item
+			if it.Kind != "tv" {
+				it.Kind = "movie"
+			}
+			it.Key = key
+			it.AutoGrab = req.AutoGrab
+			it.TargetSpec = spec
+			it.TargetDir = strings.TrimSpace(req.TargetDir)
+			if req.AutoGrab {
+				it.RadarState = "watching"
+			}
+			items = watchlists().addForProfile(user.ID, profID, it)
+			ok = true
+		}
+		if !ok {
+			common.ErrorStrResp(c, "watchlist item not found", 404)
+			return
+		}
+	case "check_now":
+		if isSubProfileRequest(c) || !userCanUseRadar(user) {
+			common.ErrorStrResp(c, "permission denied", 403)
+			return
+		}
+		grabbed, err := patrolWatchlistRadar(c.Request.Context(), user.ID, strings.TrimSpace(req.Key), true)
+		if err != nil {
+			common.ErrorResp(c, err, 502)
+			return
+		}
+		extraGrabbed = grabbed
+		items = watchlists().listForProfile(user.ID, profID)
 	default:
 		common.ErrorStrResp(c, "invalid action", 400)
 		return
 	}
-	common.SuccessResp(c, gin.H{"items": annotateWatchlist(user, items)})
+	resp := gin.H{"items": annotateWatchlist(user, items)}
+	if extraGrabbed != nil {
+		resp["grabbed"] = extraGrabbed
+	}
+	common.SuccessResp(c, resp)
 }
 
 // --- Normal Library Deduplication / Upgrade Audit (洗版体检) ---

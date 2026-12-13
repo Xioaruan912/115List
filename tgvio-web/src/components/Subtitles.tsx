@@ -1,40 +1,14 @@
-import { CheckIcon, CloudArrowUpIcon, FileArrowUpIcon, MagnifyingGlassIcon, MinusIcon, MonitorPlayIcon, PlusIcon, SubtitlesIcon, SubtitlesSlashIcon } from "@phosphor-icons/react";
+import { CheckIcon, CloudArrowUpIcon, CrosshairIcon, FileArrowUpIcon, ListBulletsIcon, MagnifyingGlassIcon, MinusIcon, MonitorPlayIcon, PlusIcon, SubtitlesIcon, SubtitlesSlashIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { spring } from "../lib/motion";
 import { DEFAULT_SUB_STYLE, type SubtitleBottom, type SubtitleSize, type SubtitleStyle } from "../lib/playerPrefs";
-import { cuesAt, decodeSubtitle, parseCues, type Cue, type SubtitleTrack } from "../lib/subtitles";
+import { formatClock } from "../lib/progress";
+import { cuesAt, decodeSubtitle, parseAssPreviewCues, parseCues, parseTranscriptCues, type Cue, type SubtitleTrack } from "../lib/subtitles";
 
-function assClock(value: string): number {
-  const parts = value.trim().split(":");
-  if (parts.length !== 3) return NaN;
-  const h = Number(parts[0]);
-  const m = Number(parts[1]);
-  const s = Number(parts[2]);
-  return Number.isFinite(h) && Number.isFinite(m) && Number.isFinite(s) ? h * 3600 + m * 60 + s : NaN;
-}
-
-/** Lightweight plain-text dialogue cues from ASS [Events] for instant scrubbing/swiping preview. */
-export function parseAssPreviewCues(text: string): Cue[] {
-  const cues: Cue[] = [];
-  for (const rawLine of text.replace(/\r\n?/g, "\n").split("\n")) {
-    if (!rawLine.startsWith("Dialogue:")) continue;
-    const fields = rawLine.slice("Dialogue:".length).split(",");
-    if (fields.length < 10) continue;
-    const start = assClock(fields[1]);
-    const end = assClock(fields[2]);
-    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
-    const body = fields.slice(9).join(",")
-      .replace(/\{[^}]*\}/g, "")
-      .replace(/\\N|\\n/g, "\n")
-      .replace(/\\h/g, " ")
-      .trim();
-    if (body) cues.push({ start, end, text: body });
-  }
-  return cues.sort((a, b) => a.start - b.start);
-}
+export { parseAssPreviewCues };
 
 /**
  * Subtitles over the player. ASS goes to ASS.js (loaded only when one is shown)
@@ -47,6 +21,17 @@ async function fetchSubtitle(url: string): Promise<string> {
   const response = await fetch(url);
   if (!response.ok) throw new Error(`subtitle: HTTP ${response.status}`);
   return decodeSubtitle(await response.arrayBuffer());
+}
+
+/** Shared cached subtitle text loader for both overlay rendering and the transcript timeline drawer. */
+export function useSubtitleText(url: string, localContent?: string) {
+  return useQuery({
+    queryKey: ["subtitle", url],
+    queryFn: () => fetchSubtitle(url),
+    enabled: !localContent && !!url,
+    staleTime: Infinity,
+    retry: 1,
+  });
 }
 
 export function SubtitleLayer({ video, track, url, localContent, delay, lifted, previewTime = null, style = DEFAULT_SUB_STYLE, onFailed }: {
@@ -64,13 +49,7 @@ export function SubtitleLayer({ video, track, url, localContent, delay, lifted, 
   style?: SubtitleStyle;
   onFailed: () => void;
 }) {
-  const text = useQuery({
-    queryKey: ["subtitle", url],
-    queryFn: () => fetchSubtitle(url),
-    enabled: !localContent && !!url,
-    staleTime: Infinity,
-    retry: 1,
-  });
+  const text = useSubtitleText(url, localContent);
   useEffect(() => { if (!localContent && text.isError) onFailed(); }, [localContent, text.isError]); // eslint-disable-line react-hooks/exhaustive-deps
   const content = localContent ?? text.data;
   if (!content || !video) return null;
@@ -226,6 +205,9 @@ export function SubtitleMenu({
   embeddedHint,
   onOpenExternal,
   onSearch,
+  onOpenTranscript,
+  onBakeDelay,
+  bakingDelay,
 }: {
   tracks: SubtitleTrack[];
   /** The track showing, or null when off. */
@@ -248,6 +230,9 @@ export function SubtitleMenu({
   onOpenExternal?: () => void;
   /** Look for subtitles online (射手网); absent when not set up or the folder is read-only. */
   onSearch?: () => void;
+  onOpenTranscript?: () => void;
+  onBakeDelay?: () => void;
+  bakingDelay?: boolean;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   if (!tracks.length && !onSearch && !onPickLocal && !embeddedHint) return null;
@@ -309,6 +294,11 @@ export function SubtitleMenu({
       {current && (
         <>
           <div className="mx-2 my-1.5 h-px bg-white/10" />
+          {onOpenTranscript && (
+            <button type="button" className={`${row} text-white`} onClick={() => { onOpen(false); onOpenTranscript(); }}>
+              <span className="flex items-center gap-2"><ListBulletsIcon size={14} />台词列表与听声对轴</span>
+            </button>
+          )}
           <div className="flex items-center justify-between gap-2 px-3 py-1 text-[12.5px] text-white/75">
             <span>时间轴</span>
             <span className="flex items-center gap-0.5">
@@ -321,6 +311,11 @@ export function SubtitleMenu({
               <button type="button" className="rounded-full px-1.5 py-0.5 font-mono text-[11px] hover:bg-white/12 touch:py-1" aria-label="字幕推后 5 秒" onClick={() => onDelay(delay + 5)}>+5s</button>
             </span>
           </div>
+          {Math.abs(delay) >= 0.1 && onBakeDelay && (
+            <button type="button" disabled={bakingDelay} className={`${row} text-accent disabled:opacity-50`} onClick={onBakeDelay}>
+              <span className="flex items-center gap-2"><CloudArrowUpIcon size={14} />{bakingDelay ? "正在写入校准字幕…" : "将偏移写入网盘字幕"}</span>
+            </button>
+          )}
           {onStyle && current.format !== "ass" && (
             <div className="mt-1 space-y-1.5 px-3 pb-1.5 text-[12px] text-white/75">
               <div className="flex items-center justify-between gap-2">
@@ -408,5 +403,301 @@ export function SubtitleMenu({
         </AnimatePresence>
       )}
     </div>
+  );
+}
+
+/**
+ * Interactive subtitle transcript drawer: search dialogue lines, click to jump,
+ * tap "对齐此刻" while listening to align subtitle timing to 0.1s precision,
+ * and optionally bake the calibrated offset into a new versioned drive subtitle.
+ */
+export function TranscriptDrawer({
+  open,
+  onClose,
+  track,
+  url,
+  localContent,
+  currentTime,
+  delay,
+  mobileSheet = false,
+  onSeek,
+  onDelay,
+  onBakeDelay,
+  bakingDelay = false,
+}: {
+  open: boolean;
+  onClose: () => void;
+  track: SubtitleTrack | null;
+  url: string;
+  localContent?: string;
+  currentTime: number;
+  delay: number;
+  mobileSheet?: boolean;
+  onSeek: (targetSec: number) => void;
+  onDelay: (nextDelay: number, alignedCue?: Cue) => void;
+  onBakeDelay?: (rawContent: string) => void;
+  bakingDelay?: boolean;
+}) {
+  if (!open || !track) return null;
+  return (
+    <TranscriptDrawerInner
+      open={open}
+      onClose={onClose}
+      track={track}
+      url={url}
+      localContent={localContent}
+      currentTime={currentTime}
+      delay={delay}
+      mobileSheet={mobileSheet}
+      onSeek={onSeek}
+      onDelay={onDelay}
+      onBakeDelay={onBakeDelay}
+      bakingDelay={bakingDelay}
+    />
+  );
+}
+
+function TranscriptDrawerInner({
+  open,
+  onClose,
+  track,
+  url,
+  localContent,
+  currentTime,
+  delay,
+  mobileSheet = false,
+  onSeek,
+  onDelay,
+  onBakeDelay,
+  bakingDelay = false,
+}: {
+  open: boolean;
+  onClose: () => void;
+  track: SubtitleTrack;
+  url: string;
+  localContent?: string;
+  currentTime: number;
+  delay: number;
+  mobileSheet?: boolean;
+  onSeek: (targetSec: number) => void;
+  onDelay: (nextDelay: number, alignedCue?: Cue) => void;
+  onBakeDelay?: (rawContent: string) => void;
+  bakingDelay?: boolean;
+}) {
+  const textQuery = useSubtitleText(open ? url : "", localContent);
+  const content = localContent ?? textQuery.data ?? "";
+  const [query, setQuery] = useState("");
+  const listRef = useRef<HTMLDivElement>(null);
+  const userScrolledAt = useRef(0);
+
+  const cues = useMemo(() => {
+    if (!open || !track || !content) return [];
+    return parseTranscriptCues(content, track.format);
+  }, [open, track, content]);
+
+  const effectiveTime = currentTime - delay;
+  const activeIndex = useMemo(() => {
+    for (let i = cues.length - 1; i >= 0; i--) {
+      if (effectiveTime >= cues[i].start && effectiveTime <= cues[i].end) return i;
+      if (effectiveTime >= cues[i].start) return i;
+    }
+    return -1;
+  }, [cues, effectiveTime]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return cues.map((cue, idx) => ({ cue, idx }));
+    return cues
+      .map((cue, idx) => ({ cue, idx }))
+      .filter(({ cue }) => cue.text.toLowerCase().includes(q));
+  }, [cues, query]);
+
+  useEffect(() => {
+    if (!open || query.trim() || activeIndex < 0) return;
+    if (Date.now() - userScrolledAt.current < 3500) return;
+    const container = listRef.current;
+    if (!container) return;
+    const activeEl = container.querySelector<HTMLElement>(`[data-cue-idx="${activeIndex}"]`);
+    if (activeEl) {
+      activeEl.scrollIntoView({ block: "center", behavior: "smooth" });
+    }
+  }, [open, activeIndex, query]);
+
+  useEffect(() => {
+    if (!open) setQuery("");
+  }, [open]);
+
+  if (!track) return null;
+
+  const drawerBody = (
+    <div className="flex h-full min-h-0 flex-col text-white">
+      <div className="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <h3 className="truncate text-[14.5px] font-semibold">台词时间轴</h3>
+            <span className={`rounded-full px-2 py-0.5 font-mono text-[11px] tabular ${Math.abs(delay) >= 0.1 ? "bg-accent/20 text-accent" : "bg-white/10 text-white/75"}`}>
+              {delay > 0 ? "+" : ""}{delay.toFixed(1)}s
+            </span>
+            {Math.abs(delay) >= 0.1 && (
+              <button
+                type="button"
+                onClick={() => onDelay(0)}
+                className="rounded-full px-2 py-0.5 text-[11.5px] text-white/75 hover:bg-white/12 hover:text-white"
+              >
+                复位
+              </button>
+            )}
+          </div>
+          <p className="mt-0.5 truncate text-[12px] text-white/60">听到某句开口时点「对齐此刻」，自动校准时间轴</p>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="关闭台词时间轴"
+          className="grid size-8 shrink-0 place-items-center rounded-full text-white/75 hover:bg-white/12 hover:text-white"
+        >
+          <XIcon size={16} />
+        </button>
+      </div>
+
+      <div className="border-b border-white/10 px-3 py-2">
+        <label className="flex h-9 items-center gap-2 rounded-[10px] bg-white/8 px-2.5 text-white/70 focus-within:bg-white/12 focus-within:text-white">
+          <MagnifyingGlassIcon size={14} className="shrink-0" />
+          <input
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            onKeyDown={e => e.stopPropagation()}
+            placeholder="搜索台词…"
+            aria-label="搜索台词"
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-white outline-none placeholder:text-white/45"
+          />
+          {query && (
+            <button type="button" aria-label="清空搜索" onClick={() => setQuery("")} className="text-white/60 hover:text-white">
+              <XIcon size={13} />
+            </button>
+          )}
+        </label>
+      </div>
+
+      <div
+        ref={listRef}
+        onScroll={() => { userScrolledAt.current = Date.now(); }}
+        className="min-h-0 flex-1 overflow-y-auto px-2 py-2"
+      >
+        {!localContent && textQuery.isPending ? (
+          <div className="space-y-2 p-2">
+            {[0, 1, 2, 3].map(i => <div key={i} className="h-12 rounded-[10px] bg-white/8 animate-pulse" />)}
+          </div>
+        ) : filtered.length === 0 ? (
+          <p className="px-3 py-8 text-center text-[13px] text-white/60">
+            {query ? "没有匹配的台词" : "当前字幕未解析出可对齐台词"}
+          </p>
+        ) : (
+          <div className="space-y-1">
+            {filtered.map(({ cue, idx }) => {
+              const isActive = idx === activeIndex;
+              return (
+                <div
+                  key={`${idx}-${cue.start}`}
+                  data-cue-idx={idx}
+                  className={`group flex items-start justify-between gap-2 rounded-[10px] px-2.5 py-2 transition-colors ${isActive ? "bg-accent/18 ring-1 ring-accent/45" : "hover:bg-white/8"}`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSeek(Math.max(0, cue.start + delay))}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <span className={`font-mono text-[11px] tabular ${isActive ? "text-accent" : "text-white/55"}`}>
+                      {formatClock(Math.max(0, cue.start + delay))}
+                    </span>
+                    <p className={`mt-0.5 whitespace-pre-line text-[13px] leading-snug ${isActive ? "font-medium text-white" : "text-white/85"}`}>
+                      {cue.text}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextDelay = Math.round((currentTime - cue.start) * 10) / 10;
+                      onDelay(nextDelay, cue);
+                    }}
+                    title="将这句台词对齐到当前播放画面"
+                    className="mt-0.5 inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full bg-white/10 px-2.5 text-[11.5px] font-medium text-white/90 transition-colors hover:bg-accent hover:text-accent-ink"
+                  >
+                    <CrosshairIcon size={12} />
+                    <span>对齐此刻</span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {Math.abs(delay) >= 0.1 && onBakeDelay && content && (
+        <div className="border-t border-white/10 p-3">
+          <button
+            type="button"
+            disabled={bakingDelay}
+            onClick={() => onBakeDelay(content)}
+            className="flex min-h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-accent px-3 text-[13px] font-medium text-accent-ink transition-opacity disabled:opacity-50"
+          >
+            <CloudArrowUpIcon size={15} />
+            <span>{bakingDelay ? "正在写入校准字幕…" : "写入网盘字幕（外部播放器同步生效）"}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  if (mobileSheet) {
+    return createPortal(
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            className="fixed inset-0 z-[72] flex items-end bg-black/45"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={onClose}
+          >
+            <motion.div
+              role="dialog"
+              aria-label="台词时间轴"
+              className="flex h-[62dvh] w-full flex-col rounded-t-[22px] bg-[#141416]/96 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl"
+              style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.12)" }}
+              initial={{ y: "100%" }}
+              animate={{ y: 0 }}
+              exit={{ y: "100%" }}
+              transition={spring.snappy}
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="mx-auto mt-2.5 h-1 w-9 shrink-0 rounded-full bg-white/20" aria-hidden />
+              {drawerBody}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>,
+      document.body,
+    );
+  }
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          role="dialog"
+          aria-label="台词时间轴"
+          className="absolute right-3 top-14 bottom-20 z-30 flex w-[min(360px,90vw)] flex-col overflow-hidden rounded-[16px] bg-[#121214]/90 backdrop-blur-xl"
+          style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12), var(--shadow-float)" }}
+          initial={{ opacity: 0, x: 20, scale: 0.98 }}
+          animate={{ opacity: 1, x: 0, scale: 1 }}
+          exit={{ opacity: 0, x: 16, scale: 0.98 }}
+          transition={spring.snappy}
+          onClick={e => e.stopPropagation()}
+        >
+          {drawerBody}
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }

@@ -23,13 +23,13 @@ import { buildExternalPlayers } from "../lib/externalPlayers";
 import { absolute } from "../lib/links";
 import { spring } from "../lib/motion";
 import {
-  LONG_SPEEDS, QUALITY_KEY, loadFit, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubDelay, loadSubStyle, nearestPreviewFrame, saveFit, saveSkipIntro, saveSkipOutro, saveSound, saveSpeed, saveSubDelay, saveSubStyle, swipeSeekSeconds, type PreviewFrame, type SubtitleStyle, type VideoFit,
+  LONG_SPEEDS, QUALITY_KEY, clearVideoSubDelay, loadFit, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, nearestPreviewFrame, saveFit, saveSkipIntro, saveSkipOutro, saveSound, saveSpeed, saveSubDelay, saveSubStyle, swipeSeekSeconds, type PreviewFrame, type SubtitleStyle, type VideoFit,
 } from "../lib/playerPrefs";
 import { formatClock, resumeAt, saveProgress } from "../lib/progress";
-import { decodeSubtitle, rememberSubtitleTrack, rememberedSubtitleTrack, setSubtitlesOff, subtitlesOff, takePreferred, type SubtitleTrack } from "../lib/subtitles";
+import { decodeSubtitle, rememberSubtitleTrack, rememberedSubtitleTrack, setSubtitlesOff, shiftSubtitleContent, subtitlesOff, takePreferred, type SubtitleTrack } from "../lib/subtitles";
 import { useUi } from "../stores/ui";
 import { NextUp, type NextEpisode } from "./NextUp";
-import { SubtitleLayer, SubtitleMenu } from "./Subtitles";
+import { SubtitleLayer, SubtitleMenu, TranscriptDrawer } from "./Subtitles";
 
 /**
  * The video player inside the viewer: its own controls (scrubber with buffered
@@ -247,8 +247,8 @@ type VideoPlayerProps = {
   next?: NextEpisode;
   /** Open the online subtitle search for this video. */
   onSearchSubtitles?: () => void;
-  /** Upload a locally picked subtitle beside the video on 115; absent on read-only folders. */
-  onUploadSubtitle?: (filename: string, content: string) => Promise<string>;
+  /** Upload a locally picked or calibrated subtitle beside the video on 115; absent on read-only folders. */
+  onUploadSubtitle?: (filename: string, content: string, replaceExisting?: boolean) => Promise<string>;
   /** Asks for the drive's own transcodes (115); absent for other storages. */
   cloud?: (signal?: AbortSignal) => Promise<CloudVideo>;
   src: string;
@@ -427,8 +427,10 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     setTrackName(tracks[0]?.name ?? null);
   }, [trackNames, path, rememberTrack]); // eslint-disable-line react-hooks/exhaustive-deps
   const folderKey = path.slice(0, Math.max(1, path.lastIndexOf("/")));
-  const [subDelay, setSubDelay] = useState(() => loadSubDelay(folderKey));
+  const [subDelay, setSubDelay] = useState(() => loadVideoSubDelay(path, folderKey));
   const [subMenu, setSubMenu] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [bakingDelay, setBakingDelay] = useState(false);
   const [loopRange, setLoopRange] = useState<{ a: number | null; b: number | null }>({ a: null, b: null });
   const updateSubStyle = (next: SubtitleStyle): void => {
     setSubStyle(next);
@@ -449,7 +451,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     if (!localSub || !onUploadSubtitle || savingLocalSub) return;
     setSavingLocalSub(true);
     try {
-      const savedName = await onUploadSubtitle(localSub.track.name, localSub.content);
+      const savedName = await onUploadSubtitle(localSub.track.name, localSub.content, false);
       setLocalSub(null);
       setTrackName(savedName);
       setNotice(`已保存到网盘：${savedName}`);
@@ -457,6 +459,34 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
       setNotice("保存字幕到网盘失败");
     } finally {
       setSavingLocalSub(false);
+    }
+  };
+  const activeTrackUrl = track && !localSub ? urlOfTrack(track.name) : "";
+  const bakeSubtitleDelay = async (rawContent?: string): Promise<void> => {
+    if (!track || !onUploadSubtitle || bakingDelay || Math.abs(subDelay) < 0.1) return;
+    setBakingDelay(true);
+    try {
+      let text = rawContent ?? localSub?.content ?? "";
+      if (!text && activeTrackUrl) {
+        const resp = await fetch(activeTrackUrl);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        text = decodeSubtitle(await resp.arrayBuffer());
+      }
+      if (!text) {
+        setNotice("字幕尚未加载完成，请稍后再试");
+        return;
+      }
+      const shifted = shiftSubtitleContent(text, track.format, subDelay);
+      const savedName = await onUploadSubtitle(localSub ? localSub.track.name : track.name, shifted, true);
+      setLocalSub(null);
+      setTrackName(savedName);
+      if (rememberTrack) rememberSubtitleTrack(path, savedName);
+      setSubDelay(clearVideoSubDelay(path, folderKey));
+      setNotice("已写入校准版字幕，外部播放器同步生效");
+    } catch {
+      setNotice("写入校准字幕失败");
+    } finally {
+      setBakingDelay(false);
     }
   };
   useWakeLock(playing);
@@ -488,7 +518,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   useEffect(() => {
     setIntroSecs(loadSkipIntro(folderKey, 90));
     setOutroSecs(loadSkipOutro(folderKey, 0));
-    setSubDelay(loadSubDelay(folderKey));
+    setSubDelay(loadVideoSubDelay(path, folderKey));
     outroTriggeredRef.current = false;
     nextPrewarmedRef.current = "";
     setAbrHeight(0);
@@ -1331,7 +1361,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     }, 260);
   };
 
-  const closeAllMenus = (): void => { setSpeedMenu(false); setQualityMenu(false); setSubMenu(false); setToolsMenu(false); };
+  const closeAllMenus = (): void => { setSpeedMenu(false); setQualityMenu(false); setSubMenu(false); setToolsMenu(false); setTranscriptOpen(false); };
   const visible = !locked && (keyFocus || (chrome ?? active) || !playing || scrubbing || speedMenu || qualityMenu || subMenu || toolsMenu);
   useEffect(() => { onControlsChange?.(visible); }, [visible, onControlsChange]);
   // Actual controls change height with the safe area, device rotation and available playback tools.
@@ -1531,6 +1561,28 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
           delay={subDelay} lifted={visible} previewTime={activePreview?.target ?? null} style={subStyle}
           onFailed={() => { setNotice(`字幕「${track.label}」读不出来`); setLocalSub(null); setTrackName(null); }} />
       )}
+
+      <TranscriptDrawer
+        open={transcriptOpen && !!track && phase === "ready"}
+        onClose={() => setTranscriptOpen(false)}
+        track={track}
+        url={localSub ? "" : (track ? urlOfTrack(track.name) : "")}
+        localContent={localSub?.content}
+        currentTime={time}
+        delay={subDelay}
+        mobileSheet={!cssLandscape && isMobile}
+        onSeek={targetSec => {
+          const v = ref.current;
+          if (v) { v.currentTime = targetSec; setTime(targetSec); }
+        }}
+        onDelay={(nextDelay, cue) => {
+          const saved = saveSubDelay(path, nextDelay);
+          setSubDelay(saved);
+          if (cue) setNotice(`已按台词校准（${saved > 0 ? "+" : ""}${saved.toFixed(1)}s）`);
+        }}
+        onBakeDelay={onUploadSubtitle ? raw => void bakeSubtitleDelay(raw) : undefined}
+        bakingDelay={bakingDelay}
+      />
 
       {/* Poster and loading: the thumbnail, blurred, until the first frame. */}
       <AnimatePresence>
@@ -1983,10 +2035,13 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
               embeddedHint={embeddedHint}
               onOpen={open => { if (open) closeAllMenus(); setSubMenu(open); }}
               onPick={picked => { setLocalSub(null); setTrackName(picked?.name ?? null); if (rememberTrack) rememberSubtitleTrack(path, picked?.name ?? null); setSubtitlesOff(!picked); setSubMenu(false); }}
-              onDelay={value => setSubDelay(saveSubDelay(folderKey, value))}
+              onDelay={value => setSubDelay(saveSubDelay(path, value))}
               onStyle={updateSubStyle}
               onPickLocal={onPickLocalSub}
               onSaveLocal={onUploadSubtitle ? () => void onSaveLocalSub() : undefined}
+              onOpenTranscript={track ? () => { closeAllMenus(); setTranscriptOpen(true); } : undefined}
+              onBakeDelay={onUploadSubtitle ? () => void bakeSubtitleDelay() : undefined}
+              bakingDelay={bakingDelay}
               onSearch={onSearchSubtitles ? () => {
                 setSubMenu(false);
                 video()?.pause();

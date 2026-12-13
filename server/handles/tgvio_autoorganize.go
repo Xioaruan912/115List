@@ -361,10 +361,13 @@ func autoOrganizeRound() {
 			forgetNotes(dir)
 		}
 		log.Infof("tgvio auto organize: %s -> %s", dir, final)
-		mergeIntoSeries(ctx, dir, final)
+		effectiveFinal := mergeIntoSeries(ctx, dir, final)
+		afterAutoOrganizeSuccess(ctx, effectiveFinal)
 	}
 	autoGroupCollections(ctx)
 	autoCheckFollows(ctx)
+	autoCheckWatchlistRadar(ctx)
+	autoCheck115HealthAlert(ctx)
 }
 
 // mergeIntoSeries: a season organized into (or beside others in) its series'
@@ -372,23 +375,27 @@ func autoOrganizeRound() {
 // beside another season's folder, a one-season series with its season twice).
 // The series' folder is organized right after, so seasons merge with no one
 // waiting. Only a series' own folder, or one this run just made.
-func mergeIntoSeries(ctx context.Context, dir, final string) {
+func mergeIntoSeries(ctx context.Context, dir, final string) string {
 	parent := stdpath.Dir(final)
 	made := stdpath.Dir(dir) != parent // put into its series' folder just now
 	if !made && !posters().IsSeriesFolder(parent) || isLibraryRoot(parent) || !posters().InLibrary(parent) {
-		return
+		return final
 	}
 	setActive(parent, "organizing")
 	defer setActive(parent, "")
 	done, merged, why, err := autoOrganize(ctx, parent)
 	if err != nil {
 		log.Warnf("tgvio auto organize (series) %s: %v", parent, err)
-		return
+		return final
 	}
 	if done {
 		noteAuto(autoNote{Path: merged, At: time.Now(), Done: true, Batch: why.batch})
 		log.Infof("tgvio auto organize: series %s -> %s", parent, merged)
+		if merged != "" {
+			return merged
+		}
 	}
+	return final
 }
 
 // findExistingSeasonTarget locates an existing TV season (or series) folder

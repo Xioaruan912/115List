@@ -1310,6 +1310,8 @@ func TgvioLibraryStrmStatus(c *gin.Context) {
 		"last_dir":      st.LastDir,
 		"last_exported": st.LastExported,
 		"last_at":       st.LastAt,
+		"webdav_url":    requestExternalBase(c) + "/dav/@strm/",
+		"title_count":   len(accessibleLibraryMap(c)),
 	})
 }
 

@@ -1,9 +1,10 @@
 import {
-  ArrowsClockwiseIcon, BroomIcon, CheckIcon, FilmSlateIcon, FolderPlusIcon, FolderSimpleIcon, ImageIcon, KeyIcon, MagnifyingGlassIcon, PlugsConnectedIcon, TextAlignLeftIcon, XIcon,
+  ArrowsClockwiseIcon, BellSimpleIcon, BroomIcon, CheckIcon, FilmSlateIcon, FolderPlusIcon, FolderSimpleIcon, ImageIcon, KeyIcon, MagnifyingGlassIcon, PaperPlaneTiltIcon, PlugsConnectedIcon, TextAlignLeftIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { useState, type ReactNode } from "react";
+import { notifyAdmin, type NotifyPatch, type NotifyStatus } from "../../api/notify";
 import { posterAdmin, posters, type PosterLanguage, type PosterSettings as Settings } from "../../api/posters";
 import { subtitleAdmin } from "../../api/subtitles";
 import { FolderPicker } from "../../components/Dialogs";
@@ -88,6 +89,222 @@ function SubtitleTokenRow() {
             }}>
             <input className="field font-mono text-[12.5px]" type="password" autoComplete="off" spellCheck={false} placeholder="粘贴令牌（留空保存即移除）" value={value} onChange={event => setValue(event.target.value)} autoFocus />
             <button className="btn btn-primary shrink-0">保存</button>
+          </motion.form>
+        )}
+      </AnimatePresence>
+    </>
+  );
+}
+
+function AutoSubtitleAndNotifySection() {
+  const client = useQueryClient();
+  const query = useQuery({ queryKey: ["notify-admin"], queryFn: notifyAdmin.get });
+  const subQuery = useQuery({ queryKey: ["subtitle-admin"], queryFn: subtitleAdmin.get });
+  const [editing, setEditing] = useState(false);
+  const [barkUrl, setBarkUrl] = useState("");
+  const [tgToken, setTgToken] = useState("");
+  const [tgChat, setTgChat] = useState("");
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+
+  const st: NotifyStatus | undefined = query.data;
+  const apply = async (patch: NotifyPatch, okText: string): Promise<boolean> => {
+    setSaving(true);
+    try {
+      const next = await notifyAdmin.save(patch);
+      client.setQueryData(["notify-admin"], next);
+      toast.success(okText);
+      return true;
+    } catch (error) {
+      toast.error("保存失败", error);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runTest = async (): Promise<void> => {
+    setTesting(true);
+    try {
+      await notifyAdmin.test();
+      toast.success("测试消息已发送");
+    } catch (error) {
+      toast.error("发送测试消息失败", error);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const openEditor = () => {
+    setBarkUrl("");
+    setTgToken("");
+    setTgChat(st?.telegram_chat_id ?? "");
+    setWebhookUrl("");
+    setEditing(v => !v);
+  };
+
+  const channelSummary = [
+    st?.bark_set ? `Bark (${st.bark_hint})` : "",
+    st?.telegram_set ? `Telegram (${st.telegram_chat_id})` : "",
+    st?.webhook_set ? `Webhook (${st.webhook_hint})` : "",
+  ].filter(Boolean).join(" · ");
+
+  return (
+    <>
+      <Row
+        title="入库自动配齐中文字幕"
+        hint={subQuery.data?.token_set
+          ? "追番或自动整理完成新影片后，若同目录缺少中文字幕，后台低频自动匹配并保存最优双语/简中字幕。"
+          : "需先在上方填写射手网字幕令牌后生效。"}
+      >
+        <button
+          type="button"
+          role="switch"
+          disabled={!st || saving}
+          aria-checked={!!st?.auto_subtitle}
+          aria-label="入库自动配齐中文字幕"
+          className="switch"
+          onClick={() => st && void apply({ auto_subtitle: !st.auto_subtitle }, st.auto_subtitle ? "已关闭自动配字幕" : "已开启入库自动配字幕")}
+        />
+      </Row>
+
+      <Row
+        title="消息推送与状态提醒"
+        hint={channelSummary
+          ? `已配置：${channelSummary}。在追剧新集就绪、想看蹲守命中或 115 状态异常时推送手机通知。`
+          : "支持 iOS Bark、Telegram Bot 与飞书/钉钉/通用 Webhook，仅在关键入库或网盘异常时提醒。"}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="btn btn-line h-9 px-3.5 text-[13px]"
+            disabled={testing || (!st?.bark_set && !st?.telegram_set && !st?.webhook_set)}
+            onClick={() => void runTest()}
+          >
+            <PaperPlaneTiltIcon size={15} />
+            <span>{testing ? "发送中…" : "发送测试"}</span>
+          </button>
+          <button type="button" className="btn btn-line h-9 px-3.5 text-[13px]" onClick={openEditor}>
+            <BellSimpleIcon size={15} />
+            <span>{editing ? "收起配置" : "配置通道"}</span>
+          </button>
+          <button
+            type="button"
+            role="switch"
+            disabled={!st || saving}
+            aria-checked={!!st?.enabled}
+            aria-label="启用消息推送"
+            className="switch ml-1"
+            onClick={() => st && void apply({ enabled: !st.enabled }, st.enabled ? "已关闭消息推送" : "已启用消息推送")}
+          />
+        </div>
+      </Row>
+
+      <AnimatePresence initial={false}>
+        {editing && st && (
+          <motion.form
+            key="notify-form"
+            className="space-y-4 overflow-hidden pb-5"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={spring.soft}
+            onSubmit={async event => {
+              event.preventDefault();
+              const patch: NotifyPatch = {
+                telegram_chat_id: tgChat.trim(),
+              };
+              if (barkUrl.trim()) patch.bark_url = barkUrl.trim();
+              if (tgToken.trim()) patch.telegram_bot_token = tgToken.trim();
+              if (webhookUrl.trim()) patch.webhook_url = webhookUrl.trim();
+              if (await apply(patch, "已保存推送通道配置")) setEditing(false);
+            }}
+          >
+            <div className="flex flex-wrap gap-2">
+              {([
+                ["on_organize", "新片与追剧入库", st.on_organize],
+                ["on_wishlist", "想看蹲守命中", st.on_wishlist],
+                ["on_cookie_alert", "115 连接异常预警", st.on_cookie_alert],
+              ] as const).map(([key, label, active]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => void apply({ [key]: !active }, `已${active ? "关闭" : "开启"}${label}`)}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] transition-colors ${active ? "bg-accent text-accent-ink font-medium" : "bg-surface text-muted hairline hover:text-ink"}`}
+                >
+                  {active && <CheckIcon size={12} weight="bold" />}
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1">
+                <span className="text-[12.5px] text-muted">Bark 推送地址 {st.bark_set ? `(${st.bark_hint})` : ""}</span>
+                <input
+                  className="field font-mono text-[12.5px]"
+                  type="url"
+                  placeholder={st.bark_set ? "留空保持现有地址，输入新地址覆盖" : "https://api.day.app/你的Key"}
+                  value={barkUrl}
+                  onChange={e => setBarkUrl(e.target.value)}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[12.5px] text-muted">Webhook 地址 {st.webhook_set ? `(${st.webhook_hint})` : ""}</span>
+                <input
+                  className="field font-mono text-[12.5px]"
+                  type="url"
+                  placeholder={st.webhook_set ? "留空保持现有地址" : "飞书 / 钉钉 / 通用 Webhook URL"}
+                  value={webhookUrl}
+                  onChange={e => setWebhookUrl(e.target.value)}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[12.5px] text-muted">Telegram Bot Token {st.telegram_set ? `(${st.telegram_token_hint})` : ""}</span>
+                <input
+                  className="field font-mono text-[12.5px]"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={st.telegram_set ? "留空保持现有 Token" : "123456:ABC..."}
+                  value={tgToken}
+                  onChange={e => setTgToken(e.target.value)}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[12.5px] text-muted">Telegram Chat ID</span>
+                <input
+                  className="field font-mono text-[12.5px]"
+                  type="text"
+                  placeholder="例如 123456789"
+                  value={tgChat}
+                  onChange={e => setTgChat(e.target.value)}
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-2">
+                {st.bark_set && (
+                  <button type="button" className="btn btn-ghost h-8 px-2.5 text-[12px] text-danger" onClick={() => void apply({ bark_url: "" }, "已清空 Bark 地址")}>
+                    清空 Bark
+                  </button>
+                )}
+                {st.telegram_set && (
+                  <button type="button" className="btn btn-ghost h-8 px-2.5 text-[12px] text-danger" onClick={() => void apply({ telegram_bot_token: "", telegram_chat_id: "" }, "已清空 Telegram")}>
+                    清空 Telegram
+                  </button>
+                )}
+                {st.webhook_set && (
+                  <button type="button" className="btn btn-ghost h-8 px-2.5 text-[12px] text-danger" onClick={() => void apply({ webhook_url: "" }, "已清空 Webhook")}>
+                    清空 Webhook
+                  </button>
+                )}
+              </div>
+              <button type="submit" disabled={saving} className="btn btn-primary h-9 px-4 text-[13px]">
+                {saving ? "保存中…" : "保存推送设置"}
+              </button>
+            </div>
           </motion.form>
         )}
       </AnimatePresence>
@@ -288,6 +505,7 @@ export default function PosterSettings() {
         </AnimatePresence>
 
         <SubtitleTokenRow />
+        <AutoSubtitleAndNotifySection />
 
         <Row title="语言" hint="片名和简介用哪种语言。换了以后会重新匹配（手动选的保留）。">
           <div className="grid grid-cols-4 rounded-[12px] bg-surface p-1 hairline" role="radiogroup">

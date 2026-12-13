@@ -147,13 +147,13 @@ export function loadSubDelay(folderKey: string): number {
   try {
     const map = JSON.parse(localStorage.getItem(SUB_DELAY_KEY) ?? "{}") as Record<string, number>;
     const v = Number(map?.[folderKey]);
-    if (Number.isFinite(v) && v >= -30 && v <= 30) return Math.round(v * 10) / 10;
+    if (Number.isFinite(v) && v >= -600 && v <= 600) return Math.round(v * 10) / 10;
   } catch { /* ignore */ }
   return 0;
 }
 
 export function saveSubDelay(folderKey: string, delay: number): number {
-  const clamped = Math.round(Math.min(30, Math.max(-30, delay)) * 10) / 10;
+  const clamped = Math.round(Math.min(600, Math.max(-600, delay)) * 10) / 10;
   try {
     const map = JSON.parse(localStorage.getItem(SUB_DELAY_KEY) ?? "{}") as Record<string, number>;
     if (clamped === 0) delete map[folderKey];
@@ -162,6 +162,30 @@ export function saveSubDelay(folderKey: string, delay: number): number {
     localStorage.setItem(SUB_DELAY_KEY, JSON.stringify(Object.fromEntries(entries)));
   } catch { /* ignore */ }
   return clamped;
+}
+
+/** Loads per-video subtitle delay override first, falling back to folder-level delay. */
+export function loadVideoSubDelay(videoPath: string, folderKey: string): number {
+  try {
+    const map = JSON.parse(localStorage.getItem(SUB_DELAY_KEY) ?? "{}") as Record<string, number>;
+    if (videoPath && Object.prototype.hasOwnProperty.call(map, videoPath)) {
+      const v = Number(map[videoPath]);
+      if (Number.isFinite(v) && v >= -600 && v <= 600) return Math.round(v * 10) / 10;
+    }
+    const f = Number(map?.[folderKey]);
+    if (Number.isFinite(f) && f >= -600 && f <= 600) return Math.round(f * 10) / 10;
+  } catch { /* ignore */ }
+  return 0;
+}
+
+export function clearVideoSubDelay(videoPath: string, folderKey?: string): number {
+  try {
+    const map = JSON.parse(localStorage.getItem(SUB_DELAY_KEY) ?? "{}") as Record<string, number>;
+    if (videoPath) delete map[videoPath];
+    if (folderKey) delete map[folderKey];
+    localStorage.setItem(SUB_DELAY_KEY, JSON.stringify(map));
+  } catch { /* ignore */ }
+  return 0;
 }
 
 export function loadSubStyle(): SubtitleStyle {

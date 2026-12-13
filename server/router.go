@@ -157,6 +157,7 @@ func Init(e *gin.Engine) {
 	auth.POST("/tgvio/profiles/dirs", middlewares.AuthNotGuest, handles.TgvioProfilesDirs)
 	auth.GET("/tgvio/library", middlewares.AuthNotGuest, handles.TgvioLibrary)
 	auth.GET("/tgvio/library/scope", handles.TgvioLibraryScope)
+	auth.GET("/tgvio/library/insights", middlewares.AuthNotGuest, handles.TgvioLibraryInsights)
 	auth.GET("/tgvio/library/duplicates", middlewares.AuthNotGuest, handles.TgvioLibraryDuplicates)
 	auth.POST("/tgvio/library/relocate", middlewares.AuthNotGuest, handles.TgvioLibraryRelocate)
 	auth.POST("/tgvio/library/consolidate", middlewares.AuthNotGuest, handles.TgvioLibraryConsolidate)
@@ -313,6 +314,8 @@ func admin(g *gin.RouterGroup) {
 	tgvioAdmin.POST("/115/mount", handles.TgvioMount)
 	tgvioAdmin.Any("/subtitles", handles.TgvioSubtitlesAdmin)
 	tgvioAdmin.POST("/subtitles/test", handles.TgvioSubtitlesTest)
+	tgvioAdmin.Any("/notify", handles.TgvioNotifyAdmin)
+	tgvioAdmin.POST("/notify/test", handles.TgvioNotifyTest)
 	tgvioAdmin.Any("/resources", handles.TgvioResourcesAdmin)
 	tgvioAdmin.POST("/resources/probe", handles.TgvioResourcesProbe)
 	// 115 keeps finished/failed cloud download records and refuses the same

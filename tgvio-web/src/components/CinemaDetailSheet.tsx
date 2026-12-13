@@ -6,6 +6,7 @@ import {
   ArrowSquareOutIcon,
   BellSimpleIcon,
   BookmarkSimpleIcon,
+  BroadcastIcon,
   BroomIcon,
   BuildingsIcon,
   CaretDownIcon,
@@ -33,6 +34,7 @@ import * as fs from "../api/fs";
 import { libraryExtra, type LibraryExternalLinks, type PersonCredit, type StudioCredit } from "../api/libraryExtra";
 import { posterSrc, type LibraryItem } from "../api/posters";
 import { series as fetchSeries, type FilmPart } from "../api/series";
+import { watchlist } from "../api/watchlist";
 import { passwordFor } from "../hooks/useDir";
 import { explain } from "../lib/errors";
 import { useResourceRoot } from "../hooks/useResourceRoot";
@@ -43,7 +45,7 @@ import { buildExternalPlayers, downloadM3uPlaylist } from "../lib/externalPlayer
 import { basename, join, parent } from "../lib/path";
 import { loadPreferredExternal, savePreferredExternal } from "../lib/playerPrefs";
 import { recentProgress, subscribeProgress, watched } from "../lib/progress";
-import { isGuest } from "../lib/perm";
+import { can, isGuest, Perm } from "../lib/perm";
 import { useSession } from "../stores/session";
 import { toast } from "../stores/toast";
 import { useUi } from "../stores/ui";
@@ -211,6 +213,14 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     enabled: !!target,
   });
   const [followBusy, setFollowBusy] = useState(false);
+  const watchlistQuery = useQuery({
+    queryKey: ["watchlist"],
+    queryFn: watchlist.list,
+    staleTime: 60_000,
+    enabled: !!target && !isGuest(me),
+    retry: false,
+  });
+  const [radarBusy, setRadarBusy] = useState(false);
 
   const metaQuery = useQuery({
     queryKey: ["library-meta", currentItem?.kind, currentItem?.id],
@@ -465,6 +475,38 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const year = tv?.base.year || film?.year || item.year;
   const displayTitle = tv?.base.title || rootSeries?.base.title || film?.title || item.title;
   const followed = !!follows.data?.items.some(f => f.path === seriesDir);
+  const radarKey = item.id > 0 ? `${item.kind}:${item.id}` : "";
+  const radarItem = radarKey ? watchlistQuery.data?.items.find(w => w.key === radarKey) : undefined;
+  const radarActive = !!radarItem?.auto_grab;
+
+  const toggleUpgradeRadar = async (): Promise<void> => {
+    if (!radarKey || radarBusy) return;
+    setRadarBusy(true);
+    try {
+      const nextOn = !radarActive;
+      const res = await watchlist.setRadar({
+        key: radarKey,
+        auto_grab: nextOn,
+        target_spec: "4k",
+        item: {
+          kind: item.kind,
+          id: item.id,
+          title: displayTitle,
+          original: item.original,
+          year: year || item.year,
+          poster: poster || item.poster,
+          rating: rating || item.rating,
+          cat: item.cat,
+        },
+      });
+      client.setQueryData(["watchlist"], res);
+      toast.success(nextOn ? "已订阅 4K 洗版蹲守" : "已取消 4K 洗版蹲守", displayTitle);
+    } catch (e) {
+      toast.error("操作失败", e);
+    } finally {
+      setRadarBusy(false);
+    }
+  };
 
   const toggleFollow = async (): Promise<void> => {
     if (followBusy) return;
@@ -645,6 +687,13 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                     {followed ? <CheckIcon size={15} /> : <BellSimpleIcon size={15} />}{followed ? "已追番" : "追番"}
                   </button>
                 ) : null}
+                {!isGuest(me) && can(me, Perm.Write) && item.id > 0 && (
+                  <button type="button" disabled={radarBusy} onClick={() => void toggleUpgradeRadar()}
+                    aria-pressed={radarActive}
+                    className={`btn h-11 px-2 text-sm ${radarActive ? "text-accent hover:bg-white/12" : "text-white/90 hover:bg-white/12"}`}>
+                    <BroadcastIcon size={15} />{radarActive ? "洗版蹲守中 · 4K" : "订阅 4K 洗版"}
+                  </button>
+                )}
                 {!isGuest(me) && primaryVideoName && (
                   <button type="button" className="btn h-11 px-2 text-sm text-white/90 hover:bg-white/12"
                     onClick={() => useUi.getState().openDialog({ kind: "subtitle-search", path: playbackPath, title: playbackTitle })}>

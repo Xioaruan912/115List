@@ -23,8 +23,8 @@ export const onlineSubtitles = {
     post<SubtitleBatchResult>("/tgvio/subtitles/save-batch", { dir, password, id, lang, items, replace_existing }),
   autoSeason: (dir: string, password: string, q = "", replace_existing = true) =>
     post<SubtitleAutoSeasonResult>("/tgvio/subtitles/auto-season", { dir, password, q, replace_existing }),
-  upload: (path: string, password: string, filename: string, content: string) =>
-    post<{ name: string }>("/tgvio/subtitles/upload", { path, password, filename, content }),
+  upload: (path: string, password: string, filename: string, content: string, replace_existing = false) =>
+    post<{ name: string }>("/tgvio/subtitles/upload", { path, password, filename, content, replace_existing }),
 };
 
 const EP_SXXEYY = /s(\d{1,2})\s*e(\d{1,4})/i;

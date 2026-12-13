@@ -12,6 +12,8 @@ import {
   loadSpeed,
   loadSubDelay,
   loadSubStyle,
+  loadVideoSubDelay,
+  clearVideoSubDelay,
   mapRotatedDelta,
   nearestPreviewFrame,
   saveFit,
@@ -106,10 +108,19 @@ describe("playerPrefs", () => {
     expect(loadSubDelay("/tv/show")).toBe(0);
     expect(saveSubDelay("/tv/show", 1.26)).toBe(1.3);
     expect(loadSubDelay("/tv/show")).toBe(1.3);
-    expect(saveSubDelay("/tv/show", -99)).toBe(-30);
-    expect(loadSubDelay("/tv/show")).toBe(-30);
+    expect(saveSubDelay("/tv/show", -99)).toBe(-99);
+    expect(loadSubDelay("/tv/show")).toBe(-99);
+    expect(saveSubDelay("/tv/show", -999)).toBe(-600);
+    expect(loadSubDelay("/tv/show")).toBe(-600);
     expect(saveSubDelay("/tv/show", 0)).toBe(0);
     expect(loadSubDelay("/tv/show")).toBe(0);
+
+    saveSubDelay("/tv/show", 2.5);
+    expect(loadVideoSubDelay("/tv/show/S01E01.mkv", "/tv/show")).toBe(2.5);
+    saveSubDelay("/tv/show/S01E01.mkv", -1.4);
+    expect(loadVideoSubDelay("/tv/show/S01E01.mkv", "/tv/show")).toBe(-1.4);
+    expect(clearVideoSubDelay("/tv/show/S01E01.mkv", "/tv/show")).toBe(0);
+    expect(loadVideoSubDelay("/tv/show/S01E01.mkv", "/tv/show")).toBe(0);
   });
 
   it("persists shorts loop and card aspect preferences", () => {

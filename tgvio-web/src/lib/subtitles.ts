@@ -152,6 +152,148 @@ export function cuesAt(cues: Cue[], time: number): Cue[] {
   return out;
 }
 
+function assClock(value: string): number {
+  const parts = value.trim().split(":");
+  if (parts.length !== 3) return NaN;
+  const h = Number(parts[0]);
+  const m = Number(parts[1]);
+  const s = Number(parts[2]);
+  return Number.isFinite(h) && Number.isFinite(m) && Number.isFinite(s) ? h * 3600 + m * 60 + s : NaN;
+}
+
+function formatSrtClock(sec: number): string {
+  const totalMs = Math.max(0, Math.round(sec * 1000));
+  const ms = totalMs % 1000;
+  const totalSec = (totalMs - ms) / 1000;
+  const s = totalSec % 60;
+  const m = Math.floor(totalSec / 60) % 60;
+  const h = Math.floor(totalSec / 3600);
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")},${String(ms).padStart(3, "0")}`;
+}
+
+function formatVttClock(sec: number): string {
+  const totalMs = Math.max(0, Math.round(sec * 1000));
+  const ms = totalMs % 1000;
+  const totalSec = (totalMs - ms) / 1000;
+  const s = totalSec % 60;
+  const m = Math.floor(totalSec / 60) % 60;
+  const h = Math.floor(totalSec / 3600);
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(ms).padStart(3, "0")}`;
+}
+
+function formatAssClock(sec: number): string {
+  const totalCs = Math.max(0, Math.round(sec * 100));
+  const cs = totalCs % 100;
+  const totalSec = (totalCs - cs) / 100;
+  const s = totalSec % 60;
+  const m = Math.floor(totalSec / 60) % 60;
+  const h = Math.floor(totalSec / 3600);
+  return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
+}
+
+/** Lightweight plain-text dialogue cues from ASS [Events] for scrubbing/timeline preview. */
+export function parseAssPreviewCues(text: string): Cue[] {
+  const cues: Cue[] = [];
+  for (const rawLine of text.replace(/\r\n?/g, "\n").split("\n")) {
+    if (!/^dialogue:/i.test(rawLine.trimStart())) continue;
+    const fields = rawLine.trimStart().slice("Dialogue:".length).split(",");
+    if (fields.length < 10) continue;
+    const start = assClock(fields[1]);
+    const end = assClock(fields[2]);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const body = fields.slice(9).join(",")
+      .replace(/\{[^}]*\}/g, "")
+      .replace(/\\N|\\n/g, "\n")
+      .replace(/\\h/g, " ")
+      .trim();
+    if (body) cues.push({ start, end, text: body });
+  }
+  return cues.sort((a, b) => a.start - b.start);
+}
+
+/** Parse cues for any supported subtitle format (ASS, SRT, WebVTT). */
+export function parseTranscriptCues(text: string, format: SubtitleFormat): Cue[] {
+  return format === "ass" ? parseAssPreviewCues(text) : parseCues(text);
+}
+
+/**
+ * Permanently shifts every cue timestamp by `deltaSeconds` (positive = later, negative = earlier)
+ * so the exported file plays aligned at delay = 0 in external players as well as on web.
+ */
+export function shiftSubtitleContent(text: string, format: SubtitleFormat, deltaSeconds: number): string {
+  if (!Number.isFinite(deltaSeconds) || Math.abs(deltaSeconds) < 0.01) return text;
+  const normalized = text.replace(/\r\n?/g, "\n");
+  if (format === "ass") {
+    const out: string[] = [];
+    for (const line of normalized.split("\n")) {
+      const trimmed = line.trimStart();
+      if (!/^dialogue:/i.test(trimmed)) {
+        out.push(line);
+        continue;
+      }
+      const prefixLen = line.length - trimmed.length;
+      const head = line.slice(0, prefixLen) + trimmed.slice(0, "Dialogue:".length);
+      const rest = trimmed.slice("Dialogue:".length);
+      const fields = rest.split(",");
+      if (fields.length < 10) {
+        out.push(line);
+        continue;
+      }
+      const start = assClock(fields[1]);
+      const end = assClock(fields[2]);
+      if (!Number.isFinite(start) || !Number.isFinite(end)) {
+        out.push(line);
+        continue;
+      }
+      const nextEnd = end + deltaSeconds;
+      if (nextEnd <= 0.05) continue;
+      const nextStart = Math.max(0, start + deltaSeconds);
+      fields[1] = formatAssClock(nextStart);
+      fields[2] = formatAssClock(nextEnd);
+      out.push(head + fields.join(","));
+    }
+    return out.join("\n");
+  }
+
+  const blocks = normalized.split(/\n{2,}/);
+  const keptBlocks: string[] = [];
+  let seq = 1;
+  for (const block of blocks) {
+    const lines = block.split("\n");
+    const at = lines.findIndex(l => l.includes("-->"));
+    if (at < 0) {
+      if (format === "vtt" && block.trim() !== "") keptBlocks.push(block);
+      continue;
+    }
+    const arrowAt = lines[at].indexOf("-->");
+    const fromRaw = lines[at].slice(0, arrowAt).trim();
+    const afterArrow = lines[at].slice(arrowAt + 3).trim();
+    const parts = afterArrow.split(/\s+/);
+    const toRaw = parts[0] ?? "";
+    const settings = parts.slice(1).join(" ");
+    const start = clock(fromRaw);
+    const end = clock(toRaw);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) {
+      keptBlocks.push(block);
+      continue;
+    }
+    const nextEnd = end + deltaSeconds;
+    if (nextEnd <= 0.05) continue;
+    const nextStart = Math.max(0, start + deltaSeconds);
+    const fmt = format === "vtt" ? formatVttClock : formatSrtClock;
+    const timingLine = `${fmt(nextStart)} --> ${fmt(nextEnd)}${settings ? ` ${settings}` : ""}`;
+    if (format === "srt") {
+      const bodyLines = lines.slice(at + 1);
+      keptBlocks.push([String(seq++), timingLine, ...bodyLines].join("\n"));
+    } else {
+      const nextLines = [...lines];
+      nextLines[at] = timingLine;
+      keptBlocks.push(nextLines.join("\n"));
+    }
+  }
+  return keptBlocks.join("\n\n") + (keptBlocks.length ? "\n" : "");
+}
+
 let preferred = "";
 
 /** A subtitle just saved: the player picks it as soon as the folder lists it. */

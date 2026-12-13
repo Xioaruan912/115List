@@ -1797,6 +1797,21 @@ var (
 	imageLocks sync.Map
 )
 
+// CachedImage returns a locally cached poster path and byte size without any network request.
+func (t *TMDB) CachedImage(file string) (string, int64) {
+	clean := filepath.Base(strings.TrimSpace(strings.TrimPrefix(file, "/")))
+	if !imageName.MatchString(clean) {
+		return "", 0
+	}
+	for _, size := range []string{"w500", "w342", "w185"} {
+		p := filepath.Join(t.dir, "posters", size, clean)
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Size() > 0 {
+			return p, fi.Size()
+		}
+	}
+	return "", 0
+}
+
 // Image returns a local copy of a TMDB image, fetching it the first time.
 func (t *TMDB) Image(ctx context.Context, size, file string) (string, error) {
 	if !imageSizes[size] || !imageName.MatchString(file) {

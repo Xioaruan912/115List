@@ -718,8 +718,8 @@ function ViewerBody({ session }: { session: ViewerSession }) {
               onLockedChange={setPlayerLocked}
               onToggleChrome={() => bumpChrome(!chrome)}
               onSearchSubtitles={canSearchSubtitles ? () => openDialog({ kind: "subtitle-search", path }) : undefined}
-              onUploadSubtitle={canWriteFolder ? async (filename, content) => {
-                const res = await onlineSubtitles.upload(path, passwordFor(dir), filename, content);
+              onUploadSubtitle={canWriteFolder ? async (filename, content, replaceExisting = false) => {
+                const res = await onlineSubtitles.upload(path, passwordFor(dir), filename, content, replaceExisting);
                 preferSubtitle(res.name);
                 void list.refetch();
                 return res.name;

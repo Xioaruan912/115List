@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cuesAt, decodeSubtitle, parseCues, rememberSubtitleTrack, rememberedSubtitleTrack, subtitlesFor } from "./subtitles";
+import { cuesAt, decodeSubtitle, parseCues, parseTranscriptCues, rememberSubtitleTrack, rememberedSubtitleTrack, shiftSubtitleContent, subtitlesFor } from "./subtitles";
 
 const file = (name: string, modified = "") => ({ name, is_dir: false, modified });
 
@@ -74,5 +74,32 @@ describe("parseCues", () => {
     expect(parseCues(vtt)).toEqual([{ start: 1, end: 2, text: "VTT line" }]);
     expect(cuesAt(cues, 2).map(c => c.text)).toEqual(["Hello there"]);
     expect(cuesAt(cues, 2.7)).toEqual([]);
+  });
+});
+
+describe("shiftSubtitleContent & parseTranscriptCues", () => {
+  it("shifts SRT timestamps, drops cues before zero, and renumbers", () => {
+    const srt = "1\n00:00:01,000 --> 00:00:02,000\nEarly\n\n2\n00:00:05,500 --> 00:00:08,000\nKeep\n";
+    const back = shiftSubtitleContent(srt, "srt", -3);
+    expect(parseTranscriptCues(back, "srt")).toEqual([{ start: 2.5, end: 5, text: "Keep" }]);
+    expect(back).toContain("1\n00:00:02,500 --> 00:00:05,000");
+
+    const fwd = shiftSubtitleContent(srt, "srt", 2.5);
+    expect(parseTranscriptCues(fwd, "srt")[0].start).toBe(3.5);
+  });
+
+  it("shifts WebVTT while preserving header and cue settings", () => {
+    const vtt = "WEBVTT\n\n00:00:10.000 --> 00:00:12.000 align:start\nHello\n";
+    const shifted = shiftSubtitleContent(vtt, "vtt", 1.5);
+    expect(shifted).toContain("WEBVTT");
+    expect(shifted).toContain("00:00:11.500 --> 00:00:13.500 align:start");
+  });
+
+  it("shifts ASS Dialogue lines while preserving styles and override tags", () => {
+    const ass = "[Script Info]\nTitle: Test\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.00,0:00:04.50,Default,,0,0,0,,{\\an8}第一句\\N第二行\n";
+    const shifted = shiftSubtitleContent(ass, "ass", 3.25);
+    expect(shifted).toContain("[Script Info]");
+    expect(shifted).toContain("Dialogue: 0,0:00:05.25,0:00:07.75,Default,,0,0,0,,{\\an8}第一句\\N第二行");
+    expect(parseTranscriptCues(shifted, "ass")).toEqual([{ start: 5.25, end: 7.75, text: "第一句\n第二行" }]);
   });
 });
