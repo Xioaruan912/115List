@@ -335,3 +335,43 @@ it("does not write progress on pause, end or unmount in a private incognito sess
   view.unmount();
   expect(write).not.toHaveBeenCalled();
 });
+
+it.each(["incognito", "lock"])("rechecks private playback permissions on exit after %s", async reason => {
+  const { PrivateCinema } = await import("./PrivateCinema");
+  const { setAdultToken } = await import("../api/adult");
+  const cloud = vi.fn().mockResolvedValue(entry("private-session"));
+  const write = vi.spyOn(adult, "progress").mockResolvedValue({ ok: true });
+  vi.spyOn(adult, "library").mockResolvedValue({ items: [], blur: true, aspect: "landscape", paths: [] });
+  const renderSession = (incognito: boolean) => <PrivateCinema.Provider value={{
+    incognito, autoplay: false, setAutoplay: vi.fn(), queue: [], change: vi.fn(), folders: [],
+    play: vi.fn(), lock: vi.fn(), busy: false,
+  }}>{player(cloud, "/synthetic/session.mp4")}</PrivateCinema.Provider>;
+  setAdultToken("session");
+  try {
+    const view = render(renderSession(false));
+    await ticketAt("private-session");
+    fireEvent.loadedMetadata(video());
+    video().currentTime = 38;
+    if (reason === "lock") setAdultToken("");
+    else view.rerender(renderSession(true));
+    fireEvent.pause(video());
+    view.unmount();
+    expect(write).not.toHaveBeenCalled();
+  } finally {
+    setAdultToken("");
+  }
+});
+
+it("does not persist the selected subtitle path while waiting for private cloud metadata", async () => {
+  const { preferSubtitle, rememberedSubtitleTrack } = await import("../lib/subtitles");
+  const path = "/synthetic/private-film.mp4";
+  const name = "private-film.zh.srt";
+  preferSubtitle(name);
+  vi.spyOn(adult, "library").mockResolvedValue({ items: [], blur: true, aspect: "landscape", paths: [] });
+  const cloud = vi.fn().mockResolvedValue({ ...entry("private-sub"), private: true });
+  render(<VideoPlayer path={path} src={playable} fallback={playable} thumb="" cloud={cloud}
+    subtitles={{ tracks: [{ name, format: "srt", label: "中文", rank: 1 }], urlOf: () => "" }}
+    onDownload={vi.fn()} onCopy={vi.fn()} />);
+  await ticketAt("private-sub");
+  expect(rememberedSubtitleTrack(path)).toBeNull();
+});

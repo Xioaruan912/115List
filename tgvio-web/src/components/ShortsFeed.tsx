@@ -1,3 +1,6 @@
+import { PlaybackDiagnostics, usePlaybackClock } from "./PlaybackDiagnostics";
+import { bufferAhead, connectionHints, preloadLevel } from "../lib/playbackHealth";
+import { ShortStandby } from "../lib/shortStandby";
 import { shortSwipeRelease } from "../lib/shortSwipe";
 import { ShortPreview } from "./ShortPreview";
 import { ShortQueue } from "./ShortQueue";
@@ -195,7 +198,13 @@ export function ShortsFeed({
   const readyIdentity = useRef("");
   const failedOrigin = useRef("");
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
-  const warmedFrame = useRef<{ id: string; frame: HTMLCanvasElement } | null>(null);
+  const [slot, setSlot] = useState(0);
+  const [prepared, setPrepared] = useState(false);
+  const spare = useRef<HTMLVideoElement>(null);
+  const standby = useRef<ShortStandby | null>(null);
+  const promotion = useRef<ShortStandby | null>(null);
+  const clock = usePlaybackClock(videoRef, identity);
+  useEffect(() => () => { promotion.current?.release(); }, []);
   const preloadCache = useRef(new ShortPlayCache());
   const watchedSentRef = useRef<Set<string>>(new Set());
   const gestureRef = useRef<{
@@ -354,7 +363,16 @@ export function ShortsFeed({
 
   const go = useCallback((delta: number) => {
     direction.current = delta < 0 ? -1 : 1;
-    if (items.length > 1) wantsPlayback.current = true;
+    if (items.length > 1) {
+      wantsPlayback.current = true;
+      const target = items[(index + delta + items.length) % items.length];
+      const ready = !incognito && !dataSaver && standby.current?.take(target, qualityPref);
+      if (ready) {
+        if (promotion.current && promotion.current !== ready) promotion.current.release();
+        promotion.current = ready;
+        setSlot(previous => 1 - previous);
+      }
+    }
     setConfirmDel(false);
     setTagDrawer(false);
     setBatchDrawer(false);
@@ -366,7 +384,7 @@ export function ShortsFeed({
       if (next >= items.length) return 0;
       return next;
     });
-  }, [items.length]);
+  }, [items, index, incognito, dataSaver, qualityPref]);
 
   // Keep the release transform on the compositor. A second swipe accepts the
   // previous destination immediately, even if its last frame hasn't run yet.
@@ -478,7 +496,14 @@ export function ShortsFeed({
     const ctrl = new AbortController();
     const v = videoRef.current;
     readyIdentity.current = "";
-    if (v) {
+    const rawWarm = promotion.current;
+    const warm = rawWarm && !fresh && !dataSaver && rawWarm.video === v && rawWarm.matches(current, sourcePref) && !v.error && v.readyState >= 2 ? rawWarm : null;
+    if (rawWarm && !warm) {
+      rawWarm.release();
+      promotion.current = null;
+    }
+    setPrepared(!!warm);
+    if (v && !warm) {
       v.pause();
       v.removeAttribute("src");
       v.load();
@@ -499,6 +524,10 @@ export function ShortsFeed({
     setScrubTime(null);
     setScrubBaseTime(null);
     setDuration(current.duration || 0);
+    if (warm) {
+      setPlayState({ attempt, info: warm.info });
+      return;
+    }
     const opening = fresh || dataSaver
       ? shorts.play(current.key, dataSaver ? undefined : qualityPref, {
         signal: ctrl.signal, saver: dataSaver || undefined, fresh: fresh || undefined,
@@ -519,82 +548,100 @@ export function ShortsFeed({
     return () => { alive = false; ctrl.abort(); };
   }, [attempt, reload]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Priority-gated neighbor byte prewarm: runs only while current stream is healthy.
-  const streamHealthy = playing && hasFrame && (!waiting || bufferedEnd - time >= 2.5);
+  // Protect the active buffer first. Rapid swipes never start a speculative
+  // decoder, and changing direction drops the old neighbour immediately.
+  const streamHealthy = playing && hasFrame && !waiting && !failed && !blocked && !queueOpen
+    && (bufferedEnd - time >= 3 || (duration > 0 && bufferedEnd >= duration - .2));
   useEffect(() => {
-    if (dataSaver || !current || !streamHealthy || items.length <= 1 || document.hidden) return;
-    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
-    if (connection?.saveData || connection?.effectiveType?.includes("2g")) return;
+    if (dataSaver || incognito || !current || !streamHealthy || items.length <= 1 || document.hidden) return;
+    const connection = connectionHints();
     const ctrl = new AbortController();
-    let probe: HTMLVideoElement | undefined;
-    const releaseProbe = () => {
-      if (!probe) return;
-      probe.onloadeddata = null;
-      probe.removeAttribute("src");
-      probe.load();
-      probe = undefined;
+    let candidate: ShortStandby | undefined;
+    const stop = () => {
+      ctrl.abort();
+      candidate?.discard();
+      if (standby.current === candidate) standby.current = null;
     };
     const run = async () => {
-      const plan = warmPlan(items.length, index, direction.current);
-      const limited = connection?.effectiveType === "3g" || originOnly;
-      for (const [rank, target] of plan.slice(0, limited ? 1 : 3).entries()) {
+      const v = videoRef.current;
+      const level = preloadLevel();
+      if (!v || v.paused || v.seeking || document.hidden || level === "off" || ctrl.signal.aborted) return;
+      if (bufferAhead(v) < Math.min(3, v.duration - v.currentTime - .2)) return;
+      const [target] = warmPlan(items.length, index, direction.current);
+      const near = items[target];
+      if (!near || near.key === current.key) return;
+      try {
+        const info = await getPlay(near, ctrl.signal);
         if (ctrl.signal.aborted || document.hidden) return;
-        const segs = !limited && !rank ? 2 : 1;
-        const near = items[target];
-        if (!near || near.key === current.key) continue;
-        if (near.thumb) {
-          const img = new Image();
-          img.src = adultImageSrc(near.thumb);
+        if (level === "full" && spare.current) {
+          candidate = new ShortStandby(spare.current, near, info, qualityPref);
+          standby.current = candidate;
+          await candidate.prepare(near.size);
+        } else if (!originOnly) {
+          await prefetchHlsSegments(info.ticket, info.qualities, qualityPref, 1, ctrl.signal);
         }
-        try {
-          const info = await getPlay(near, ctrl.signal);
-          if (ctrl.signal.aborted) return;
-          // For direct playback only, ask the browser for metadata. Some engines
-          // decode the first frame too. Keep one downscaled frame in memory.
-          if (!rank && info.origin_url && (originOnly || !info.ticket) && connection?.effectiveType !== "3g"
-            && !incognito && warmedFrame.current?.id !== shortIdentity(near)) {
-            probe = document.createElement("video");
-            probe.preload = "metadata";
-            probe.muted = true;
-            probe.playsInline = true;
-            probe.onloadeddata = () => {
-              if (!probe || !probe.videoWidth || ctrl.signal.aborted) return;
-              const frame = document.createElement("canvas");
-              const scale = Math.min(1, 640 / Math.max(probe.videoWidth, probe.videoHeight));
-              frame.width = Math.round(probe.videoWidth * scale);
-              frame.height = Math.round(probe.videoHeight * scale);
-              const context = frame.getContext("2d");
-              if (context) {
-                context.drawImage(probe, 0, 0, frame.width, frame.height);
-                warmedFrame.current = { id: shortIdentity(near), frame };
-              }
-              releaseProbe();
-            };
-            probe.src = apiBase + info.origin_url;
-          }
-          if (!originOnly) await prefetchHlsSegments(info.ticket, info.qualities, qualityPref, segs, ctrl.signal);
-        } catch {
-          // Best-effort neighbor warm; never surface background errors.
-        }
-      }
+      } catch { stop(); }
     };
-    const timer = setTimeout(() => void run(), 180);
-    return () => { clearTimeout(timer); ctrl.abort(); releaseProbe(); };
-  }, [dataSaver, streamHealthy, current?.key, index, items, qualityPref, getPlay]); // eslint-disable-line react-hooks/exhaustive-deps
+    const timer = window.setTimeout(() => void run(), 360);
+    document.addEventListener("visibilitychange", stop);
+    connection?.addEventListener?.("change", stop);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", stop);
+      connection?.removeEventListener?.("change", stop);
+      stop();
+    };
+  }, [incognito, dataSaver, streamHealthy, identity, index, items, qualityPref, getPlay, originOnly]);
 
   // Mid-clip stall rescue: downgrade fixed high bitrate to ABR auto if buffering stalls.
   useEffect(() => {
-    if (dataSaver || !hasFrame || !waiting || failed || blocked) return;
-    if (!qualityPref || qualityPref === "origin" || (playInfo?.qualities?.length ?? 0) <= 1) return;
+    if (dataSaver || !playing || !hasFrame || !waiting || failed || blocked || usingOrigin) return;
+    if (!qualityPref || qualityPref === "auto" || qualityPref === "origin" || (playInfo?.qualities?.length ?? 0) <= 1) return;
     const timer = window.setTimeout(() => {
-      readTime(videoRef.current);
+      const v = videoRef.current;
+      if (!v || v.seeking || v.paused || document.hidden || !navigator.onLine || bufferAhead(v) > 1) return;
+      readTime(v);
       setAbrHeight(0);
       setQualityPref("");
-      try { localStorage.setItem(QUALITY_KEY, ""); } catch { /* ignore */ }
       setNotice("缓存跟不上，已切至智能流畅模式");
     }, 3800);
     return () => clearTimeout(timer);
-  }, [dataSaver, hasFrame, waiting, failed, blocked, qualityPref, playInfo]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [dataSaver, hasFrame, waiting, failed, blocked, qualityPref, playInfo, playing, usingOrigin]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const applyMetadata = (v: HTMLVideoElement) => {
+    readyIdentity.current = identity;
+    v.volume = volume;
+    v.muted = muted;
+    v.playbackRate = speed;
+    const dur = v.duration || current.duration || 0;
+    setDuration(dur);
+    if (v.videoWidth > 0 && v.videoHeight > 0) {
+      setNaturalSize({ w: v.videoWidth, h: v.videoHeight });
+      if (!incognito && (!current.width || !current.height || !current.duration)) {
+        client.setQueryData<ShortsListResp>(["shorts-list"], old => {
+          if (!old) return old;
+          return {
+            ...old,
+            items: old.items.map(x => (x.key === current.key
+              ? { ...x, width: v.videoWidth, height: v.videoHeight, duration: x.duration || dur }
+              : x)),
+          };
+        });
+        void shorts.markWatched(current.key, {
+          meta_only: true,
+          width: v.videoWidth,
+          height: v.videoHeight,
+          duration: dur || undefined,
+        }).catch(() => undefined);
+      }
+    }
+    const seek = pendingSeekRef.current;
+    if (seek?.identity === identity && Number.isFinite(v.duration) && v.duration > 0) {
+      v.currentTime = Math.min(v.duration, seek.seconds);
+      setTime(v.currentTime);
+      pendingSeekRef.current = null;
+    }
+  };
 
   // Attach HLS stream (with synchronous module attach, ABR master playlist, and origin fallback).
   useEffect(() => {
@@ -603,6 +650,16 @@ export function ShortsFeed({
     hlsRef.current?.destroy();
     hlsRef.current = null;
     let cancelled = false;
+    const warm = promotion.current;
+    promotion.current = null;
+    const adopted = warm && warm.video === v && warm.info === playInfo && !v.error && v.readyState >= 2 ? warm : null;
+    if (warm && !adopted) { warm.release(); setPrepared(false); }
+    if (adopted) {
+      applyMetadata(v);
+      setHasFrame(true);
+      setWaiting(false);
+      if (v.buffered.length) setBufferedEnd(v.buffered.end(v.buffered.length - 1));
+    }
 
     const start = () => {
       v.volume = volume;
@@ -659,7 +716,11 @@ export function ShortsFeed({
       v.load();
     };
     if (stream.mode === "none") {
-      if (!startOrigin()) terminal(dataSaver ? "没有可用的 720p 或更低转码，省流模式不会播放原画。"
+      if (adopted) {
+        setUsingOrigin(true);
+        nativeErrorRef.current = () => terminal("原画中断，可以改用自动画质。", originOnly);
+        start();
+      } else if (!startOrigin()) terminal(dataSaver ? "没有可用的 720p 或更低转码，省流模式不会播放原画。"
         : failedOrigin.current === identity ? "没有可用的云端转码，暂未重新尝试原画。" : "");
       return cleanup;
     }
@@ -669,8 +730,7 @@ export function ShortsFeed({
     const playlist = stream.playlistUrl;
     const native = v.canPlayType("application/vnd.apple.mpegurl") !== "" && /Apple/.test(navigator.vendor);
     if (native) {
-      v.src = playlist;
-      v.load();
+      if (!adopted) { v.src = playlist; v.load(); }
       start();
     } else {
       const attachHls = (Hls: typeof import("hls.js").default) => {
@@ -680,9 +740,9 @@ export function ShortsFeed({
           else finish();
           return;
         }
-        const hls = dataSaver
+        const hls = adopted?.hls ?? (dataSaver
           ? new Hls({ startFragPrefetch: false, maxBufferLength: 12, maxMaxBufferLength: 20, backBufferLength: 4 })
-          : createOptimizedHls(Hls, "short");
+          : createOptimizedHls(Hls, "short"));
         hlsRef.current = hls;
         let mediaRetries = 0;
         hls.on(Hls.Events.LEVEL_SWITCHED, (_e, data) => {
@@ -699,8 +759,10 @@ export function ShortsFeed({
             recover(data.response?.code);
           } else finish();
         });
-        hls.loadSource(playlist);
-        hls.attachMedia(v);
+        if (!adopted?.hls) {
+          hls.loadSource(playlist);
+          hls.attachMedia(v);
+        }
         start();
       };
 
@@ -1019,9 +1081,9 @@ export function ShortsFeed({
     && isHorizontalClip && vh / 2 - vw * 0.32 >= 270;
 
   return createPortal(
-    <div ref={feedRef} tabIndex={-1} className="fixed inset-0 z-[75] select-none overflow-hidden bg-black text-white outline-none" role="dialog" aria-modal="true" aria-label="短视频刷片" onWheel={onFeedWheel}>
+    <div ref={feedRef} tabIndex={-1} className="fixed inset-0 z-[75] select-none overflow-clip bg-black text-white outline-none" role="dialog" aria-modal="true" aria-label="短视频刷片" onWheel={onFeedWheel}>
       <motion.div
-        className="absolute overflow-hidden bg-black"
+        className="absolute overflow-clip bg-black"
         animate={landscape
           ? { left: (vw - vh) / 2, top: (vh - vw) / 2, width: vh, height: vw, rotate: 90 }
           : { left: 0, top: 0, width: vw, height: vh, rotate: 0 }}
@@ -1127,92 +1189,65 @@ export function ShortsFeed({
               <img src={thumbUrl} alt="" aria-hidden className="pointer-events-none absolute inset-0 size-full scale-110 object-cover opacity-28 blur-lg" />
             )}
 
-            <video
-              ref={videoRef}
-              playsInline
-              loop={loop}
-              preload={dataSaver ? "metadata" : "auto"}
-              className={`relative size-full ${fitMode === "cover" ? "object-cover" : "object-contain"}`}
-              onLoadedMetadata={e => {
-                const v = e.currentTarget;
-                readyIdentity.current = identity;
-                v.volume = volume;
-                v.muted = muted;
-                v.playbackRate = speed;
-                const dur = v.duration || current.duration || 0;
-                setDuration(dur);
-                if (v.videoWidth > 0 && v.videoHeight > 0) {
-                  setNaturalSize({ w: v.videoWidth, h: v.videoHeight });
-                  if (!incognito && (!current.width || !current.height || !current.duration)) {
-                    client.setQueryData<ShortsListResp>(["shorts-list"], old => {
-                      if (!old) return old;
-                      return {
-                        ...old,
-                        items: old.items.map(x => (x.key === current.key
-                          ? { ...x, width: v.videoWidth, height: v.videoHeight, duration: x.duration || dur }
-                          : x)),
-                      };
-                    });
-                    void shorts.markWatched(current.key, {
-                      meta_only: true,
-                      width: v.videoWidth,
-                      height: v.videoHeight,
-                      duration: dur || undefined,
-                    }).catch(() => undefined);
+            {[0, 1].map(i => (i === slot ? (
+              <video
+                key={i}
+                ref={videoRef}
+                playsInline
+                muted={muted}
+                loop={loop}
+                preload={dataSaver ? "metadata" : "auto"}
+                className={`relative size-full ${fitMode === "cover" ? "object-cover" : "object-contain"}`}
+                onLoadedMetadata={e => { if (playInfo) applyMetadata(e.currentTarget); }}
+                onLoadedData={() => setHasFrame(true)}
+                onPlay={e => {
+                  if (document.hidden) { e.currentTarget.pause(); return; }
+                  e.currentTarget.playbackRate = holdRef.current.active ? 2 : speed;
+                  setPlaying(true);
+                  setBlocked(false);
+                }}
+                onPause={() => setPlaying(false)}
+                onPlaying={() => { setHasFrame(true); setWaiting(false); setFailed(false); setBlocked(false); }}
+                onWaiting={() => setWaiting(true)}
+                onCanPlay={() => setWaiting(false)}
+                onProgress={e => {
+                  const v = e.currentTarget;
+                  setBufferedEnd(v.currentTime + bufferAhead(v));
+                }}
+                onTimeUpdate={e => {
+                  const v = e.currentTarget;
+                  if (readyIdentity.current !== identity || v.seeking || !playInfo) return;
+                  const t = v.currentTime;
+                  // A locally cached original may not emit a progress event after metadata.
+                  setBufferedEnd(t + bufferAhead(v));
+                  const sample = viewing.current;
+                  const delta = t - sample.last;
+                  if (!incognito && !v.paused && delta > 0 && delta < 1.5) sample.seconds += delta;
+                  sample.last = t;
+                  sample.duration = v.duration;
+                  if (explicitSeek.current?.identity === identity) {
+                    if (Math.abs(t - explicitSeek.current.seconds) > 1) return;
+                    explicitSeek.current = null;
                   }
-                }
-                const seek = pendingSeekRef.current;
-                if (seek?.identity === identity && Number.isFinite(v.duration) && v.duration > 0) {
-                  v.currentTime = Math.min(v.duration, seek.seconds);
-                  setTime(v.currentTime);
-                  pendingSeekRef.current = null;
-                }
-              }}
-              onLoadedData={() => setHasFrame(true)}
-              onPlay={e => {
-                if (document.hidden) { e.currentTarget.pause(); return; }
-                e.currentTarget.playbackRate = holdRef.current.active ? 2 : speed;
-                setPlaying(true);
-                setBlocked(false);
-              }}
-              onPause={() => setPlaying(false)}
-              onPlaying={() => { setHasFrame(true); setWaiting(false); setFailed(false); setBlocked(false); }}
-              onWaiting={() => setWaiting(true)}
-              onCanPlay={() => setWaiting(false)}
-              onProgress={e => {
-                const b = e.currentTarget.buffered;
-                if (b.length > 0) setBufferedEnd(b.end(b.length - 1));
-              }}
-              onTimeUpdate={e => {
-                const v = e.currentTarget;
-                if (readyIdentity.current !== identity || v.seeking || !playInfo) return;
-                const t = v.currentTime;
-                const sample = viewing.current;
-                const delta = t - sample.last;
-                if (!incognito && !v.paused && delta > 0 && delta < 1.5) sample.seconds += delta;
-                sample.last = t;
-                sample.duration = v.duration;
-                if (explicitSeek.current?.identity === identity) {
-                  if (Math.abs(t - explicitSeek.current.seconds) > 1) return;
-                  explicitSeek.current = null;
-                }
-                setTime(t);
-                recordPosition(t);
-                if (t >= 5) markWatchedOnce(current.key);
-              }}
-              onSeeked={e => {
-                if (readyIdentity.current === identity && explicitSeek.current?.identity === identity
-                  && Math.abs(e.currentTarget.currentTime - explicitSeek.current.seconds) <= 1) explicitSeek.current = null;
-              }}
-              onEnded={() => {
-                if (playInfo) { explicitSeek.current = null; markWatchedOnce(current.key); recordPosition(0); }
-                if (!loop && !document.hidden && !queueOpen && !settling.current?.delta) go(1);
-              }}
-              onError={() => {
-                if (playInfo && !hlsRef.current && videoRef.current?.getAttribute("src")) nativeErrorRef.current?.();
-              }}
-            />
-
+                  setTime(t);
+                  recordPosition(t);
+                  if (t >= 5) markWatchedOnce(current.key);
+                }}
+                onSeeked={e => {
+                  if (readyIdentity.current === identity && explicitSeek.current?.identity === identity
+                    && Math.abs(e.currentTarget.currentTime - explicitSeek.current.seconds) <= 1) explicitSeek.current = null;
+                }}
+                onEnded={() => {
+                  if (playInfo) { explicitSeek.current = null; markWatchedOnce(current.key); recordPosition(0); }
+                  if (!loop && !document.hidden && !queueOpen && !settling.current?.delta) go(1);
+                }}
+                onError={() => {
+                  if (playInfo && !hlsRef.current && videoRef.current?.getAttribute("src")) nativeErrorRef.current?.();
+                }}
+              />
+            ) : (
+              <video key={i} ref={spare} playsInline muted preload="none" aria-hidden="true" className="pointer-events-none absolute size-px opacity-0" />
+            )))}
             {/* Cover-to-Frame Crossfade Overlay */}
             {thumbUrl && !failed && (
               <img
@@ -1223,16 +1258,6 @@ export function ShortsFeed({
                 className={`pointer-events-none absolute inset-0 size-full transition-opacity duration-200 ${fitMode === "cover" ? "object-cover" : "object-contain"} ${hasFrame ? "opacity-0" : "opacity-100"}`}
               />
             )}
-
-            {!dataSaver && !failed && !hasFrame && warmedFrame.current?.id === identity &&
-              <canvas aria-hidden className={`pointer-events-none absolute inset-0 size-full ${fitMode === "cover" ? "object-cover" : "object-contain"}`}
-                ref={node => {
-                  const warm = warmedFrame.current;
-                  if (!node || warm?.id !== identity) return;
-                  node.width = warm.frame.width;
-                  node.height = warm.frame.height;
-                  node.getContext("2d")?.drawImage(warm.frame, 0, 0);
-                }} />}
 
             {/* Tap & Hold-2x Surface */}
             <div
@@ -1649,6 +1674,8 @@ export function ShortsFeed({
                   <button className="h-11 flex-1 rounded-xl bg-white/10 text-sm" onClick={() => { setSettingsDrawer(false); setLocked(true); }}><LockSimpleIcon className="mr-1 inline" />防误触</button>
                   {onLock && <button className="h-11 flex-1 rounded-xl bg-white/10 text-sm" onClick={onLock}>立即上锁</button>}
                 </div>
+                <PlaybackDiagnostics video={videoRef} clock={clock} quality={qualityLabel} prepared={prepared}
+                  bitrate={isAutoQuality ? playInfo?.qualities?.find(q => qualityShortSide(q) === abrHeight)?.bandwidth : activeQuality?.bandwidth} />
                 <label className="flex min-h-10 items-center justify-between text-sm">左侧竖滑调节亮度
                   <input className="size-5" type="checkbox" checked={sideGestures} onChange={e => setSideGestures(e.target.checked)} />
                 </label>

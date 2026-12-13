@@ -1,3 +1,4 @@
+import { connectionHints, preloadLevel } from "./playbackHealth";
 import type Hls from "hls.js";
 import type { CloudQuality } from "../api/fs";
 import { apiBase } from "./config";
@@ -25,13 +26,16 @@ export function getCachedHls(): typeof Hls | null {
 }
 
 export function createOptimizedHls(HlsCtor: typeof Hls, kind: "short" | "long"): Hls {
+  const limited = preloadLevel() !== "full";
+  const downlink = connectionHints()?.downlink;
+  const estimate = downlink && downlink > 0 ? Math.max(350_000, Math.min(4_500_000, downlink * 750_000)) : 4_500_000;
   return new HlsCtor({
     startFragPrefetch: true,
     capLevelToPlayerSize: true,
     maxBufferLength: kind === "short" ? 45 : 60,
     maxMaxBufferLength: kind === "short" ? 90 : 120,
     backBufferLength: kind === "short" ? 20 : 30,
-    abrEwmaDefaultEstimate: 4_500_000,
+    abrEwmaDefaultEstimate: limited ? Math.min(1_200_000, estimate) : estimate,
     abrBandWidthFactor: 0.85,
     fragLoadingMaxRetry: 4,
     manifestLoadingMaxRetry: 3,

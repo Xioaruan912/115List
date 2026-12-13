@@ -45,6 +45,7 @@ export function setAdultPaths(paths: string[]): void {
 }
 
 export function clearAdultSession(): void {
+  setAdultToken("");
   try {
     sessionStorage.removeItem(ADULT_TOKEN_KEY);
     sessionStorage.removeItem(ADULT_PATHS_KEY);
@@ -111,13 +112,27 @@ export function consumeSeekTarget(path: string): number | null {
 }
 
 let adultTokenMem = "";
+let progressController = new AbortController();
+
+export function privateProgressSignal(): AbortSignal {
+  return progressController.signal;
+}
+
+// Lock, profile changes and incognito must also revoke delayed progress writes.
+export function cancelPrivateProgress(): void {
+  progressController.abort();
+  progressController = new AbortController();
+}
 
 export function getAdultToken(): string {
   return adultTokenMem;
 }
 
 export function setAdultToken(token: string): void {
-  if (!token || token !== adultTokenMem) seekTarget = null;
+  if (!token || token !== adultTokenMem) {
+    seekTarget = null;
+    cancelPrivateProgress();
+  }
   adultTokenMem = token;
   try { sessionStorage.removeItem(ADULT_TOKEN_KEY); } catch { /* ignore */ }
 }
@@ -455,7 +470,7 @@ export const adult = {
     post<{ ok: boolean }>("/tgvio/adult/folder", { key, folder, add }, adultQuery()),
   star: (key: string, starred: boolean) => post<{ item: AdultItem }>("/tgvio/adult/star", { key, starred }, adultQuery()),
   progress: (pathOrKey: { key?: string; path?: string }, pos: number, dur: number) =>
-    post<{ ok: boolean; item?: AdultItem }>("/tgvio/adult/progress", { ...pathOrKey, pos, dur }, adultQuery()),
+    post<{ ok: boolean; item?: AdultItem }>("/tgvio/adult/progress", { ...pathOrKey, pos, dur }, adultQuery(), privateProgressSignal()),
   clearProgress: (keys?: string[]) =>
     post<{ cleared: number }>("/tgvio/adult/progress/clear", { keys: keys ?? [] }, adultQuery()),
   bookmarks: (pathOrKey: { key?: string; path?: string }, bookmarks: AdultBookmark[]) =>

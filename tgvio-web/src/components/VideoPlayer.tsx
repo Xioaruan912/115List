@@ -1,8 +1,9 @@
+import { PlaybackDiagnostics, usePlaybackClock } from "./PlaybackDiagnostics";
+import { bufferAhead, preloadLevel } from "../lib/playbackHealth";
 import { PrivateCinema, MovieQueue } from "./PrivateCinema";
 import { ShortPreview } from "./ShortPreview";
 import { ListBulletsIcon, XIcon } from "@phosphor-icons/react";
-import { savePrivatePosition } from "../lib/privatePlayback";
-import { queryClient } from "../lib/query";
+import { privatePlaybackItem, savePrivatePosition, updatePrivateItem } from "../lib/privatePlayback";
 import "../styles/playback.css";
 import {
   ArrowCounterClockwiseIcon, ArrowClockwiseIcon, BookmarkSimpleIcon, CameraIcon, CaretLeftIcon, CheckIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, FlipHorizontalIcon, FrameCornersIcon, LockOpenIcon, LockSimpleIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, RepeatIcon, ScreencastIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
@@ -10,7 +11,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { adult, adultImageSrc, getAdultToken, consumeSeekTarget, isAdultPath, type AdultBookmark } from "../api/adult";
+import { adult, adultImageSrc, getAdultToken, privateProgressSignal, consumeSeekTarget, isAdultPath, type AdultBookmark } from "../api/adult";
 import { videoStreams, type CloudQuality, type CloudVideo, type EmbeddedSubStream } from "../api/fs";
 import { hasExplicitPassword } from "../hooks/useDir";
 import { useIsMobile } from "../hooks/useMedia";
@@ -268,6 +269,9 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   const cinema = useContext(PrivateCinema);
   const privateSession = !!cinema;
   const incognito = !!cinema?.incognito;
+  // Keep the signal from the opening session. Locking revokes it before
+  // the viewer unmounts, even if a different session is already active.
+  const writeSignal = useMemo(() => privateProgressSignal(), [path, incognito]);
   const next = cinema ? cinema.next : directoryNext;
   const [queueOpen,setQueueOpen] = useState(false);
   const [brightness,setBrightness] = useState(1);
@@ -277,6 +281,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   const root = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLVideoElement>(null);
+  const clock = usePlaybackClock(ref, path);
   const isMobile = useIsMobile();
   const [url, setUrl] = useState(src);
   const [phase, setPhase] = useState<Phase>("loading");
@@ -385,10 +390,14 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     };
   }, [sidecarTracks, subtitles, cloudInfo?.ticket, cloudInfo?.subtitles, embeddedStreams]);
 
+  // A cloud ticket can mark a file private after the component mounts.
+  // Keep subtitle selection in memory until we know the path may be stored.
+  const sensitiveMedia = privateSession || isAdultPath(path) || hasExplicitPassword(path) || !!cloudInfo?.private;
+  const rememberTrack = !sensitiveMedia && !incognito && cloudInfo !== undefined;
   const [trackName, setTrackName] = useState<string | null>(() => {
     if (subtitlesOff()) return null;
     const names = tracks.map(t => t.name);
-    const rem = rememberedSubtitleTrack(path);
+    const rem = rememberTrack ? rememberedSubtitleTrack(path) : null;
     return (rem && names.includes(rem)) ? rem : (tracks[0]?.name ?? null);
   });
   const [localSub, setLocalSub] = useState<{ track: SubtitleTrack; content: string } | null>(null);
@@ -405,18 +414,18 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     if (savedSub) {
       setLocalSub(null);
       setTrackName(savedSub);
-      rememberSubtitleTrack(path, savedSub);
+      if (rememberTrack) rememberSubtitleTrack(path, savedSub);
       return;
     }
     if (subtitlesOff()) return;
-    const rem = rememberedSubtitleTrack(path);
+    const rem = rememberTrack ? rememberedSubtitleTrack(path) : null;
     if (rem && names.includes(rem)) {
       if (trackName !== rem) setTrackName(rem);
       return;
     }
     if (trackName && names.includes(trackName)) return;
     setTrackName(tracks[0]?.name ?? null);
-  }, [trackNames, path]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [trackNames, path, rememberTrack]); // eslint-disable-line react-hooks/exhaustive-deps
   const folderKey = path.slice(0, Math.max(1, path.lastIndexOf("/")));
   const [subDelay, setSubDelay] = useState(() => loadSubDelay(folderKey));
   const [subMenu, setSubMenu] = useState(false);
@@ -544,7 +553,6 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     next.play();
   };
   const [element, setElement] = useState<HTMLVideoElement | null>(null);
-  const sensitiveMedia = privateSession || isAdultPath(path) || hasExplicitPassword(path);
   const sessionMeta = sensitiveMedia ? { title: "视频播放" } : (meta ?? { title: path.split("/").pop() ?? "", artwork: thumb });
   useMediaSession(element, sessionMeta, playing, next ? playNext : undefined);
   const cast = useCast(element);
@@ -811,12 +819,28 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
 
   useEffect(() => {
     const id = cinema?.next ? cinema.queue[cinema.queue.findIndex(it => it.key === cinema.current?.key) + 1]?.key : next?.title;
-    if (!id || !next?.prewarm || nextPrewarmedRef.current === id || duration <= 60 || hidden || (privateSession && (!playing || waiting))) return;
+    if (!id || !next?.prewarm || nextPrewarmedRef.current === id || duration <= 60 || hidden || !playing || waiting || incognito || document.hidden || preloadLevel() === "off") return;
     if (time / duration >= 0.85 || duration - time <= 90) {
       nextPrewarmedRef.current = id;
       next.prewarm();
     }
-  }, [next, time, duration, cinema, hidden, privateSession, playing, waiting]);
+  }, [next, time, duration, cinema, hidden, incognito, playing, waiting]);
+
+  // A fixed rendition can outgrow the current connection. Use the existing
+  // checkpoint handoff once per stall without changing the user's saved choice.
+  useEffect(() => {
+    if (source?.kind !== "cloud" || !cloudInfo || phase !== "ready" || !playing || !waiting || scrubbing || hidden) return;
+    const options = cloudInfo.qualities.filter(q => qualityShortSide(q) > 0 && qualityShortSide(q) <= 1080);
+    if (options.length < 2 || !options.some(q => qualityShortSide(q) < qualityShortSide(source.quality))) return;
+    const timer = window.setTimeout(() => {
+      const v = ref.current;
+      const r = recovery.current;
+      if (!v || v.paused || v.seeking || v.ended || document.hidden || navigator.onLine === false || !shouldPlay.current ||
+          r.queued || r.request || r.restoring || r.waitForNetwork || bufferAhead(v) > 1) return;
+      switchTo({ kind: "abr", seed: bestCloud(options) }, "缓冲较慢，本次改用自动画质", false);
+    }, 5500);
+    return () => window.clearTimeout(timer);
+  }, [source, cloudInfo, phase, playing, waiting, scrubbing, hidden, switchTo]);
 
   // Nothing arriving for a long while: offer the way out, without stopping the attempt.
   useEffect(() => {
@@ -857,15 +881,12 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   // Read the element before React detaches it and the source cleanup clears its timeline.
   useLayoutEffect(() => () => {
     const v = ref.current;
-    if (incognito || !v || !(v.currentTime > 0) || outroTriggeredRef.current) return;
+    if (latest.current.incognito || !v || !(v.currentTime > 0) || outroTriggeredRef.current) return;
     if (!latest.current.adultVideo) {
       persistProgressRef.current(v.currentTime, v.duration);
       return;
     }
-    const token = getAdultToken();
-    void savePrivatePosition(path, v.currentTime, v.duration).then(() => {
-      if (token && token === getAdultToken()) void queryClient.invalidateQueries({ queryKey: ["adult-library"] });
-    });
+    if (!latest.current.writeSignal.aborted) void savePrivatePosition(path, v.currentTime, v.duration);
   }, [path]);
 
   useEffect(() => {
@@ -1003,10 +1024,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     adultBookmarksRef.current = null;
     if (!adultVideo) return;
     let alive = true;
-    adult.library().then(lib => {
+    privatePlaybackItem(path).then(match => {
       if (!alive) return;
-      const clean = path.replace(/\/+$/, "");
-      const match = lib.items.find(it => it.path === clean || (it.is_dir && clean.startsWith(it.path + "/")));
       const list = match?.bookmarks ?? [];
       if (!adultBookmarksRef.current) {
         adultBookmarksRef.current = list;
@@ -1025,11 +1044,11 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   const persistProgress = useCallback((pos: number, dur: number) => {
     if (incognito) return;
     if (adultVideo) {
-      if (pos > 0 && dur > 0) void savePrivatePosition(path, pos, dur);
+      if (!writeSignal.aborted && pos > 0 && dur > 0) void savePrivatePosition(path, pos, dur);
       return;
     }
     saveProgress(path, pos, dur);
-  }, [adultVideo, path, incognito]);
+  }, [adultVideo, path, incognito, writeSignal]);
   const persistProgressRef = useRef(persistProgress);
   persistProgressRef.current = persistProgress;
 
@@ -1084,19 +1103,17 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     bookmarkWrite.current = path;
     const at = Math.max(0, Math.floor(v.currentTime));
     try {
-      let existing = adultBookmarksRef.current;
-      if (!existing) {
-        const lib = await adult.library();
-        const clean = path.replace(/\/+$/, "");
-        const match = lib.items.find(it => it.path === clean || (it.is_dir && clean.startsWith(it.path + "/")));
-        existing = match?.bookmarks ?? [];
-      }
+      const token = getAdultToken();
+      const existing = adultBookmarksRef.current ?? (await privatePlaybackItem(path))?.bookmarks ?? [];
+      if (ref.current !== v || token !== getAdultToken()) return;
       if (existing.some(b => Math.floor(b.at) === at)) {
         setNotice("该时间已有书签");
         return;
       }
       const nextList = [...existing, { at, label: formatClock(at) }].sort((a, b) => a.at - b.at);
-      await adult.bookmarks({ path }, nextList);
+      const { item } = await adult.bookmarks({ path }, nextList);
+      if (token !== getAdultToken()) return;
+      if (item) updatePrivateItem(item.key, { bookmarks: nextList });
       if (ref.current !== v) return;
       adultBookmarksRef.current = nextList;
       setBookmarks(nextList);
@@ -1108,8 +1125,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     }
   }, [adultVideo, path]);
 
-  const latest = useRef({ playNext, tracks, speed, locked, adultVideo, addAdultBookmark, toggleFit, applySpeed, captureScreenshot });
-  latest.current = { playNext, tracks, speed, locked, adultVideo, addAdultBookmark, toggleFit, applySpeed, captureScreenshot };
+  const latest = useRef({ playNext, tracks, speed, locked, adultVideo, incognito, writeSignal, addAdultBookmark, toggleFit, applySpeed, captureScreenshot });
+  latest.current = { playNext, tracks, speed, locked, adultVideo, incognito, writeSignal, addAdultBookmark, toggleFit, applySpeed, captureScreenshot };
 
   useEffect(() => {
     if (!carryFullscreen) return;
@@ -1965,7 +1982,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
               delay={subDelay} style={subStyle} mobileSheet={!cssLandscape && isMobile} open={subMenu}
               embeddedHint={embeddedHint}
               onOpen={open => { if (open) closeAllMenus(); setSubMenu(open); }}
-              onPick={picked => { setLocalSub(null); setTrackName(picked?.name ?? null); rememberSubtitleTrack(path, picked?.name ?? null); setSubtitlesOff(!picked); setSubMenu(false); }}
+              onPick={picked => { setLocalSub(null); setTrackName(picked?.name ?? null); if (rememberTrack) rememberSubtitleTrack(path, picked?.name ?? null); setSubtitlesOff(!picked); setSubMenu(false); }}
               onDelay={value => setSubDelay(saveSubDelay(folderKey, value))}
               onStyle={updateSubStyle}
               onPickLocal={onPickLocalSub}
@@ -1996,6 +2013,10 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
                 const mobileSheet = !cssLandscape && isMobile;
                 const toolsBody = (
                   <>
+                    <PlaybackDiagnostics video={ref} clock={clock}
+                      quality={!source ? "" : source.kind === "origin" ? "原画" : source.kind === "abr" ? "自动" : source.quality.name}
+                      bitrate={source?.kind === "cloud" ? source.quality.bandwidth : source?.kind === "abr"
+                        ? cloudInfo?.qualities.find(q => qualityShortSide(q) === abrHeight)?.bandwidth : undefined} />
                     <div className="flex items-center justify-between gap-2 px-1 py-1.5">
                       <span className="inline-flex items-center gap-1.5 text-white/75"><FrameCornersIcon size={15} />画面填充</span>
                       <div className="flex rounded-full bg-white/10 p-0.5 text-[12px]">

@@ -15,7 +15,7 @@ import { motion } from "motion/react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { tasks } from "../api/admin";
-import { adult, adultImageSrc, getAdultToken, setAdultPaths, setSeekTarget, type AdultItem } from "../api/adult";
+import { adult, adultImageSrc, cancelPrivateProgress, getAdultToken, setAdultPaths, setSeekTarget, type AdultItem } from "../api/adult";
 import { AdultActorWorksSheet, AdultDetailSheet, AdultFollowsSheet, AdultOrganizeSheet, AdultResourceSheet } from "../components/AdultSheets";
 import { ErrorState } from "../components/ErrorState";
 import { Menu } from "../components/Menu";
@@ -128,6 +128,7 @@ export default function AdultLibrary() {
   // Always re-lock when leaving /@private or closing/reloading the page so reopening prompts for password.
   useEffect(() => {
     const lockQuietly = (): void => {
+      cancelPrivateProgress();
       if (!getAdultToken()) return;
       client.setQueryData(["adult-status"], (status: Awaited<ReturnType<typeof adult.status>> | undefined) => status && { ...status, unlocked: false, paths: [] });
       void adult.lock().catch(() => undefined);
@@ -135,8 +136,12 @@ export default function AdultLibrary() {
     window.addEventListener("pagehide", lockQuietly);
     return () => {
       window.removeEventListener("pagehide", lockQuietly);
-      if (getAdultToken()) {
-        lockQuietly();
+      const wasOpen = !!getAdultToken() || !!client.getQueryData<Awaited<ReturnType<typeof adult.status>>>(["adult-status"])?.unlocked;
+      lockQuietly();
+      if (wasOpen) {
+        client.removeQueries({ queryKey: ["shorts-list"] });
+        client.removeQueries({ queryKey: ["shorts-duplicates"] });
+        client.removeQueries({ queryKey: ["adult-offline-undone"] });
         client.removeQueries({ queryKey: ["adult-library"] });
         client.removeQueries({ queryKey: ["adult-status"] });
         client.removeQueries({ queryKey: ["adult-follows"] });
@@ -212,6 +217,7 @@ export default function AdultLibrary() {
   const suggested = useRef(new Set<string>());
   const privacy = usePrivatePrivacy(() => void lockNow(), unlocked && section === "long", "long-lock");
   useEffect(() => {
+    if (!unlocked) cancelPrivateProgress();
     if (unlocked && section === "long") return;
     setPanel(null);
     setFolder("");
@@ -255,6 +261,7 @@ export default function AdultLibrary() {
   };
   const clearContinue = async (keys?: string[]): Promise<void> => {
     try {
+      cancelPrivateProgress();
       await adult.clearProgress(keys);
       void client.invalidateQueries({ queryKey: ["adult-library"] });
       toast.info(keys && keys.length === 1 ? "已移出继续观看" : "已清空继续观看");
@@ -265,14 +272,6 @@ export default function AdultLibrary() {
   const viewerOpen = useUi(state => !!state.viewer);
   const [viewerWanted, setViewerWanted] = useState(viewerOpen);
   if (viewerOpen && !viewerWanted) setViewerWanted(true);
-
-  const prevViewerOpen = useRef(false);
-  useEffect(() => {
-    if (prevViewerOpen.current && !viewerOpen) {
-      void client.invalidateQueries({ queryKey: ["adult-library"] });
-    }
-    prevViewerOpen.current = viewerOpen;
-  }, [viewerOpen, client]);
 
   const [opening, setOpening] = useState("");
   const launch = useRef<symbol | null>(null);
@@ -694,7 +693,7 @@ export default function AdultLibrary() {
                 resetAllFilters(); setFolder(name); setViewMode("grid"); setPanel(null);
               }}><FolderIcon/><span className="truncate">{name}</span></button>)}
             </> : <div className="space-y-3">
-              <label className="flex min-h-11 items-center justify-between">无痕播放<input type="checkbox" className="size-5" checked={privacy.incognito} onChange={e => privacy.setIncognito(e.target.checked)} /></label>
+              <label className="flex min-h-11 items-center justify-between">无痕播放<input type="checkbox" className="size-5" checked={privacy.incognito} onChange={e => { if (e.target.checked) cancelPrivateProgress(); privacy.setIncognito(e.target.checked); }} /></label>
               <p className="text-sm text-muted">保留已有进度，不更新观看记录。主动添加的书签和收藏仍会保存。</p>
               <label className="flex min-h-11 items-center justify-between">切到后台后上锁<select className="field h-11 max-w-32" value={privacy.delay} onChange={e => privacy.changeDelay(Number(e.target.value))}>
                 <option value={30}>30 秒</option><option value={60}>1 分钟</option><option value={300}>5 分钟</option><option value={0}>仅遮挡</option>

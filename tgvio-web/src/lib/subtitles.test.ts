@@ -11,6 +11,20 @@ describe("subtitlesFor", () => {
     expect(tracks[0].label).toBe("简体中文");
     expect(tracks[2].label).toBe("English");
   });
+  it("keeps all languages while prioritizing the most recent complete replacement", () => {
+    const first = "Show.eng.assrt-r1790000000000000001-120.srt";
+    const second = "Show.eng.assrt-r1790000000000000002-120.srt";
+    const tracks = subtitlesFor("Show.mkv", [
+      file("Show.mkv"), file("Show.chs&eng.ass"), file("Show.eng.ass"),
+      {...file(first, "2026-12-10T14:40:00Z"), size: 120},
+      {...file(second, "2026-12-10T14:40:00Z"), size: 120},
+      {...file("Show.eng.assrt-r1790000000000000003-120.srt"), size: 50},
+      file("Show2.chs.assrt-r1790000000000000004-100.ass"),
+    ]);
+    expect(tracks.map(t => t.name)).toEqual([second, first, "Show.chs&eng.ass", "Show.eng.ass"]);
+    expect(tracks[0].label).toBe("English · 新版");
+    expect(tracks[1].label).toBe("English #2");
+  });
   it("gives a lone video every subtitle of its folder", () => {
     expect(subtitlesFor("Movie.mkv", [file("Movie.mkv"), file("简体.srt")]).map(t => t.label)).toEqual(["简体中文"]);
     expect(subtitlesFor("A.mkv", [file("A.mkv"), file("B.mkv"), file("x.srt")])).toEqual([]);

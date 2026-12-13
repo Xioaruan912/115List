@@ -275,3 +275,28 @@ describe("durable progress delivery", () => {
     } });
   });
 });
+
+describe("library watch status", () => {
+  const show = { path: "/show", kind: "tv" as const, places: ["/show", "/show/S01", "/copy"], episode_counts: [2, 1] };
+
+  it("counts distinct episodes across seasons, not aliases, editions or specials", () => {
+    progress.saveProgress("/show/S01/S01E01.mp4", 100, 100);
+    progress.saveProgress("/copy/S01E01.mkv", 100, 100);
+    progress.saveProgress("/show/S00E01.mp4", 100, 100);
+    const current = () => progress.watchStatusMap([show]).get(show.path);
+    expect(current()).toEqual({ status: "watching", ratio: 1/3 });
+    progress.saveProgress("/show/S01/第2集.mp4", 50, 100);
+    expect(current()).toEqual({ status: "watching", ratio: .5 });
+    progress.saveProgress("/show/S01/第2集.mp4", 100, 100);
+    progress.saveProgress("/show/S02E01.mp4", 100, 100);
+    expect(current()).toEqual({ status: "done", ratio: 1 });
+  });
+
+  it("never marks unknown episode counts complete, and preserves film completion", () => {
+    progress.saveProgress("/show/S01/S01E01.mp4", 100, 100);
+    progress.saveProgress("/film/a.mp4", 100, 100);
+    const map = progress.watchStatusMap([{ ...show, episode_counts: undefined }, { path: "/film", kind: "movie" }]);
+    expect(map.get(show.path)).toEqual({ status: "watching", ratio: 0 });
+    expect(map.get("/film")).toEqual({ status: "done", ratio: 1 });
+  });
+});

@@ -12,6 +12,7 @@ import { resources, searchURL, type ResourceHit, type ResourceSite } from "../ap
 import { share115, type ShareItem } from "../api/share115";
 import { watchlist } from "../api/watchlist";
 import { useLibraryScope } from "../hooks/useLibraryScope";
+import { ApiError } from "../lib/api";
 import { rawMessage } from "../lib/errors";
 import { formatBytes } from "../lib/format";
 import { bookmarklet, describe, folderName, fromHTML, fromText, parseSize, rank, seasonNumeral, seasonOfTitle, type Magnet, type Tag } from "../lib/magnets";
@@ -399,49 +400,62 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   const previewFolder = resolvedFolderName(previewHint || searched);
   const previewDest = base && wantsFolder && previewFolder ? join(base, previewFolder) : base;
 
-  const prepareTarget = async (titleHint: string): Promise<{ target: string; folder: string; own: string | null; createdFolder: boolean }> => {
+  const prepareTarget = async (titleHint: string): Promise<string> => {
     const folder = resolvedFolderName(titleHint);
     const target = wantsFolder && folder ? join(base, folder) : base;
-    let createdFolder = false;
     if (target !== base) {
-      try {
-        await fs.mkdir(target);
-        createdFolder = true;
-      } catch (error: unknown) {
-        if (!/exist/i.test(rawMessage(error))) throw error;
-      }
+      // mkdir may succeed for a pre-existing folder. Even a new one can
+      // receive files before the request times out. Never remove it on error.
+      try { await fs.mkdir(target); }
+      catch (error) { if (!/exist/i.test(rawMessage(error))) throw error; }
     }
-    const own = target === base ? null : target.slice(target.lastIndexOf("/") + 1);
-    const subject = tmdbQuery.data ?? await matchTMDB(searched || plainTitle(titleHint));
-    if (own && subject) {
-      await posters.set(own, { kind: subject.kind, id: subject.id }, parent(target)).catch(() => undefined);
-    }
-    return { target, folder, own, createdFolder };
+    return target;
   };
 
-  const saveUrls = async (urls: string[], titleHint: string, label: string): Promise<boolean> => {
+  const afterSubmission = async (target: string, titleHint: string, accepted: boolean) => {
+    if (accepted && target !== base) {
+      const subject = tmdbQuery.data ?? await matchTMDB(searched || plainTitle(titleHint));
+      const own = target.slice(target.lastIndexOf("/") + 1);
+      if (subject && own) await posters.set(own, { kind: subject.kind, id: subject.id }, parent(target)).catch(() => undefined);
+      await organize.mark([target], true).catch(() => undefined);
+    }
+    void client.invalidateQueries({ queryKey: ["list", target] });
+    if (target !== base) void client.invalidateQueries({ queryKey: ["list", parent(target)] });
+    void syncLibrary(client);
+  };
+
+  const unconfirmed = (target: string) => {
+    toast.error("没有确认提交结果", `请先核对「${target}」和传输任务，避免重复提交`);
+  };
+
+  const saveUrls = async (urls: string[], titleHint: string): Promise<fs.OfflineBatchReceipt | null> => {
     if (!urls.length || !base) {
       setWhere(true);
-      return false;
+      return null;
     }
-    const { target, folder, own, createdFolder } = await prepareTarget(titleHint);
+    const target = await prepareTarget(titleHint);
+    const tools = await fs.offlineTools(target);
+    const tool = tools.find(item => fs.nativeOfflineTools.includes(item)) ?? tools[0];
+    if (!tool) throw new Error("这个文件夹所在的网盘不支持离线下载");
+    let r: fs.OfflineBatchReceipt | undefined;
     try {
-      const tools = await fs.offlineTools(target);
-      const tool = tools.find(item => fs.nativeOfflineTools.includes(item)) ?? tools[0];
-      if (!tool) throw new Error("这个文件夹所在的网盘不支持离线下载");
-      await fs.offlineDownload(target, urls, tool, "delete_on_upload_succeed");
+      r = (await fs.offlineDownload(target, urls, tool, "delete_on_upload_succeed", true))?.receipt;
     } catch (error) {
-      if (createdFolder && own) {
-        await fs.remove(parent(target), [own]).catch(() => undefined);
-      }
-      throw error;
+      if (error instanceof ApiError && [400, 401, 403, 423].includes(error.code)) throw error;
     }
-    if (own) await organize.mark([target], true).catch(() => undefined);
-    void syncLibrary(client);
-    toast.success(label, wantsFolder && folder
-      ? (sites.data?.auto_organize ? `已放进「${folder}」，完成后会自动整理命名` : `已放进「${folder}」`)
-      : `已保存到 ${base}`);
-    return true;
+    // submitOfflineBatch processes links in request order and stops at
+    // the first uncertain result. Only the accepted prefix may be marked.
+    if (!r || r.requested !== urls.length || ![r.accepted, r.unconfirmed, r.not_attempted].every(n => Number.isInteger(n) && n >= 0)
+      || r.accepted + r.unconfirmed + r.not_attempted !== urls.length || r.unconfirmed > 1) {
+      await afterSubmission(target, titleHint, false);
+      unconfirmed(target);
+      return null;
+    }
+    await afterSubmission(target, titleHint, r.accepted > 0);
+    if (r.accepted === urls.length) toast.success(`已提交 ${r.accepted} 条资源`, `目标目录「${target}」`);
+    else toast.error(`已受理 ${r.accepted} 条，未确认 ${r.unconfirmed} 条，未尝试 ${r.not_attempted} 条`,
+      `请先核对「${target}」和传输任务，避免重复提交`);
+    return r;
   };
 
   const savePeekedItems = async (): Promise<void> => {
@@ -454,19 +468,20 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     try {
       const chosenItems = selectedFiles;
       const hint = chosenItems.length === 1 ? chosenItems[0].name : peekHit.title;
-      const { target, folder, own, createdFolder } = await prepareTarget(hint);
+      const target = await prepareTarget(hint);
+      let count: number | undefined;
       try {
-        await share115.save(peekHit.url, target, chosenItems.map(item => item.id), peekDir);
+        count = (await share115.save(peekHit.url, target, chosenItems.map(item => item.id), peekDir))?.saved;
       } catch (error) {
-        if (createdFolder && own) {
-          await fs.remove(parent(target), [own]).catch(() => undefined);
-        }
-        throw error;
+        if (error instanceof ApiError && [400, 401, 403, 423].includes(error.code)) throw error;
       }
-      if (own) await organize.mark([target], true).catch(() => undefined);
-      void syncLibrary(client);
-
-      toast.success(`已秒存所选 ${chosenItems.length} 项`, wantsFolder && folder ? `已放进「${folder}」` : `已保存到 ${base}`);
+      await afterSubmission(target, hint, count === chosenItems.length);
+      if (count !== chosenItems.length) {
+        setPeekSelected(new Set());
+        unconfirmed(target);
+        return;
+      }
+      toast.success(`已提交所选 ${count} 项`, `目标目录「${target}」`);
       setPeekHit(null);
       setPeekTrail([]);
     } catch (error) {
@@ -480,8 +495,8 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     if (locked || doneIds.has(hit.id)) return;
     setSavingIds(s => new Set(s).add(hit.id));
     try {
-      const ok = await saveUrls([hit.url], hit.title, hit.kind === "115" ? "已提交 115 秒存" : "已开始离线下载");
-      if (ok) setDoneIds(s => new Set(s).add(hit.id));
+      const receipt = await saveUrls([hit.url], hit.title);
+      if (receipt?.accepted) setDoneIds(s => new Set(s).add(hit.id));
     } catch (error) {
       toast.error(hit.kind === "115" ? "115 秒存没有成功" : "离线下载没有添加成功", error);
     } finally {
@@ -495,12 +510,11 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     if (!picked.length) return;
     setBatchBusy(true);
     try {
-      const ok = await saveUrls(picked.map(h => h.url), picked[0].title, `已提交 ${picked.length} 条资源`);
-      if (ok) {
-        setDoneIds(s => { const n = new Set(s); for (const h of picked) n.add(h.id); return n; });
-        setCheckedIds(new Set());
-        setMulti(false);
-      }
+      const receipt = await saveUrls(picked.map(h => h.url), picked[0].title);
+      const accepted = receipt?.accepted ?? 0;
+      if (accepted) setDoneIds(s => new Set([...s, ...picked.slice(0, accepted).map(h => h.id)]));
+      setCheckedIds(new Set(picked.slice(picked.length - (receipt?.not_attempted ?? 0)).map(h => h.id)));
+      if (accepted === picked.length) setMulti(false);
     } catch (error) {
       toast.error("批量添加没有成功", error);
     } finally {
@@ -535,8 +549,9 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     if (!chosen.length) return;
     setBatchBusy(true);
     try {
-      const ok = await saveUrls(chosen.map(c => c.url), chosen[0].title, `已开始下载 ${chosen.length} 个`);
-      if (ok) onClose();
+      const receipt = await saveUrls(chosen.map(c => c.url), chosen[0].title);
+      if (receipt?.accepted === chosen.length) onClose();
+      else setPastedTicked(new Set(chosen.slice(chosen.length - (receipt?.not_attempted ?? 0)).map(c => c.hash)));
     } catch (error) {
       toast.error("没有添加成功", error);
     } finally {

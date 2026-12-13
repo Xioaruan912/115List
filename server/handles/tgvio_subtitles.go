@@ -101,26 +101,79 @@ func TgvioSubtitlesFiles(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"items": files})
 }
 
-func existingVideoSubtitles(objs []model.Obj, videoName string) []string {
-	st := strings.ToLower(videoStem(videoName))
-	if st == "" {
-		return nil
+// Prefer a new version instead of deleting or renaming the original. Providers
+// such as 115 cannot atomically replace an existing track. Keep all previous
+// versions selectable, including sidecars in other languages and bitmap pairs.
+type subtitleWriter struct {
+	taken map[string]bool
+	put   func(*stream.FileStream) error
+}
+
+func newSubtitleWriter(ctx context.Context, dir string, existing []model.Obj) *subtitleWriter {
+	taken := make(map[string]bool, len(existing))
+	for _, obj := range existing {
+		taken[strings.ToLower(obj.GetName())] = true
 	}
-	var out []string
-	for _, o := range objs {
-		if o.IsDir() {
-			continue
+	return &subtitleWriter{taken: taken, put: func(file *stream.FileStream) error {
+		storage, actual, err := op.GetStorageAndActualPath(dir)
+		if err != nil {
+			return err
 		}
-		n := o.GetName()
-		ext := strings.ToLower(stdpath.Ext(n))
-		if !isTextSubExt(ext) && ext != ".sub" && ext != ".sup" && ext != ".idx" {
-			continue
+		if storage.Config().NoUpload {
+			return errs.UploadNotSupported
 		}
-		if strings.HasPrefix(strings.ToLower(n), st+".") {
-			out = append(out, n)
-		}
+		// Recheck the physical target at write time, not just the listing
+		// from before a season pack download. Never use Put's overwrite path.
+		return op.PutNoReplace(ctx, storage, actual, file, nil)
+	}}
+}
+
+func (w *subtitleWriter) save(name string, data []byte, replace, local bool) (string, error) {
+	ext := strings.ToLower(stdpath.Ext(name))
+	text := isTextSubExt(ext)
+	if !text && ext != ".sub" && ext != ".sup" && ext != ".idx" {
+		return "", errors.New("不支持的字幕格式")
 	}
-	return out
+	mime := "application/octet-stream"
+	if text {
+		content := tgvio.NormalizeSubtitleUTF8(data)
+		if strings.TrimSpace(content) == "" || (replace && len(tgvio.ParseSubtitleCues(content, ext[1:])) == 0) {
+			return "", errors.New("未解析到有效字幕，已保留原文件")
+		}
+		data = []byte(content)
+		mime = "text/plain; charset=utf-8"
+	}
+	if len(data) == 0 {
+		return "", errors.New("字幕文件为空")
+	}
+	exists := func(n string) bool { return w.taken[strings.ToLower(n)] }
+	now := time.Now()
+	stem := videoStem(name)
+	if replace && text {
+		// The web player ranks explicit revisions by creation order, even on
+		// drives with coarse timestamps. Size lets it ignore partial writes.
+		name = stem + ".assrt-r" + strconv.FormatInt(now.UnixNano(), 10) + "-" + strconv.Itoa(len(data)) + ext
+	} else {
+		if local && exists(name) {
+			name = stem + ".local" + ext
+		}
+		name = uniqueSubtitleFallbackName(name, exists)
+	}
+	if name == "" || exists(name) {
+		return "", errs.ObjectAlreadyExists
+	}
+	// Reserve even on error: the remote upload may have committed before
+	// the response was lost. Do not reuse its target later in this batch.
+	w.taken[strings.ToLower(name)] = true
+	file := &stream.FileStream{
+		Obj:      &model.Object{Name: name, Size: int64(len(data)), Modified: now},
+		Reader:   bytes.NewReader(data),
+		Mimetype: mime,
+	}
+	if err := w.put(file); err != nil {
+		return "", err
+	}
+	return name, nil
 }
 
 func uniqueSubtitleFallbackName(baseName string, exists func(string) bool) string {
@@ -139,11 +192,11 @@ func uniqueSubtitleFallbackName(baseName string, exists func(string) bool) strin
 			return cand
 		}
 	}
-	return alt
+	return ""
 }
 
 // TgvioSubtitlesSave: POST /api/tgvio/subtitles/save {path, id, file, lang, replace_existing}
-// downloads the file and saves it beside the video, replacing existing sidecars when requested.
+// downloads the file and saves it beside the video, preferring a new version when requested.
 func TgvioSubtitlesSave(c *gin.Context) {
 	var req subtitleReq
 	if err := c.ShouldBindJSON(&req); err != nil || req.ID <= 0 || req.File == "" {
@@ -164,30 +217,13 @@ func TgvioSubtitlesSave(c *gin.Context) {
 	videoName := stdpath.Base(reqPath)
 	name := tgvio.SubtitleName(videoName, req.File, req.Lang)
 	replace := req.ReplaceExisting == nil || *req.ReplaceExisting
-	if replace {
-		if objs, listErr := fs.List(ctx, dir, &fs.ListArgs{Refresh: true}); listErr == nil {
-			for _, oldSub := range existingVideoSubtitles(objs, videoName) {
-				_ = fs.Remove(ctx, stdpath.Join(dir, oldSub))
-			}
-		}
-	} else {
-		name = uniqueSubtitleFallbackName(name, func(cand string) bool {
-			obj, _ := fs.Get(ctx, stdpath.Join(dir, cand), &fs.GetArgs{NoLog: true})
-			return obj != nil
-		})
+	objs, err := fs.List(ctx, dir, &fs.ListArgs{Refresh: true})
+	if err != nil {
+		common.ErrorResp(c, err, 500)
+		return
 	}
-	payload := data
-	mime := "text/plain"
-	if isTextSubExt(stdpath.Ext(name)) {
-		payload = []byte(tgvio.NormalizeSubtitleUTF8(data))
-		mime = "text/plain; charset=utf-8"
-	}
-	file := &stream.FileStream{
-		Obj:      &model.Object{Name: name, Size: int64(len(payload)), Modified: time.Now()},
-		Reader:   bytes.NewReader(payload),
-		Mimetype: mime,
-	}
-	if err := fs.PutDirectly(ctx, dir, file); err != nil {
+	name, err = newSubtitleWriter(ctx, dir, objs).save(name, data, replace, false)
+	if err != nil {
 		common.ErrorResp(c, err, 500)
 		return
 	}
@@ -247,25 +283,12 @@ func writeSeasonSubtitles(ctx context.Context, realDir string, existing []model.
 		return nil, 0, nil, err
 	}
 
-	existingNames := map[string]bool{}
-	existingSubsByStem := map[string][]string{}
-	for _, o := range existing {
-		if o.IsDir() {
-			continue
-		}
-		existingNames[o.GetName()] = true
-		ext := strings.ToLower(stdpath.Ext(o.GetName()))
-		if isTextSubExt(ext) || ext == ".sub" || ext == ".sup" || ext == ".idx" {
-			low := strings.ToLower(o.GetName())
-			for _, p := range pairs {
-				st := strings.ToLower(videoStem(p.Video))
-				if st != "" && strings.HasPrefix(low, st+".") {
-					existingSubsByStem[p.Video] = append(existingSubsByStem[p.Video], o.GetName())
-				}
-			}
-		}
-	}
+	w := newSubtitleWriter(ctx, realDir, existing)
+	saved, skipped, errList := w.saveSeason(pairs, blobs, lang, replaceExisting)
+	return saved, skipped, errList, nil
+}
 
+func (w *subtitleWriter) saveSeason(pairs []tgvio.SeasonSubMatch, blobs map[string][]byte, lang string, replaceExisting bool) ([]gin.H, int, []string) {
 	saved := make([]gin.H, 0, len(pairs))
 	skipped := 0
 	var errList []string
@@ -275,41 +298,18 @@ func writeSeasonSubtitles(ctx context.Context, realDir string, existing []model.
 			errList = append(errList, pair.Video+": 字幕文件缺失")
 			continue
 		}
-		if replaceExisting {
-			for _, oldSub := range existingSubsByStem[pair.Video] {
-				_ = fs.Remove(ctx, stdpath.Join(realDir, oldSub))
-				delete(existingNames, oldSub)
+		name, err := w.save(tgvio.SubtitleName(pair.Video, pair.File, lang), raw, replaceExisting, false)
+		if err != nil {
+			if !replaceExisting && errs.IsObjectAlreadyExists(err) {
+				skipped++
+				continue
 			}
-		}
-		name := tgvio.SubtitleName(pair.Video, pair.File, lang)
-		if existingNames[name] {
-			if !replaceExisting {
-				ext := stdpath.Ext(name)
-				alt := strings.TrimSuffix(name, ext) + ".assrt" + ext
-				if existingNames[alt] {
-					skipped++
-					continue
-				}
-				name = alt
-			}
-		}
-		payload := raw
-		if isTextSubExt(stdpath.Ext(name)) {
-			payload = []byte(tgvio.NormalizeSubtitleUTF8(raw))
-		}
-		file := &stream.FileStream{
-			Obj:      &model.Object{Name: name, Size: int64(len(payload)), Modified: time.Now()},
-			Reader:   bytes.NewReader(payload),
-			Mimetype: "text/plain; charset=utf-8",
-		}
-		if err := fs.PutDirectly(ctx, realDir, file); err != nil {
 			errList = append(errList, pair.Video+": "+err.Error())
 			continue
 		}
-		existingNames[name] = true
 		saved = append(saved, gin.H{"video": pair.Video, "name": name})
 	}
-	return saved, skipped, errList, nil
+	return saved, skipped, errList
 }
 
 // TgvioSubtitlesSaveBatch: POST /api/tgvio/subtitles/save-batch
@@ -513,17 +513,13 @@ func TgvioSubtitlesUpload(c *gin.Context) {
 	ctx := c.Request.Context()
 	dir := stdpath.Dir(reqPath)
 	name := tgvio.SubtitleName(stdpath.Base(reqPath), req.Filename, "")
-	if obj, _ := fs.Get(ctx, stdpath.Join(dir, name), &fs.GetArgs{NoLog: true}); obj != nil {
-		e := stdpath.Ext(name)
-		name = strings.TrimSuffix(name, e) + ".local" + e
+	objs, err := fs.List(ctx, dir, &fs.ListArgs{Refresh: true})
+	if err != nil {
+		common.ErrorResp(c, err, 500)
+		return
 	}
-	data := []byte(req.Content)
-	file := &stream.FileStream{
-		Obj:      &model.Object{Name: name, Size: int64(len(data)), Modified: time.Now()},
-		Reader:   bytes.NewReader(data),
-		Mimetype: "text/plain; charset=utf-8",
-	}
-	if err := fs.PutDirectly(ctx, dir, file); err != nil {
+	name, err = newSubtitleWriter(ctx, dir, objs).save(name, []byte(req.Content), false, true)
+	if err != nil {
 		common.ErrorResp(c, err, 500)
 		return
 	}

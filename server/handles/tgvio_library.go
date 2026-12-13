@@ -35,7 +35,8 @@ type libraryItem struct {
 	At      int64  `json:"at"`
 	// Places: every folder or file the title was found as (season folders
 	// elsewhere, a copy of the film), so a video can be traced to its title.
-	Places []string `json:"places,omitempty"`
+	Places        []string `json:"places,omitempty"`
+	EpisodeCounts []int    `json:"episode_counts,omitempty"`
 }
 
 var (
@@ -303,14 +304,9 @@ func TgvioLibrary(c *gin.Context) {
 		if cur == nil {
 			cur = &pick{entry: entry, path: shown, file: file, seasons: map[int]bool{}, first: entry.At}
 			picks[key] = cur
-		} else if better(cur, file, entry, shown) {
-			cur.entry, cur.path, cur.file = entry, shown, file
 		}
 		if entry.Season > 0 {
 			cur.seasons[entry.Season] = true
-		}
-		if len(cur.places) < 40 {
-			cur.places = append(cur.places, shown)
 		}
 		if entry.At < cur.first {
 			cur.first = entry.At
@@ -343,9 +339,19 @@ func TgvioLibrary(c *gin.Context) {
 		// The card goes to the best place that is no shelf: a series' folder named
 		// for its first film ("哈利·波特" as 魔法石) leaves the card to the film's own folder.
 		// Folders ending with an explicit "(YYYY)" belong to that title even if a misplaced file sits inside.
+		// The poster store iterates a map. Sort duplicate placements before
+		// choosing ties, metadata fallbacks and the 40 visible paths so that
+		// an unchanged catalogue never appears to move between polls.
+		locations := cands[key]
+		if len(locations) > 1 {
+			sort.Slice(locations, func(i, j int) bool { return locations[i].path < locations[j].path })
+		}
 		var best *cand
-		for i := range cands[key] {
-			c := &cands[key][i]
+		for i := range locations {
+			c := &locations[i]
+			if i < 40 {
+				p.places = append(p.places, c.path)
+			}
 			if !c.file && shelf(c.path, key) && !shareRoots[c.path] && !hasExplicitYearSuffix(c.path) {
 				continue
 			}
@@ -418,7 +424,11 @@ func TgvioLibrary(c *gin.Context) {
 				}
 			}
 		}
-		items = append(items, libraryItem{posterOut: toPosterOut(&entry), Path: p.path, File: p.file, ISO: isIso, UHD: isUHD, Seasons: len(p.seasons), At: p.first, Places: p.places})
+		item := libraryItem{posterOut: toPosterOut(&entry), Path: p.path, File: p.file, ISO: isIso, UHD: isUHD, Seasons: len(p.seasons), At: p.first, Places: p.places}
+		if share == nil && entry.Kind == "tv" {
+			item.EpisodeCounts = tgvio.CachedEpisodeCounts(entry.ID)
+		}
+		items = append(items, item)
 	}
 	key := func(i int) libraryOrder { return libraryOrder{items[i].At, items[i].Kind, items[i].ID} }
 	sort.Slice(items, func(i, j int) bool { return key(i).compare(key(j)) < 0 })
@@ -426,6 +436,15 @@ func TgvioLibrary(c *gin.Context) {
 	cfg := posters().Config()
 	if err := share.claim(c); err != nil {
 		shareErrorResp(c, err)
+		return
+	}
+	if share == nil && c.Query("sync") == "1" {
+		since := c.Query("since")
+		if cursor != nil {
+			since = ""
+		}
+		scope := libraryScopeDigest(user, activeProfileID(c), onlyKidsCat)
+		common.SuccessResp(c, libraryVersions.page(items, start, end, next, cfg.Blur, scope, since))
 		return
 	}
 	common.SuccessResp(c, gin.H{"items": items[start:end], "blur": cfg.Blur, "next_cursor": next})

@@ -61,6 +61,30 @@ func (t *TMDB) cachedSeasons(ctx context.Context, id int) []SeasonInfo {
 	return list
 }
 
+// CachedEpisodeCounts reads regular seasons from the existing series cache.
+// Never start metadata or storage requests while rendering a library page.
+func CachedEpisodeCounts(id int) []int {
+	seasons, at, ok := seasonsMemo.get(strconv.Itoa(id))
+	if !ok || time.Since(at) >= memoKeep {
+		return nil
+	}
+	return episodeCounts(seasons)
+}
+
+func episodeCounts(seasons []SeasonInfo) []int {
+	var counts []int
+	for _, season := range seasons {
+		if season.Season == 0 {
+			continue // specials do not count toward series completion
+		}
+		if season.Season != len(counts)+1 || season.Episodes <= 0 {
+			return nil // numbering gaps or incomplete metadata
+		}
+		counts = append(counts, season.Episodes)
+	}
+	return counts
+}
+
 // Series builds the series page of a folder; nil when the folder is no series.
 func (t *TMDB) Series(ctx context.Context, dir string, entries []RenameEntry) (*SeriesView, error) {
 	if !t.Enabled() || !t.Config().Enabled || !t.Covers(dir) || dir == "/" {

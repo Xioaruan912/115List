@@ -42,28 +42,42 @@ function describe(tag: string): { label: string; rank: number } {
   return { label: tag || "字幕", rank: 0 };
 }
 
+// Versioned files are created by the explicit replacement action. The size
+// check prevents a partial upload from being selected as the new default.
+const revision = /\.assrt-r(\d{19})-(\d+)$/i;
+export function completeSubtitleRevision(name: string, size: number): boolean {
+  const version = revision.exec(stem(name));
+  return !!version && size === Number(version[2]);
+}
+
 /**
  * The subtitles of one video among a folder's files: those whose name starts
  * with the video's own name. A folder with a single video takes every subtitle
  * in it (a "Movie.mkv" beside "简体.srt").
  */
-export function subtitlesFor(video: string, files: Pick<Obj, "name" | "is_dir" | "modified">[]): SubtitleTrack[] {
+export function subtitlesFor(video: string, files: (Pick<Obj, "name" | "is_dir" | "modified"> & Partial<Pick<Obj, "size">>)[]): SubtitleTrack[] {
   const base = stem(video);
-  const subtitles = files.filter(file => !file.is_dir && FORMAT[extname(file.name).toLowerCase()]);
+  const subtitles = files.filter(file => {
+    if (file.is_dir || !FORMAT[extname(file.name).toLowerCase()]) return false;
+    return file.size === undefined || !revision.test(stem(file.name)) || completeSubtitleRevision(file.name, file.size);
+  });
   const videos = files.filter(file => !file.is_dir && /\.(mp4|mkv|avi|mov|webm|m4v|ts|flv|wmv|rmvb)$/i.test(file.name));
   let mine = subtitles.filter(file => file.name === `${base}.${extname(file.name)}` || file.name.startsWith(`${base}.`));
   if (!mine.length && videos.length === 1) mine = subtitles;
   const ranked = mine.map(file => {
     const own = stem(file.name);
     const tag = own.startsWith(base) ? own.slice(base.length).replace(/^[.\s_-]+/, "") : own;
-    const { label, rank } = describe(tag);
+    // Nanoseconds exceed JS numeric precision. Compare fixed-width strings.
+    const version = revision.exec(tag)?.[1] ?? "";
+    const { label, rank } = describe(tag.replace(revision, ""));
     const format = FORMAT[extname(file.name).toLowerCase()];
     const modifiedMs = file.modified ? (Date.parse(file.modified) || 0) : 0;
-    const isAssrt = /(?:^|[._-])assrt(?:-\d+)?(?:$|[._-])/i.test(tag) ? 1 : 0;
+    const isAssrt = !version && /(?:^|[._-])assrt(?:-\d+)?(?:$|[._-])/i.test(tag) ? 1 : 0;
     // ASS carries its look; at equal language prefer newest / newly downloaded sidecar.
-    return { name: file.name, format, label, rank: rank * 2 + (format === "ass" ? 1 : 0), modifiedMs, isAssrt };
+    return { name: file.name, format, label, version, rank: rank * 2 + (format === "ass" ? 1 : 0), modifiedMs, isAssrt };
   }).sort((a, b) =>
-    b.rank - a.rank
+    b.version.localeCompare(a.version)
+    || b.rank - a.rank
     || b.modifiedMs - a.modifiedMs
     || b.isAssrt - a.isAssrt
     || a.name.localeCompare(b.name),
@@ -81,7 +95,7 @@ export function subtitlesFor(video: string, files: Pick<Obj, "name" | "is_dir" |
     if ((labelCounts.get(key) ?? 0) > 1) {
       const n = (seenLabels.get(key) ?? 0) + 1;
       seenLabels.set(key, n);
-      label = t.isAssrt ? `${t.label} · 新下载` : `${t.label} #${n}`;
+      label = t.version && n === 1 ? `${t.label} · 新版` : t.isAssrt ? `${t.label} · 新下载` : `${t.label} #${n}`;
     }
     return { name: t.name, format: t.format, label, rank: t.rank };
   });

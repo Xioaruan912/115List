@@ -1,6 +1,6 @@
 import { LibrarySpotlight } from "../components/LibrarySpotlight";
 import "../styles/library.css";
-import { syncLibrary } from "../lib/librarySync";
+import { libraryQuery, syncLibrary } from "../lib/librarySync";
 import { ArrowsClockwiseIcon, ArrowLeftIcon, ArrowSquareOutIcon, ArrowUpRightIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroomIcon, CaretDownIcon, CaretUpIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, FunnelIcon, MagnetIcon, MagnifyingGlassIcon, PlusIcon, ShareNetworkIcon, ShuffleIcon, StackIcon, StarIcon, SubtitlesIcon, TelevisionSimpleIcon, TextAaIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
@@ -9,7 +9,7 @@ import { useLocation } from "wouter";
 import { adult, isAdultPath } from "../api/adult";
 import * as fs from "../api/fs";
 import { libraryExtra, type LibraryList } from "../api/libraryExtra";
-import { categoryCounts, categoryOf, genreCounts, library, libraryNews, posterSrc, studioCounts, type Category, type LibraryItem, type NewsItem } from "../api/posters";
+import { categoryCounts, categoryOf, genreCounts, libraryNews, posterSrc, studioCounts, type Category, type LibraryItem, type NewsItem } from "../api/posters";
 import { libraryDuplicates, relocateLibraryItem, consolidateLibrary, watchlist, type ConsolidateItem, type LibraryDupCopy, type LibraryDupGroup, type MisplacedItem, type MissingEpisodeGap, type WatchlistItem } from "../api/watchlist";
 import { CategoryFilter } from "../components/CategoryFilter";
 import { CinemaDetailSheet, type CinemaTarget } from "../components/CinemaDetailSheet";
@@ -815,7 +815,7 @@ function LibraryContent() {
   const viewerOpen = useUi(state => !!state.viewer);
   const query = useQuery({
     queryKey: ["library", userId, activeProfileId],
-    queryFn: ({ signal }) => library(signal),
+    queryFn: libraryQuery,
     refetchOnWindowFocus: "always",
     refetchOnMount: "always",
     refetchInterval: viewerOpen ? false : q => (q.state.data?.items.length ?? 0) > 1000 ? 60_000 : 30_000,

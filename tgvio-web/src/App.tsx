@@ -8,7 +8,7 @@ import { MobileNav } from "./components/MobileNav";
 import { NetworkBanner } from "./components/NetworkBanner";
 import { ProfileModals } from "./components/Profiles";
 import { Toaster } from "./components/Toaster";
-import * as actions from "./lib/actions";
+import { uploadRefresh } from "./lib/uploadRefresh";
 import { basePath } from "./lib/config";
 import { decodePath } from "./lib/path";
 import { isAdmin, isGuest } from "./lib/perm";
@@ -27,11 +27,7 @@ const AdultLibrary = lazy(() => import("./pages/AdultLibrary"));
 // A share link's page (with its video player): only share links need it.
 const SharePage = lazy(() => import("./pages/SharePage").then(m => ({ default: m.SharePage })));
 
-onUploadFinished(dir => {
-  // Batch: many small files finishing together refresh the folder once.
-  clearTimeout((onUploadFinished as unknown as { timer?: number }).timer);
-  (onUploadFinished as unknown as { timer?: number }).timer = window.setTimeout(() => void actions.reload(dir, false), 600);
-});
+onUploadFinished(uploadRefresh(queryClient));
 
 /** A share page (/@s/<id>) owns its colours: light unless the visitor chose dark. */
 const isShareRoute = (): boolean => window.location.pathname.includes("/@s/");

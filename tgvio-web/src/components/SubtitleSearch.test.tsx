@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { rememberedSubtitleTrack, rememberSubtitleTrack } from "../lib/subtitles";
 import { Role } from "../lib/types";
 import { useSession } from "../stores/session";
 import { SubtitleSearch } from "./SubtitleSearch";
@@ -193,6 +194,27 @@ describe("SubtitleSearch", () => {
     await waitFor(() => expect(mocks.saveBatch).toHaveBeenCalledTimes(1));
     expect(mocks.saveBatch.mock.calls[0][4]).toHaveLength(2);
     expect(mocks.saveBatch.mock.calls[0][5]).toBe(false);
+  });
+
+  it("only resets stale track preferences after confirming replaced episodes in the directory", async () => {
+    const videos = ["S01E01", "S01E02", "S01E03", "S01E04"];
+    const content = videos.map(v => ({ name: v + ".mkv", size: 1000, is_dir: false, modified: "", type: 2 }));
+    mocks.listDir.mockResolvedValue({ content: [...content, { name: "S01E01.chs.ass", is_dir: false }], write: true });
+    const saved = videos.slice(0,3).map(v => ({video: v + ".mkv", name: v + ".chs.assrt-r1790000000000000001-123.srt"}));
+    mocks.autoSeason.mockResolvedValue({ saved, errors: ["fourth episode upload failed"], skipped: 0 });
+    mocks.reload.mockImplementationOnce((_dir, _hard, _announce, observer) => observer.onRead({ content: [
+      ...content, ...saved.map(({name}, index) => ({ name, is_dir: false, size: index === 1 ? 10 : 123 })),
+    ] }));
+    for (const v of ["S01E01", "S01E02", "S01E04"]) rememberSubtitleTrack("/tv/" + v + ".mkv", v + ".chs.ass");
+    renderWithQuery(<SubtitleSearch path="/tv" isDir onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByText("整季 · 4 集"));
+    fireEvent.click(screen.getByLabelText("整季优先用新版，保留原字幕"));
+    fireEvent.click(screen.getByText("自动匹配并保存整季"));
+    await waitFor(() => expect(rememberedSubtitleTrack("/tv/S01E01.mkv")).toBeNull());
+    expect(rememberedSubtitleTrack("/tv/S01E02.mkv")).toBe("S01E02.chs.ass");
+    expect(rememberedSubtitleTrack("/tv/S01E03.mkv")).toBeNull();
+    expect(rememberedSubtitleTrack("/tv/S01E04.mkv")).toBe("S01E04.chs.ass");
+    for (const v of videos) rememberSubtitleTrack("/tv/" + v + ".mkv", null);
   });
 
   it("does not search without a configured provider", async () => {

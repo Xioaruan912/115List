@@ -18,6 +18,7 @@ import (
 	"os"
 	stdpath "path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -750,28 +751,81 @@ func isLibrarySubExt(name string) bool {
 	return false
 }
 
-func pickSubtitleName(names []string) string {
-	fallback := ""
-	for _, name := range names {
-		if !isLibrarySubExt(name) {
+var subtitleRevisionRe = regexp.MustCompile(`(?i)\.assrt-r(\d{19})-(\d+)$`)
+
+func subtitleLangFormatRank(tag, ext string) int {
+	low := strings.ToLower(tag)
+	lang := 0
+	switch {
+	case strings.Contains(low, "双语") || strings.Contains(low, "中英") || strings.Contains(low, "简英") ||
+		strings.Contains(low, "chs&eng") || strings.Contains(low, "chs.eng") || strings.Contains(low, "chs_eng") ||
+		strings.Contains(low, "sc&en") || strings.Contains(low, "zh&en") || strings.Contains(low, "bilingual"):
+		lang = 5
+	case strings.Contains(low, ".chs") || strings.Contains(low, "chs") || strings.Contains(low, ".sc") ||
+		strings.Contains(low, ".gb") || strings.Contains(low, ".zh") || strings.Contains(low, ".chi") ||
+		strings.Contains(low, ".zho") || strings.Contains(low, "简") || strings.Contains(low, "中字"):
+		lang = 4
+	case strings.Contains(low, ".cht") || strings.Contains(low, "cht") || strings.Contains(low, ".tc") ||
+		strings.Contains(low, "big5") || strings.Contains(low, "繁"):
+		lang = 3
+	case strings.Contains(low, ".eng") || strings.Contains(low, ".en") || strings.Contains(low, "english"):
+		lang = 2
+	}
+	bonus := 0
+	if ext == ".ass" || ext == ".ssa" {
+		bonus = 1
+	}
+	return lang*2 + bonus
+}
+
+func pickSubtitleEntry(entries []tgvio.NameEntry) string {
+	type cand struct {
+		name string
+		rev  string
+		rank int
+		low  string
+	}
+	var best *cand
+	for _, entry := range entries {
+		if entry.Dir || !isLibrarySubExt(entry.Name) {
 			continue
 		}
-		lower := strings.ToLower(name)
-		if strings.Contains(lower, ".zh.") || strings.Contains(lower, ".chs.") || strings.Contains(lower, ".cht.") || strings.Contains(lower, "中字") || strings.Contains(lower, "简") {
-			return name
+		ext := strings.ToLower(stdpath.Ext(entry.Name))
+		stem := strings.TrimSuffix(entry.Name, stdpath.Ext(entry.Name))
+		rev := ""
+		tag := stem
+		if m := subtitleRevisionRe.FindStringSubmatch(stem); m != nil {
+			wantSize, err := strconv.ParseInt(m[2], 10, 64)
+			if err != nil || (entry.Size > 0 && entry.Size != wantSize) {
+				continue
+			}
+			rev = m[1]
+			tag = strings.TrimSuffix(stem, m[0])
 		}
-		if fallback == "" {
-			fallback = name
+		c := cand{
+			name: entry.Name,
+			rev:  rev,
+			rank: subtitleLangFormatRank(tag, ext),
+			low:  strings.ToLower(entry.Name),
+		}
+		if best == nil ||
+			c.rev > best.rev ||
+			(c.rev == best.rev && (c.rank > best.rank || (c.rank == best.rank && c.low < best.low))) {
+			cp := c
+			best = &cp
 		}
 	}
-	return fallback
+	if best == nil {
+		return ""
+	}
+	return best.name
 }
 
 // Prefer a sidecar belonging to this release. An unrelated subtitle from a
 // different episode must never be signed just because it is in the same folder.
 func libraryVideoSubtitle(video string, entries []tgvio.NameEntry) string {
 	prefix := strings.ToLower(strings.TrimSuffix(video, stdpath.Ext(video))) + "."
-	var own, other []string
+	var own, other []tgvio.NameEntry
 	single := true
 	for _, entry := range entries {
 		if entry.Dir {
@@ -784,16 +838,16 @@ func libraryVideoSubtitle(video string, entries []tgvio.NameEntry) string {
 			continue
 		}
 		if strings.HasPrefix(strings.ToLower(entry.Name), prefix) {
-			own = append(own, entry.Name)
+			own = append(own, entry)
 		} else {
-			other = append(other, entry.Name)
+			other = append(other, entry)
 		}
 	}
 	if len(own) > 0 {
-		return pickSubtitleName(own)
+		return pickSubtitleEntry(own)
 	}
 	if single {
-		return pickSubtitleName(other)
+		return pickSubtitleEntry(other)
 	}
 	return ""
 }

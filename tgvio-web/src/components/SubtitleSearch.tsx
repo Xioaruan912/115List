@@ -1,16 +1,18 @@
 import { ArrowDownIcon, CaretLeftIcon, CheckIcon, MagnifyingGlassIcon, SparkleIcon, StarIcon, CaretRightIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { isMatchingEpisodeFile, matchEpisodeSubtitles, onlineSubtitles, type SubtitleFile, type SubtitleResult } from "../api/subtitles";
-import { passwordFor, useDir } from "../hooks/useDir";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { isAdultPath } from "../api/adult";
+import { isMatchingEpisodeFile, matchEpisodeSubtitles, onlineSubtitles, type SubtitleBatchSaved, type SubtitleFile, type SubtitleResult } from "../api/subtitles";
+import { hasExplicitPassword, passwordFor, useDir } from "../hooks/useDir";
 import * as actions from "../lib/actions";
 import { kindOf } from "../lib/kind";
 import { basename, join, parent } from "../lib/path";
 import { can, Perm } from "../lib/perm";
-import { preferSubtitle } from "../lib/subtitles";
+import { completeSubtitleRevision, preferSubtitle, rememberedSubtitleTrack, rememberSubtitleTrack } from "../lib/subtitles";
 import { useSession } from "../stores/session";
 import { toast } from "../stores/toast";
 import { ErrorState } from "./ErrorState";
+import { PrivateCinema } from "./PrivateCinema";
 import { Sheet } from "./Sheet";
 
 const collator = new Intl.Collator(["zh-CN", "en"], { numeric: true, sensitivity: "base" });
@@ -147,6 +149,33 @@ export function SubtitleSearch({
     return tagged;
   }, [files.data, activeVideoName, dir]);
 
+  const privateSession = !!useContext(PrivateCinema);
+  const refreshSaved = async (saved: SubtitleBatchSaved[]) => {
+    const active = saved.find(entry => entry.video === activeVideoName);
+    if (!replaceExisting) {
+      if (active) preferSubtitle(active.name);
+      return actions.reload(dir, true);
+    }
+    await actions.reload(dir, true, false, {
+      current: () => useSession.getState().me?.id === me?.id,
+      onRead: listing => {
+        const confirmed = new Set((listing.content ?? []).filter(file =>
+          !file.is_dir && completeSubtitleRevision(file.name, file.size)).map(file => file.name));
+        if (active && confirmed.has(active.name)) preferSubtitle(active.name);
+        if (privateSession || hasExplicitPassword(dir) || isAdultPath(dir)) return;
+        // Clear stale manual choices only for confirmed writes. The player
+        // defaults to the newest revision without persisting new paths.
+        for (const { video, name } of saved) {
+          if (!confirmed.has(name)) continue;
+          const videoPath = join(dir, video);
+          if (isAdultPath(videoPath)) continue;
+          const previous = rememberedSubtitleTrack(videoPath);
+          if (previous && previous !== name) rememberSubtitleTrack(videoPath, null);
+        }
+      },
+    });
+  };
+
   const saveBatchPack = async (result: SubtitleResult): Promise<void> => {
     if (!matchedPairs.length || batchBusy) return;
     setBatchBusy(true);
@@ -159,9 +188,7 @@ export function SubtitleSearch({
         matchedPairs.map(p => ({ video: p.video, file: p.file })),
         replaceExisting,
       );
-      const activeSaved = res.saved.find(s => s.video === activeVideoName);
-      if (activeSaved) preferSubtitle(activeSaved.name);
-      await actions.reload(dir, true);
+      await refreshSaved(res.saved);
       const nextSaved: Record<string, string> = {};
       for (const pair of matchedPairs) {
         const hit = res.saved.find(s => s.video === pair.video);
@@ -184,9 +211,7 @@ export function SubtitleSearch({
     setAutoBusy(true);
     try {
       const res = await onlineSubtitles.autoSeason(dir, passwordFor(dir), draft.trim(), replaceExisting);
-      const activeSaved = res.saved.find(s => s.video === activeVideoName);
-      if (activeSaved) preferSubtitle(activeSaved.name);
-      await actions.reload(dir, true);
+      await refreshSaved(res.saved);
       setReplaceExisting(false);
       const summary = `已保存 ${res.saved.length} 集${res.skipped ? `，跳过 ${res.skipped} 集` : ""}`;
       if (res.errors?.length) toast.error(`${summary}，${res.errors.length} 集失败`);
@@ -203,8 +228,7 @@ export function SubtitleSearch({
     setSaving(file.name);
     try {
       const { name } = await onlineSubtitles.save(activePath, passwordFor(dir), result.id, file.name, result.lang ?? "", replaceExisting);
-      preferSubtitle(name);
-      await actions.reload(dir, true);
+      await refreshSaved([{ video: activeVideoName, name }]);
       setReplaceExisting(false);
       toast.success("字幕已保存");
       if (isDir && videos.length > 1) {
@@ -276,7 +300,7 @@ export function SubtitleSearch({
           {writable && canReplace && (
             <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm">
               <input type="checkbox" checked={replaceExisting} onChange={e => setReplaceExisting(e.target.checked)} className="size-4 accent-[var(--accent)]" />
-              {season ? "替换整季已有字幕" : "替换该视频已有字幕"}
+              {season ? "整季优先用新版，保留原字幕" : "优先用新版，保留原字幕"}
             </label>
           )}
           {season && writable && !chosen && (

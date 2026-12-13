@@ -6,6 +6,7 @@ import { organize } from "../api/organize";
 import { posters } from "../api/posters";
 import { resources, type ResourceHit } from "../api/resources";
 import { share115 } from "../api/share115";
+import { toast } from "../stores/toast";
 import { ResourceFinder } from "./ResourceFinder";
 
 const hits: ResourceHit[] = [
@@ -27,7 +28,10 @@ beforeEach(() => {
   vi.spyOn(posters, "search").mockResolvedValue({ query: "山海", results: [] });
   vi.spyOn(fs, "mkdir").mockResolvedValue(null);
   vi.spyOn(fs, "offlineTools").mockResolvedValue(["115 Cloud"]);
-  vi.spyOn(fs, "offlineDownload").mockResolvedValue({});
+  vi.spyOn(fs, "offlineDownload").mockImplementation(async (_dir, urls) => ({ receipt: {
+    requested: urls.length, accepted: urls.length, unconfirmed: 0, not_attempted: 0, share_links: 0, share_items: 0, tasks: urls.length,
+  }}));
+  vi.spyOn(fs, "remove").mockResolvedValue(null);
   vi.spyOn(organize, "mark").mockResolvedValue(null);
 });
 
@@ -44,7 +48,7 @@ it("combines source and subtitle filters and submits only the visible selection"
   expect(screen.queryByText("山海 中字")).toBeNull();
   fireEvent.click(screen.getByLabelText("勾选 山海 中文字幕"));
   fireEvent.click(screen.getByText("保存 1 项"));
-  await waitFor(() => expect(fs.offlineDownload).toHaveBeenCalledWith("/电影/山海", [hits[1].url], "115 Cloud", "delete_on_upload_succeed"));
+  await waitFor(() => expect(fs.offlineDownload).toHaveBeenCalledWith("/电影/山海", [hits[1].url], "115 Cloud", "delete_on_upload_succeed", true));
   expect((await screen.findByLabelText("已提交 山海 中文字幕") as HTMLButtonElement).disabled).toBe(true);
 });
 
@@ -75,4 +79,57 @@ it("distinguishes unavailable sources from empty results and retries", async () 
   mount();
   fireEvent.click(await screen.findByText("资源站暂不可用，重试"));
   expect(await screen.findByText("多选")).toBeTruthy();
+});
+
+it("uses the receipt to mark the accepted prefix and select only the unattempted suffix", async () => {
+  const info = vi.spyOn(toast, "error");
+  vi.mocked(fs.offlineDownload).mockResolvedValueOnce({ receipt: {
+    requested: 3, accepted: 1, share_links: 1, share_items: 3, tasks: 0, unconfirmed: 1, not_attempted: 1,
+  }});
+  mount();
+  fireEvent.click(await screen.findByText("多选"));
+  for (const hit of hits) fireEvent.click(screen.getByLabelText("勾选 " + hit.title));
+  fireEvent.click(screen.getByText("保存 3 项"));
+  await screen.findByText("保存 1 项");
+  expect(info).toHaveBeenCalledWith("已受理 1 条，未确认 1 条，未尝试 1 条", expect.stringContaining("/电影/山海"));
+  const submitted = vi.mocked(fs.offlineDownload).mock.calls[0][1];
+  expect(submitted).toHaveLength(3);
+  const row = (url: string) => screen.getByLabelText("勾选 " + hits.find(h => h.url === url)!.title) as HTMLButtonElement;
+  expect(row(submitted[0]).disabled).toBe(true);
+  expect(row(submitted[1]).getAttribute("aria-pressed")).toBe("false");
+  expect(row(submitted[2]).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByText("保存 1 项"));
+  await waitFor(() => expect(fs.offlineDownload).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(fs.offlineDownload).mock.calls[1][1]).toEqual([submitted[2]]);
+  expect(fs.remove).not.toHaveBeenCalled();
+});
+
+it.each(["timeout", "legacy", "invalid"])("keeps the target and avoids claiming success for %s", async mode => {
+  const info = vi.spyOn(toast, "error");
+  if (mode === "timeout") vi.mocked(fs.offlineDownload).mockRejectedValueOnce(new Error("timeout"));
+  else vi.mocked(fs.offlineDownload).mockResolvedValueOnce(mode === "legacy" ? {} : { receipt: {
+    requested: 1, accepted: 1, share_links: 0, share_items: 0, tasks: 1, unconfirmed: 1, not_attempted: 0,
+  }});
+  mount();
+  fireEvent.click(await screen.findByLabelText("离线 山海 原声"));
+  await waitFor(() => expect(info).toHaveBeenCalledWith("没有确认提交结果", expect.stringContaining("/电影/山海")));
+  expect(fs.mkdir).toHaveBeenCalled();
+  expect(fs.remove).not.toHaveBeenCalled();
+  expect(organize.mark).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("已提交 山海 原声")).toBeNull();
+});
+
+it("never removes a target when the selective 115 transfer times out", async () => {
+  const info = vi.spyOn(toast, "error");
+  vi.spyOn(share115, "peek").mockResolvedValue({ title: "山海", password: "", code: "abc", count: 1,
+    items: [{ name: "正片.mkv", id: "file", is_dir: false, size: 100 }] });
+  vi.spyOn(share115, "save").mockRejectedValue(new Error("timeout"));
+  mount();
+  fireEvent.click(await screen.findByLabelText("选文件 山海 中字"));
+  fireEvent.click(await screen.findByLabelText("勾选 正片.mkv"));
+  fireEvent.click(screen.getByText("秒存 1 项"));
+  await waitFor(() => expect(info).toHaveBeenCalledWith("没有确认提交结果", expect.stringContaining("/电影/山海")));
+  expect(fs.remove).not.toHaveBeenCalled();
+  expect(organize.mark).not.toHaveBeenCalled();
+  expect((screen.getByText("秒存 0 项") as HTMLButtonElement).disabled).toBe(true);
 });

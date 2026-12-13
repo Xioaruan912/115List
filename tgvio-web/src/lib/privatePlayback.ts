@@ -1,4 +1,6 @@
-import { adult, getAdultToken, type AdultItem } from "../api/adult";
+import { ApiError, getToken } from "./api";
+import { queryClient } from "./query";
+import { adult, getAdultToken, privateProgressSignal, type AdultItem, type AdultStatus } from "../api/adult";
 
 type Progress = Pick<AdultItem, "pos" | "dur">;
 
@@ -23,22 +25,67 @@ export function bookmarkSeconds(value: string, duration?: number): number | null
   return Number.isSafeInteger(at) && (!duration || at < duration) ? at : null;
 }
 
-// Serialize writes for one file so a slower periodic update cannot overwrite the exit position.
-const pending = new Map<string, Promise<void>>();
+type Library = Awaited<ReturnType<typeof adult.library>>;
+const libraryKey = ["adult-library"];
+
+// For playback from the vault the library is already available. Standalone
+// files outside that route may need the old lookup to resolve a release folder.
+export async function privatePlaybackItem(path: string): Promise<AdultItem | undefined> {
+  const lib = queryClient.getQueryData<Library>(libraryKey) ?? await adult.library();
+  const clean = path.replace(/\/+$/, "");
+  return lib.items.find(it => it.path === clean || (it.is_dir && clean.startsWith(it.path + "/")));
+}
+
+export function updatePrivateItem(key: string, fields: Pick<AdultItem, "pos" | "dur" | "watched_at" | "bookmarks">): void {
+  queryClient.setQueryData<Library>(libraryKey, prev => {
+    if (!prev) return undefined;
+    const index = prev.items.findIndex(it => it.key === key);
+    if (index < 0) return undefined;
+    const items = prev.items.slice();
+    items[index] = { ...items[index], ...fields };
+    return { ...prev, items };
+  });
+}
+
+// Only keep the latest position per file in memory. Serialize requests so
+// that a delayed periodic update cannot overwrite the exit position.
+type PositionJob = { task: Promise<void>; timer?: number; dispose: () => void };
+const pending = new Map<string, PositionJob>();
+const retryDelays = [2000, 8000, 30000];
 
 export function savePrivatePosition(path: string, pos: number, dur: number): Promise<void> {
   if (!Number.isFinite(pos) || !Number.isFinite(dur) || pos < 0 || dur <= 0) return Promise.resolve();
-  const token = getAdultToken();
-  const write = async () => {
-    if (token !== getAdultToken()) return;
-    await adult.progress({ path }, pos, dur);
-  };
+  const signal = privateProgressSignal();
+  const account = getToken();
   const previous = pending.get(path);
-  const task = (previous ? previous.then(write) : write()).catch(() => undefined).finally(() => {
-    if (pending.get(path) === task) pending.delete(path);
-  });
-  pending.set(path, task);
-  return task;
+  previous?.dispose();
+  const dispose = () => {
+    window.clearTimeout(job.timer);
+    if (pending.get(path) === job) pending.delete(path);
+    signal.removeEventListener("abort", dispose);
+  };
+  const job: PositionJob = { task: Promise.resolve(), dispose };
+  pending.set(path, job);
+  signal.addEventListener("abort", dispose, { once: true });
+  const current = () => !signal.aborted && account === getToken() && pending.get(path) === job;
+  const write = async (attempt = 0): Promise<void> => {
+    if (!current()) return dispose();
+    try {
+      const { ok, item } = await adult.progress({ path }, pos, dur);
+      if (ok) {
+        if (current() && item) updatePrivateItem(item.key, { pos: item.pos, dur: item.dur, watched_at: item.watched_at });
+        return dispose();
+      }
+    } catch (error) {
+      if (error instanceof ApiError && [401, 403, 404, 423].includes(error.code)) return dispose();
+    }
+    const status = queryClient.getQueryData<AdultStatus>(["adult-status"]);
+    const unlocked = status ? status.unlocked && (!status.has_password || !!getAdultToken()) : !!getAdultToken();
+    if (!current() || !unlocked || attempt >= retryDelays.length) return dispose();
+    job.timer = window.setTimeout(() => { job.task = write(attempt + 1); }, retryDelays[attempt]);
+  };
+  job.task = previous ? previous.task.then(() => write()) : write();
+  return job.task;
 }
 
 // Codes group different editions for discovery only. Never discard uncoded items.

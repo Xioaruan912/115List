@@ -117,27 +117,83 @@ export interface LibraryItem extends Poster {
   uhd?: boolean;
   /** Season folders found for a series. */
   seasons?: number;
+  /** Cached TMDB episode counts, starting at season 1. */
+  episode_counts?: number[];
   /** When it was first matched (ms). */
   at: number;
   /** Every folder or file it was found as. */
   places?: string[];
 }
 
-interface LibraryPage { items: LibraryItem[]; blur: boolean; next_cursor?: string }
+export interface LibrarySnapshot {
+  items: LibraryItem[];
+  blur: boolean;
+  revision?: string;
+  maybeTruncated?: boolean;
+}
 
-// The API pages by stable title identity. Keep search, sorting and collection
-// membership global: publish a new snapshot only after every page succeeds.
-export async function library(signal?: AbortSignal): Promise<{ items: LibraryItem[]; blur: boolean; maybeTruncated?: boolean }> {
-  let page = await get<LibraryPage>("/tgvio/library", undefined, signal);
-  const items = [...page.items];
-  const cursors = new Set<string>();
-  while (page.next_cursor) {
-    if (cursors.has(page.next_cursor)) throw new Error("片库分页未前进，请刷新重试");
-    cursors.add(page.next_cursor);
-    page = await get<LibraryPage>("/tgvio/library", { cursor: page.next_cursor }, signal);
-    for (const item of page.items) items.push(item);
+interface LibraryPage extends LibrarySnapshot {
+  next_cursor?: string;
+  base?: string;
+  removed?: string[];
+  total?: number;
+}
+
+const itemKey = (item: LibraryItem) => item.kind + "/" + item.id;
+
+// Match libraryOrder on the server, including ties during bulk imports.
+function before(a: LibraryItem, b: LibraryItem) {
+  if (a.at !== b.at) return a.at > b.at;
+  return a.kind === b.kind ? a.id < b.id : a.kind < b.kind;
+}
+
+function mergeLibrary(previous: LibrarySnapshot | undefined, page: LibraryPage): LibrarySnapshot | undefined {
+  if (!previous?.revision || previous.revision !== page.base || !page.revision || page.next_cursor) return;
+  if (!page.items.length && !page.removed?.length && page.total === previous.items.length) {
+    if (page.revision === previous.revision && page.blur === previous.blur) return previous;
+    return { ...previous, blur: page.blur, revision: page.revision };
   }
-  return { items, blur: page.blur, maybeTruncated: page.next_cursor === undefined && items.length >= 5000 };
+  // Both lists are sorted. Only changed titles need new objects.
+  const replaced = new Set(page.removed);
+  for (const item of page.items) replaced.add(itemKey(item));
+  const items: LibraryItem[] = [];
+  let next = 0;
+  for (const old of previous.items) {
+    if (replaced.has(itemKey(old))) continue;
+    while (next < page.items.length && before(page.items[next], old)) items.push(page.items[next++]);
+    items.push(old);
+  }
+  while (next < page.items.length) items.push(page.items[next++]);
+  if (items.length !== page.total) return;
+  return { items, blur: page.blur, revision: page.revision, maybeTruncated: false };
+}
+
+// Publish only a complete snapshot. If the server changes between cursor
+// requests, discard the mixed response and restart once from the first page.
+export async function library(signal?: AbortSignal, previous?: LibrarySnapshot): Promise<LibrarySnapshot> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const since = attempt === 0 ? previous?.revision : undefined;
+    let page = await get<LibraryPage>("/tgvio/library", { sync: 1, since }, signal);
+    if (page.base) {
+      const merged = mergeLibrary(previous, page);
+      if (merged) return merged;
+      continue;
+    }
+    const { revision, total } = page;
+    const items = [...page.items];
+    const cursors = new Set<string>();
+    while (page.next_cursor) {
+      const cursor = page.next_cursor;
+      if (cursors.has(cursor)) throw new Error("片库分页未前进，请刷新重试");
+      cursors.add(cursor);
+      page = await get<LibraryPage>("/tgvio/library", revision ? { cursor, sync: 1 } : { cursor }, signal);
+      if (page.revision !== revision || page.base) break;
+      for (const item of page.items) items.push(item);
+    }
+    if (page.revision !== revision || page.base || (revision && total !== items.length)) continue;
+    return { items, blur: page.blur, revision, maybeTruncated: page.next_cursor === undefined && items.length >= 5000 };
+  }
+  throw new Error("片库正在更新，请稍后重试");
 }
 
 /**

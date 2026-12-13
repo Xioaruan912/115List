@@ -1,6 +1,7 @@
-import { expect, it, vi } from "vitest";
-import { adult, type AdultItem } from "../api/adult";
-import { privatePicks, bookmarkSeconds, isFinished, isInProgress, savePrivatePosition, startTime } from "./privatePlayback";
+import { afterEach, expect, it, vi } from "vitest";
+import { queryClient } from "./query";
+import { adult, cancelPrivateProgress, setAdultToken, type AdultItem } from "../api/adult";
+import { privatePlaybackItem, privatePicks, bookmarkSeconds, isFinished, isInProgress, savePrivatePosition, startTime } from "./privatePlayback";
 
 it("honors explicit seeks and uses one completion boundary", () => {
   const partial = { pos: 89, dur: 100 };
@@ -47,4 +48,57 @@ it("recommends within filters and groups only coded editions", () => {
   expect(picks[0].key).toBe("2");
   expect(picks[3].code.toUpperCase()).toBe("A");
   expect(privatePicks([], library, new Set())).toEqual([]);
+});
+
+afterEach(() => {
+  setAdultToken("");
+  queryClient.clear();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+it("retries only the latest failed position and updates only the matching cached fields", async () => {
+  vi.useFakeTimers();
+  setAdultToken("unlocked");
+  const item = { key: "test", path: "/example", is_dir: true, starred: true, bookmarks: [{ at: 21 }] };
+  queryClient.setQueryData(["adult-library"], { items: [item] });
+  const lookup = vi.spyOn(adult, "library");
+  const spy = vi.spyOn(adult, "progress").mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ ok: false })
+    .mockResolvedValue({ ok: true, item: { ...item, name: "test", code: "", dir: "/", at: 0, pos: 32, dur: 100, watched_at: 5, starred: false } });
+  const path = "/example/clip";
+  await savePrivatePosition(path, 20, 100);
+  await savePrivatePosition(path, 32, 100);
+  await vi.advanceTimersByTimeAsync(2500);
+  expect(spy.mock.calls.map(call => call[1])).toEqual([20, 32, 32]);
+  expect(await privatePlaybackItem(path)).toEqual({ ...item, pos: 32, dur: 100, watched_at: 5 });
+  expect(lookup).not.toHaveBeenCalled();
+  expect(JSON.stringify(localStorage)).not.toContain(path);
+  expect(JSON.stringify(sessionStorage)).not.toContain(path);
+});
+
+it.each(["lock", "incognito", "new-session"])("revokes delayed progress on %s", async reason => {
+  vi.useFakeTimers();
+  setAdultToken("session-a");
+  const spy = vi.spyOn(adult, "progress").mockRejectedValue(new Error("offline"));
+  await savePrivatePosition("/example", 23, 100);
+  if (reason === "incognito") cancelPrivateProgress();
+  else setAdultToken(reason === "lock" ? "" : "session-b");
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(spy).toHaveBeenCalledOnce();
+});
+
+it("drops queued updates after relocking even if a previous request returns late", async () => {
+  setAdultToken("session");
+  let finish!: () => void;
+  const spy = vi.spyOn(adult, "progress").mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ ok: true });
+  }));
+  const first = savePrivatePosition("/example", 20, 100);
+  const last = savePrivatePosition("/example", 30, 100);
+  setAdultToken("");
+  setAdultToken("session");
+  finish();
+  await Promise.all([first, last]);
+  expect(spy).toHaveBeenCalledOnce();
 });

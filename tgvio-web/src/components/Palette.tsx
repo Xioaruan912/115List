@@ -9,7 +9,8 @@ import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import { isAdultPath } from "../api/adult";
 import { search, siteSearch } from "../api/fs";
-import { library as fetchLibrary, posterSrc } from "../api/posters";
+import { posterSrc } from "../api/posters";
+import { libraryQuery } from "../lib/librarySync";
 import { passwordFor, useDir } from "../hooks/useDir";
 import { kindOf } from "../lib/kind";
 import { spring } from "../lib/motion";
@@ -108,7 +109,7 @@ function PaletteBody({ path }: { path: string }) {
   const profileId = useProfiles(state => state.activeId);
   const cinemaLib = useQuery({
     queryKey: ["library", me?.id, profileId],
-    queryFn: ({signal}) => fetchLibrary(signal),
+    queryFn: libraryQuery,
     enabled: !isGuest(me),
     staleTime: 5 * 60_000,
     retry: false,

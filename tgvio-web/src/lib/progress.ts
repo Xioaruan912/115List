@@ -1,3 +1,4 @@
+import type { LibraryItem } from "../api/posters";
 import { isAdultPath, setAdultPathHashes } from "../api/adult";
 import { apiUrl, authHeaders, get, post } from "./api";
 
@@ -370,60 +371,70 @@ export function recentProgress(limit = 16): { path: string; progress: Progress }
 
 export type WatchStatus = "unwatched" | "watching" | "done";
 
-/**
- * Resolve watch status ("unwatched" | "watching" | "done") and progress ratio
- * across both file items and folder/series items (matching any progress entry
- * at or under item.places / item.path) in O(P + N) time.
- */
-export function watchStatusMap(items: { path: string; places?: string[] }[]): Map<string, { status: WatchStatus; ratio: number }> {
-  const out = new Map<string, { status: WatchStatus; ratio: number }>();
-  const entries = Object.entries(store);
-  if (!entries.length) return out;
+type WatchTarget = Pick<LibraryItem, "path" | "places" | "episode_counts" | "seasons"> & { kind?: LibraryItem["kind"] };
+type WatchInfo = { status: WatchStatus; ratio: number };
 
-  // Map every prefix/exact path -> best matching progress entry for fast lookup.
-  const exact = new Map<string, { at: number; ratio: number; done: boolean; watching: boolean }>();
-  const dirBest = new Map<string, { at: number; ratio: number; done: boolean; watching: boolean }>();
-  const record = (map: Map<string, { at: number; ratio: number; done: boolean; watching: boolean }>, key: string, cand: { at: number; ratio: number; done: boolean; watching: boolean }) => {
-    const prev = map.get(key);
-    if (!prev || (cand.watching && !prev.watching) || (cand.watching === prev.watching && cand.at > prev.at)) {
-      map.set(key, cand);
-    }
-  };
-  for (const [p, prog] of entries) {
-    if (!p.startsWith("/")) continue;
-    const done = !!prog.done || (prog.duration > 0 && prog.duration - prog.time < 25);
-    const ratio = done ? 1 : prog.duration > 0 ? Math.min(1, prog.time / prog.duration) : 0;
-    const watching = !done && prog.time >= 15;
-    if (!done && !watching) continue;
-    const cand = { at: prog.at, ratio, done, watching };
-    record(exact, p, cand);
-    let cur = p;
-    while (cur.length > 1) {
-      const slash = cur.lastIndexOf("/");
-      if (slash <= 0) break;
-      cur = cur.slice(0, slash);
-      record(dirBest, cur, cand);
+// Only count explicit episode tags; e.g. a release year or a trailer numbered
+// "02" is not evidence of watching episode 2. Editions share a season/episode.
+function episodeKey(path: string, counts: number[]): string | null {
+  const file = path.slice(path.lastIndexOf("/") + 1);
+  const tag = /s(\d{1,3})[ ._-]*e(\d{1,4})(?!\d)/i.exec(file);
+  const episode = Number(tag?.[2] ?? /第\s*(\d{1,4})\s*[集话話]/.exec(file)?.[1]
+    ?? /(?:^|[ ._(-])ep?(\d{1,4})(?!\d)/i.exec(file)?.[1]);
+  if (!episode) return null;
+  const folder = path.slice(0, path.lastIndexOf("/")).split("/").pop() ?? "";
+  const season = Number(tag?.[1] ?? /(?:第\s*(\d{1,3})\s*季)/.exec(file + "/" + folder)?.[1]
+    ?? /(?:^|[ ._(-])s(?:eason)?\s*(\d{1,3})(?!\d)/i.exec(folder)?.[1] ?? (counts.length === 1 ? 1 : 0));
+  return season > 0 && episode <= counts[season - 1] ? season + "/" + episode : null;
+}
+
+/** Match progress to files and their ancestor folders once, without listing the drive. */
+export function watchStatusMap(items: WatchTarget[]): Map<string, WatchInfo> {
+  const out = new Map<string, WatchInfo>();
+  const byPlace = new Map<string, WatchTarget[]>();
+  for (const item of items) {
+    for (const place of new Set([item.path, ...(item.places ?? [])])) {
+      const targets = byPlace.get(place);
+      if (targets) targets.push(item);
+      else byPlace.set(place, [item]);
     }
   }
-
-  for (const item of items) {
-    let best: { at: number; ratio: number; done: boolean; watching: boolean } | undefined;
-    for (const place of item.places ?? [item.path]) {
-      const e = exact.get(place);
-      const d = dirBest.get(place);
-      for (const cand of [e, d]) {
-        if (!cand) continue;
-        if (!best || (cand.watching && !best.watching) || (cand.watching === best.watching && cand.at > best.at)) {
-          best = cand;
+  const best = new Map<string, { at: number; done: boolean; ratio: number }>();
+  const series = new Map<string, Map<string, number>>();
+  for (const [path, prog] of Object.entries(store)) {
+    if (!path.startsWith("/")) continue;
+    const done = !!prog.done || (prog.duration > 0 && prog.duration - prog.time < 25);
+    if (!done && prog.time < 15) continue;
+    const ratio = done ? 1 : prog.duration > 0 ? Math.min(1, prog.time / prog.duration) : 0;
+    for (let cur = path; cur; cur = cur.slice(0, cur.lastIndexOf("/"))) {
+      for (const item of byPlace.get(cur) ?? []) {
+        if (item.kind === "tv") {
+          let seen = series.get(item.path);
+          if (!seen) series.set(item.path, seen = new Map());
+          const counts = item.episode_counts;
+          if (!counts?.length || counts.length < (item.seasons ?? 0)) continue;
+          const key = episodeKey(path, counts);
+          if (key) seen.set(key, Math.max(ratio, seen.get(key) ?? 0));
+        } else {
+          const prev = best.get(item.path);
+          if (!prev || (!done && prev.done) || (done === prev.done && prog.at > prev.at)) {
+            best.set(item.path, { at: prog.at, done, ratio });
+          }
         }
       }
     }
-    if (best) {
-      out.set(item.path, {
-        status: best.watching ? "watching" : best.done ? "done" : "unwatched",
-        ratio: best.ratio,
-      });
-    }
+  }
+  for (const [path, info] of best) {
+    out.set(path, { status: info.done ? "done" : "watching", ratio: info.ratio });
+  }
+  for (const item of items) {
+    const seen = series.get(item.path);
+    if (!seen) continue;
+    const total = item.episode_counts?.reduce((a, n) => a + n, 0) ?? 0;
+    const watched = Array.from(seen.values()).reduce((a, n) => a + n, 0);
+    // With no trustworthy denominator, keep the watching filter but hide
+    // the ratio instead of implying a single finished episode is the show.
+    out.set(item.path, { status: total > 0 && watched === total ? "done" : "watching", ratio: total > 0 ? watched / total : 0 });
   }
   return out;
 }
