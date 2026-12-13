@@ -1191,7 +1191,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   // - Long-press (350ms) engages temporary 2x playback speed until released
   // - Double tap on left/right seeks seekStep; single tap toggles controls
   const taps = useRef({ at: 0, x: 0, timer: 0, touch: false, shown: true });
-  const swipeRef = useRef<{ pointerId: number; x: number; y: number; startTime: number; active: boolean; adjust?: "light" | "sound"; level?: number; side: number } | null>(null);
+  const swipeRef = useRef<{ pointerId: number; x: number; y: number; startTime: number; active: boolean; adjust?: "light"; level?: number; side: number } | null>(null);
   const swipeCommitAt = useRef(0);
   const [swipeHud, setSwipeHud] = useState<{ target: number; delta: number } | null>(null);
   const seekStep = duration >= 2700 ? 30 : 10;
@@ -1238,24 +1238,16 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     const dy = event.clientY - st.y;
     const primary = cssLandscape ? dy : dx;
     const cross = cssLandscape ? dx : dy;
-    if (privateSession && sideGestures && !st.active && !st.adjust && Math.abs(cross) > 18 && Math.abs(cross) > Math.abs(primary) && (st.side < .23 || st.side > .77)) {
+    if (privateSession && sideGestures && !st.active && !st.adjust && Math.abs(cross) > 18 && Math.abs(cross) > Math.abs(primary) && st.side < .23) {
       clearTimeout(holdRef.current.timer);
-      st.adjust = st.side < .23 ? "light" : "sound";
-      st.level = st.adjust === "light" ? brightness : muted ? 0 : volume;
+      st.adjust = "light";
+      st.level = brightness;
       try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* pointer released */ }
     }
     if (st.adjust) {
-      const light = st.adjust === "light";
-      const level = Math.max(light ? .2 : 0, Math.min(1, (st.level ?? 1) - (cssLandscape ? -cross : cross) / Math.max(160,event.currentTarget.clientHeight * .6)));
-      if (light) setBrightness(level);
-      else {
-        if (ref.current) {
-          ref.current.volume = level;
-          if (Math.abs(ref.current.volume - level) > .05) { setNotice("请使用设备音量键"); return; }
-        }
-        setVolume({ volume: level, muted: level === 0 });
-      }
-      setNotice(`${light ? "画面亮度" : "音量"} ${Math.round(level*100)}%`);
+      const level = Math.max(.2, Math.min(1, (st.level ?? 1) - (cssLandscape ? -cross : cross) / Math.max(160,event.currentTarget.clientHeight * .6)));
+      setBrightness(level);
+      setNotice(`画面亮度 ${Math.round(level*100)}%`);
       return;
     }
     if (!st.active) {
@@ -1721,7 +1713,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
             <button type="button" autoFocus aria-label="关闭队列" className="grid size-11 place-items-center" onClick={() => setQueueOpen(false)}><XIcon size={20}/></button>
           </div>
           <MovieQueue playing />
-          <label className="flex min-h-11 items-center justify-between text-sm">两侧竖滑调节亮度和音量<input className="size-5" type="checkbox" checked={sideGestures} onChange={e => setSideGestures(e.target.checked)} /></label>
+          <label className="flex min-h-11 items-center justify-between text-sm">左侧竖滑调节亮度<input className="size-5" type="checkbox" checked={sideGestures} onChange={e => setSideGestures(e.target.checked)} /></label>
           <button type="button" className="mt-2 h-11 w-full rounded-xl bg-white/10" onClick={cinema.lock}><LockSimpleIcon className="mr-2 inline" />立即上锁</button>
         </div>
       </div>}

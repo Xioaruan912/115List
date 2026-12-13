@@ -190,9 +190,8 @@ export function ShortsFeed({
     x: number;
     y: number;
     at: number;
-    axis: "v" | "h" | "light" | "sound" | null;
+    axis: "v" | "h" | "light" | null;
     light: number;
-    sound: number;
     baseTime: number;
     edge: boolean;
     startOffset: number;
@@ -999,7 +998,7 @@ export function ShortsFeed({
             x: t.clientX,
             y: t.clientY,
             at: Date.now(),
-            axis: null, light: brightness, sound: muted ? 0 : volume,
+            axis: null, light: brightness,
             baseTime: videoRef.current?.currentTime ?? 0,
             edge: t.clientX < 24 || t.clientX > vw - 24,
             startOffset: dragY.get(),
@@ -1017,24 +1016,15 @@ export function ShortsFeed({
             st.axis = Math.abs(local.y) >= Math.abs(local.x) ? "v" : "h";
             if (st.axis === "v" && sideGestures && !landscape && !cleanMode && !st.edge) {
               if (st.x < vw * .2) st.axis = "light";
-              if (st.x > vw * .8) st.axis = "sound";
             }
             if (st.axis === "h" && !st.edge && duration >= 8) {
               setScrubBaseTime(st.baseTime);
             }
           }
-          if (st.axis === "sound" || st.axis === "light") {
-            const light = st.axis === "light";
-            const level = Math.max(light ? .2 : 0, Math.min(1, (light ? st.light : st.sound) - local.y / (vh * .5)));
-            if (light) setBrightness(level);
-            else {
-              updateVolume(level);
-              if (videoRef.current && Math.abs(videoRef.current.volume - level) > .05) {
-                setNotice("请使用设备音量键");
-                return;
-              }
-            }
-            setNotice(`${light ? "画面亮度" : "音量"} ${Math.round(level*100)}%`);
+          if (st.axis === "light") {
+            const level = Math.max(.2, Math.min(1, st.light - local.y / (vh * .5)));
+            setBrightness(level);
+            setNotice(`画面亮度 ${Math.round(level*100)}%`);
           } else if (st.axis === "v") {
             st.samples.push({ pos: local.y, t: performance.now() });
             if (st.samples.length > 6) st.samples.shift();
@@ -1640,7 +1630,7 @@ export function ShortsFeed({
                   <button className="h-11 flex-1 rounded-xl bg-white/10 text-sm" onClick={() => { setSettingsDrawer(false); setLocked(true); }}><LockSimpleIcon className="mr-1 inline" />防误触</button>
                   {onLock && <button className="h-11 flex-1 rounded-xl bg-white/10 text-sm" onClick={onLock}>立即上锁</button>}
                 </div>
-                <label className="flex min-h-10 items-center justify-between text-sm">两侧竖滑调节亮度和音量
+                <label className="flex min-h-10 items-center justify-between text-sm">左侧竖滑调节亮度
                   <input className="size-5" type="checkbox" checked={sideGestures} onChange={e => setSideGestures(e.target.checked)} />
                 </label>
                 <div className="flex items-center justify-between gap-3">
