@@ -1,4 +1,4 @@
-import { FolderEditor, folderNames, useShortPrivacy } from "./ShortTools";
+import { FolderEditor, folderNames, usePrivatePrivacy } from "./ShortTools";
 import {
   FolderIcon, ShieldCheckIcon, ArrowsClockwiseIcon, ArrowUpIcon, BroomIcon, CalendarBlankIcon, CheckCircleIcon, CheckSquareIcon,
   ClockCounterClockwiseIcon, EyeSlashIcon, FilmSlateIcon, FireIcon, HeartIcon, MagnifyingGlassIcon,
@@ -143,7 +143,7 @@ interface DisplayCard {
 }
 
 export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
-  const privacy = useShortPrivacy(onLock);
+  const privacy = usePrivatePrivacy(onLock);
   const [panel, setPanel] = useState<"privacy" | "folders" | "add" | null>(null);
   const [folder, setFolder] = useState("");
   const signals = useRef(new Map<string, number>());

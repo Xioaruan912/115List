@@ -170,6 +170,7 @@ export interface AdultBookmark {
 }
 
 export interface AdultItem {
+  folders?: string[];
   key: string;
   code: string;
   name: string;
@@ -450,6 +451,8 @@ export const adult = {
   searchResources: (q: string) => post<ResourceSearchResult>("/tgvio/adult/resources/search", { q }, adultQuery()),
   renamePlan: (withActor: boolean) => post<{ steps: AdultRenameStep[] }>("/tgvio/adult/rename/plan", { with_actor: withActor }, adultQuery()),
   renameApply: (steps: AdultRenameStep[]) => post<{ done: number; errors?: string[] }>("/tgvio/adult/rename/apply", { steps }, adultQuery()),
+  folder: (key: string, folder: string, add: boolean) =>
+    post<{ ok: boolean }>("/tgvio/adult/folder", { key, folder, add }, adultQuery()),
   star: (key: string, starred: boolean) => post<{ item: AdultItem }>("/tgvio/adult/star", { key, starred }, adultQuery()),
   progress: (pathOrKey: { key?: string; path?: string }, pos: number, dur: number) =>
     post<{ ok: boolean; item?: AdultItem }>("/tgvio/adult/progress", { ...pathOrKey, pos, dur }, adultQuery()),

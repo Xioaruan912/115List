@@ -128,6 +128,7 @@ type AdultItem struct {
 	Scraped    bool            `json:"scraped,omitempty"`
 	None       bool            `json:"none,omitempty"`
 	Manual     bool            `json:"manual,omitempty"`
+	Folders    []string        `json:"folders,omitempty"`
 	Starred    bool            `json:"starred,omitempty"`
 	Pos        float64         `json:"pos,omitempty"`
 	Dur        float64         `json:"dur,omitempty"`
@@ -956,6 +957,32 @@ func (s *AdultStore) Moved(oldDir, oldName, newDir, newName string, isDir bool) 
 		s.items[newKey] = it
 		s.scheduleSaveLocked()
 	}
+}
+
+// SetFolder changes membership without changing tags, star or file location.
+func (s *AdultStore) SetFolder(key, name string, add bool) bool {
+	name = strings.TrimSpace(name)
+	if name == "" || len([]rune(name)) > 32 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it := s.items[key]
+	if it == nil {
+		return false
+	}
+	next := make([]string, 0, len(it.Folders)+1)
+	for _, folder := range it.Folders {
+		if folder != name {
+			next = append(next, folder)
+		}
+	}
+	if add {
+		next = append(next, name)
+	}
+	it.Folders = next
+	s.scheduleSaveLocked()
+	return true
 }
 
 // SetStar toggles favorite star status on an adult item.

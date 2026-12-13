@@ -174,6 +174,7 @@ type adultItemView struct {
 	JavdbID   string                `json:"javdb_id,omitempty"`
 	Source    string                `json:"source,omitempty"`
 	Scraped   bool                  `json:"scraped,omitempty"`
+	Folders   []string              `json:"folders,omitempty"`
 	Starred   bool                  `json:"starred,omitempty"`
 	Pos       float64               `json:"pos,omitempty"`
 	Dur       float64               `json:"dur,omitempty"`
@@ -211,6 +212,7 @@ func toAdultView(user *model.User, it tgvio.AdultItem) *adultItemView {
 		JavdbID:    it.JavdbID,
 		Source:    it.Source,
 		Scraped:   it.Scraped,
+		Folders:   it.Folders,
 		Starred:   it.Starred,
 		Pos:       it.Pos,
 		Dur:       it.Dur,
@@ -1213,6 +1215,28 @@ func TgvioAdultAdminScan(c *gin.Context) {
 	defer cancel()
 	scanned := scanAdultPaths(ctx, cfg.Paths)
 	common.SuccessResp(c, gin.H{"scanned": scanned, "stats": adultStore().Stats()})
+}
+
+func TgvioAdultFolder(c *gin.Context) {
+	user, ok := requireAdultUnlocked(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Key    string `json:"key"`
+		Folder string `json:"folder"`
+		Add    *bool  `json:"add"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.Add == nil || strings.TrimSpace(req.Folder) == "" || len([]rune(req.Folder)) > 32 {
+		common.ErrorStrResp(c, "invalid membership", 400)
+		return
+	}
+	it, found := adultStore().Get(req.Key)
+	if !found || toAdultView(user, it) == nil || !adultStore().SetFolder(req.Key, req.Folder, *req.Add) {
+		common.ErrorStrResp(c, "item not found", 404)
+		return
+	}
+	common.SuccessResp(c, gin.H{"ok": true})
 }
 
 // TgvioAdultStar: POST /api/tgvio/adult/star {key, starred}

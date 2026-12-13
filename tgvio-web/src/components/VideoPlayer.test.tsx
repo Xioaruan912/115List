@@ -316,3 +316,22 @@ it("keeps paused seeking, percentage jumps and lock controls consistent", async 
   fireEvent.click(screen.getByLabelText("后退 10 秒"));
   expect(video().currentTime).toBe(0);
 });
+
+it("does not write progress on pause, end or unmount in a private incognito session", async () => {
+  const { PrivateCinema } = await import("./PrivateCinema");
+  const path = "/synthetic/hidden.mp4";
+  vi.spyOn(adult, "library").mockResolvedValue({ items: [], blur: true, aspect: "landscape", paths: [] });
+  const write = vi.spyOn(adult, "progress").mockResolvedValue({ ok: true });
+  const view = render(<PrivateCinema.Provider value={{
+    incognito: true, autoplay: false, setAutoplay: vi.fn(), queue: [], change: vi.fn(), folders: [],
+    play: vi.fn(), lock: vi.fn(), busy: false,
+  }}>{player(vi.fn().mockResolvedValue(entry("hidden")), path)}</PrivateCinema.Provider>);
+  await ticketAt("hidden");
+  fireEvent.loadedMetadata(video());
+  video().currentTime = 40;
+  fireEvent.timeUpdate(video());
+  fireEvent.pause(video());
+  fireEvent.ended(video());
+  view.unmount();
+  expect(write).not.toHaveBeenCalled();
+});

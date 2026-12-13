@@ -40,3 +40,27 @@ export function savePrivatePosition(path: string, pos: number, dur: number): Pro
   pending.set(path, task);
   return task;
 }
+
+// Codes group different editions for discovery only. Never discard uncoded items.
+export function privatePicks(pool: AdultItem[], library: AdultItem[], seen: Set<string>) {
+  const affinity = new Map<string, number>();
+  const features = (it: AdultItem) => [
+    ...(it.genres ?? []).map(g => "genre:" + g),
+    ...(it.actors ?? []).map(a => "actor:" + a),
+    ...(it.series ? ["series:" + it.series] : []),
+  ];
+  for (const it of library) {
+    if (!it.starred && !isFinished(it)) continue;
+    for (const feature of features(it)) affinity.set(feature, (affinity.get(feature) ?? 0) + (it.starred ? 2 : 1));
+  }
+  const rank = pool.map(item => {
+    const key = item.code?.trim().toUpperCase() || "file:" + item.key;
+    const taste = features(item).reduce((n, f) => n + (affinity.get(f) ?? 0), 0);
+    const score = Math.min(taste, 5) + (item.rating ?? 0) / 10 + Math.random() * 2
+      - (seen.has(key) ? 40 : 0) - (isFinished(item) ? 20 : isInProgress(item) ? 10 : 0);
+    return { item, key, score };
+  }).sort((a,b) => b.score - a.score);
+  const distinct = new Map<string, AdultItem>();
+  for (const row of rank) if (!distinct.has(row.key)) distinct.set(row.key, row.item);
+  return [...distinct.values()];
+}

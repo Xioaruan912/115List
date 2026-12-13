@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getCachedHls } from "../lib/hlsPrewarm";
 
 // A separate muted decoder keeps seeking independent from the playing element.
-export function ShortPreview({ src, hls, time }: { src: string; hls: boolean; time: number }) {
+export function ShortPreview({ src, hls, time, inline = false }: { inline?: boolean; src: string; hls: boolean; time: number }) {
   const video = useRef<HTMLVideoElement>(null);
   const target = useRef(time);
   target.current = time;
@@ -39,7 +39,7 @@ export function ShortPreview({ src, hls, time }: { src: string; hls: boolean; ti
     return () => clearTimeout(timer);
   }, [time]);
   return <video ref={video} muted playsInline preload="metadata" aria-hidden disablePictureInPicture
-    className={`absolute bottom-full left-1/2 mb-2 h-24 w-40 -translate-x-1/2 rounded-xl bg-black object-contain shadow-lg ${ready ? "" : "opacity-0"}`}
+    className={`${inline ? "mb-2 h-24 w-full" : "absolute bottom-full left-1/2 mb-2 h-24 w-40 -translate-x-1/2"} rounded-xl bg-black object-contain shadow-lg ${ready ? "" : "opacity-0"}`}
     onLoadedMetadata={e => { e.currentTarget.currentTime = target.current; }}
     onSeeked={e => setReady(Math.abs(e.currentTarget.currentTime - target.current) < 1)}
     onError={() => setReady(false)} />;

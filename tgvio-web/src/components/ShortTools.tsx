@@ -4,11 +4,11 @@ import { createPortal } from "react-dom";
 import { shorts, type ShortItem } from "../api/shorts";
 import { toast } from "../stores/toast";
 
-export function useShortPrivacy(onLock?: () => void) {
+export function usePrivatePrivacy(onLock?: () => void, enabled = true, pref = "shorts-lock") {
   const [incognito, setIncognito] = useState(false);
   const [delay, setDelay] = useState(() => {
     try {
-      const n = Number(localStorage.getItem("shorts-lock") ?? 60);
+      const n = Number(localStorage.getItem(pref) ?? 60);
       if ([0, 30, 60, 300].includes(n)) return n;
     } catch { /* use default */ }
     return 60;
@@ -17,6 +17,7 @@ export function useShortPrivacy(onLock?: () => void) {
   lock.current = onLock;
   const curtain = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    if (!enabled) return;
     let since = 0, timer = 0;
     const check = () => {
       clearTimeout(timer);
@@ -36,14 +37,14 @@ export function useShortPrivacy(onLock?: () => void) {
     check();
     document.addEventListener("visibilitychange", check);
     return () => { clearTimeout(timer); document.removeEventListener("visibilitychange", check); };
-  }, [delay]);
+  }, [delay, enabled]);
   return {
     incognito, setIncognito, delay,
     changeDelay(n: number) {
       setDelay(n);
-      try { localStorage.setItem("shorts-lock", String(n)); } catch { /* session only */ }
+      try { localStorage.setItem(pref, String(n)); } catch { /* session only */ }
     },
-    curtain: createPortal(<div ref={curtain} hidden className="fixed inset-0 z-[9999] bg-black" />, document.body),
+    curtain: enabled && createPortal(<div ref={curtain} hidden className="fixed inset-0 z-[9999] bg-black" />, document.body),
   };
 }
 

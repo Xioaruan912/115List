@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { adult } from "../api/adult";
-import { bookmarkSeconds, isFinished, isInProgress, savePrivatePosition, startTime } from "./privatePlayback";
+import { adult, type AdultItem } from "../api/adult";
+import { privatePicks, bookmarkSeconds, isFinished, isInProgress, savePrivatePosition, startTime } from "./privatePlayback";
 
 it("honors explicit seeks and uses one completion boundary", () => {
   const partial = { pos: 89, dur: 100 };
@@ -33,4 +33,18 @@ it("writes the exit position after an earlier update settles", async () => {
     await Promise.all([first, last]);
     expect(spy).toHaveBeenLastCalledWith({ path: "/example" }, 26, 100);
   } finally { spy.mockRestore(); }
+});
+
+it("recommends within filters and groups only coded editions", () => {
+  const library: AdultItem[] = ["A", "a", "B", "", ""].map((code, i) => ({
+    key: String(i), name: String(i), dir: "/", path: "/" + i, at: i, code,
+  }));
+  library[0].starred = true;
+  library[0].genres = ["科幻"];
+  library[2].genres = ["科幻"];
+  const picks = privatePicks(library, library, new Set(["A"]));
+  expect(picks).toHaveLength(4);
+  expect(picks[0].key).toBe("2");
+  expect(picks[3].code.toUpperCase()).toBe("A");
+  expect(privatePicks([], library, new Set())).toEqual([]);
 });

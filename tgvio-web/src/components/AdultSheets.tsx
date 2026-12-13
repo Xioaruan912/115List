@@ -1,3 +1,4 @@
+import { MovieActions } from "./PrivateCinema";
 import { bookmarkSeconds, isInProgress } from "../lib/privatePlayback";
 import {
   ArrowCounterClockwiseIcon, ArrowsClockwiseIcon, BellIcon, BookmarkSimpleIcon, BroadcastIcon, CaretLeftIcon, CaretRightIcon, ChatCenteredTextIcon, CheckIcon, CloudArrowDownIcon, CopyIcon, EyeIcon, FilmSlateIcon, FilmStripIcon, FolderOpenIcon, FolderSimpleIcon, HeartIcon, ImageIcon, LinkIcon, ListBulletsIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, PlusIcon, SparkleIcon, StarIcon, SubtitlesIcon, TrashIcon, UserIcon, UserPlusIcon, XIcon,
@@ -1650,6 +1651,7 @@ export function AdultDetailSheet({ opening, item, allItems, actorGroups, onPlay,
         </div>
       )}
 
+      <MovieActions item={item} />
       {/* Timestamp Bookmarks */}
       <div className="mt-4 border-t border-line pt-4">
         <p className="flex items-center gap-1.5 text-[12.5px] font-medium text-muted">

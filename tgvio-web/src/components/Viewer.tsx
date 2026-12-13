@@ -1,10 +1,11 @@
+import { PrivateCinema } from "./PrivateCinema";
 import {
   ArrowSquareOutIcon, CaretDownIcon, CaretLeftIcon, DiscIcon, DotsThreeIcon, CaretRightIcon, DownloadSimpleIcon, InfoIcon, LinkIcon, MagnifyingGlassMinusIcon,
   MagnifyingGlassPlusIcon, MagnetIcon, MonitorPlayIcon, MusicNoteIcon, RowsIcon, ShareNetworkIcon, TrashIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { animate, AnimatePresence, motion, useIsPresent, useMotionValue, useTransform, type MotionValue, type PanInfo } from "motion/react";
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { lazy, Suspense, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { cloudVideo } from "../api/fs";
 import { passwordFor, useDir } from "../hooks/useDir";
@@ -289,6 +290,7 @@ type ViewerSession = NonNullable<ReturnType<typeof useUi.getState>["viewer"]>;
 
 function ViewerBody({ session }: { session: ViewerSession }) {
   const { dir, name, origin } = session;
+  const privateSession = !!useContext(PrivateCinema);
   const list = useDir(dir);
   const sortKey = usePrefs(state => state.sortKey);
   const sortDesc = usePrefs(state => state.sortDesc);
@@ -326,7 +328,10 @@ function ViewerBody({ session }: { session: ViewerSession }) {
   const resourceRoot = useResourceRoot();
   const { w: vw, h: vh } = useViewport();
 
-  const files = useMemo(() => sortObjs((list.data?.content ?? []).filter(item => !item.is_dir), sortKey, sortDesc), [list.data, sortKey, sortDesc]);
+  const allFiles = useMemo(() => sortObjs((list.data?.content ?? []).filter(item => !item.is_dir), sortKey, sortDesc), [list.data, sortKey, sortDesc]);
+  // Private playback is entered through an explicit title. Never substitute a
+  // neighboring file if it disappeared, but keep siblings for subtitle matching.
+  const files = useMemo(() => privateSession ? allFiles.filter(item => item.name === name) : allFiles, [privateSession, allFiles, name]);
   const subFolder = useMemo(() => (list.data?.content ?? []).find(item => item.is_dir && /^(subs?|subtitles?|字幕)$/i.test(item.name)), [list.data]);
   // The file on show is held by name: a listing that changes underneath (a
   // subtitle saved beside the video, a rename, someone else's upload) must not
@@ -367,9 +372,9 @@ function ViewerBody({ session }: { session: ViewerSession }) {
   const subtitles = useMemo(() => {
     if (!videoName || !obj) return undefined;
     const subFiles = (subDirList.data?.content ?? []).filter(item => !item.is_dir);
-    const dirTracks = subtitlesFor(videoName, files);
+    const dirTracks = subtitlesFor(videoName, allFiles);
     let subTracks = subFolder && subFiles.length ? subtitlesFor(videoName, subFiles) : [];
-    if (subFolder && subFiles.length && !subTracks.length && files.filter(item => kindOf(item) === "video").length === 1) {
+    if (subFolder && subFiles.length && !subTracks.length && allFiles.filter(item => kindOf(item) === "video").length === 1) {
       subTracks = subtitlesFor(videoName, [...subFiles, obj]);
     }
     const tracks = [
@@ -377,7 +382,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
       ...subTracks.map(t => ({ ...t, name: `${subFolder!.name}/${t.name}` })),
     ];
     if (!tracks.length) return undefined;
-    const byName = new Map<string, Obj>(files.map(item => [item.name, item]));
+    const byName = new Map<string, Obj>(allFiles.map(item => [item.name, item]));
     if (subFolder) {
       for (const item of subFiles) byName.set(`${subFolder.name}/${item.name}`, item);
     }
@@ -390,7 +395,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
         return ver ? `${base}${base.includes("?") ? "&" : "?"}v=${encodeURIComponent(ver)}` : base;
       },
     };
-  }, [videoName, obj, files, subDirList.data, subFolder, dir]);
+  }, [videoName, obj, allFiles, subDirList.data, subFolder, dir]);
   const canWriteFolder = can(me, Perm.Write, list.data?.write);
   const canSearchSubtitles = canWriteFolder;
   const [preferredExt, setPreferredExt] = useState(loadPreferredExternal);
@@ -757,7 +762,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
         <button type="button" data-close-viewer className={`grid size-9 place-items-center rounded-full touch:size-10 ${tone.chip} backdrop-blur-md transition-transform ${tone.hover} active:scale-90`} onClick={close} aria-label="关闭"><XIcon size={18} /></button>
         <div className="min-w-0 flex-1 px-1">
           <p className="truncate text-[14px] font-medium">{obj.name}</p>
-          <p className={`truncate text-[12px] ${tone.sub} tabular`}>{current + 1} / {files.length}，{formatBytes(obj.size)}{extname(obj.name) ? `，${extname(obj.name).toUpperCase()}` : ""}</p>
+          <p className={`truncate text-[12px] ${tone.sub} tabular`}>{!privateSession && <>{current + 1} / {files.length}，</>}{formatBytes(obj.size)}{extname(obj.name) ? `，${extname(obj.name).toUpperCase()}` : ""}</p>
         </div>
         {kind === "image" && imageFiles.length > 1 && (
           <button className={`grid size-9 place-items-center rounded-full touch:size-10 ${comicMode ? "bg-accent text-accent-ink" : tone.hover}`}

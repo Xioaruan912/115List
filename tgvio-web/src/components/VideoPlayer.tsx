@@ -1,3 +1,6 @@
+import { PrivateCinema, MovieQueue } from "./PrivateCinema";
+import { ShortPreview } from "./ShortPreview";
+import { ListBulletsIcon, XIcon } from "@phosphor-icons/react";
 import { savePrivatePosition } from "../lib/privatePlayback";
 import { queryClient } from "../lib/query";
 import "../styles/playback.css";
@@ -5,7 +8,7 @@ import {
   ArrowCounterClockwiseIcon, ArrowClockwiseIcon, BookmarkSimpleIcon, CameraIcon, CaretLeftIcon, CheckIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, FlipHorizontalIcon, FrameCornersIcon, LockOpenIcon, LockSimpleIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, RepeatIcon, ScreencastIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { adult, adultImageSrc, getAdultToken, consumeSeekTarget, isAdultPath, type AdultBookmark } from "../api/adult";
 import { videoStreams, type CloudQuality, type CloudVideo, type EmbeddedSubStream } from "../api/fs";
@@ -261,7 +264,16 @@ export function VideoPlayer(props: VideoPlayerProps) {
   return <VideoSession key={props.path} {...props} />;
 }
 
-function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, next, onSearchSubtitles, onUploadSubtitle, meta, onAspect, onDownload, onCopy, onLandscapeChange, onLockedChange, onControlsChange, onToggleChrome }: VideoPlayerProps) {
+function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, next: directoryNext, onSearchSubtitles, onUploadSubtitle, meta, onAspect, onDownload, onCopy, onLandscapeChange, onLockedChange, onControlsChange, onToggleChrome }: VideoPlayerProps) {
+  const cinema = useContext(PrivateCinema);
+  const privateSession = !!cinema;
+  const incognito = !!cinema?.incognito;
+  const next = cinema ? cinema.next : directoryNext;
+  const [queueOpen,setQueueOpen] = useState(false);
+  const [brightness,setBrightness] = useState(1);
+  const [sideGestures,setSideGestures] = useState(true);
+  const privacyPause = useRef(privateSession && document.hidden);
+  const [hidden,setHidden] = useState(privacyPause.current);
   const root = useRef<HTMLDivElement>(null);
   const dock = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLVideoElement>(null);
@@ -458,7 +470,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   const [audioTracks, setAudioTracks] = useState<Array<{ index: number; label: string; active: boolean; kind: "hls" | "native" }>>([]);
 
   const [abrHeight, setAbrHeight] = useState(0);
-  const nextPrewarmedRef = useRef(false);
+  const nextPrewarmedRef = useRef("");
 
   useEffect(() => {
     void preloadHlsModule();
@@ -469,7 +481,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     setOutroSecs(loadSkipOutro(folderKey, 0));
     setSubDelay(loadSubDelay(folderKey));
     outroTriggeredRef.current = false;
-    nextPrewarmedRef.current = false;
+    nextPrewarmedRef.current = "";
     setAbrHeight(0);
     setAudioTracks([]);
   }, [folderKey, path]);
@@ -532,7 +544,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     next.play();
   };
   const [element, setElement] = useState<HTMLVideoElement | null>(null);
-  const sensitiveMedia = isAdultPath(path) || hasExplicitPassword(path);
+  const sensitiveMedia = privateSession || isAdultPath(path) || hasExplicitPassword(path);
   const sessionMeta = sensitiveMedia ? { title: "视频播放" } : (meta ?? { title: path.split("/").pop() ?? "", artwork: thumb });
   useMediaSession(element, sessionMeta, playing, next ? playNext : undefined);
   const cast = useCast(element);
@@ -716,7 +728,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
       v.muted = muted;
       v.playbackRate = speed;
       progressAt.current = performance.now();
-      if (r.restoring) return; // Loaded metadata restores the seek before play().
+      if (r.restoring || privacyPause.current || (privateSession && document.hidden)) return; // Loaded metadata restores the seek before play().
       v.play().catch((error: unknown) => {
         if (!cancelled && error instanceof DOMException && error.name === "NotAllowedError") setPhase(state => state === "failed" ? state : "blocked");
       });
@@ -798,12 +810,13 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   }, [source, url, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!next?.prewarm || nextPrewarmedRef.current || duration <= 60) return;
+    const id = cinema?.next ? cinema.queue[cinema.queue.findIndex(it => it.key === cinema.current?.key) + 1]?.key : next?.title;
+    if (!id || !next?.prewarm || nextPrewarmedRef.current === id || duration <= 60 || hidden || (privateSession && (!playing || waiting))) return;
     if (time / duration >= 0.85 || duration - time <= 90) {
-      nextPrewarmedRef.current = true;
+      nextPrewarmedRef.current = id;
       next.prewarm();
     }
-  }, [next, time, duration]);
+  }, [next, time, duration, cinema, hidden, privateSession, playing, waiting]);
 
   // Nothing arriving for a long while: offer the way out, without stopping the attempt.
   useEffect(() => {
@@ -824,10 +837,27 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     return () => clearInterval(timer);
   }, [waiting, duration, phase, source, reloadCloud]);
 
+  useEffect(() => {
+    if (!privateSession) return;
+    const change = () => {
+      setHidden(document.hidden);
+      if (!document.hidden) return;
+      privacyPause.current = true;
+      shouldPlay.current = false;
+      setEnded(false);
+      ref.current?.pause();
+      if (document.pictureInPictureElement === ref.current && document.exitPictureInPicture) {
+        void document.exitPictureInPicture().catch(() => undefined);
+      }
+    };
+    document.addEventListener("visibilitychange", change);
+    return () => document.removeEventListener("visibilitychange", change);
+  }, [privateSession]);
+
   // Read the element before React detaches it and the source cleanup clears its timeline.
   useLayoutEffect(() => () => {
     const v = ref.current;
-    if (!v || !(v.currentTime > 0) || outroTriggeredRef.current) return;
+    if (incognito || !v || !(v.currentTime > 0) || outroTriggeredRef.current) return;
     if (!latest.current.adultVideo) {
       persistProgressRef.current(v.currentTime, v.duration);
       return;
@@ -959,7 +989,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     }
   };
 
-  const adultVideo = isAdultPath(path) || !!cloudInfo?.private || hasExplicitPassword(folderKey);
+  const adultVideo = privateSession || isAdultPath(path) || !!cloudInfo?.private || hasExplicitPassword(folderKey);
   const [hold2x, setHold2x] = useState(false);
   const holdRef = useRef<{ timer: number; active: boolean; prevSpeed: number }>({ timer: 0, active: false, prevSpeed: 1 });
   const [bookmarks, setBookmarks] = useState<AdultBookmark[]>([]);
@@ -993,12 +1023,13 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   }, [adultVideo, path]);
 
   const persistProgress = useCallback((pos: number, dur: number) => {
+    if (incognito) return;
     if (adultVideo) {
       if (pos > 0 && dur > 0) void savePrivatePosition(path, pos, dur);
       return;
     }
     saveProgress(path, pos, dur);
-  }, [adultVideo, path]);
+  }, [adultVideo, path, incognito]);
   const persistProgressRef = useRef(persistProgress);
   persistProgressRef.current = persistProgress;
 
@@ -1089,6 +1120,14 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   // Keys while the player is open. They win over the viewer's (arrows seek instead of paging).
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
+      if (queueOpen) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          setQueueOpen(false);
+        } else if (event.key.startsWith("Arrow")) event.stopImmediatePropagation();
+        return;
+      }
       if (useUi.getState().dialog || event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
       const v = ref.current;
@@ -1145,14 +1184,14 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [toggle, seekBy, setVolume, toggleFullscreen, flashLockHint]);
+  }, [queueOpen, toggle, seekBy, setVolume, toggleFullscreen, flashLockHint]);
 
   // Touch & swipe gestures on video stage:
   // - Horizontal drag seeks continuously with centered time HUD (respecting rotated cssLandscape)
   // - Long-press (350ms) engages temporary 2x playback speed until released
   // - Double tap on left/right seeks seekStep; single tap toggles controls
   const taps = useRef({ at: 0, x: 0, timer: 0, touch: false, shown: true });
-  const swipeRef = useRef<{ pointerId: number; x: number; y: number; startTime: number; active: boolean } | null>(null);
+  const swipeRef = useRef<{ pointerId: number; x: number; y: number; startTime: number; active: boolean; adjust?: "light" | "sound"; level?: number; side: number } | null>(null);
   const swipeCommitAt = useRef(0);
   const [swipeHud, setSwipeHud] = useState<{ target: number; delta: number } | null>(null);
   const seekStep = duration >= 2700 ? 30 : 10;
@@ -1185,7 +1224,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     taps.current.touch = isTouch;
     taps.current.shown = visibleRef.current;
     if (isTouch && duration > 0 && phase === "ready") {
-      swipeRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, startTime: ref.current?.currentTime ?? time, active: false };
+      swipeRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, startTime: ref.current?.currentTime ?? time, active: false, side: cssLandscape ? (event.clientY - event.currentTarget.getBoundingClientRect().top) / event.currentTarget.getBoundingClientRect().height : (event.clientX - event.currentTarget.getBoundingClientRect().left) / event.currentTarget.getBoundingClientRect().width };
     } else {
       swipeRef.current = null;
     }
@@ -1199,6 +1238,26 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     const dy = event.clientY - st.y;
     const primary = cssLandscape ? dy : dx;
     const cross = cssLandscape ? dx : dy;
+    if (privateSession && sideGestures && !st.active && !st.adjust && Math.abs(cross) > 18 && Math.abs(cross) > Math.abs(primary) && (st.side < .23 || st.side > .77)) {
+      clearTimeout(holdRef.current.timer);
+      st.adjust = st.side < .23 ? "light" : "sound";
+      st.level = st.adjust === "light" ? brightness : muted ? 0 : volume;
+      try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* pointer released */ }
+    }
+    if (st.adjust) {
+      const light = st.adjust === "light";
+      const level = Math.max(light ? .2 : 0, Math.min(1, (st.level ?? 1) - (cssLandscape ? -cross : cross) / Math.max(160,event.currentTarget.clientHeight * .6)));
+      if (light) setBrightness(level);
+      else {
+        if (ref.current) {
+          ref.current.volume = level;
+          if (Math.abs(ref.current.volume - level) > .05) { setNotice("请使用设备音量键"); return; }
+        }
+        setVolume({ volume: level, muted: level === 0 });
+      }
+      setNotice(`${light ? "画面亮度" : "音量"} ${Math.round(level*100)}%`);
+      return;
+    }
     if (!st.active) {
       if (Math.abs(primary) > 16 && Math.abs(primary) > Math.abs(cross) * 1.25) {
         clearTimeout(holdRef.current.timer);
@@ -1221,6 +1280,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     endHold2x();
     const st = swipeRef.current;
     swipeRef.current = null;
+    if (st?.adjust) swipeCommitAt.current = Date.now();
     if (st?.active) {
       if (commit && swipeHud) {
         const v = ref.current;
@@ -1295,7 +1355,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
         playsInline
         preload="metadata"
         className={`absolute inset-0 size-full transition-transform duration-200 ${fitMode === "cover" ? "object-cover" : "object-contain"}`}
-        style={mirrored ? { transform: "scaleX(-1)" } : undefined}
+        style={{ transform: mirrored ? "scaleX(-1)" : undefined, filter: brightness < 1 ? `brightness(${brightness})` : undefined }}
         onLoadedMetadata={event => {
           const v = event.currentTarget as HTMLVideoElement & {
             audioTracks?: { length: number; [k: number]: { enabled: boolean; label?: string; language?: string } };
@@ -1360,6 +1420,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
           if (recovery.current.attempted) recoveryBaseline.current = event.currentTarget.currentTime;
         }}
         onPlay={event => {
+          if (privateSession && (document.hidden || queueOpen)) { event.currentTarget.pause(); return; }
+          privacyPause.current = false;
           shouldPlay.current = true;
           if (recovery.current.checkpoint) recovery.current.checkpoint.paused = false;
           event.currentTarget.playbackRate = holdRef.current.active ? Math.max(2, speed) : speed;
@@ -1493,6 +1555,10 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
               transition={{ duration: 0.14 }}
               className={`pointer-events-none absolute left-1/2 top-1/2 z-[5] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[14px] bg-black/78 text-center text-white backdrop-blur-xl ${frame ? "w-52 p-2" : "w-48 px-4 py-3"}`}
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.14)" }}>
+              {!frame && cinema && !incognito && source && !hidden && !(navigator as Navigator & {connection?: {saveData?: boolean}}).connection?.saveData && (
+                <ShortPreview inline time={activePreview.target} hls={source.kind !== "origin"}
+                  src={source.kind === "origin" ? url : cloudInfo?.ticket ? `${apiBase}/tgvio/hls/${cloudInfo.ticket}/${source.kind === "abr" ? "auto" : encodeURIComponent(source.quality.id)}/index.m3u8` : ""} />
+              )}
               {frame && (
                 <img src={frame.url} alt="" className="mb-2 aspect-[16/10] w-full rounded-[9px] object-cover" />
               )}
@@ -1636,7 +1702,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
 
       <AnimatePresence>
         {resumed > 0 && !notice && !toolsMenu && !speedMenu && !qualityMenu && !subMenu && (
-          <motion.div key="resume" className="transport-floating absolute left-1/2 top-3 z-[3] flex -translate-x-1/2 items-center gap-1 rounded-full bg-black/60 py-1 pl-3.5 pr-1 text-[13px] text-white backdrop-blur-xl"
+          <motion.div key="resume" className="transport-floating w-max absolute left-1/2 top-3 z-[3] flex -translate-x-1/2 items-center gap-1 rounded-full bg-black/60 py-1 pl-3.5 pr-1 text-[13px] text-white backdrop-blur-xl"
             initial={{ opacity: 0, y: -12, scale: 0.9 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -8 }} transition={spring.pop}>
             <span className="tabular">从 {formatClock(resumed)} 继续</span>
             <button className="rounded-full px-2.5 py-1 text-accent hover:bg-white/10" onClick={() => { const v = video(); if (v) v.currentTime = 0; setResumed(0); }}>从头播放</button>
@@ -1645,8 +1711,20 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
       </AnimatePresence>
 
       <AnimatePresence>
-        {ended && next && phase === "ready" && !subMenu && !speedMenu && !qualityMenu && !toolsMenu && <NextUp key="next" next={next} onPlay={playNext} onCancel={() => setEnded(false)} />}
+        {ended && !hidden && !queueOpen && next && phase === "ready" && !subMenu && !speedMenu && !qualityMenu && !toolsMenu && <NextUp key="next" next={next} onPlay={playNext} onCancel={() => setEnded(false)} />}
       </AnimatePresence>
+
+      {hidden && <div className="absolute inset-0 z-[100] bg-black" />}
+      {queueOpen && cinema && <div className="absolute inset-0 z-30 flex cursor-default items-end justify-center bg-black/50 sm:justify-end" onClick={() => setQueueOpen(false)}>
+        <div role="dialog" aria-label="播放队列" className="max-h-[85%] w-full max-w-md overflow-y-auto overscroll-contain rounded-t-3xl bg-[#171719] p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-white sm:m-4 sm:rounded-3xl" onClick={e => e.stopPropagation()}>
+          <div className="flex items-center justify-between"><strong>播放队列</strong>
+            <button type="button" autoFocus aria-label="关闭队列" className="grid size-11 place-items-center" onClick={() => setQueueOpen(false)}><XIcon size={20}/></button>
+          </div>
+          <MovieQueue playing />
+          <label className="flex min-h-11 items-center justify-between text-sm">两侧竖滑调节亮度和音量<input className="size-5" type="checkbox" checked={sideGestures} onChange={e => setSideGestures(e.target.checked)} /></label>
+          <button type="button" className="mt-2 h-11 w-full rounded-xl bg-white/10" onClick={cinema.lock}><LockSimpleIcon className="mr-2 inline" />立即上锁</button>
+        </div>
+      </div>}
 
       {/* Screen lock shield: blocks accidental touches until user taps Unlock */}
       {locked && (
@@ -1720,6 +1798,12 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
           transition={spring.snappy}
           style={{ pointerEvents: visible ? "auto" : "none" }}
         >
+          {cinema && <div className="flex justify-end gap-2">
+            <button type="button" className="flex min-h-10 items-center gap-1.5 rounded-full bg-black/70 px-3 text-sm text-white ring-1 ring-white/25 hover:bg-white/20" aria-label="播放队列"
+              onClick={() => { closeAllMenus(); ref.current?.pause(); setQueueOpen(true); }}>
+              <ListBulletsIcon size={18}/>{incognito ? "无痕 · " : ""}队列 {cinema.queue.length || ""}
+            </button>
+          </div>}
           {duration > 0 && <div className="transport-status pointer-events-none hidden items-center justify-between gap-3 text-[13px] text-white/75">
             <span className="truncate">{size ? size.replace("×", " × ") : "视频"}{speed !== 1 && " · " + speed + "×"}</span>
             <span className="shrink-0 tabular">{Math.min(100,Math.floor(time / duration * 100))}%</span>

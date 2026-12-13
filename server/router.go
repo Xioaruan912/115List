@@ -234,6 +234,7 @@ func Init(e *gin.Engine) {
 	auth.POST("/tgvio/adult/resources/search", middlewares.AuthNotGuest, handles.TgvioAdultResourceSearch)
 	auth.POST("/tgvio/adult/rename/plan", middlewares.AuthNotGuest, handles.TgvioAdultRenamePlan)
 	auth.POST("/tgvio/adult/rename/apply", middlewares.AuthNotGuest, handles.TgvioAdultRenameApply)
+	auth.POST("/tgvio/adult/folder", middlewares.AuthNotGuest, handles.TgvioAdultFolder)
 	auth.POST("/tgvio/adult/star", middlewares.AuthNotGuest, handles.TgvioAdultStar)
 	auth.POST("/tgvio/adult/progress", middlewares.AuthNotGuest, handles.TgvioAdultProgress)
 	auth.POST("/tgvio/adult/progress/clear", middlewares.AuthNotGuest, handles.TgvioAdultProgressClear)

@@ -1,4 +1,9 @@
-import { isFinished, isInProgress, startTime } from "../lib/privatePlayback";
+import { PrivateCinema, MovieQueue, type Cinema } from "../components/PrivateCinema";
+import { usePrivatePrivacy } from "../components/ShortTools";
+import { Sheet } from "../components/Sheet";
+import { cloudVideo } from "../api/fs";
+import { FolderIcon, ListBulletsIcon, ShieldCheckIcon } from "@phosphor-icons/react";
+import { privatePicks, isFinished, isInProgress, startTime } from "../lib/privatePlayback";
 import "../styles/vault.css";
 import { EyeIcon, EyeSlashIcon, FunnelIcon } from "@phosphor-icons/react";
 import { useLite } from "../lib/lite";
@@ -16,7 +21,7 @@ import { ErrorState } from "../components/ErrorState";
 import { Menu } from "../components/Menu";
 import { ShortsSection } from "../components/ShortsSection";
 import { ThemeButton } from "../components/TopBar";
-import { rememberPassword } from "../hooks/useDir";
+import { passwordFor, rememberPassword } from "../hooks/useDir";
 import { formatBytes } from "../lib/format";
 import { spring } from "../lib/motion";
 import { join } from "../lib/path";
@@ -199,6 +204,22 @@ export default function AdultLibrary() {
       return "long";
     }
   });
+  const [folder,setFolder] = useState("");
+  const [panel,setPanel] = useState<"queue" | "folders" | "privacy" | null>(null);
+  const [order,setOrder] = useState<string[]>([]);
+  const [autoplay,setAutoplay] = useState(false);
+  const [currentKey,setCurrentKey] = useState("");
+  const suggested = useRef(new Set<string>());
+  const privacy = usePrivatePrivacy(() => void lockNow(), unlocked && section === "long", "long-lock");
+  useEffect(() => {
+    if (unlocked && section === "long") return;
+    setPanel(null);
+    setFolder("");
+    setOrder([]);
+    setCurrentKey("");
+    setAutoplay(false);
+    suggested.current.clear();
+  }, [unlocked, section]);
   const switchSection = (next: "long" | "shorts"): void => {
     setSection(next);
     try { sessionStorage.setItem("tgvio-web:space-section", next); } catch { /* ignore */ }
@@ -262,14 +283,17 @@ export default function AdultLibrary() {
     if (launch.current) return;
     const request = Symbol();
     const token = getAdultToken();
+    const previous = useUi.getState().viewer;
     launch.current = request;
     setOpening(item.key);
     try {
       const target = await adult.play(item.key);
-      if (launch.current !== request || getAdultToken() !== token) return;
+      if (launch.current !== request || getAdultToken() !== token || useUi.getState().viewer !== previous || document.hidden) return;
       if (target.password) rememberPassword(target.dir, target.password);
       const fullPath = join(target.dir, target.name);
       setSeekTarget(fullPath, startTime(item, at));
+      setCurrentKey(item.key);
+      setPanel(null);
       setActiveItem(null);
       useUi.getState().openViewer(target.dir, target.name, null);
     } catch (e) {
@@ -301,6 +325,11 @@ export default function AdultLibrary() {
   }, [activeOffline.length, client]);
 
   const items = libQuery.data?.items ?? [];
+  const folders = useMemo(() => [...new Set(items.flatMap(it => it.folders ?? []))].sort((a,b) => a.localeCompare(b,"zh")), [items]);
+  const queue = useMemo(() => {
+    const byKey = new Map(items.map(it => [it.key,it]));
+    return order.map(id => byKey.get(id)).filter((it): it is AdultItem => !!it);
+  }, [items, order]);
   const aspect = aspectOverride ?? (libQuery.data?.aspect ?? statusQuery.data?.aspect ?? "landscape");
   const defaultDir = paths[0] ?? "";
 
@@ -401,6 +430,7 @@ export default function AdultLibrary() {
     const needle = q.trim().toLowerCase();
     const activeMatchSet = actor ? new Set(actorMatchNames.length > 0 ? actorMatchNames : [actor]) : null;
     const list = items.filter(it => {
+      if (folder && !it.folders?.includes(folder)) return false;
       if (activeMatchSet && !(it.actors ?? []).some(a => activeMatchSet.has(a))) return false;
       if (filter === "starred" && !it.starred) return false;
       if (filter === "watching" && !isInProgress(it)) return false;
@@ -427,10 +457,11 @@ export default function AdultLibrary() {
       if (sortBy === "runtime") return (b.runtime ?? 0) - (a.runtime ?? 0);
       return (b.at ?? 0) - (a.at ?? 0);
     });
-  }, [items, q, filter, actor, actorMatchNames, tagFilter, sortBy]);
+  }, [items, q, filter, actor, actorMatchNames, tagFilter, sortBy, folder]);
 
-  const hasActiveFilters = !!(q.trim() || filter !== "all" || actor || tagFilter);
+  const hasActiveFilters = !!(folder || q.trim() || filter !== "all" || actor || tagFilter);
   const resetAllFilters = (): void => {
+    setFolder("");
     setQ("");
     setFilter("all");
     setActor("");
@@ -458,19 +489,17 @@ export default function AdultLibrary() {
   };
 
   const pickRandom = (): void => {
-    const pool = filtered.length > 0 ? filtered : items;
-    if (!pool.length) {
-      toast.info("片库里还没有可挑选的影片");
-      return;
-    }
-    const unwatchedPool = pool.filter(it => !isFinished(it));
-    const source = unwatchedPool.length > 0 ? unwatchedPool : pool;
-    const chosen = source[Math.floor(Math.random() * source.length)];
+    const chosen = privatePicks(filtered, items, suggested.current)[0];
+    if (!chosen) { toast.info("当前筛选下没有影片"); return; }
+    if (!privacy.incognito) suggested.current.add(chosen.code?.trim().toUpperCase() || "file:" + chosen.key);
+    cancelLaunch();
     setActiveItem(chosen);
   };
 
   const lockNow = async (): Promise<void> => {
     cancelLaunch();
+    if (useUi.getState().viewer) useUi.getState().closeViewer();
+    setPanel(null);
     client.removeQueries({ queryKey: ["shorts-list"] });
     client.removeQueries({ queryKey: ["shorts-duplicates"] });
     const pendingLock = adult.lock();
@@ -519,8 +548,34 @@ export default function AdultLibrary() {
     return <VaultGate onUnlocked={() => void client.invalidateQueries({ queryKey: ["adult-status"] })} />;
   }
 
+  const position = queue.findIndex(it => it.key === currentKey);
+  const upcoming = position >= 0 && autoplay ? queue[position + 1] : undefined;
+  const cinema: Cinema = {
+    incognito: privacy.incognito, autoplay, setAutoplay, queue, folders,
+    current: items.find(it => it.key === currentKey),
+    busy: !!opening, change: list => setOrder(list.map(it => it.key)),
+    play: item => void playItem(item), lock: () => void lockNow(),
+    next: upcoming && {
+      title: upcoming.title || upcoming.name,
+      play: () => { if (!document.hidden && useUi.getState().viewer) void playItem(upcoming); },
+      prewarm: () => {
+        const connection = (navigator as Navigator & {connection?: { saveData?: boolean; effectiveType?: string }}).connection;
+        if (document.hidden || privacy.incognito || connection?.saveData || connection?.effectiveType?.includes("2g")) return;
+        const session = useUi.getState().viewer;
+        const token = getAdultToken();
+        void adult.play(upcoming.key).then(target => {
+          if (!document.hidden && token === getAdultToken() && session === useUi.getState().viewer) {
+            return cloudVideo(join(target.dir,target.name), target.password || passwordFor(target.dir), true);
+          }
+        }).catch(() => undefined);
+      },
+    },
+  };
+
   return (
+    <PrivateCinema.Provider value={section === "long" ? cinema : null}>
     <div className="min-h-dvh">
+      {privacy.curtain}
       <header className="vault-top glass sticky top-0 z-30 flex h-14 items-center gap-1 px-2 sm:gap-2 sm:px-6"
         style={{ borderBottom: "1px solid var(--line)" }}>
         <button className="icon-btn max-sm:size-8" onClick={() => navigate("/")} title="返回文件" aria-label="返回文件">
@@ -626,6 +681,27 @@ export default function AdultLibrary() {
           </div>
         </div>
         <div className="vault-tools mb-4">
+          <div className="mb-3 flex items-center gap-1.5 max-[375px]:[&>button]:px-2">
+            <button type="button" className="btn btn-primary h-10 shrink-0 px-3" onClick={pickRandom}><ShuffleIcon size={16}/>推荐</button>
+            <button type="button" className="btn btn-line h-10 shrink-0 px-2 max-[375px]:[&>svg]:hidden" onClick={() => setPanel("queue")}><ListBulletsIcon size={16}/>队列{queue.length ? " " + queue.length : ""}</button>
+            <button type="button" className="btn btn-line h-10 shrink-0 px-2" onClick={() => setPanel("folders")}><FolderIcon size={16}/>收藏夹</button>
+            <button type="button" className={`btn h-10 shrink-0 px-2 ${privacy.incognito ? "btn-primary" : "btn-line"}`} aria-label="隐私设置" aria-pressed={privacy.incognito} title="隐私设置" onClick={() => setPanel("privacy")}><ShieldCheckIcon size={18}/><span className="max-[375px]:hidden">{privacy.incognito ? "无痕" : "隐私"}</span></button>
+          </div>
+          {panel && <Sheet open onClose={() => setPanel(null)} width={520} title={panel === "queue" ? "播放队列" : panel === "folders" ? "收藏夹" : "隐私设置"}>
+            {panel === "queue" ? <MovieQueue /> : panel === "folders" ? <>
+              {!folders.length && <p className="py-5 text-sm text-muted">打开影片详情，点「收藏夹」创建分组。</p>}
+              {folders.map(name => <button key={name} className="btn btn-line mb-2 min-h-11 w-full justify-start" onClick={() => {
+                resetAllFilters(); setFolder(name); setViewMode("grid"); setPanel(null);
+              }}><FolderIcon/><span className="truncate">{name}</span></button>)}
+            </> : <div className="space-y-3">
+              <label className="flex min-h-11 items-center justify-between">无痕播放<input type="checkbox" className="size-5" checked={privacy.incognito} onChange={e => privacy.setIncognito(e.target.checked)} /></label>
+              <p className="text-sm text-muted">保留已有进度，不更新观看记录。主动添加的书签和收藏仍会保存。</p>
+              <label className="flex min-h-11 items-center justify-between">切到后台后上锁<select className="field h-11 max-w-32" value={privacy.delay} onChange={e => privacy.changeDelay(Number(e.target.value))}>
+                <option value={30}>30 秒</option><option value={60}>1 分钟</option><option value={300}>5 分钟</option><option value={0}>仅遮挡</option>
+              </select></label>
+            </div>}
+          </Sheet>}
+          {folder && <button className="btn btn-line mb-2 max-w-full" onClick={() => setFolder("")}><FolderIcon/><span className="truncate">{folder}</span><XIcon/></button>}
           <div className="flex items-center gap-2">
           <div className="relative min-w-0 flex-1">
             <MagnifyingGlassIcon size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-faint" />
@@ -1049,5 +1125,6 @@ export default function AdultLibrary() {
       )}
       {viewerWanted && <Suspense fallback={null}><Viewer /></Suspense>}
     </div>
+    </PrivateCinema.Provider>
   );
 }
