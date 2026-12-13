@@ -1,3 +1,4 @@
+import { shortSwipeRelease } from "../lib/shortSwipe";
 import { ShortPreview } from "./ShortPreview";
 import { ShortQueue } from "./ShortQueue";
 import {
@@ -7,9 +8,9 @@ import {
   TrashIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { animate, AnimatePresence, motion, useMotionValue, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { adultImageSrc } from "../api/adult";
 import type { CloudQuality } from "../api/fs";
 import {
@@ -21,7 +22,7 @@ import { formatBytes } from "../lib/format";
 import {
   createOptimizedHls, getCachedHls, prefetchHlsSegments, preloadHlsModule, qualityShortSide, resolveCloudStream,
 } from "../lib/hlsPrewarm";
-import { computeReleaseVelocity, projectMomentum, rubberband, spring } from "../lib/motion";
+import { rubberband, spring } from "../lib/motion";
 import {
   QUALITY_KEY, SHORT_SPEEDS, loadFit, loadShortsLoop, loadSound, loadSpeed, mapRotatedDelta,
   saveFit, saveShortsLoop, saveSound, saveSpeed, swipeSeekSeconds, type VideoFit,
@@ -64,7 +65,7 @@ function NeighborSlide({ item, fitMode }: { item: ShortItem | null; fitMode: Vid
     <div className="relative size-full overflow-hidden bg-black">
       {thumb && (
         <>
-          <img src={thumb} alt="" aria-hidden className="pointer-events-none absolute inset-0 size-full scale-110 object-cover opacity-30 blur-3xl" />
+          <img src={thumb} alt="" aria-hidden className="pointer-events-none absolute inset-0 size-full scale-110 object-cover opacity-30 blur-lg" />
           <img src={thumb} alt="" className={`relative size-full ${fitMode === "cover" ? "object-cover" : "object-contain"}`} />
         </>
       )}
@@ -174,7 +175,18 @@ export function ShortsFeed({
   useWakeLock(playing);
 
   const { w: vw, h: vh } = useWindowSize();
-  const dragY = useMotionValue(0);
+  const track = useRef<HTMLDivElement>(null);
+  const offset = useRef(0);
+  const settling = useRef<{ animation: Animation; delta: number; finish: () => void } | null>(null);
+  const moveTrack = (y: number) => {
+    offset.current = y;
+    if (track.current) track.current.style.transform = y ? `translate3d(0,${y}px,0)` : "";
+  };
+  const resetTrack = useCallback(() => {
+    settling.current?.animation.cancel();
+    settling.current = null;
+    moveTrack(0);
+  }, []);
 
   const feedRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -194,7 +206,6 @@ export function ShortsFeed({
     light: number;
     baseTime: number;
     edge: boolean;
-    startOffset: number;
     samples: Array<{ pos: number; t: number }>;
   } | null>(null);
   const tapRef = useRef<{ at: number; timer: number }>({ at: 0, timer: 0 });
@@ -290,16 +301,17 @@ export function ShortsFeed({
       setWaiting(false);
       setScrubTime(null);
       setScrubBaseTime(null);
-      dragY.set(0);
+      resetTrack();
     };
     setHold2x(false);
     setNotice("");
     document.addEventListener("visibilitychange", pauseHidden);
     return () => {
       cancelGestures();
+      resetTrack();
       document.removeEventListener("visibilitychange", pauseHidden);
     };
-  }, [identity, dragY]);
+  }, [identity, resetTrack]);
 
   const getPlay = useCallback((item: ShortItem, signal?: AbortSignal) =>
     preloadCache.current.get(item, () => signal ? shorts.play(item.key, qualityPref, { signal }) : shorts.play(item.key, qualityPref), originOnly, signal), [qualityPref, originOnly]);
@@ -355,6 +367,33 @@ export function ShortsFeed({
       return next;
     });
   }, [items.length]);
+
+  // Keep the release transform on the compositor. A second swipe accepts the
+  // previous destination immediately, even if its last frame hasn't run yet.
+  const settleTrack = (delta = 0, duration = 155) => {
+    const node = track.current;
+    const target = -delta * (landscape ? vw : vh);
+    const commit = () => {
+      resetTrack();
+      if (delta && !document.hidden) flushSync(() => {
+        setHasFrame(false);
+        go(delta);
+      });
+    };
+    if (!node || reducedMotion || !node.animate || Math.abs(target - offset.current) < 1) {
+      commit();
+      return;
+    }
+    const animation = node.animate([
+      { transform: `translate3d(0,${offset.current}px,0)` },
+      { transform: `translate3d(0,${target}px,0)` },
+    ], { duration, easing: "cubic-bezier(.2,.65,.28,1)", fill: "forwards" });
+    const finish = () => {
+      if (settling.current?.animation === animation) commit();
+    };
+    settling.current = { animation, delta, finish };
+    animation.onfinish = finish;
+  };
 
   const toggleMute = useCallback(() => {
     setSound(state => {
@@ -993,7 +1032,7 @@ export function ShortsFeed({
           if (e.target instanceof Element && e.target.closest("button, input, [role=slider]")) return;
           const t = e.touches[0];
           if (!t) return;
-          dragY.stop();
+          settling.current?.finish();
           gestureRef.current = {
             x: t.clientX,
             y: t.clientY,
@@ -1001,7 +1040,6 @@ export function ShortsFeed({
             axis: null, light: brightness,
             baseTime: videoRef.current?.currentTime ?? 0,
             edge: t.clientX < 24 || t.clientX > vw - 24,
-            startOffset: dragY.get(),
             samples: [{ pos: 0, t: performance.now() }],
           };
           startHold();
@@ -1028,9 +1066,8 @@ export function ShortsFeed({
           } else if (st.axis === "v") {
             st.samples.push({ pos: local.y, t: performance.now() });
             if (st.samples.length > 6) st.samples.shift();
-            const rawY = st.startOffset + local.y;
             const stageH = landscape ? vw : vh;
-            dragY.set(items.length > 1 ? rawY : rubberband(rawY, stageH));
+            moveTrack(items.length > 1 ? Math.max(-stageH, Math.min(stageH, local.y)) : rubberband(local.y, stageH));
           } else if (st.axis === "h" && !st.edge && duration >= 8) {
             const deltaSec = swipeSeekSeconds(local.x, 0, false, duration);
             const target = Math.min(duration, Math.max(0, st.baseTime + deltaSec));
@@ -1042,13 +1079,14 @@ export function ShortsFeed({
           endHold();
           const st = gestureRef.current;
           gestureRef.current = null;
-          if (!st || tagDrawer || batchDrawer || settingsDrawer) {
-            animate(dragY, 0, spring.fluid);
+          if (!st) return;
+          if (tagDrawer || batchDrawer || settingsDrawer) {
+            settleTrack();
             return;
           }
           const t = e.changedTouches[0];
           if (!t) {
-            animate(dragY, 0, spring.fluid);
+            settleTrack();
             return;
           }
           if (st.axis === "h") {
@@ -1060,43 +1098,23 @@ export function ShortsFeed({
           }
           if (st.axis === "v" && items.length > 1) {
             const stageH = landscape ? vw : vh;
-            const curY = dragY.get();
-            const vel = computeReleaseVelocity(st.samples);
-            const projected = curY + projectMomentum(vel, 0.992);
-            const shouldSwitch = Math.abs(projected) > stageH * 0.22 || Math.abs(curY) > stageH * 0.18;
-            if (shouldSwitch) {
-              const delta = curY < 0 || projected < 0 ? 1 : -1;
-              if (reducedMotion) {
-                go(delta);
-                dragY.set(0);
-              } else {
-                void animate(dragY, delta > 0 ? -stageH : stageH, {
-                  type: "spring",
-                  bounce: 0,
-                  duration: 0.26,
-                  velocity: vel,
-                }).then(() => {
-                  go(delta);
-                  dragY.set(0);
-                });
-              }
-              return;
-            }
-            animate(dragY, 0, { ...spring.fluid, velocity: vel });
+            const { delta, duration } = shortSwipeRelease(offset.current, stageH, st.samples, performance.now());
+            settleTrack(delta, duration);
             return;
           }
-          animate(dragY, 0, spring.fluid);
+          settleTrack();
         }}
         onTouchCancel={() => {
+          if (!gestureRef.current) return;
           endHold();
           gestureRef.current = null;
           setScrubTime(null);
           setScrubBaseTime(null);
-          animate(dragY, 0, spring.fluid);
+          settleTrack();
         }}
       >
         <div className="absolute inset-0" inert={locked || queueOpen}>
-        <motion.div className="absolute inset-0" style={{ y: dragY, filter: brightness === 1 ? undefined : `brightness(${brightness})` }}>
+        <div ref={track} className="absolute inset-0 touch-none" style={{ filter: brightness === 1 ? undefined : `brightness(${brightness})` }}>
           {items.length > 1 && (
             <div className="pointer-events-none absolute inset-x-0 -top-full h-full">
               {!dataSaver && <NeighborSlide item={prevItem} fitMode={fitMode} />}
@@ -1106,7 +1124,7 @@ export function ShortsFeed({
           {/* Current Clip Stage */}
           <div className="relative size-full overflow-hidden bg-black">
             {thumbUrl && (
-              <img src={thumbUrl} alt="" aria-hidden className="pointer-events-none absolute inset-0 size-full scale-110 object-cover opacity-28 blur-3xl" />
+              <img src={thumbUrl} alt="" aria-hidden className="pointer-events-none absolute inset-0 size-full scale-110 object-cover opacity-28 blur-lg" />
             )}
 
             <video
@@ -1188,7 +1206,7 @@ export function ShortsFeed({
               }}
               onEnded={() => {
                 if (playInfo) { explicitSeek.current = null; markWatchedOnce(current.key); recordPosition(0); }
-                if (!loop && !document.hidden && !queueOpen) go(1);
+                if (!loop && !document.hidden && !queueOpen && !settling.current?.delta) go(1);
               }}
               onError={() => {
                 if (playInfo && !hlsRef.current && videoRef.current?.getAttribute("src")) nativeErrorRef.current?.();
@@ -1198,6 +1216,7 @@ export function ShortsFeed({
             {/* Cover-to-Frame Crossfade Overlay */}
             {thumbUrl && !failed && (
               <img
+                key={identity}
                 src={thumbUrl}
                 alt=""
                 aria-hidden
@@ -1230,7 +1249,7 @@ export function ShortsFeed({
               {!dataSaver && <NeighborSlide item={nextItem} fitMode={fitMode} />}
             </div>
           )}
-        </motion.div>
+        </div>
 
         {/* Mobile Inline Fullscreen Pill for Horizontal Clips */}
         {vw < 640 && scrubTime === null && !landscape && !cleanMode && isHorizontalClip && !tagDrawer && !batchDrawer && !settingsDrawer && (

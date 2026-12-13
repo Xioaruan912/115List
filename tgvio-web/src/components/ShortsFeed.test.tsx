@@ -96,3 +96,32 @@ it("uses a fresh ticket at most once before surfacing a low-data playback failur
   expect(play.mock.calls.map(([key,,options])=>[key,options?.saver,options?.fresh])).toEqual([["alpha",true,undefined],["alpha",true,true]]);
   expect(video.src).not.toContain("must-not-use");
 });
+
+it("commits each rapid swipe once even if the previous animation finishes late", () => {
+  vi.stubGlobal("matchMedia", () => ({matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn()}));
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  vi.spyOn(shorts, "play").mockImplementation(() => new Promise(() => {}));
+  const items = [1,2,3].map(n => ({name: "clip"+n, dir: "/demo", key: "c"+n, path: "/demo/c"+n}));
+  render(<QueryClientProvider client={new QueryClient()}><ShortsFeed items={items} allItems={items} allTags={[]}
+    startIndex={0} onClose={() => {}} onMutate={() => {}}/></QueryClientProvider>);
+  const video = document.querySelector("video")!;
+  const track = video.closest(".touch-none")!;
+  const animations: {cancel: () => void; onfinish?: () => void}[] = [];
+  Object.defineProperty(track, "animate", { value: () => {
+    const animation = {cancel: vi.fn()};
+    animations.push(animation);
+    return animation;
+  }});
+  for (let n = 0; n < 2; n++) {
+    fireEvent.touchStart(video, {touches: [{clientX: 400, clientY: 500}]});
+    fireEvent.touchMove(video, {touches: [{clientX: 400, clientY: 220}]});
+    fireEvent.touchEnd(video, {changedTouches: [{clientX: 400, clientY: 220}]});
+  }
+  expect(animations).toHaveLength(2);
+  expect(animations[0].cancel).toHaveBeenCalledOnce();
+  animations[0].onfinish?.();
+  expect(screen.getByText("2 / 3")).toBeTruthy();
+  fireEvent.touchStart(video, {touches: [{clientX: 400, clientY: 500}]});
+  expect(screen.getByText("3 / 3")).toBeTruthy();
+});
