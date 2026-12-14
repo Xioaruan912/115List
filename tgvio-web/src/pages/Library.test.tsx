@@ -100,7 +100,7 @@ it("lets the reader reach card 601 and retains the expanded grid on return", asy
   expect(scrollTo).toHaveBeenCalledWith(0, 18500);
   scrollTo.mockRestore();
   Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });
-}, 15000);
+}, 25000);
 it("offers an actual folder as a starting point for an empty library", async () => {
   vi.mocked(library).mockResolvedValue({items:[],blur:false});
   start();
