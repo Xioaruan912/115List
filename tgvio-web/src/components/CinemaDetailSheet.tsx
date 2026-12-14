@@ -13,6 +13,7 @@ import {
   CheckIcon,
   CopyIcon,
   DiscIcon,
+  DotsThreeIcon,
   DownloadSimpleIcon,
   FilmSlateIcon,
   FolderOpenIcon,
@@ -50,6 +51,7 @@ import { useSession } from "../stores/session";
 import { toast } from "../stores/toast";
 import { useUi } from "../stores/ui";
 import { Menu } from "./Menu";
+import { Select } from "./Select";
 import { cnNumeral, Strip } from "./SeriesPanel";
 import { Sheet } from "./Sheet";
 
@@ -129,7 +131,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const [selection, setSelection] = useState("");
   const [externalError, setExternalError] = useState("");
   const requestId = useRef(0);
-  const [more, setMore] = useState(false);
+  const [moreMenu, setMoreMenu] = useState<{ open: boolean; x: number; y: number } | null>(null);
   const currentItem = overrideItem ?? (target?.kind === "item" ? target.item : activeMovie);
   const detail = useRef<HTMLDivElement>(null);
   const lite = useLite();
@@ -296,12 +298,13 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const selectedEpisode = currentItem?.file ? undefined : playableEpisodes.find(ep => ep.file === primaryVideoName);
   useEffect(() => {
     setExtMenu(null);
+    setMoreMenu(null);
     setExtBusy(false);
     setExternalError("");
     return () => { requestId.current++; };
   }, [playbackPath, seriesDir]);
   useEffect(() => {
-    setMore(false);
+    setMoreMenu(null);
     setSelection("");
   }, [identity]);
 
@@ -461,7 +464,35 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
             })}
           </div>
         </div>
-      </Sheet>
+        {moreMenu?.open && (
+        <Menu
+          open
+          tone="dark"
+          align="right"
+          width={184}
+          x={moreMenu.x}
+          y={moreMenu.y}
+          onClose={() => setMoreMenu(null)}
+          entries={[
+            ...(onAddToList && !isGuest(me) ? [{
+              label: "加入片单",
+              icon: <BookmarkSimpleIcon size={15} />,
+              run: () => onAddToList(item),
+            }] : []),
+            {
+              label: "打开目录",
+              icon: <FolderOpenIcon size={15} />,
+              run: () => { handleClose(); onOpenDir(seriesDir); },
+            },
+            {
+              label: "整理",
+              icon: <BroomIcon size={15} />,
+              run: () => openOrganize(seriesDir),
+            },
+          ]}
+        />
+      )}
+    </Sheet>
     );
   }
 
@@ -596,131 +627,165 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
           </button>
         )}
 
-        <section className="detail-hero relative isolate overflow-hidden rounded-[18px] bg-stage text-white">
+        <section className="detail-hero relative isolate overflow-hidden rounded-[20px] bg-[#0b0d10] text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.12),0_18px_42px_-18px_rgb(0_0_0/0.45)]">
           {backdrop && <div className="detail-depth absolute inset-0 -z-20">
             <img key={backdrop} src={posterSrc(backdrop)} alt="" className="detail-frame size-full object-cover" onError={e => { e.currentTarget.hidden = true; }} />
           </div>}
           <div className="detail-content">
-            {poster && <img key={poster} src={posterSrc(poster, "w342")} onError={e => { e.currentTarget.style.display = "none"; }} alt="" className="detail-poster hidden rounded-xl shadow-2xl sm:block" />}
+            {poster && <img key={poster} src={posterSrc(poster, "w342")} onError={e => { e.currentTarget.style.display = "none"; }} alt="" className="detail-poster hidden rounded-[14px] ring-1 ring-white/15 shadow-[0_20px_44px_-12px_rgb(0_0_0/0.75)] sm:block" />}
             <div className="min-w-0 flex-1">
-              <div className="detail-beat mb-2 flex items-center gap-2 text-[13px] font-medium text-accent">
-                <span className="h-0.5 w-5 bg-current" />{isTV ? "剧集" : "电影"}
-                {item.genres?.length ? <span className="text-white/85">{item.genres.slice(0,3).join(" · ")}</span> : null}
+              <div className="detail-beat mb-2.5 flex flex-wrap items-center gap-2 text-[12.5px] font-medium">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-0.5 text-accent ring-1 ring-inset ring-white/12 backdrop-blur-md">
+                  <span className="size-1.5 rounded-full bg-current" />{isTV ? "剧集" : "电影"}
+                </span>
+                {item.genres?.length ? <span className="text-white/80">{item.genres.slice(0,3).join(" · ")}</span> : null}
               </div>
-              <h2 className="detail-beat text-[clamp(28px,4vw,46px)] font-semibold leading-tight tracking-tight [overflow-wrap:anywhere]">{displayTitle}</h2>
-              <p className="detail-beat mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[14px] text-white/80 tabular">
+              <h2 className="detail-beat text-[clamp(28px,4vw,44px)] font-semibold leading-[1.12] tracking-[-0.03em] [overflow-wrap:anywhere]">{displayTitle}</h2>
+              <p className="detail-beat mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13.5px] text-white/80 tabular">
                 {year ? <span>{year}</span> : null}
                 {(meta?.region || item.region) ? <span>{meta?.region || item.region}</span> : null}
                 {runtime ? <span>{runtime} 分钟</span> : null}
-                {rating ? <span className="inline-flex items-center gap-1"><StarIcon size={13} weight="fill" className="text-accent" />{rating.toFixed(1)}</span> : null}
-                {isTV && tv?.season ? <span>第 {tv.season} 季 · {tv.episodes.filter(e => e.file).length}/{tv.episodes.length} 集</span> : null}
-                {isTV && !tv?.season && tv?.seasons.length ? <span>共 {tv.seasons.filter(s => s.season > 0).length} 季</span> : null}
-                {!isTV && files.length > 1 ? <span key={playbackPath} className="detail-quality text-accent">
+                {rating ? <span className="inline-flex items-center gap-1 font-medium text-white"><StarIcon size={13} weight="fill" className="text-accent" />{rating.toFixed(1)}</span> : null}
+                {isTV && tv?.season ? <span className="text-white/70">第 {tv.season} 季 · {tv.episodes.filter(e => e.file).length}/{tv.episodes.length} 集</span> : null}
+                {isTV && !tv?.season && tv?.seasons.length ? <span className="text-white/70">共 {tv.seasons.filter(s => s.season > 0).length} 季</span> : null}
+                {!isTV && files.length > 1 ? <span key={playbackPath} className="detail-quality rounded-full bg-[#c4ec5c]/15 px-2 py-0.5 text-[12px] font-medium text-accent">
                   {primaryVideoName && (extractTags(primaryVideoName).join(" · ") || "版本 " + (files.indexOf(primaryVideoName) + 1))}
                 </span> : null}
               </p>
               {overview && <Synopsis key={item.path} text={overview} />}
             </div>
           </div>
-          <div className="detail-beat detail-console">
-              <div className="space-y-2">
-                {(seasons.length > 0 || (primaryVideoName && isTV)) && <div className="flex gap-2">
-                  {seasons.length > 0 && (
-                    <select aria-label="选择季" value={seriesDir} className="h-11 min-w-0 flex-1 rounded-[10px] bg-white/12 px-2 text-base [color-scheme:dark]"
-                      onChange={e => { setPickedSeasonDir(e.target.value); setSelection(""); }}>
-                      {seasons.map((season, i) => <option key={seasonPaths[i]} value={seasonPaths[i]}>
-                        {season.season ? `第${cnNumeral(season.season)}季` : "特别篇"}
-                      </option>)}
-                    </select>
-                  )}
-                  {primaryVideoName && isTV && (
-                    <select aria-label="选择集数" value={playbackPath}
-                      className="h-11 min-w-0 flex-[2] truncate rounded-[10px] bg-white/12 px-2 text-base [color-scheme:dark]"
-                      onChange={e => setSelection(e.target.value)}>
-                      {files.map((file, i) => {
-                        const ep = currentItem?.file ? undefined : playableEpisodes[i];
-                        return <option key={file} value={join(seriesDir, file)}>
-                          {ep ? `第 ${ep.episode} 集${ep.name ? " · " + ep.name : ""}` : file}
-                        </option>;
-                      })}
-                    </select>
-                  )}
-                </div>}
-                {mainSeen > 0 && mainSeen < 1 && <div role="progressbar" aria-label="观看进度" aria-valuenow={Math.round(mainSeen*100)} className="h-1 overflow-hidden rounded-full bg-white/20">
-                  <div className="h-full origin-left bg-accent" style={{ transform: "scaleX(" + mainSeen + ")" }} />
-                </div>}
-                {primaryVideoName ? (
-                  <div className="flex flex-wrap gap-2">
-                    <button type="button" className="btn btn-primary h-12 flex-1 px-3 text-[15px] font-semibold"
-                      onClick={() => openViewerAt(seriesDir, primaryVideoName)}>
-                      <PlayIcon size={17} weight="fill" />{playLabel}
-                    </button>
-                    {!isGuest(me) && <button type="button" disabled={extBusy} aria-haspopup="menu" aria-expanded={!!extMenu?.open}
-                      className="btn h-12 flex-1 bg-white/15 px-3 text-[14px] text-white hover:bg-white/20"
-                      onClick={e => void openExternalMenu(e)}>
-                      <MonitorPlayIcon size={17} />{extBusy ? "获取中…" : "外部播放"}<CaretDownIcon size={12} />
-                    </button>}
-                  </div>
-                ) : pending ? (
-                  <div className="skeleton h-12 rounded-[10px]" role="status" aria-label="正在读取视频" />
-                ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-sm" role="status">
-                    {dirQuery.isError ? explain(dirQuery.error).title : "没有可播放的视频"}
-                    <button className="btn h-11 bg-white/15 text-white" type="button" disabled={dirQuery.isFetching || seriesQuery.isFetching} onClick={refresh}>重新读取</button>
-                  </div>
+          <div className="detail-beat detail-console space-y-3">
+            {(seasons.length > 0 || (primaryVideoName && isTV)) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {seasons.length > 0 && (
+                  <Select
+                    tone="stage"
+                    label="选择季"
+                    heading="切换剧季"
+                    value={seriesDir}
+                    width={210}
+                    className="h-10 min-w-[126px] shrink-0 px-3.5 text-[13.5px] font-medium sm:w-40"
+                    onChange={val => { setPickedSeasonDir(val); setSelection(""); }}
+                    options={seasons.map((season, i) => ({
+                      value: seasonPaths[i],
+                      label: season.season ? `第${cnNumeral(season.season)}季` : "特别篇",
+                      hint: season.episodes ? `${season.episodes} 集` : undefined,
+                    }))}
+                  />
                 )}
-                {(externalError || (dirQuery.isError && primaryVideoName)) && <div role="alert" className="flex items-center justify-between gap-2 text-sm">
-                  {externalError || explain(dirQuery.error).title}<button type="button" disabled={dirQuery.isFetching} className="btn h-11 bg-white/15 text-white" onClick={refresh}>刷新文件</button>
-                </div>}
+                {primaryVideoName && isTV && (
+                  <Select
+                    tone="stage"
+                    label="选择集数"
+                    heading="快速选集"
+                    value={playbackPath}
+                    width={320}
+                    className="h-10 min-w-[180px] flex-1 px-3.5 text-[13.5px] sm:max-w-md"
+                    onChange={val => setSelection(val)}
+                    options={files.map((file, i) => {
+                      const ep = currentItem?.file ? undefined : playableEpisodes[i];
+                      const p = join(seriesDir, file);
+                      const seen = watched(p);
+                      return {
+                        value: p,
+                        label: ep ? `第 ${ep.episode} 集${ep.name ? " · " + ep.name : ""}` : file,
+                        hint: seen >= 1 ? "已看完" : seen > 0 ? `${Math.round(seen * 100)}%` : undefined,
+                      };
+                    })}
+                  />
+                )}
               </div>
-              <div className="detail-actions mt-2 flex flex-wrap items-center gap-1">
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              {primaryVideoName ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" className="btn btn-primary relative h-11 overflow-hidden rounded-[12px] px-5 text-[14.5px] font-semibold shadow-[0_10px_26px_-8px_rgb(196_236_92/0.42)]"
+                    onClick={() => openViewerAt(seriesDir, primaryVideoName)}>
+                    <PlayIcon size={16} weight="fill" />
+                    <span>{playLabel}</span>
+                    {mainSeen > 0 && mainSeen < 1 && (
+                      <span className="ml-0.5 rounded-full bg-black/15 px-1.5 py-px font-mono text-[11px] font-semibold tabular">
+                        {Math.round(mainSeen * 100)}%
+                      </span>
+                    )}
+                    {mainSeen > 0 && mainSeen < 1 && (
+                      <span role="progressbar" aria-label="观看进度" aria-valuenow={Math.round(mainSeen * 100)}
+                        className="absolute inset-x-0 bottom-0 h-[3px] bg-black/15">
+                        <span className="block h-full origin-left bg-black/45" style={{ transform: `scaleX(${mainSeen})` }} />
+                      </span>
+                    )}
+                  </button>
+                  {!isGuest(me) && (
+                    <button type="button" disabled={extBusy} aria-haspopup="menu" aria-expanded={!!extMenu?.open}
+                      className="inline-flex h-11 items-center gap-1.5 rounded-[12px] bg-white/[0.12] px-4 text-[13.5px] font-medium text-white ring-1 ring-inset ring-white/14 backdrop-blur-md transition-colors hover:bg-white/[0.18] disabled:opacity-50"
+                      onClick={e => void openExternalMenu(e)}>
+                      <MonitorPlayIcon size={16} />
+                      <span>{extBusy ? "获取中…" : "外部播放"}</span>
+                      <CaretDownIcon size={12} className={`transition-transform duration-200 ${extMenu?.open ? "rotate-180" : ""}`} />
+                    </button>
+                  )}
+                </div>
+              ) : pending ? (
+                <div className="skeleton h-11 w-48 rounded-[12px]" role="status" aria-label="正在读取视频" />
+              ) : (
+                <div className="flex flex-wrap items-center gap-3 text-sm text-white/80" role="status">
+                  <span>{dirQuery.isError ? explain(dirQuery.error).title : "没有可播放的视频"}</span>
+                  <button className="inline-flex h-10 items-center rounded-[11px] bg-white/14 px-3.5 text-[13px] font-medium text-white ring-1 ring-inset ring-white/12 hover:bg-white/20" type="button" disabled={dirQuery.isFetching || seriesQuery.isFetching} onClick={refresh}>重新读取</button>
+                </div>
+              )}
+
+              <div className="detail-actions flex flex-wrap items-center gap-1.5">
                 {meta?.trailer && (
                   <button type="button" aria-pressed={trailerOpen}
-                    className={`btn h-11 px-2 text-sm ${trailerOpen ? "bg-accent text-accent-ink" : "text-white/90 hover:bg-white/12"}`}
+                    className={`inline-flex h-10 items-center gap-1.5 rounded-[11px] px-3 text-[13px] font-medium ring-1 ring-inset backdrop-blur-md transition-colors ${trailerOpen ? "bg-accent text-accent-ink ring-transparent" : "bg-white/[0.08] text-white/90 ring-white/12 hover:bg-white/[0.15]"}`}
                     onClick={() => setTrailerOpen(v => !v)}>
                     <VideoCameraIcon size={15} />{trailerOpen ? "收起预告" : "看预告"}
                   </button>
                 )}
                 {isTV && tv?.season ? (
                   <button type="button" disabled={followBusy} onClick={() => void toggleFollow()}
-                    className="btn h-11 px-2 text-sm text-white/90 hover:bg-white/12">
-                    {followed ? <CheckIcon size={15} /> : <BellSimpleIcon size={15} />}{followed ? "已追番" : "追番"}
+                    aria-pressed={followed}
+                    className={`inline-flex h-10 items-center gap-1.5 rounded-[11px] px-3 text-[13px] font-medium ring-1 ring-inset backdrop-blur-md transition-colors disabled:opacity-50 ${followed ? "bg-[#c4ec5c]/16 text-[#c4ec5c] ring-[#c4ec5c]/35" : "bg-white/[0.08] text-white/90 ring-white/12 hover:bg-white/[0.15]"}`}>
+                    {followed ? <CheckIcon size={15} weight="bold" /> : <BellSimpleIcon size={15} />}{followed ? "已追番" : "追番"}
                   </button>
                 ) : null}
                 {!isGuest(me) && can(me, Perm.Write) && item.id > 0 && (
                   <button type="button" disabled={radarBusy} onClick={() => void toggleUpgradeRadar()}
                     aria-pressed={radarActive}
-                    className={`btn h-11 px-2 text-sm ${radarActive ? "text-accent hover:bg-white/12" : "text-white/90 hover:bg-white/12"}`}>
+                    className={`inline-flex h-10 items-center gap-1.5 rounded-[11px] px-3 text-[13px] font-medium ring-1 ring-inset backdrop-blur-md transition-colors disabled:opacity-50 ${radarActive ? "bg-[#c4ec5c]/16 text-[#c4ec5c] ring-[#c4ec5c]/35" : "bg-white/[0.08] text-white/90 ring-white/12 hover:bg-white/[0.15]"}`}>
                     <BroadcastIcon size={15} />{radarActive ? "洗版蹲守中 · 4K" : "订阅 4K 洗版"}
                   </button>
                 )}
                 {!isGuest(me) && primaryVideoName && (
-                  <button type="button" className="btn h-11 px-2 text-sm text-white/90 hover:bg-white/12"
+                  <button type="button"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-[11px] bg-white/[0.08] px-3 text-[13px] font-medium text-white/90 ring-1 ring-inset ring-white/12 backdrop-blur-md transition-colors hover:bg-white/[0.15]"
                     onClick={() => useUi.getState().openDialog({ kind: "subtitle-search", path: playbackPath, title: playbackTitle })}>
-                    <SubtitlesIcon size={16} />找字幕
+                    <SubtitlesIcon size={15} />找字幕
                   </button>
                 )}
-                <button type="button" className="btn h-11 px-2 text-sm text-white/90 hover:bg-white/12"
-                  aria-expanded={more} onClick={() => setMore(!more)}>
-                  更多<CaretDownIcon size={13} />
+                <button type="button"
+                  className={`inline-flex h-10 items-center gap-1 rounded-[11px] px-3 text-[13px] font-medium ring-1 ring-inset backdrop-blur-md transition-colors ${moreMenu?.open ? "bg-white/[0.18] text-white ring-white/25" : "bg-white/[0.08] text-white/90 ring-white/12 hover:bg-white/[0.15]"}`}
+                  aria-haspopup="menu"
+                  aria-expanded={!!moreMenu?.open}
+                  aria-label="更多操作"
+                  onClick={e => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    setMoreMenu(prev => prev?.open ? null : { open: true, x: r.right, y: r.bottom + 6 });
+                  }}>
+                  <DotsThreeIcon size={18} weight="bold" />
+                  <span>更多</span>
                 </button>
               </div>
-              {more && <div className="flex flex-wrap gap-1 border-t border-white/15 pt-2">
-                {onAddToList && !isGuest(me) && (
-                  <button type="button" className="btn h-11 bg-white/12 px-2 text-[13px] text-white hover:bg-white/20"
-                    onClick={() => onAddToList(item)}>
-                    <BookmarkSimpleIcon size={15} />加入片单
-                  </button>
-                )}
-                <button type="button" className="btn h-11 bg-white/12 px-2 text-[13px] text-white hover:bg-white/20"
-                  onClick={() => { handleClose(); onOpenDir(seriesDir); }}>
-                  <FolderOpenIcon size={15} />打开目录
-                </button>
-                <button type="button" className="btn h-11 bg-white/12 px-2 text-[13px] text-white hover:bg-white/20"
-                  onClick={() => openOrganize(seriesDir)}>
-                  <BroomIcon size={15} />整理
-                </button>
-              </div>}
+            </div>
+
+            {(externalError || (dirQuery.isError && primaryVideoName)) && (
+              <div role="alert" className="flex items-center justify-between gap-2 rounded-[11px] bg-white/10 px-3.5 py-2 text-[13px] text-white/90">
+                <span>{externalError || explain(dirQuery.error).title}</span>
+                <button type="button" disabled={dirQuery.isFetching} className="inline-flex h-8 items-center rounded-lg bg-white/15 px-3 text-xs font-medium text-white hover:bg-white/25" onClick={refresh}>刷新文件</button>
+              </div>
+            )}
           </div>
         </section>
         {/* Inline YouTube Trailer */}
@@ -1065,6 +1130,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
       {extMenu?.open && (
         <Menu
           open
+          tone="dark"
           x={extMenu.x}
           y={extMenu.y}
           onClose={() => setExtMenu(null)}
@@ -1098,6 +1164,34 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
               label: "复制云端转码 (HLS)",
               icon: <LinkIcon size={15} />,
               run: () => { void copyText(extMenu.links.hls_url).then(() => toast.success("已复制 HLS 地址"), () => toast.error("复制失败")); },
+            },
+          ]}
+        />
+      )}
+      {moreMenu?.open && (
+        <Menu
+          open
+          tone="dark"
+          align="right"
+          width={184}
+          x={moreMenu.x}
+          y={moreMenu.y}
+          onClose={() => setMoreMenu(null)}
+          entries={[
+            ...(onAddToList && !isGuest(me) ? [{
+              label: "加入片单",
+              icon: <BookmarkSimpleIcon size={15} />,
+              run: () => onAddToList(item),
+            }] : []),
+            {
+              label: "打开目录",
+              icon: <FolderOpenIcon size={15} />,
+              run: () => { handleClose(); onOpenDir(seriesDir); },
+            },
+            {
+              label: "整理",
+              icon: <BroomIcon size={15} />,
+              run: () => openOrganize(seriesDir),
             },
           ]}
         />

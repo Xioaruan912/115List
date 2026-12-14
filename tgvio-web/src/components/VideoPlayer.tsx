@@ -25,7 +25,7 @@ import { spring } from "../lib/motion";
 import {
   LONG_SPEEDS, QUALITY_KEY, clearVideoSubDelay, loadFit, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, nearestPreviewFrame, saveFit, saveSkipIntro, saveSkipOutro, saveSound, saveSpeed, saveSubDelay, saveSubStyle, swipeSeekSeconds, type PreviewFrame, type SubtitleStyle, type VideoFit,
 } from "../lib/playerPrefs";
-import { formatClock, resumeAt, saveProgress } from "../lib/progress";
+import { formatClock, resumeAt, saveProgress, watched } from "../lib/progress";
 import { decodeSubtitle, rememberSubtitleTrack, rememberedSubtitleTrack, setSubtitlesOff, shiftSubtitleContent, subtitlesOff, takePreferred, type SubtitleTrack } from "../lib/subtitles";
 import { useUi } from "../stores/ui";
 import { NextUp, type NextEpisode } from "./NextUp";
@@ -257,6 +257,15 @@ type VideoPlayerProps = {
   /** Whether the surrounding chrome is showing; omit to let the player track activity itself. */
   chrome?: boolean;
   onAspect?: (aspect: number) => void;
+  /** Whether the viewer is in browser-window fullscreen (网页全屏). */
+  webFullscreen?: boolean;
+  onToggleWebFullscreen?: () => void;
+  /** Sibling video playlist for in-player 选集 drawer. */
+  playlist?: {
+    items: Array<{ name: string; title: string; size: number }>;
+    current: string;
+    onSelect: (name: string) => void;
+  };
   onDownload: () => void;
   onCopy: () => void;
 };
@@ -265,7 +274,7 @@ export function VideoPlayer(props: VideoPlayerProps) {
   return <VideoSession key={props.path} {...props} />;
 }
 
-function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, next: directoryNext, onSearchSubtitles, onUploadSubtitle, meta, onAspect, onDownload, onCopy, onLandscapeChange, onLockedChange, onControlsChange, onToggleChrome }: VideoPlayerProps) {
+function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, next: directoryNext, onSearchSubtitles, onUploadSubtitle, meta, onAspect, onDownload, onCopy, onLandscapeChange, onLockedChange, onControlsChange, onToggleChrome, webFullscreen = false, onToggleWebFullscreen, playlist }: VideoPlayerProps) {
   const cinema = useContext(PrivateCinema);
   const privateSession = !!cinema;
   const incognito = !!cinema?.incognito;
@@ -298,6 +307,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   const [mirrored, setMirrored] = useState(false);
   const [speedMenu, setSpeedMenu] = useState(false);
   const [toolsMenu, setToolsMenu] = useState(false);
+  const [volumeMenu, setVolumeMenu] = useState(false);
+  const [episodeDrawerOpen, setEpisodeDrawerOpen] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [scrubbing, setScrubbing] = useState(false);
   const [scrubPreview, setScrubPreview] = useState<number | null>(null);
@@ -1042,7 +1053,11 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
 
   const adultVideo = privateSession || isAdultPath(path) || !!cloudInfo?.private || hasExplicitPassword(folderKey);
   const [hold2x, setHold2x] = useState(false);
+  const [holdArrow3x, setHoldArrow3x] = useState(false);
   const holdRef = useRef<{ timer: number; active: boolean; prevSpeed: number }>({ timer: 0, active: false, prevSpeed: 1 });
+  const arrowHoldRef = useRef<{ timer: number; active: boolean; prevSpeed: number }>({ timer: 0, active: false, prevSpeed: 1 });
+  const clickTimerRef = useRef(0);
+  const hoverTimersRef = useRef<{ quality: number; speed: number; volume: number }>({ quality: 0, speed: 0, volume: 0 });
   const [bookmarks, setBookmarks] = useState<AdultBookmark[]>([]);
   const [previewFrames, setPreviewFrames] = useState<PreviewFrame[]>([]);
   const adultBookmarksRef = useRef<AdultBookmark[] | null>(null);
@@ -1155,8 +1170,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     }
   }, [adultVideo, path]);
 
-  const latest = useRef({ playNext, tracks, speed, locked, adultVideo, incognito, writeSignal, addAdultBookmark, toggleFit, applySpeed, captureScreenshot });
-  latest.current = { playNext, tracks, speed, locked, adultVideo, incognito, writeSignal, addAdultBookmark, toggleFit, applySpeed, captureScreenshot };
+  const latest = useRef({ playNext, tracks, speed, locked, adultVideo, incognito, writeSignal, addAdultBookmark, toggleFit, applySpeed, captureScreenshot, onToggleWebFullscreen, phase });
+  latest.current = { playNext, tracks, speed, locked, adultVideo, incognito, writeSignal, addAdultBookmark, toggleFit, applySpeed, captureScreenshot, onToggleWebFullscreen, phase };
 
   useEffect(() => {
     if (!carryFullscreen) return;
@@ -1166,7 +1181,26 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
 
   // Keys while the player is open. They win over the viewer's (arrows seek instead of paging).
   useEffect(() => {
+    const endArrowBoost = (seekIfShort: boolean): void => {
+      clearTimeout(arrowHoldRef.current.timer);
+      const v = ref.current;
+      if (arrowHoldRef.current.active) {
+        if (v) v.playbackRate = arrowHoldRef.current.prevSpeed || latest.current.speed || 1;
+        arrowHoldRef.current.active = false;
+        setHoldArrow3x(false);
+      } else if (seekIfShort && v && !v.paused && latest.current.phase === "ready" && !latest.current.locked) {
+        seekBy(5);
+      }
+    };
     const onKey = (event: KeyboardEvent): void => {
+      if (episodeDrawerOpen) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          setEpisodeDrawerOpen(false);
+        }
+        return;
+      }
       if (queueOpen) {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -1198,11 +1232,27 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
       }
       else if (key === " " || key === "k") { handled(); toggle(); }
       else if (key === "arrowleft" && !event.shiftKey) { handled(); seekBy(-5); }
-      else if (key === "arrowright" && !event.shiftKey) { handled(); seekBy(5); }
+      else if (key === "arrowright" && !event.shiftKey) {
+        handled();
+        if (v.paused || latest.current.phase !== "ready") {
+          seekBy(5);
+        } else if (!event.repeat && !arrowHoldRef.current.active) {
+          clearTimeout(arrowHoldRef.current.timer);
+          arrowHoldRef.current.timer = window.setTimeout(() => {
+            const cur = ref.current;
+            if (!cur || cur.paused) return;
+            arrowHoldRef.current.prevSpeed = cur.playbackRate;
+            arrowHoldRef.current.active = true;
+            cur.playbackRate = Math.max(3, latest.current.speed);
+            setHoldArrow3x(true);
+          }, 220);
+        }
+      }
       else if (key === "j") { handled(); seekBy(-10); }
       else if (key === "l") { handled(); seekBy(10); }
       else if (key === "m") { handled(); setVolume({ muted: !v.muted }); }
       else if (key === "f") { handled(); toggleFullscreen(); }
+      else if ((key === "w" || key === "t") && latest.current.onToggleWebFullscreen) { handled(); latest.current.onToggleWebFullscreen(); }
       else if (key === "z") { handled(); latest.current.toggleFit(); }
       else if (key === "b" && latest.current.adultVideo) { handled(); void latest.current.addAdultBookmark(); }
       else if (key === "[" || key === "]") {
@@ -1229,9 +1279,25 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
       else if (key === "arrowup") { handled(); setVolume({ volume: Math.min(1, v.volume + 0.1), muted: false }); }
       else if (key === "arrowdown") { handled(); setVolume({ volume: Math.max(0, v.volume - 0.1) }); }
     };
+    const onKeyUp = (event: KeyboardEvent): void => {
+      if (event.key.toLowerCase() === "arrowright") endArrowBoost(true);
+    };
+    const onBlur = (): void => endArrowBoost(false);
+    const timers = hoverTimersRef.current;
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, [queueOpen, toggle, seekBy, setVolume, toggleFullscreen, flashLockHint]);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      clearTimeout(arrowHoldRef.current.timer);
+      clearTimeout(clickTimerRef.current);
+      clearTimeout(timers.quality);
+      clearTimeout(timers.speed);
+      clearTimeout(timers.volume);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [queueOpen, episodeDrawerOpen, toggle, seekBy, setVolume, toggleFullscreen, flashLockHint]);
 
   // Touch & swipe gestures on video stage:
   // - Horizontal drag seeks continuously with centered time HUD (respecting rotated cssLandscape)
@@ -1334,11 +1400,23 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   const onSurfaceClick = (event: React.MouseEvent<HTMLDivElement>): void => {
     if (locked || holdRef.current.active || Date.now() - swipeCommitAt.current < 180) return;
     if (phase !== "ready" && phase !== "loading") return;
-    if (speedMenu || qualityMenu || subMenu || toolsMenu) {
-      setSpeedMenu(false); setQualityMenu(false); setSubMenu(false); setToolsMenu(false);
+    if (episodeDrawerOpen) {
+      setEpisodeDrawerOpen(false);
       return;
     }
-    if (!taps.current.touch) { toggle(); return; }
+    if (speedMenu || qualityMenu || subMenu || toolsMenu || volumeMenu) {
+      setSpeedMenu(false); setQualityMenu(false); setSubMenu(false); setToolsMenu(false); setVolumeMenu(false);
+      return;
+    }
+    if (!taps.current.touch) {
+      if (event.detail >= 2) {
+        clearTimeout(clickTimerRef.current);
+        return;
+      }
+      clearTimeout(clickTimerRef.current);
+      clickTimerRef.current = window.setTimeout(() => { toggle(); }, 180);
+      return;
+    }
     const rect = event.currentTarget.getBoundingClientRect();
     const x = cssLandscape
       ? (event.clientY - rect.top) / rect.height
@@ -1361,8 +1439,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     }, 260);
   };
 
-  const closeAllMenus = (): void => { setSpeedMenu(false); setQualityMenu(false); setSubMenu(false); setToolsMenu(false); setTranscriptOpen(false); };
-  const visible = !locked && (keyFocus || (chrome ?? active) || !playing || scrubbing || speedMenu || qualityMenu || subMenu || toolsMenu);
+  const closeAllMenus = (): void => { setSpeedMenu(false); setQualityMenu(false); setSubMenu(false); setToolsMenu(false); setVolumeMenu(false); setTranscriptOpen(false); };
+  const visible = !locked && (keyFocus || (chrome ?? active) || !playing || scrubbing || speedMenu || qualityMenu || subMenu || toolsMenu || volumeMenu || episodeDrawerOpen);
   useEffect(() => { onControlsChange?.(visible); }, [visible, onControlsChange]);
   // Actual controls change height with the safe area, device rotation and available playback tools.
   useEffect(() => {
@@ -1385,8 +1463,31 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   const showCover = phase !== "ready" || (waiting && time === 0);
   const activePreview = swipeHud ? { target: swipeHud.target, delta: swipeHud.delta } : scrubPreview !== null ? { target: scrubPreview, delta: null as number | null } : null;
 
+  const onStageWheel = (event: React.WheelEvent<HTMLDivElement>): void => {
+    if (locked || queueOpen || episodeDrawerOpen || transcriptOpen) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest(".transport-tools, .transport-captions, .transport-quality, .transport-rate")) return;
+    if (Math.abs(event.deltaY) < 4) return;
+    const cur = muted ? 0 : volume;
+    const nextVol = Math.round(Math.min(1, Math.max(0, cur + (event.deltaY < 0 ? 0.05 : -0.05))) * 100) / 100;
+    setVolume({ volume: nextVol, muted: nextVol === 0 });
+    setNotice(nextVol === 0 ? "已静音" : `音量 ${Math.round(nextVol * 100)}%`);
+  };
+
+  const openHoverMenu = (key: "quality" | "speed" | "volume", setter: (v: boolean) => void) => {
+    if (isMobile) return;
+    clearTimeout(hoverTimersRef.current[key]);
+    setter(true);
+  };
+  const closeHoverMenu = (key: "quality" | "speed" | "volume", setter: (v: boolean) => void) => {
+    if (isMobile) return;
+    clearTimeout(hoverTimersRef.current[key]);
+    hoverTimersRef.current[key] = window.setTimeout(() => setter(false), 140);
+  };
+
   return (
     <div ref={root}
+      onWheel={onStageWheel}
       className={`video-player absolute inset-0 overflow-hidden bg-stage-deep ${visible || locked ? "" : "cursor-none"}`}>
       <video
         ref={node => { ref.current = node; setElement(node); }}
@@ -1603,7 +1704,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
         onPointerCancel={() => finishSwipe(false)}
         onPointerLeave={() => endHold2x()}
         onClick={onSurfaceClick}
-        onDoubleClick={event => { if (!taps.current.touch && !locked) { event.preventDefault(); toggle(); toggleFullscreen(); } }}
+        onDoubleClick={event => { if (!taps.current.touch && !locked) { event.preventDefault(); clearTimeout(clickTimerRef.current); toggleFullscreen(); } }}
       />
 
       {/* Centered swipe-to-seek / scrubber-drag HUD (with storyboard frame preview when cached) */}
@@ -1641,10 +1742,10 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
       </AnimatePresence>
 
       <AnimatePresence>
-        {hold2x && (
+        {(hold2x || holdArrow3x) && (
           <motion.div key="hold2x" className="pointer-events-none absolute left-1/2 top-16 -translate-x-1/2 flex items-center gap-1.5 rounded-full bg-black/75 px-3.5 py-1.5 text-[12.5px] font-medium text-accent backdrop-blur-xl"
             initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}>
-            <FastForwardIcon size={14} weight="fill" />{Math.max(2, speed)}× 倍速播放中
+            <FastForwardIcon size={14} weight="fill" />{holdArrow3x ? `${Math.max(3, speed)}× 快进播放中` : `${Math.max(2, speed)}× 倍速播放中`}
           </motion.div>
         )}
       </AnimatePresence>
@@ -1671,15 +1772,15 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
       <AnimatePresence>
         {!playing && phase === "ready" && !flash && !scrubbing && !locked && !activePreview && (
           <motion.button key="paused" type="button" aria-label="播放" onClick={toggle}
-            className="transport-orbit absolute left-1/2 top-1/2 -ml-9 -mt-9 grid size-18 place-items-center rounded-full bg-black/50 text-white backdrop-blur-xl transition-colors hover:bg-accent hover:text-accent-ink"
+            className="transport-orbit absolute left-1/2 top-1/2 -ml-9 -mt-9 grid size-18 place-items-center rounded-full bg-black/55 text-white backdrop-blur-xl transition-colors hover:bg-accent hover:text-accent-ink sm:left-auto sm:top-auto sm:right-6 sm:bottom-20 sm:ml-0 sm:mt-0 sm:size-14"
             style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.18), 0 20px 50px -20px rgb(0 0 0 / 0.7)" }}
-            initial={{ opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 1.2 }} transition={spring.pop}>
-            {duration > 0 && <svg viewBox="0 0 80 80" className="pointer-events-none absolute -inset-1 size-20 -rotate-90" aria-hidden>
+            initial={{ opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 1.15 }} transition={spring.pop}>
+            {duration > 0 && <svg viewBox="0 0 80 80" className="pointer-events-none absolute -inset-1 size-[calc(100%+8px)] -rotate-90" aria-hidden>
               <circle cx="40" cy="40" r="38" fill="none" stroke="white" strokeOpacity=".25" strokeWidth="2" />
               <motion.circle cx="40" cy="40" r="38" fill="none" stroke="var(--accent)" strokeLinecap="round" strokeWidth="3"
                 initial={{ pathLength: 0 }} animate={{ pathLength: Math.min(1, time / duration) }} transition={spring.soft} />
             </svg>}
-            <PlayIcon size={30} weight="fill" className="translate-x-0.5" />
+            <PlayIcon size={26} weight="fill" className="translate-x-0.5" />
           </motion.button>
         )}
       </AnimatePresence>
@@ -1845,7 +1946,66 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
         </motion.div>
       )}
 
-      {/* Control bar: a floating glass strip, scrubber on top. */}
+      {/* Bilibili-style 2px bottom micro-progress line when controls auto-hide */}
+      {playing && !visible && !locked && duration > 0 && phase === "ready" && (
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 z-[1] h-[2px] bg-white/12" aria-hidden>
+          <div className="h-full origin-left bg-accent/85" style={{ transform: `scaleX(${Math.min(1, time / duration)})` }} />
+        </div>
+      )}
+
+      {/* In-player Episode Switcher Drawer (选集) */}
+      <AnimatePresence>
+        {episodeDrawerOpen && playlist && playlist.items.length > 1 && (
+          <motion.aside
+            role="region"
+            aria-label="选集列表"
+            initial={{ opacity: 0, x: 24 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 24 }}
+            transition={spring.snappy}
+            onClick={e => e.stopPropagation()}
+            className="transport-episodes absolute bottom-[84px] right-3 top-14 z-[5] flex w-72 max-w-[calc(100%-1.5rem)] flex-col rounded-[16px] bg-[#121316]/92 text-white backdrop-blur-2xl sm:bottom-[92px] sm:right-4"
+            style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 0 0 1px rgb(255 255 255 / 0.1), 0 24px 54px -12px rgb(0 0 0 / 0.78)" }}
+          >
+            <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
+              <div>
+                <p className="text-[14px] font-semibold">选集</p>
+                <p className="text-[11.5px] text-white/50 tabular">共 {playlist.items.length} 集</p>
+              </div>
+              <button type="button" aria-label="关闭选集" onClick={() => setEpisodeDrawerOpen(false)}
+                className="grid size-8 place-items-center rounded-full text-white/70 hover:bg-white/12 hover:text-white">
+                <XIcon size={16} />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-2">
+              {playlist.items.map((ep, idx) => {
+                const isCur = ep.name === playlist.current;
+                const dirPrefix = path.slice(0, Math.max(0, path.lastIndexOf("/")));
+                const seen = watched(dirPrefix ? `${dirPrefix}/${ep.name}` : ep.name);
+                return (
+                  <button key={ep.name} type="button" aria-current={isCur ? "true" : undefined}
+                    onClick={() => { setEpisodeDrawerOpen(false); if (!isCur) playlist.onSelect(ep.name); }}
+                    className={`flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2.5 text-left transition-colors ${isCur ? "bg-[#c4ec5c]/16 text-[#c4ec5c]" : "text-white/85 hover:bg-white/10"}`}>
+                    <span className={`grid size-6 shrink-0 place-items-center rounded-[7px] font-mono text-[11px] font-semibold tabular ${isCur ? "bg-accent text-accent-ink" : "bg-white/10 text-white/65"}`}>
+                      {idx + 1}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[13px] font-medium">{ep.title}</span>
+                      {seen > 0 && (
+                        <span className="mt-0.5 block font-mono text-[11px] text-white/45 tabular">
+                          {seen >= 1 ? "已看完" : `已看 ${Math.round(seen * 100)}%`}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </motion.aside>
+        )}
+      </AnimatePresence>
+
+      {/* Control bar: Bilibili-inspired ergonomic layout, scrubber on top. */}
       {phase !== "failed" && phase !== "blocked" && !locked && (
         <motion.div
           onFocus={e => setKeyFocus(e.target.matches(":focus-visible"))}
@@ -1853,7 +2013,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
           ref={dock}
           data-landscape={cssLandscape || undefined}
           data-visible={visible}
-          className={`transport-dock absolute inset-x-0 bottom-0 z-[2] bg-gradient-to-t from-black/90 via-black/50 to-transparent pt-10 ${cssLandscape ? "pb-3 pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))]" : "px-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4"}`}
+          className={`transport-dock absolute inset-x-0 bottom-0 z-[2] bg-gradient-to-t from-black/92 via-black/55 to-transparent pt-10 ${cssLandscape ? "pb-3 pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))]" : "px-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4"}`}
           initial={false}
           animate={{ opacity: visible ? 1 : 0, y: visible ? 0 : 12 }}
           transition={spring.snappy}
@@ -1872,45 +2032,54 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
           <Scrubber video={ref.current} time={time} duration={duration} buffered={buffered} bookmarks={bookmarks} previewFrames={previewFrames} loopRange={loopRange} rotated={cssLandscape} onScrub={setScrubbing}
             onPreview={setScrubPreview}
             onSeek={value => { const v = video(); if (v) v.currentTime = value; setTime(value); }} />
-          <div className="transport-line flex flex-wrap items-center gap-1 text-white">
-            <div className="transport-play flex items-center gap-1">
-              <IconButton label="后退 10 秒" onClick={() => seekBy(-10)}>
-                <ArrowCounterClockwiseIcon size={27} /><span className="absolute mt-0.5 text-[10px] font-semibold">10</span>
+          <div className="transport-line flex flex-wrap items-center gap-0.5 text-white sm:flex-nowrap sm:gap-1">
+            <div className="transport-play flex items-center gap-0.5">
+              <IconButton label={playing ? "暂停" : "播放"} active={!playing} onClick={toggle}>
+                <AnimatePresence mode="popLayout" initial={false}>
+                  <motion.span key={playing ? "pause" : "play"} initial={{ scale: 0.4, opacity: 0, rotate: -40 }} animate={{ scale: 1, opacity: 1, rotate: 0 }} exit={{ scale: 0.4, opacity: 0 }} transition={spring.pop}>
+                    {playing ? <PauseIcon size={19} weight="fill" /> : <PlayIcon size={19} weight="fill" />}
+                  </motion.span>
+                </AnimatePresence>
               </IconButton>
-            <IconButton label={playing ? "暂停" : "播放"} onClick={toggle}>
-              <AnimatePresence mode="popLayout" initial={false}>
-                <motion.span key={playing ? "pause" : "play"} initial={{ scale: 0.4, opacity: 0, rotate: -40 }} animate={{ scale: 1, opacity: 1, rotate: 0 }} exit={{ scale: 0.4, opacity: 0 }} transition={spring.pop}>
-                  {playing ? <PauseIcon size={19} weight="fill" /> : <PlayIcon size={19} weight="fill" />}
-                </motion.span>
-              </AnimatePresence>
-            </IconButton>
+              {next && (
+                <span className="transport-next" title={`下一集：${next.title}`}>
+                  <IconButton label="下一集" onClick={playNext}><SkipForwardIcon size={19} weight="fill" /></IconButton>
+                </span>
+              )}
+              <IconButton label="后退 10 秒" onClick={() => seekBy(-10)}>
+                <ArrowCounterClockwiseIcon size={23} /><span className="absolute mt-0.5 text-[9px] font-semibold">10</span>
+              </IconButton>
               <IconButton label="前进 10 秒" onClick={() => seekBy(10)}>
-                <ArrowClockwiseIcon size={27} /><span className="absolute mt-0.5 text-[10px] font-semibold">10</span>
+                <ArrowClockwiseIcon size={23} /><span className="absolute mt-0.5 text-[9px] font-semibold">10</span>
               </IconButton>
             </div>
-            <button type="button" className="transport-clock inline-flex h-10 shrink-0 items-center gap-2 px-2 font-mono text-[13px] text-white tabular"
+            <button type="button" className="transport-clock inline-flex h-9 shrink-0 items-center gap-1.5 px-2 font-mono text-[12.5px] text-white tabular"
               title={remaining ? "显示总时长" : "显示剩余时间"} aria-label={remaining ? "显示总时长" : "显示剩余时间"} onClick={() => setRemaining(v => !v)}>
               {formatClock(time)}
               <span className="text-white/45">/</span>
               <motion.span key={String(remaining)} initial={{ opacity: .3, y: 4 }} animate={{ opacity: 1, y: 0 }}
                 className="text-white/75">{!duration ? "--:--" : remaining ? "−" + formatClock(Math.max(0, duration-time) / speed) : formatClock(duration)}</motion.span>
             </button>
-            <div className="group/vol flex items-center max-sm:hidden">
-              <IconButton label={muted ? "取消静音" : "静音"} onClick={() => setVolume({ muted: !muted })}><VolumeIcon size={19} /></IconButton>
-              <input type="range" min={0} max={1} step={0.02} value={muted ? 0 : volume} aria-label="音量"
-                onChange={event => setVolume({ volume: Number(event.target.value), muted: Number(event.target.value) === 0 })}
-                className="volume-range w-0 opacity-0 transition-[width,margin,opacity] duration-300 ease-[var(--ease-expo)] group-hover/vol:mr-2 group-hover/vol:w-20 group-hover/vol:opacity-100 focus:mr-2 focus:w-20 focus:opacity-100"
-                style={{ "--v": `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties} />
-            </div>
             {sleepMode !== "off" && !cssLandscape && (
-              <span className="ml-2 hidden items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 font-mono text-[11px] text-accent tabular sm:inline-flex">
+              <span className="ml-1 hidden items-center gap-1 rounded-full bg-white/10 px-2 py-0.5 font-mono text-[11px] text-accent tabular md:inline-flex">
                 <MoonIcon size={11} weight="fill" />
                 {sleepMode === "episode" ? "本集完" : formatClock(sleepRemain)}
               </span>
             )}
             <span className="transport-space flex-1" />
+            {playlist && playlist.items.length > 1 && (
+              <motion.button type="button" whileTap={{ scale: 0.92 }}
+                aria-label="选集"
+                aria-expanded={episodeDrawerOpen}
+                onClick={() => { closeAllMenus(); setEpisodeDrawerOpen(v => !v); }}
+                className={`flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12.5px] font-medium transition-colors sm:touch:h-11 ${episodeDrawerOpen ? "bg-accent text-accent-ink" : "text-white hover:bg-white/12"}`}>
+                选集
+              </motion.button>
+            )}
             {cloudInfo ? (
-              <div className="relative">
+              <div className="relative"
+                onMouseEnter={() => openHoverMenu("quality", setQualityMenu)}
+                onMouseLeave={() => closeHoverMenu("quality", setQualityMenu)}>
                 <motion.button type="button" whileTap={{ scale: 0.9 }} onClick={() => { const nextOpen = !qualityMenu; closeAllMenus(); setQualityMenu(nextOpen); }} aria-label="清晰度"
                   className="flex h-9 items-center gap-1.5 rounded-full px-2.5 sm:touch:h-11 text-[12.5px] font-medium text-white transition-colors hover:bg-white/12">
                   {source?.kind !== "origin" && <span className="size-1.5 rounded-full bg-accent" aria-hidden />}
@@ -1966,9 +2135,11 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
                   return (
                     <AnimatePresence>
                       {qualityMenu && (
-                        <motion.div className="transport-quality absolute bottom-11 right-0 sm:touch:bottom-13 max-h-[65vh] w-44 overflow-y-auto rounded-[12px] bg-black/85 p-1 backdrop-blur-xl" style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.1)", transformOrigin: "100% 100%" }}
-                          initial={{ opacity: 0, scale: 0.85, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.9 }} transition={spring.snappy}>
-                          {body}
+                        <motion.div className="transport-quality absolute bottom-9 right-0 pb-2 sm:touch:bottom-11" style={{ transformOrigin: "100% 100%" }}
+                          initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.94 }} transition={spring.snappy}>
+                          <div className="max-h-[65vh] w-44 overflow-y-auto rounded-[12px] bg-[#141518]/92 p-1 backdrop-blur-2xl" style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}>
+                            {body}
+                          </div>
                         </motion.div>
                       )}
                     </AnimatePresence>
@@ -1976,10 +2147,12 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
                 })()}
               </div>
             ) : size ? <span className="mr-1 rounded-md bg-white/10 px-1.5 py-0.5 font-mono text-[10.5px] text-white/70 max-sm:hidden">{size.split("×")[1]}p</span> : null}
-            <div className="relative">
+            <div className="relative"
+              onMouseEnter={() => openHoverMenu("speed", setSpeedMenu)}
+              onMouseLeave={() => closeHoverMenu("speed", setSpeedMenu)}>
               <motion.button type="button" whileTap={{ scale: 0.9 }} onClick={() => { const nextOpen = !speedMenu; closeAllMenus(); setSpeedMenu(nextOpen); }} aria-label="播放速度"
-                className={`h-9 rounded-full px-2.5 font-mono sm:touch:h-11 text-[12.5px] font-medium transition-colors hover:bg-white/12 ${speed !== 1 ? "text-accent" : "text-white"}`}>
-                {speed}×
+                className={`h-9 rounded-full px-2.5 sm:touch:h-11 text-[12.5px] font-medium transition-colors hover:bg-white/12 ${speed !== 1 ? "font-mono text-accent tabular" : "text-white"}`}>
+                {speed === 1 ? "倍速" : `${speed}×`}
               </motion.button>
               {(() => {
                 const mobileSheet = !cssLandscape && isMobile;
@@ -2015,15 +2188,17 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
                 return (
                   <AnimatePresence>
                     {speedMenu && (
-                      <motion.div className="transport-rate absolute bottom-11 right-0 sm:touch:bottom-13 flex max-h-[65vh] flex-col overflow-y-auto rounded-[12px] bg-black/85 p-1 backdrop-blur-xl" style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.1)", transformOrigin: "100% 100%" }}
-                        initial={{ opacity: 0, scale: 0.85, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.9 }} transition={spring.snappy}>
-                        {LONG_SPEEDS.map(value => (
-                          <button key={value} type="button" className={`flex items-center justify-between gap-4 rounded-[8px] px-3.5 py-1.5 text-left font-mono text-[12.5px] hover:bg-white/12 ${value === speed ? "text-accent" : "text-white"}`}
-                            onClick={() => { applySpeed(value); setSpeedMenu(false); }}>
-                            <span>{value}×</span>
-                            {value === speed && <CheckIcon size={12} weight="bold" />}
-                          </button>
-                        ))}
+                      <motion.div className="transport-rate absolute bottom-9 right-0 pb-2 sm:touch:bottom-11" style={{ transformOrigin: "100% 100%" }}
+                        initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.94 }} transition={spring.snappy}>
+                        <div className="flex max-h-[65vh] flex-col overflow-y-auto rounded-[12px] bg-[#141518]/92 p-1 backdrop-blur-2xl" style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}>
+                          {[...LONG_SPEEDS].reverse().map(value => (
+                            <button key={value} type="button" className={`flex items-center justify-between gap-4 rounded-[8px] px-3.5 py-1.5 text-left font-mono text-[12.5px] hover:bg-white/12 ${value === speed ? "text-accent font-medium" : "text-white"}`}
+                              onClick={() => { applySpeed(value); setSpeedMenu(false); }}>
+                              <span>{value}×</span>
+                              {value === speed && <CheckIcon size={12} weight="bold" />}
+                            </button>
+                          ))}
+                        </div>
                       </motion.div>
                     )}
                   </AnimatePresence>
@@ -2048,17 +2223,45 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
                 if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
                 onSearchSubtitles();
               } : undefined} />
+            <div className="relative flex items-center max-sm:hidden"
+              onMouseEnter={() => openHoverMenu("volume", setVolumeMenu)}
+              onMouseLeave={() => closeHoverMenu("volume", setVolumeMenu)}>
+              <IconButton label={muted ? "取消静音" : "静音"} onClick={() => setVolume({ muted: !muted })}><VolumeIcon size={19} /></IconButton>
+              <AnimatePresence>
+                {volumeMenu && (
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.9, y: 6 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.94 }}
+                    transition={spring.snappy}
+                    className="absolute bottom-9 left-1/2 -translate-x-1/2 pb-2"
+                  >
+                    <div className="flex w-10 flex-col items-center gap-2 rounded-[12px] bg-[#141518]/92 py-2.5 backdrop-blur-2xl"
+                      style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}>
+                      <span className="font-mono text-[11px] font-medium text-white/90 tabular">{muted ? 0 : Math.round(volume * 100)}</span>
+                      <div className="relative flex h-24 w-6 items-center justify-center">
+                        <input
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.02}
+                          value={muted ? 0 : volume}
+                          aria-label="音量"
+                          onChange={event => setVolume({ volume: Number(event.target.value), muted: Number(event.target.value) === 0 })}
+                          className="volume-range h-1.5 w-20 -rotate-90 cursor-pointer"
+                          style={{ "--v": `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties}
+                        />
+                      </div>
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
             {adultVideo && (
               <IconButton label="添加时间点书签" onClick={() => void addAdultBookmark()} active={bookmarks.length > 0}>
                 <BookmarkSimpleIcon size={19} weight={bookmarks.length > 0 ? "fill" : "regular"} />
               </IconButton>
             )}
-            {/* Compact playback tools popover (desktop/landscape) or bottom sheet (narrow portrait phone) */}
-            <span className="max-sm:hidden">
-              <IconButton label="画面截图 (S)" onClick={captureScreenshot}>
-                <CameraIcon size={18} />
-              </IconButton>
-            </span>
             <div className="relative">
               <IconButton label="画面与播放选项" active={toolsMenu || fitMode === "cover" || mirrored || sleepMode !== "off" || loopRange.a !== null || outroSecs > 0 || audioTracks.some((t, i) => i > 0 && t.active)}
                 onClick={() => { const nextOpen = !toolsMenu; closeAllMenus(); setToolsMenu(nextOpen); }}>
@@ -2247,11 +2450,6 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
                 );
               })()}
             </div>
-            {next && (
-              <span className="transport-next">
-                <IconButton label="下一集" onClick={playNext}><SkipForwardIcon size={19} weight="fill" /></IconButton>
-              </span>
-            )}
             {cast.available && (
               <IconButton label="投屏" onClick={() => void cast.cast().catch((error: unknown) => {
                 if (error instanceof DOMException && error.name === "NotSupportedError") setNotice(source?.kind === "cloud" ? "云端转码不能投屏，切到原画再试" : "这个视频不能投屏");
@@ -2266,7 +2464,14 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
             <IconButton label="锁定屏幕防误触" onClick={() => { closeAllMenus(); setLocked(true); flashLockHint(1800); }}>
               <LockSimpleIcon size={18} />
             </IconButton>
-            <IconButton label={fullscreen ? "退出全屏" : "全屏"} onClick={toggleFullscreen}>{fullscreen ? <CornersInIcon size={19} /> : <CornersOutIcon size={19} />}</IconButton>
+              {onToggleWebFullscreen && (
+                <span className="max-sm:hidden">
+                  <IconButton label={webFullscreen ? "退出网页全屏" : "网页全屏"} active={webFullscreen} onClick={onToggleWebFullscreen}>
+                    <FrameCornersIcon size={19} />
+                  </IconButton>
+                </span>
+              )}
+              <IconButton label={fullscreen ? "退出全屏" : "全屏"} onClick={toggleFullscreen}>{fullscreen ? <CornersInIcon size={19} /> : <CornersOutIcon size={19} />}</IconButton>
           </div>
         </motion.div>
       )}

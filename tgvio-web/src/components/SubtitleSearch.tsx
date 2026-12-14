@@ -13,6 +13,7 @@ import { useSession } from "../stores/session";
 import { toast } from "../stores/toast";
 import { ErrorState } from "./ErrorState";
 import { PrivateCinema } from "./PrivateCinema";
+import { Select } from "./Select";
 import { Sheet } from "./Sheet";
 
 const collator = new Intl.Collator(["zh-CN", "en"], { numeric: true, sensitivity: "base" });
@@ -255,11 +256,9 @@ export function SubtitleSearch({
     <Sheet open onClose={onClose} width={600} title={<span className="line-clamp-2 break-all">{title ? `找字幕 · ${title}` : "找字幕"}</span>}>
       <fieldset disabled={busy} className="min-w-0 space-y-3">
         {isDir && !rootHasVideos && rootFolders.length > 1 && (
-          <select aria-label="剧季" className={selector} value={targetDir} onChange={e => {
-            changeTarget(); setPickedVideo(""); setSubDir(e.target.value);
-          }}>
-            {rootFolders.map(f => <option key={f.name} value={join(path, f.name)}>{f.name}</option>)}
-          </select>
+          <Select label="剧季" className={selector} value={targetDir}
+            options={rootFolders.map(f => [join(path, f.name), f.name] as const)}
+            onChange={v => { changeTarget(); setPickedVideo(""); setSubDir(v); }} />
         )}
         {listing.isPending && <div className="skeleton h-11 rounded-[10px]" />}
         {listing.isError && <ErrorState compact error={listing.error} onRetry={() => listing.refetch()} />}
@@ -277,10 +276,9 @@ export function SubtitleSearch({
         )}
         {activePath && (season || !isDir || !multiple
           ? <p className="line-clamp-2 break-all text-sm font-medium">{season ? basename(dir) : activeVideoName}</p>
-          : <select className={selector} aria-label="选择视频" value={activeVideoName}
-              onChange={e => { changeTarget(); setPickedVideo(e.target.value); }}>
-              {videos.map(v => <option key={v.name}>{v.name}</option>)}
-            </select>)}
+          : <Select className={selector} label="选择视频" value={activeVideoName}
+              options={videos.map(v => [v.name, v.name] as const)}
+              onChange={v => { changeTarget(); setPickedVideo(v); }} />)}
         {activePath && statusQuery.isPending && <div aria-label="正在检查字幕服务" role="status" className="skeleton h-11 rounded-[10px]" />}
         {statusQuery.isError && <ErrorState compact error={statusQuery.error} onRetry={() => statusQuery.refetch()} />}
         {tokenMissing && <p className="py-5 text-sm">请在「管理 → 设置 → 影视库」配置射手网字幕令牌</p>}

@@ -35,7 +35,7 @@ vi.mock("../components/Dialogs", () => ({ Dialogs: () => null }));
 vi.mock("../components/SeriesPanel", () => ({ cnNumeral: String, Strip: "div" }));
 vi.mock("../components/Sheet", () => ({ Sheet: ({open,children}: {open: boolean; children: React.ReactNode}) => open ? <section>{children}</section> : null }));
 vi.mock("motion/react", () => ({
-  motion: new Proxy({}, { get: (_target, tag) => tag }), useReducedMotion: () => true, AnimatePresence: "div",
+  motion: new Proxy({}, { get: (_target, tag) => tag }), useReducedMotion: () => true, useDragControls: () => ({ start: vi.fn() }), AnimatePresence: "div",
 }));
 
 const film = (id: number, extra: Partial<LibraryItem> = {}): LibraryItem => ({

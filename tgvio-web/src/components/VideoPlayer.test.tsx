@@ -317,6 +317,55 @@ it("keeps paused seeking, percentage jumps and lock controls consistent", async 
   expect(video().currentTime).toBe(0);
 });
 
+it("opens the episode drawer (选集) and supports holding ArrowRight for 3x boost", async () => {
+  vi.useFakeTimers();
+  try {
+    const onSelect = vi.fn();
+    render(
+      <VideoPlayer
+        path={playable}
+        src={playable}
+        fallback={playable}
+        thumb=""
+        playlist={{
+          items: [
+            { name: "demo.mp4", title: "第一集", size: 100 },
+            { name: "ep2.mp4", title: "第二集", size: 200 },
+          ],
+          current: "demo.mp4",
+          onSelect,
+        }}
+        onDownload={vi.fn()}
+        onCopy={vi.fn()}
+      />,
+    );
+    fireEvent.loadedMetadata(video());
+    paused = false;
+    fireEvent.playing(video());
+
+    // Open 选集 drawer and pick episode 2
+    fireEvent.click(screen.getByRole("button", { name: "选集" }));
+    expect(screen.getByRole("region", { name: "选集列表" })).toBeDefined();
+    fireEvent.click(screen.getByText("第二集"));
+    expect(onSelect).toHaveBeenCalledWith("ep2.mp4");
+
+    // Hold ArrowRight >= 220ms -> 3x boost; release -> restores 1x
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(240); });
+    expect(video().playbackRate).toBe(3);
+    fireEvent.keyUp(window, { key: "ArrowRight" });
+    expect(video().playbackRate).toBe(1);
+
+    // Quick tap ArrowRight -> +5s seek
+    video().currentTime = 10;
+    fireEvent.keyDown(window, { key: "ArrowRight" });
+    fireEvent.keyUp(window, { key: "ArrowRight" });
+    expect(video().currentTime).toBe(15);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("does not write progress on pause, end or unmount in a private incognito session", async () => {
   const { PrivateCinema } = await import("./PrivateCinema");
   const path = "/synthetic/hidden.mp4";

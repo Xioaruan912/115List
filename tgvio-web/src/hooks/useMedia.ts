@@ -3,11 +3,12 @@ import { useSyncExternalStore } from "react";
 export function useMedia(query: string): boolean {
   return useSyncExternalStore(
     notify => {
+      if (typeof matchMedia !== "function") return () => {};
       const list = matchMedia(query);
       list.addEventListener("change", notify);
       return () => list.removeEventListener("change", notify);
     },
-    () => matchMedia(query).matches,
+    () => (typeof matchMedia === "function" ? matchMedia(query).matches : false),
     () => false,
   );
 }

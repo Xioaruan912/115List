@@ -165,11 +165,13 @@ it("keeps season controls and sends the selected file to every playback entry", 
     } };
   });
   mountSeries();
-  const episode = await screen.findByLabelText("选择集数") as HTMLSelectElement;
-  expect(episode.value).toBe("/影视库/某剧/季一/02.mkv");
-  fireEvent.change(screen.getByLabelText("选择季"), { target: { value: "/影视库/某剧/季二" } });
+  const episode = await screen.findByLabelText("选择集数");
+  expect(episode.getAttribute("data-value")).toBe("/影视库/某剧/季一/02.mkv");
+  fireEvent.click(screen.getByLabelText("选择季"));
+  fireEvent.click(await screen.findByRole("button", { name: "第2季" }));
   const path = "/影视库/某剧/季二/03.mkv";
-  fireEvent.change(await screen.findByLabelText("选择集数"), { target: { value: path } });
+  fireEvent.click(await screen.findByLabelText("选择集数"));
+  fireEvent.click(await screen.findByRole("button", { name: "第 3 集" }));
   fireEvent.click(screen.getByText("找字幕"));
   expect(openDialog).toHaveBeenCalledWith(expect.objectContaining({ path, kind: "subtitle-search" }));
   fireEvent.click(screen.getByText("立即播放"));
@@ -178,6 +180,9 @@ it("keeps season controls and sends the selected file to every playback entry", 
   await screen.findByText("复制直链地址");
   expect(libraryExtra.external).toHaveBeenCalledExactlyOnceWith(path, "");
   expect(screen.getByLabelText("选择季")).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("更多操作"));
+  expect(await screen.findByRole("button", { name: "打开目录" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "整理" })).toBeTruthy();
   openViewer.mockRestore();
   openDialog.mockRestore();
 });

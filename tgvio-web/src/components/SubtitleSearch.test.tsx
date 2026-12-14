@@ -124,7 +124,8 @@ describe("SubtitleSearch", () => {
       expect(mocks.search).toHaveBeenCalledWith("/115/影视库/某剧 第一季/Show.S01E01.mkv", "", "");
     });
 
-    fireEvent.change(screen.getByLabelText("选择视频"), { target: { value: "Show.S01E02.mkv" } });
+    fireEvent.click(screen.getByLabelText("选择视频"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Show.S01E02.mkv" }));
     await waitFor(() => {
       expect(mocks.search).toHaveBeenCalledWith("/115/影视库/某剧 第一季/Show.S01E02.mkv", "", "");
     });
@@ -145,7 +146,8 @@ describe("SubtitleSearch", () => {
     // Multi-episode folder stays open and marks the downloaded item as 已下载.
     expect(await screen.findByText("已下载")).toBeTruthy();
     expect(onClose).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByLabelText("选择视频"), { target: { value: "Show.S01E01.mkv" } });
+    fireEvent.click(screen.getByLabelText("选择视频"));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Show.S01E01.mkv" }));
     fireEvent.click(await screen.findByText("海边的曼彻斯特 中英双语"));
     expect(await screen.findByRole("button", { name: "保存" })).toBeTruthy();
     expect(screen.queryByText("已下载")).toBeNull();

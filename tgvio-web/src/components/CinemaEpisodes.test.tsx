@@ -4,14 +4,19 @@ import { CinemaEpisodes } from "./CinemaEpisodes";
 
 afterEach(cleanup);
 
-it("opens the current episode range and distinguishes missing and future episodes", () => {
+it("opens the current episode range and distinguishes missing and future episodes", async () => {
   const play = vi.fn();
   const find = vi.fn();
   const episodes = Array.from({ length: 16 }, (_, i) => ({
     episode: i + 1, file: i < 14 ? (i + 1) + ".mkv" : undefined, air: i === 15 ? "2999-12-30" : undefined,
   }));
   render(<CinemaEpisodes dir="/test" current="14.mkv" episodes={episodes} canFind onPlay={play} onFind={find} />);
-  expect((screen.getByLabelText("集数范围") as HTMLSelectElement).value).toBe("1");
+  expect(screen.getByLabelText("集数范围").getAttribute("data-value")).toBe("1");
+  fireEvent.click(screen.getByLabelText("集数范围"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /第 1 - 12 集/ }));
+  expect(screen.getByLabelText("集数范围").getAttribute("data-value")).toBe("0");
+  fireEvent.click(screen.getByLabelText("集数范围"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /第 13 - 16 集/ }));
   fireEvent.click(screen.getByText("第 14 集"));
   expect(play).toHaveBeenCalledWith("14.mkv");
   expect(screen.getByText(/2999/).closest("button")?.disabled).toBe(true);

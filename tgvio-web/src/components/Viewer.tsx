@@ -50,12 +50,12 @@ function useViewport() {
   return size;
 }
 
-function fit(aspect: number, vw: number, vh: number, mobile: boolean, strip: boolean): Box {
+function fit(aspect: number, vw: number, vh: number, mobile: boolean, strip: boolean, isVideo = false): Box {
   // A phone on its side: the picture takes the whole screen, the bars float over it.
   const short = vh < 500;
-  const padX = mobile || short ? 0 : 80;
-  const top = short ? 0 : mobile ? 60 : 72;
-  const bottom = short ? 0 : strip ? (mobile ? 92 : 104) : mobile ? 24 : 40;
+  const padX = mobile || short ? 0 : isVideo ? 40 : 80;
+  const top = short ? 0 : isVideo ? 56 : mobile ? 60 : 72;
+  const bottom = short ? 0 : strip ? (mobile ? 92 : 104) : isVideo ? 24 : mobile ? 24 : 40;
   const bw = Math.max(80, vw - padX * 2);
   const bh = Math.max(80, vh - top - bottom);
   let width = bw;
@@ -399,21 +399,25 @@ function ViewerBody({ session }: { session: ViewerSession }) {
   const canWriteFolder = can(me, Perm.Write, list.data?.write);
   const canSearchSubtitles = canWriteFolder;
   const [preferredExt, setPreferredExt] = useState(loadPreferredExternal);
+  const videoFiles = useMemo(() => sortObjs(files.filter(item => kindOf(item) === "video"), "name", false), [files]);
   const nextVideo = useMemo(() => {
     if (!videoName) return undefined;
-    const videos = sortObjs(files.filter(item => kindOf(item) === "video"), "name", false);
-    return videos[videos.findIndex(item => item.name === videoName) + 1];
-  }, [videoName, files]);
-  const strip = media && gallery.length > 1 && gallery.some(item => item.thumb) && !mobile && vh >= 500;
+    return videoFiles[videoFiles.findIndex(item => item.name === videoName) + 1];
+  }, [videoName, videoFiles]);
+  const strip = kind === "image" && gallery.length > 1 && gallery.some(item => item.thumb) && !mobile && vh >= 500;
   const [aspects, setAspects] = useState<Record<string, number>>({});
   const [landscapeFull, setLandscapeFull] = useState(false);
+  const [webFullscreen, setWebFullscreen] = useState(false);
   const [controlsShown, setControlsShown] = useState(true);
   const [playerLocked, setPlayerLocked] = useState(false);
+  useEffect(() => {
+    if (kind !== "video" && webFullscreen) setWebFullscreen(false);
+  }, [kind, webFullscreen]);
   // Videos start 16:9 (the tile they came from may be a square icon) until the metadata says otherwise.
   const aspect = obj ? aspects[obj.name] ?? (origin && kind !== "video" ? origin.width / origin.height : 16 / 9) : 16 / 9;
-  const box = kind === "video" && mobile && vh > vw
+  const box = kind === "video" && (webFullscreen || (mobile && vh > vw))
     ? { left: 0, top: 0, width: vw, height: vh }
-    : media ? fit(aspect, vw, vh, mobile, strip) : panelBox(vw, vh, mobile);
+    : media ? fit(aspect, vw, vh, mobile, strip, kind === "video") : panelBox(vw, vh, mobile);
 
   const x = useMotionValue(0);
   const y = useMotionValue(0);
@@ -488,13 +492,17 @@ function ViewerBody({ session }: { session: ViewerSession }) {
     const onKey = (event: KeyboardEvent): void => {
       const ui = useUi.getState();
       if (event.defaultPrevented || ui.viewer !== session || ui.dialog || ui.palette || ui.menu || more.open || extMenu.open) return;
-      if (event.key === "Escape") { event.preventDefault(); close(); }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (webFullscreen) { setWebFullscreen(false); return; }
+        close();
+      }
       else if (event.key === "ArrowRight" && !(event.target instanceof HTMLMediaElement)) go(1);
       else if (event.key === "ArrowLeft" && !(event.target instanceof HTMLMediaElement)) go(-1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [present, session, close, go, more.open, extMenu.open]);
+  }, [present, session, close, go, more.open, extMenu.open, webFullscreen]);
 
   // Hide the chrome after a few idle seconds on media.
   const chromeTimer = useRef(0);
@@ -619,7 +627,11 @@ function ViewerBody({ session }: { session: ViewerSession }) {
     );
     return (
       <motion.div ref={layer} role="dialog" aria-modal="true" aria-label="文件预览" tabIndex={-1}
-        className="fixed inset-0 z-60 grid place-items-center bg-scrim outline-none" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={closeViewer}>
+        className="fixed inset-0 z-60 grid place-items-center bg-scrim outline-none" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+        <button type="button" data-close-viewer aria-label="关闭" onClick={closeViewer}
+          className="absolute left-3 top-[max(0.6rem,env(safe-area-inset-top))] grid size-9 place-items-center rounded-full bg-white/10 text-white backdrop-blur-md transition-colors hover:bg-white/15 sm:left-5">
+          <XIcon size={18} />
+        </button>
         <span role="status" aria-label="正在读取文件目录" className="spin size-6 rounded-full border-2 border-line-strong border-t-ink" />
       </motion.div>
     );
@@ -649,7 +661,8 @@ function ViewerBody({ session }: { session: ViewerSession }) {
           inside. One element doing both left the stage transparent until the next
           re-render whenever the open animation was skipped (Reduce Motion on iOS). */}
       <motion.div className="absolute inset-0" initial={{ opacity: 0 }} animate={{ opacity: closing ? 0 : 1 }} transition={{ duration: 0.35 }}
-        onClick={close} onWheel={onStageWheel}>
+        onClick={() => { if (kind === "video" || kind === "audio" || isIso) return; close(); }}
+        onWheel={event => { if (kind === "video" || kind === "audio" || isIso) return; onStageWheel(event); }}>
         <motion.div className={`absolute inset-0 ${darkStage ? "bg-stage-deep" : "bg-scrim backdrop-blur-xl"}`} style={{ opacity: scrim }} />
       </motion.div>
 
@@ -693,7 +706,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
           style={{ pointerEvents: "none" }}
         >
           <motion.div
-            className={`pointer-events-auto absolute overflow-hidden ${media && !landscapeFull ? "rounded-[14px] max-sm:rounded-none [@media(max-height:499px)]:rounded-none" : ""}`}
+            className={`pointer-events-auto absolute overflow-hidden ${media && !landscapeFull && !webFullscreen ? "rounded-[14px] max-sm:rounded-none [@media(max-height:499px)]:rounded-none" : ""}`}
             style={{ x, y, scale: combinedScale, touchAction: "none" }}
             animate={landscapeFull
               ? { left: (vw - vh) / 2, top: (vh - vw) / 2, width: vh, height: vw, rotate: 90 }
@@ -713,6 +726,16 @@ function ViewerBody({ session }: { session: ViewerSession }) {
           >
             {kind === "image" && <ImageView key={obj.name} src={src} fallback={fallback} thumb={obj.thumb} zoom={zoom} panX={panX} panY={panY} onAspect={setAspect} />}
             {kind === "video" && <VideoPlayer key={obj.name} path={path} src={src} subtitles={subtitles}
+              webFullscreen={webFullscreen}
+              onToggleWebFullscreen={() => setWebFullscreen(v => !v)}
+              playlist={videoFiles.length > 1 ? {
+                items: videoFiles.map(v => ({ name: v.name, title: v.name.replace(/\.[^.]+$/, ""), size: v.size })),
+                current: obj.name,
+                onSelect: pickedName => {
+                  const idx = files.findIndex(f => f.name === pickedName);
+                  if (idx >= 0 && idx !== current) { resetZoom(); setDirection(idx > current ? 1 : -1); setCurrent(idx); }
+                },
+              } : undefined}
               onLandscapeChange={setLandscapeFull}
               onControlsChange={setControlsShown}
               onLockedChange={setPlayerLocked}
@@ -824,7 +847,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
         )}
       </motion.header>
 
-      {!mobile && files.length > 1 && !comicMode && !playerLocked && (
+      {!mobile && kind !== "video" && files.length > 1 && !comicMode && !playerLocked && (
         <>
           {[-1, 1].map(delta => (
             <motion.button key={delta}
@@ -838,7 +861,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
         </>
       )}
 
-      <Menu open={extMenu.open} x={extMenu.x} y={extMenu.y} onClose={() => setExtMenu(s => ({ ...s, open: false }))} entries={[
+      <Menu open={extMenu.open} tone={darkStage ? "dark" : "theme"} x={extMenu.x} y={extMenu.y} onClose={() => setExtMenu(s => ({ ...s, open: false }))} entries={[
         { heading: `已识别 ${detectClientOS().label} 播放器` },
         ...sortExternalPlayers(externalPlayers(absolute(src)), preferredExt).map(p => ({
           label: p.label === preferredExt ? `${p.label}（常用）` : p.label,
@@ -854,7 +877,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
         { label: "复制直链地址", icon: <LinkIcon size={15} />, run: () => void actions.copyLinks(dir, [obj]) },
       ]} />
 
-      <Menu open={more.open} x={more.x} y={more.y} onClose={() => setMore(s => ({ ...s, open: false }))} entries={[
+      <Menu open={more.open} tone={darkStage ? "dark" : "theme"} x={more.x} y={more.y} onClose={() => setMore(s => ({ ...s, open: false }))} entries={[
         { heading: obj.name },
         ...(kind === "video" || isIso ? [{ label: "外部播放器打开", icon: <MonitorPlayIcon size={15} />, run: () => setExtMenu({ open: true, x: more.x, y: more.y }) }] : []),
         ...(kind === "image" && imageFiles.length > 1 ? [{ label: comicMode ? "退出长图模式" : "长图/漫画模式", icon: <RowsIcon size={15} />, run: () => { resetZoom(); setComicMode(m => !m); } }] : []),

@@ -19,6 +19,7 @@ import { LibraryInsightsSheet } from "../components/LibraryInsightsSheet";
 import { LibraryStrmSheet } from "../components/LibraryStrmSheet";
 import { Mark } from "../components/Mark";
 import { Menu, type MenuEntry } from "../components/Menu";
+import { Select } from "../components/Select";
 import { Dialogs } from "../components/Dialogs";
 import { cnNumeral, Strip } from "../components/SeriesPanel";
 import { Sheet } from "../components/Sheet";
@@ -1350,10 +1351,9 @@ function LibraryContent() {
               title="系列的电影合成一张卡片">
               <StackIcon size={14} />按系列
             </button>
-            <select aria-label="排序" value={sort} className="h-8 rounded-full bg-surface px-3 text-[13px] text-ink hairline touch:h-11"
-              onChange={event => { setVisible(GRID_STEP); setSort(event.target.value as LibrarySort); }}>
-              {SORTS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-            </select>
+            <Select variant="pill" label="排序" value={sort} className="h-8 rounded-full bg-surface px-3 text-[13px] text-ink hairline touch:h-11"
+              options={SORTS}
+              onChange={value => { setVisible(GRID_STEP); setSort(value as LibrarySort); }} />
           </div>
         </div>
 

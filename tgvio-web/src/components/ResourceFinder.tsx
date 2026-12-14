@@ -21,6 +21,7 @@ import { join, parent } from "../lib/path";
 import { toast } from "../stores/toast";
 import { FolderPicker } from "./Dialogs";
 import { ErrorState } from "./ErrorState";
+import { Select } from "./Select";
 import { Sheet } from "./Sheet";
 
 /**
@@ -726,11 +727,9 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                         {subsOnly && <CheckIcon size={12} weight="bold" />}
                       </span>只看中字
                     </button>
-                    <select className="h-10 rounded-[10px] bg-raised px-1 text-sm" aria-label="排序方式"
-                      value={sortMode} onChange={e => setSortMode(e.target.value as SortMode)}>
-                      <option value="best">综合排序</option><option value="4k">高清优先</option>
-                      <option value="pack">合集优先</option><option value="small">小体积优先</option>
-                    </select>
+                    <Select variant="pill" className="h-10 rounded-[10px] bg-raised px-2.5 text-sm hairline" label="排序方式"
+                      value={sortMode} onChange={v => setSortMode(v as SortMode)}
+                      options={[["best", "综合排序"], ["4k", "高清优先"], ["pack", "合集优先"], ["small", "小体积优先"]] as const} />
                     <button type="button" className="min-h-10 px-1 text-sm font-medium text-accent-text" aria-pressed={multi} disabled={locked}
                       onClick={() => { setMulti(!multi); setCheckedIds(new Set()); }}>
                       {multi ? "取消多选" : "多选"}
