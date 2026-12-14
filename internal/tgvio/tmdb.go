@@ -1653,11 +1653,14 @@ func (t *TMDB) Library() []Poster {
 func (t *TMDB) CachedPosterForPath(realPath string) *Poster {
 	clean := stdpath.Clean(realPath)
 	candidates := []string{clean}
-	if p1 := stdpath.Dir(clean); p1 != "/" && p1 != "." && p1 != clean {
-		candidates = append(candidates, p1)
-		if p2 := stdpath.Dir(p1); p2 != "/" && p2 != "." && p2 != p1 {
-			candidates = append(candidates, p2)
+	cur := clean
+	for i := 0; i < 3; i++ {
+		parent := stdpath.Dir(cur)
+		if parent == "/" || parent == "." || parent == cur {
+			break
 		}
+		candidates = append(candidates, parent)
+		cur = parent
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()

@@ -15,6 +15,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
+	log "github.com/sirupsen/logrus"
 )
 
 var danmakuStoreOverride *tgvio.DanmakuStore
@@ -100,7 +101,15 @@ func TgvioDanmakuMatch(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 	poster := posters().CachedPosterForPath(realPath)
-	meta, items, _ := store.Match(ctx, realPath, poster)
+	id := tgvio.ParseDanmakuIdentity(realPath, poster)
+	meta, items, err := store.Match(ctx, realPath, poster)
+	if err != nil {
+		log.Warnf("[danmaku] match title=%q S%02dE%02d movie=%v -> source=%s anime=%q ep=%q count=%d err=%v",
+			id.Title, id.Season, id.Episode, id.IsMovie, meta.Source, meta.Anime, meta.EpisodeTitle, len(items), err)
+	} else {
+		log.Infof("[danmaku] match title=%q S%02dE%02d movie=%v -> source=%s anime=%q ep=%q count=%d",
+			id.Title, id.Season, id.Episode, id.IsMovie, meta.Source, meta.Anime, meta.EpisodeTitle, len(items))
+	}
 	if items == nil {
 		items = []tgvio.DanmakuItem{}
 	}
@@ -133,7 +142,8 @@ func TgvioDanmakuSearch(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
-	animes, err := danmakuStore().Search(ctx, q, 0)
+	animes, err := danmakuStore().SearchManual(ctx, q, 0)
+	log.Infof("[danmaku] search q=%q -> animes=%d err=%v", q, len(animes), err)
 	if err != nil && len(animes) == 0 {
 		common.ErrorResp(c, err, 502)
 		return

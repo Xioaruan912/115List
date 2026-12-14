@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
+	"crypto/md5"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -13,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -25,6 +29,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -35,6 +40,8 @@ const (
 	danmakuMaxTextRunes  = 100
 	danmakuDefaultUA     = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 	dandanOfficialBase   = "https://api.dandanplay.net"
+	renrenTVSecret       = "cf65GPholnICgyw1xbrpA79XVkizOdMq"
+	renrenTVDeviceID     = "tWEtIN7JG2DTDkBBigvj6A%3D%3D"
 )
 
 // DanmakuConfig stores danmaku provider configuration (write-only secrets).
@@ -128,19 +135,34 @@ type danmakuDiskCache struct {
 }
 
 type DanmakuStore struct {
-	dir         string
-	cfgPath     string
-	bindPath    string
-	cacheDir    string
-	roomDir     string
-	mu          sync.Mutex
-	cfg         DanmakuConfig
-	bindings    map[string]danmakuBinding
-	http        *http.Client
-	biliBase    string
-	dandanBase  string
-	buvid3      string
-	buvid3At    time.Time
+	dir               string
+	cfgPath           string
+	bindPath          string
+	cacheDir          string
+	roomDir           string
+	mu                sync.Mutex
+	cfg               DanmakuConfig
+	bindings          map[string]danmakuBinding
+	http              *http.Client
+	localHTTP         *http.Client
+	localAPIURL       string
+	biliBase          string
+	kan360Base        string
+	renrenSearchBase  string
+	renrenDetailBases []string
+	renrenDanmuBases  []string
+	iqiyiSearchBase   string
+	iqiyiAlbumBase    string
+	iqiyiBulletBase   string
+	tencentSearchBase string
+	tencentBarrageBase string
+	dandanBase        string
+	dandanMirrorBase  string
+	buvid3            string
+	buvid4            string
+	buvid3At          time.Time
+	wbiMixin          string
+	wbiAt             time.Time
 }
 
 var (
@@ -163,16 +185,28 @@ func NewDanmakuStore(dir string, client *http.Client) *DanmakuStore {
 		client.Timeout = 12 * time.Second
 	}
 	s := &DanmakuStore{
-		dir:        dir,
-		cfgPath:    filepath.Join(dir, "config.json"),
-		bindPath:   filepath.Join(dir, "bindings.json"),
-		cacheDir:   filepath.Join(dir, "cache"),
-		roomDir:    filepath.Join(dir, "rooms"),
-		cfg:        DanmakuConfig{Enabled: true, BilibiliEnabled: true, ChConvert: 1},
-		bindings:   map[string]danmakuBinding{},
-		http:       client,
-		biliBase:   "https://api.bilibili.com",
-		dandanBase: dandanOfficialBase,
+		dir:                dir,
+		cfgPath:            filepath.Join(dir, "config.json"),
+		bindPath:           filepath.Join(dir, "bindings.json"),
+		cacheDir:           filepath.Join(dir, "cache"),
+		roomDir:            filepath.Join(dir, "rooms"),
+		cfg:                DanmakuConfig{Enabled: true, BilibiliEnabled: true, ChConvert: 1},
+		bindings:           map[string]danmakuBinding{},
+		http:               client,
+		localHTTP:          &http.Client{Timeout: 12 * time.Second},
+		localAPIURL:        strings.TrimRight(strings.TrimSpace(Env("OPENLIST_TGVIO_DANMAKU_LOCAL_URL", "TGVIO_DANMAKU_LOCAL_URL")), "/"),
+		biliBase:           "https://api.bilibili.com",
+		kan360Base:         "https://api.so.360kan.com",
+		renrenSearchBase:   "https://api.pleasfun.com",
+		renrenDetailBases:  []string{"https://api.gorafie.com", "https://api.pleasfun.com", "https://api.cluuid.cn"},
+		renrenDanmuBases:   []string{"https://static-dm.qwdjapp.com", "https://static-dm.lequkeji.com", "https://static-dm.rrmj.plus"},
+		iqiyiSearchBase:    "https://mesh.if.iqiyi.com",
+		iqiyiAlbumBase:     "https://pcw-api.iqiyi.com",
+		iqiyiBulletBase:    "https://cmts.iqiyi.com",
+		tencentSearchBase:  "https://pbaccess.video.qq.com",
+		tencentBarrageBase: "https://dm.video.qq.com",
+		dandanBase:         dandanOfficialBase,
+		dandanMirrorBase:   "https://api.danmaku.weeblify.app",
 	}
 	if alt := strings.TrimSpace(Env("TGVIO_BILI_BASE", "")); alt != "" {
 		s.biliBase = strings.TrimRight(alt, "/")
@@ -297,25 +331,104 @@ func writeAtomic(target string, data []byte) error {
 }
 
 var (
-	reBiliBV   = regexp.MustCompile(`(?i)\b(BV[0-9A-Za-z]{10})\b`)
-	reBiliEP   = regexp.MustCompile(`(?i)\bep(\d{4,12})\b`)
-	reBiliSS   = regexp.MustCompile(`(?i)\bss(\d{3,12})\b`)
-	reBiliCID  = regexp.MustCompile(`(?i)\bcid[:=](\d{4,14})\b`)
-	reStripTag = regexp.MustCompile(`<[^>]+>`)
+	reBiliBV       = regexp.MustCompile(`(?i)\b(BV[0-9A-Za-z]{10})\b`)
+	reBiliEP       = regexp.MustCompile(`(?i)\bep(\d{4,12})\b`)
+	reBiliSS       = regexp.MustCompile(`(?i)\bss(\d{3,12})\b`)
+	reBiliCID      = regexp.MustCompile(`(?i)\bcid[:=](\d{4,14})\b`)
+	reStripTag     = regexp.MustCompile(`<[^>]+>`)
+	reSeasonCNTail = regexp.MustCompile(`[\s·:：\-]*第\s*([0-9]+|[一二三四五六七八九十百]+)\s*[季部]\s*$`)
+	reSeasonENTail = regexp.MustCompile(`(?i)[\s·:：\-]*(?:season|s)\s*0?(\d{1,2})\s*$`)
+	reBracketHead  = regexp.MustCompile(`^\s*【[^】]{1,20}】\s*`)
+	reBracketTail  = regexp.MustCompile(`\s*【[^】]{1,24}】\s*from\s+\w+\s*$`)
+	reYearParen    = regexp.MustCompile(`\s*[（(](?:19|20)\d{2}[)）]\s*$`)
+	reDubSuffix    = regexp.MustCompile(`\s*(?:[（(]?(?:普通话|国语|粤语|中配|原声|日配|英文|英语)(?:版)?[)）]?)\s*$`)
 )
+
+func parseCNNumber(s string) int {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	if n, err := strconv.Atoi(s); err == nil && n > 0 {
+		return n
+	}
+	digits := map[rune]int{
+		'零': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4,
+		'五': 5, '六': 6, '七': 7, '八': 8, '九': 9,
+	}
+	runes := []rune(s)
+	if len(runes) == 1 {
+		if runes[0] == '十' {
+			return 10
+		}
+		return digits[runes[0]]
+	}
+	total := 0
+	cur := 0
+	for _, r := range runes {
+		if r == '十' {
+			if cur == 0 {
+				cur = 1
+			}
+			total += cur * 10
+			cur = 0
+		} else if r == '百' {
+			if cur == 0 {
+				cur = 1
+			}
+			total += cur * 100
+			cur = 0
+		} else if v, ok := digits[r]; ok {
+			cur = v
+		} else {
+			return 0
+		}
+	}
+	return total + cur
+}
+
+// StripSeasonSuffix removes trailing "第 X 季" / "Season X" suffixes without touching bare sequel digits (e.g. "沙丘2").
+func StripSeasonSuffix(title string) (string, int) {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return "", 0
+	}
+	if m := reSeasonCNTail.FindStringSubmatchIndex(t); m != nil {
+		num := parseCNNumber(t[m[2]:m[3]])
+		base := strings.TrimSpace(t[:m[0]])
+		if base != "" && num > 0 {
+			return base, num
+		}
+	}
+	if m := reSeasonENTail.FindStringSubmatchIndex(t); m != nil {
+		num, _ := strconv.Atoi(t[m[2]:m[3]])
+		base := strings.TrimSpace(t[:m[0]])
+		if base != "" && num > 0 {
+			return base, num
+		}
+	}
+	return t, 0
+}
 
 // ParseDanmakuIdentity infers title, season, and episode from realPath + optional cached TMDB poster.
 func ParseDanmakuIdentity(realPath string, poster *Poster) DanmakuIdentity {
 	fileBase := strings.TrimSuffix(stdpath.Base(realPath), stdpath.Ext(realPath))
-	parentBase := stdpath.Base(stdpath.Dir(realPath))
+	parentDir := stdpath.Dir(realPath)
+	parentBase := stdpath.Base(parentDir)
+	grandDir := stdpath.Dir(parentDir)
+	grandBase := stdpath.Base(grandDir)
 	id := DanmakuIdentity{Season: 1, Episode: 1}
 	if poster != nil {
-		id.Title = strings.TrimSpace(poster.Title)
-		id.AltTitle = strings.TrimSpace(poster.Original)
+		baseTitle, titleSeason := StripSeasonSuffix(strings.TrimSpace(poster.Title))
+		altTitle, _ := StripSeasonSuffix(strings.TrimSpace(poster.Original))
+		id.Title = baseTitle
+		id.AltTitle = altTitle
 		id.TMDBID = poster.ID
 		id.IsMovie = poster.Kind == "movie"
 		if poster.Season > 0 {
 			id.Season = poster.Season
+		} else if titleSeason > 0 {
+			id.Season = titleSeason
 		}
 	}
 	if id.Title == "" {
@@ -323,7 +436,19 @@ func ParseDanmakuIdentity(realPath string, poster *Poster) DanmakuIdentity {
 		if q == "" && parentBase != "" && parentBase != "/" {
 			q, _, _, _ = CleanName(parentBase)
 		}
-		id.Title = strings.TrimSpace(q)
+		if q == "" && grandBase != "" && grandBase != "/" {
+			q, _, _, _ = CleanName(grandBase)
+		}
+		baseTitle, titleSeason := StripSeasonSuffix(strings.TrimSpace(q))
+		id.Title = baseTitle
+		if titleSeason > 0 && id.Season == 1 {
+			id.Season = titleSeason
+		}
+	}
+	if id.IsMovie {
+		id.Season = 1
+		id.Episode = 1
+		return id
 	}
 	if s := SeasonOf(parentBase); s > 0 {
 		id.Season = s
@@ -387,59 +512,172 @@ func (s *DanmakuStore) Match(ctx context.Context, realPath string, poster *Poste
 	if id.Title == "" {
 		return DanmakuMatch{Count: len(room)}, room, nil
 	}
-	animes, err := s.Search(ctx, id.Title, id.TMDBID)
-	if err != nil && len(animes) == 0 && id.AltTitle != "" && id.AltTitle != id.Title {
-		animes, err = s.Search(ctx, id.AltTitle, id.TMDBID)
+	animes, err := s.searchInternal(ctx, id.Title, id.TMDBID, id.Season, false)
+	candidates := rankDanmakuCandidates(animes, id)
+	if len(candidates) == 0 && id.AltTitle != "" && !strings.EqualFold(id.AltTitle, id.Title) {
+		altAnimes, altErr := s.searchInternal(ctx, id.AltTitle, id.TMDBID, id.Season, false)
+		if len(altAnimes) > 0 {
+			animes = altAnimes
+			candidates = rankDanmakuCandidates(animes, id)
+		}
+		if err == nil {
+			err = altErr
+		}
 	}
-	if len(animes) == 0 {
+	if len(candidates) == 0 {
 		return DanmakuMatch{Count: len(room)}, room, err
 	}
 
-	pickedAnime, pickedEp := pickBestDanmakuEpisode(animes, id)
-	if pickedEp.Key == "" {
-		return DanmakuMatch{Count: len(room)}, room, nil
+	var lastErr error
+	limit := len(candidates)
+	if limit > 3 {
+		limit = 3
 	}
-	items, meta, err := s.CommentsByKey(ctx, realPath, pickedEp.Key, false)
-	if err != nil {
-		return DanmakuMatch{Count: len(room)}, room, err
-	}
-	if meta.Anime == "" {
-		meta.Anime = pickedAnime.Title
-	}
-	if meta.EpisodeTitle == "" {
-		meta.EpisodeTitle = pickedEp.Title
-	}
-	return meta, items, nil
-}
-
-func pickBestDanmakuEpisode(animes []DanmakuAnime, id DanmakuIdentity) (DanmakuAnime, DanmakuEpisode) {
-	bestScore := -1
-	var bestAnime DanmakuAnime
-	var bestEp DanmakuEpisode
-	normTarget := strings.ToLower(strings.TrimSpace(id.Title))
-	for _, anime := range animes {
-		if len(anime.Episodes) == 0 {
+	for i := 0; i < limit; i++ {
+		cand := candidates[i]
+		items, meta, cErr := s.CommentsByKey(ctx, realPath, cand.ep.Key, false)
+		if cErr != nil {
+			lastErr = cErr
 			continue
 		}
-		score := 0
-		normTitle := strings.ToLower(anime.Title)
-		if normTitle == normTarget {
-			score += 50
-		} else if strings.Contains(normTitle, normTarget) || strings.Contains(normTarget, normTitle) {
-			score += 25
+		if len(items) <= len(room) {
+			continue
 		}
-		if !id.IsMovie && id.Season > 1 {
-			if strings.Contains(anime.Title, fmt.Sprintf("第%d季", id.Season)) ||
-				strings.Contains(anime.Title, fmt.Sprintf("第%s季", cnSeasonLabel(id.Season))) ||
-				strings.Contains(normTitle, fmt.Sprintf("season %d", id.Season)) ||
-				strings.Contains(normTitle, fmt.Sprintf("s%d", id.Season)) {
-				score += 30
+		if meta.Anime == "" {
+			meta.Anime = cand.anime.Title
+		}
+		if meta.EpisodeTitle == "" {
+			meta.EpisodeTitle = cand.ep.Title
+		}
+		return meta, items, nil
+	}
+	if lastErr != nil {
+		return DanmakuMatch{Count: len(room)}, room, lastErr
+	}
+	return DanmakuMatch{Count: len(room)}, room, err
+}
+
+type scoredCandidate struct {
+	anime DanmakuAnime
+	ep    DanmakuEpisode
+	score int
+}
+
+func normDanmakuTitle(s string) string {
+	s = reStripTag.ReplaceAllString(s, "")
+	s = reBracketHead.ReplaceAllString(s, "")
+	s = reBracketTail.ReplaceAllString(s, "")
+	s = reYearParen.ReplaceAllString(s, "")
+	s = reDubSuffix.ReplaceAllString(s, "")
+	s, _ = StripSeasonSuffix(s)
+	s = reYearParen.ReplaceAllString(s, "")
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func providerMatchBonus(src string) int {
+	switch src {
+	case "local_api", "custom":
+		return 12
+	case "dandan":
+		return 10
+	case "bili":
+		return 9
+	case "renren":
+		return 8
+	case "iqiyi":
+		return 7
+	case "tencent":
+		return 6
+	case "dandan_mirror":
+		return 5
+	default:
+		return 0
+	}
+}
+
+func titleOverlapScore(candNorm string, targets []string) int {
+	if candNorm == "" {
+		return 0
+	}
+	best := 0
+	for _, tgt := range targets {
+		if tgt == "" {
+			continue
+		}
+		if candNorm == tgt {
+			if 80 > best {
+				best = 80
 			}
-		} else if !id.IsMovie && id.Season == 1 {
-			if !strings.Contains(anime.Title, "第2季") && !strings.Contains(anime.Title, "第二季") {
-				score += 10
+			continue
+		}
+		if strings.Contains(candNorm, tgt) || strings.Contains(tgt, candNorm) {
+			shortStr, longStr := candNorm, tgt
+			if utf8.RuneCountInString(tgt) < utf8.RuneCountInString(candNorm) {
+				shortStr, longStr = tgt, candNorm
+			}
+			shortLen := utf8.RuneCountInString(shortStr)
+			longLen := utf8.RuneCountInString(longStr)
+			if shortLen >= 2 && longLen > 0 && float64(shortLen)/float64(longLen) >= 0.5 {
+				if 40 > best {
+					best = 40
+				}
 			}
 		}
+	}
+	return best
+}
+
+func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCandidate {
+	var targets []string
+	if t := normDanmakuTitle(id.Title); t != "" {
+		targets = append(targets, t)
+	}
+	if t := normDanmakuTitle(id.AltTitle); t != "" && (len(targets) == 0 || t != targets[0]) {
+		targets = append(targets, t)
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+
+	var out []scoredCandidate
+	for _, anime := range animes {
+		if len(anime.Episodes) == 0 || anime.Source == "bili_ugc" {
+			continue
+		}
+		candNorm := normDanmakuTitle(anime.Title)
+		score := titleOverlapScore(candNorm, targets)
+		if score == 0 {
+			continue
+		}
+		_, candSeason := StripSeasonSuffix(reBracketTail.ReplaceAllString(reYearParen.ReplaceAllString(anime.Title, ""), ""))
+		if !id.IsMovie {
+			if id.Season > 1 {
+				if candSeason == id.Season {
+					score += 45
+				} else if candSeason == 0 && id.Episode > 12 && len(anime.Episodes) >= id.Episode {
+					score += 15
+				} else {
+					continue
+				}
+			} else if id.Season == 1 {
+				if candSeason > 1 {
+					continue
+				}
+				score += 25
+			}
+		} else {
+			if candSeason > 1 {
+				continue
+			}
+			score += 20
+		}
+
 		var epMatch DanmakuEpisode
 		for _, ep := range anime.Episodes {
 			if ep.Episode == id.Episode {
@@ -456,17 +694,29 @@ func pickBestDanmakuEpisode(animes []DanmakuAnime, id DanmakuIdentity) (DanmakuA
 			epMatch = anime.Episodes[id.Episode-1]
 			score += 10
 		}
-		if epMatch.Key != "" && score > bestScore {
-			bestScore = score
-			bestAnime = anime
-			bestEp = epMatch
+		if epMatch.Key == "" {
+			continue
 		}
+		score += providerMatchBonus(anime.Source)
+		out = append(out, scoredCandidate{anime: anime, ep: epMatch, score: score})
 	}
-	return bestAnime, bestEp
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].score > out[j].score
+	})
+	return out
 }
 
-// Search queries configured danmaku providers (or resolves direct Bilibili BV/ep/ss links).
+// Search queries configured danmaku providers (for auto-match or general search).
 func (s *DanmakuStore) Search(ctx context.Context, query string, tmdbID int) ([]DanmakuAnime, error) {
+	return s.searchInternal(ctx, query, tmdbID, 0, false)
+}
+
+// SearchManual queries configured danmaku providers including Bilibili UGC videos for user-triggered search.
+func (s *DanmakuStore) SearchManual(ctx context.Context, query string, tmdbID int) ([]DanmakuAnime, error) {
+	return s.searchInternal(ctx, query, tmdbID, 0, true)
+}
+
+func (s *DanmakuStore) searchInternal(ctx context.Context, query string, tmdbID, targetSeason int, includeUGC bool) ([]DanmakuAnime, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return nil, nil
@@ -480,28 +730,80 @@ func (s *DanmakuStore) Search(ctx context.Context, query string, tmdbID int) ([]
 		return direct, err
 	}
 
-	var out []DanmakuAnime
-	var firstErr error
+	type provResult struct {
+		order int
+		list  []DanmakuAnime
+		err   error
+	}
+	ch := make(chan provResult, 8)
+	var wg sync.WaitGroup
+	launch := func(order int, fn func(context.Context) ([]DanmakuAnime, error)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+			defer cancel()
+			list, err := fn(pCtx)
+			ch <- provResult{order: order, list: list, err: err}
+		}()
+	}
+
+	if s.localAPIURL != "" {
+		launch(0, func(c context.Context) ([]DanmakuAnime, error) {
+			return s.searchDanDanV2(c, s.localAPIURL, "local_api", q, tmdbID, false, true)
+		})
+	}
 	if cfg.CustomAPIURL != "" {
-		list, err := s.searchDanDanV2(ctx, cfg.CustomAPIURL, "custom", q, tmdbID, false)
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
-		out = append(out, list...)
+		launch(1, func(c context.Context) ([]DanmakuAnime, error) {
+			return s.searchDanDanV2(c, cfg.CustomAPIURL, "custom", q, tmdbID, false, false)
+		})
 	}
 	if cfg.DandanAppID != "" && cfg.DandanAppSecret != "" {
-		list, err := s.searchDanDanV2(ctx, s.dandanBase, "dandan", q, tmdbID, true)
-		if err != nil && firstErr == nil {
-			firstErr = err
-		}
-		out = append(out, list...)
+		launch(2, func(c context.Context) ([]DanmakuAnime, error) {
+			return s.searchDanDanV2(c, s.dandanBase, "dandan", q, tmdbID, true, false)
+		})
 	}
-	if cfg.BilibiliEnabled && len(out) == 0 {
-		list, err := s.searchBiliKeyword(ctx, q)
-		if err != nil && firstErr == nil {
-			firstErr = err
+	if cfg.BilibiliEnabled {
+		launch(3, func(c context.Context) ([]DanmakuAnime, error) {
+			return s.searchBiliAll(c, q)
+		})
+		launch(4, func(c context.Context) ([]DanmakuAnime, error) {
+			return s.searchRenren(c, q, targetSeason)
+		})
+		launch(5, func(c context.Context) ([]DanmakuAnime, error) {
+			return s.searchIqiyi(c, q)
+		})
+		launch(6, func(c context.Context) ([]DanmakuAnime, error) {
+			return s.searchTencent(c, q)
+		})
+		if cfg.DandanAppID == "" || cfg.DandanAppSecret == "" {
+			launch(7, func(c context.Context) ([]DanmakuAnime, error) {
+				return s.searchDanDanMirror(c, q)
+			})
 		}
-		out = append(out, list...)
+		if includeUGC {
+			launch(8, func(c context.Context) ([]DanmakuAnime, error) {
+				return s.searchBiliUGC(c, q)
+			})
+		}
+	}
+
+	wg.Wait()
+	close(ch)
+
+	var results []provResult
+	for r := range ch {
+		results = append(results, r)
+	}
+	sort.Slice(results, func(i, j int) bool { return results[i].order < results[j].order })
+
+	var out []DanmakuAnime
+	var firstErr error
+	for _, r := range results {
+		if r.err != nil && firstErr == nil {
+			firstErr = r.err
+		}
+		out = append(out, r.list...)
 	}
 	return out, firstErr
 }
@@ -528,21 +830,35 @@ func (s *DanmakuStore) CommentsByKey(ctx context.Context, realPath, key string, 
 		}
 	} else {
 		var err error
+		cfg := s.Config()
 		switch provider {
+		case "local_api":
+			if s.localAPIURL == "" {
+				return room, DanmakuMatch{Count: len(room)}, errors.New("未配置本地弹幕引擎地址")
+			}
+			ext, err = s.fetchDanDanV2Comments(ctx, s.localAPIURL, "local_api", rawID, cfg.ChConvert, false, true)
 		case "custom":
-			cfg := s.Config()
 			if cfg.CustomAPIURL == "" {
 				return room, DanmakuMatch{Count: len(room)}, errors.New("未配置自定义弹幕服务地址")
 			}
-			ext, err = s.fetchDanDanV2Comments(ctx, cfg.CustomAPIURL, rawID, cfg.ChConvert, false)
+			ext, err = s.fetchDanDanV2Comments(ctx, cfg.CustomAPIURL, "custom", rawID, cfg.ChConvert, false, false)
 		case "dandan":
-			cfg := s.Config()
 			if cfg.DandanAppID == "" || cfg.DandanAppSecret == "" {
 				return room, DanmakuMatch{Count: len(room)}, errors.New("未配置弹弹play凭证")
 			}
-			ext, err = s.fetchDanDanV2Comments(ctx, s.dandanBase, rawID, cfg.ChConvert, true)
+			ext, err = s.fetchDanDanV2Comments(ctx, s.dandanBase, "dandan", rawID, cfg.ChConvert, true, false)
+		case "dandan_mirror":
+			ext, err = s.fetchDanDanMirrorComments(ctx, rawID, cfg.ChConvert)
 		case "bili":
 			ext, err = s.fetchBiliComments(ctx, rawID)
+		case "bili_bv", "bili_ugc":
+			ext, err = s.fetchBiliBVComments(ctx, rawID)
+		case "renren":
+			ext, err = s.fetchRenrenComments(ctx, rawID)
+		case "iqiyi":
+			ext, err = s.fetchIqiyiComments(ctx, rawID)
+		case "tencent":
+			ext, err = s.fetchTencentComments(ctx, rawID)
 		default:
 			return room, DanmakuMatch{Count: len(room)}, fmt.Errorf("不支持的弹幕源: %s", provider)
 		}
@@ -552,13 +868,15 @@ func (s *DanmakuStore) CommentsByKey(ctx context.Context, realPath, key string, 
 		if len(ext) > danmakuMaxExternal {
 			ext = ext[:danmakuMaxExternal]
 		}
-		s.writeCache(canonicalKey, danmakuDiskCache{
-			At:           time.Now().Unix(),
-			Anime:        animeTitle,
-			EpisodeTitle: epTitle,
-			Source:       provider,
-			Items:        ext,
-		})
+		if len(ext) > 0 {
+			s.writeCache(canonicalKey, danmakuDiskCache{
+				At:           time.Now().Unix(),
+				Anime:        animeTitle,
+				EpisodeTitle: epTitle,
+				Source:       provider,
+				Items:        ext,
+			})
+		}
 	}
 
 	if bind && realPath != "" {
@@ -726,26 +1044,44 @@ func (s *DanmakuStore) AppendRoom(realPath string, item DanmakuItem) (DanmakuIte
 // TestConnection verifies configured upstream danmaku sources.
 func (s *DanmakuStore) TestConnection(ctx context.Context) (string, error) {
 	cfg := s.Config()
+	if s.localAPIURL != "" {
+		list, err := s.searchDanDanV2(ctx, s.localAPIURL, "local_api", "葬送的芙莉莲", 0, false, true)
+		if err != nil {
+			return "", fmt.Errorf("本地弹幕引擎连接失败: %w", err)
+		}
+		return fmt.Sprintf("本地弹幕引擎正常（返回 %d 条结果）", len(list)), nil
+	}
 	if cfg.CustomAPIURL != "" {
-		list, err := s.searchDanDanV2(ctx, cfg.CustomAPIURL, "custom", "葬送的芙莉莲", 0, false)
+		list, err := s.searchDanDanV2(ctx, cfg.CustomAPIURL, "custom", "葬送的芙莉莲", 0, false, false)
 		if err != nil {
 			return "", fmt.Errorf("自定义弹幕源连接失败: %w", err)
 		}
 		return fmt.Sprintf("自定义弹幕源正常（返回 %d 条结果）", len(list)), nil
 	}
 	if cfg.DandanAppID != "" && cfg.DandanAppSecret != "" {
-		list, err := s.searchDanDanV2(ctx, s.dandanBase, "dandan", "葬送的芙莉莲", 0, true)
+		list, err := s.searchDanDanV2(ctx, s.dandanBase, "dandan", "葬送的芙莉莲", 0, true, false)
 		if err != nil {
 			return "", fmt.Errorf("弹弹play官方接口连接失败: %w", err)
 		}
 		return fmt.Sprintf("弹弹play官方接口正常（返回 %d 条结果）", len(list)), nil
 	}
 	if cfg.BilibiliEnabled {
-		list, err := s.searchBiliKeyword(ctx, "葬送的芙莉莲")
-		if err != nil {
-			return "", fmt.Errorf("B 站内置弹幕源连接失败: %w", err)
+		list, err := s.searchInternal(ctx, "葬送的芙莉莲", 0, 0, false)
+		if err != nil && len(list) == 0 {
+			return "", fmt.Errorf("内置多平台弹幕源连接失败: %w", err)
 		}
-		return fmt.Sprintf("B 站内置弹幕源正常（返回 %d 条结果）", len(list)), nil
+		seen := map[string]bool{}
+		var srcs []string
+		for _, a := range list {
+			if a.Source != "" && !seen[a.Source] {
+				seen[a.Source] = true
+				srcs = append(srcs, a.Source)
+			}
+		}
+		if len(srcs) == 0 {
+			return "内置多平台弹幕源已开启（当前测试关键词未返回结果）", nil
+		}
+		return fmt.Sprintf("内置多平台弹幕源正常（命中 %s，共 %d 条剧目）", strings.Join(srcs, "/"), len(list)), nil
 	}
 	return "当前未启用任何外网弹幕源（仅使用本地/家庭弹幕）", nil
 }
@@ -758,7 +1094,7 @@ func dandanSignature(appID, appSecret, apiPath string, ts int64) string {
 	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
-func (s *DanmakuStore) doDanDanGet(ctx context.Context, base, apiPath, rawQuery string, sign bool) ([]byte, error) {
+func (s *DanmakuStore) doDanDanGet(ctx context.Context, base, apiPath, rawQuery string, sign, useLocal bool) ([]byte, error) {
 	target := strings.TrimRight(base, "/") + apiPath
 	if rawQuery != "" {
 		target += "?" + rawQuery
@@ -776,7 +1112,11 @@ func (s *DanmakuStore) doDanDanGet(ctx context.Context, base, apiPath, rawQuery 
 		req.Header.Set("X-Timestamp", strconv.FormatInt(ts, 10))
 		req.Header.Set("X-Signature", dandanSignature(cfg.DandanAppID, cfg.DandanAppSecret, apiPath, ts))
 	}
-	resp, err := s.http.Do(req)
+	client := s.http
+	if useLocal && s.localHTTP != nil {
+		client = s.localHTTP
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -791,13 +1131,13 @@ func (s *DanmakuStore) doDanDanGet(ctx context.Context, base, apiPath, rawQuery 
 	return body, nil
 }
 
-func (s *DanmakuStore) searchDanDanV2(ctx context.Context, base, srcName, query string, tmdbID int, sign bool) ([]DanmakuAnime, error) {
+func (s *DanmakuStore) searchDanDanV2(ctx context.Context, base, srcName, query string, tmdbID int, sign, useLocal bool) ([]DanmakuAnime, error) {
 	v := url.Values{}
 	v.Set("anime", query)
 	if tmdbID > 0 && srcName == "dandan" {
 		v.Set("tmdbId", strconv.Itoa(tmdbID))
 	}
-	body, err := s.doDanDanGet(ctx, base, "/api/v2/search/episodes", v.Encode(), sign)
+	body, err := s.doDanDanGet(ctx, base, "/api/v2/search/episodes", v.Encode(), sign, useLocal)
 	if err != nil {
 		return nil, err
 	}
@@ -835,20 +1175,20 @@ func (s *DanmakuStore) searchDanDanV2(ctx context.Context, base, srcName, query 
 	return out, nil
 }
 
-func (s *DanmakuStore) fetchDanDanV2Comments(ctx context.Context, base, episodeID string, chConvert int, sign bool) ([]DanmakuItem, error) {
+func (s *DanmakuStore) fetchDanDanV2Comments(ctx context.Context, base, srcName, episodeID string, chConvert int, sign, useLocal bool) ([]DanmakuItem, error) {
 	apiPath := "/api/v2/comment/" + url.PathEscape(episodeID)
 	v := url.Values{}
 	v.Set("withRelated", "true")
 	if chConvert > 0 {
 		v.Set("chConvert", strconv.Itoa(chConvert))
 	}
-	body, err := s.doDanDanGet(ctx, base, apiPath, v.Encode(), sign)
+	body, err := s.doDanDanGet(ctx, base, apiPath, v.Encode(), sign, useLocal)
 	if err != nil {
 		return nil, err
 	}
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) > 0 && trimmed[0] == '<' {
-		return parseBilibiliXML(trimmed, "custom")
+		return parseBilibiliXML(trimmed, srcName)
 	}
 	var parsed struct {
 		Comments []struct {
@@ -861,7 +1201,7 @@ func (s *DanmakuStore) fetchDanDanV2Comments(ctx context.Context, base, episodeI
 	}
 	out := make([]DanmakuItem, 0, len(parsed.Comments))
 	for _, c := range parsed.Comments {
-		item, ok := parseDanmakuP(c.P, c.M, "dandan")
+		item, ok := parseDanmakuP(c.P, c.M, srcName)
 		if ok {
 			out = append(out, item)
 		}
@@ -869,40 +1209,213 @@ func (s *DanmakuStore) fetchDanDanV2Comments(ctx context.Context, base, episodeI
 	return out, nil
 }
 
-// --- Bilibili Client ---
+func (s *DanmakuStore) searchDanDanMirror(ctx context.Context, query string) ([]DanmakuAnime, error) {
+	if s.dandanMirrorBase == "" {
+		return nil, nil
+	}
+	rawPath := "/v2/search/episodes?anime=" + url.QueryEscape(query)
+	target := strings.TrimRight(s.dandanMirrorBase, "/") + "/ddp/v1?path=" + url.QueryEscape(rawPath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "dandanplay/windows 17.1.0")
+	req.Header.Set("Accept", "application/json")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var parsed struct {
+		Animes []struct {
+			AnimeTitle string `json:"animeTitle"`
+			Episodes   []struct {
+				EpisodeID    json.Number `json:"episodeId"`
+				EpisodeTitle string      `json:"episodeTitle"`
+			} `json:"episodes"`
+		} `json:"animes"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	out := make([]DanmakuAnime, 0, len(parsed.Animes))
+	for _, a := range parsed.Animes {
+		eps := make([]DanmakuEpisode, 0, len(a.Episodes))
+		for idx, ep := range a.Episodes {
+			idStr := ep.EpisodeID.String()
+			if idStr == "" {
+				continue
+			}
+			eps = append(eps, DanmakuEpisode{
+				Key:     fmt.Sprintf("dandan_mirror:%s|%s|%s", idStr, sanitizePipe(a.AnimeTitle), sanitizePipe(ep.EpisodeTitle)),
+				Title:   ep.EpisodeTitle,
+				Episode: extractEpisodeNum(ep.EpisodeTitle, idx+1),
+			})
+		}
+		if len(eps) > 0 {
+			out = append(out, DanmakuAnime{Title: a.AnimeTitle, Source: "dandan_mirror", Episodes: eps})
+		}
+	}
+	return out, nil
+}
 
-func (s *DanmakuStore) getBuvid3(ctx context.Context) string {
+func (s *DanmakuStore) fetchDanDanMirrorComments(ctx context.Context, episodeID string, chConvert int) ([]DanmakuItem, error) {
+	if s.dandanMirrorBase == "" {
+		return nil, errors.New("未配置弹弹play镜像地址")
+	}
+	rawPath := fmt.Sprintf("/v2/comment/%s?withRelated=true&chConvert=%d", url.PathEscape(episodeID), chConvert)
+	target := strings.TrimRight(s.dandanMirrorBase, "/") + "/ddp/v1?path=" + url.QueryEscape(rawPath)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "dandanplay/windows 17.1.0")
+	req.Header.Set("Accept", "application/json")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var parsed struct {
+		Comments []struct {
+			P string `json:"p"`
+			M string `json:"m"`
+		} `json:"comments"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	out := make([]DanmakuItem, 0, len(parsed.Comments))
+	for _, c := range parsed.Comments {
+		if item, ok := parseDanmakuP(c.P, c.M, "dandan_mirror"); ok {
+			out = append(out, item)
+		}
+	}
+	return out, nil
+}
+
+// --- Bilibili + 360kan Client ---
+
+var biliWbiMixinTable = []int{
+	46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35, 27, 43, 5, 49,
+	33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13, 37, 48, 7, 16, 24, 55, 40,
+	61, 26, 17, 0, 1, 60, 51, 30, 4, 22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11,
+	36, 20, 34, 44, 52,
+}
+
+func (s *DanmakuStore) ensureBiliCookies(ctx context.Context) (string, string) {
 	s.mu.Lock()
 	if s.buvid3 != "" && time.Since(s.buvid3At) < 6*time.Hour {
-		v := s.buvid3
+		b3, b4 := s.buvid3, s.buvid4
 		s.mu.Unlock()
-		return v
+		return b3, b4
 	}
 	s.mu.Unlock()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.biliBase+"/x/frontend/finger/spi", nil)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	req.Header.Set("User-Agent", danmakuDefaultUA)
+	req.Header.Set("Referer", "https://www.bilibili.com/")
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	defer resp.Body.Close()
 	var parsed struct {
 		Data struct {
 			B3 string `json:"b_3"`
+			B4 string `json:"b_4"`
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&parsed); err == nil && parsed.Data.B3 != "" {
 		s.mu.Lock()
 		s.buvid3 = parsed.Data.B3
+		s.buvid4 = parsed.Data.B4
 		s.buvid3At = time.Now()
 		s.mu.Unlock()
-		return parsed.Data.B3
+		return parsed.Data.B3, parsed.Data.B4
 	}
-	return ""
+	return "", ""
+}
+
+func (s *DanmakuStore) getBiliWBI(ctx context.Context) string {
+	s.mu.Lock()
+	if s.wbiMixin != "" && time.Since(s.wbiAt) < 1*time.Hour {
+		m := s.wbiMixin
+		s.mu.Unlock()
+		return m
+	}
+	s.mu.Unlock()
+
+	body, err := s.biliGet(ctx, s.biliBase+"/x/web-interface/nav", "https://www.bilibili.com/")
+	if err != nil {
+		return ""
+	}
+	var parsed struct {
+		Data struct {
+			WbiImg struct {
+				ImgURL string `json:"img_url"`
+				SubURL string `json:"sub_url"`
+			} `json:"wbi_img"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return ""
+	}
+	extractKey := func(u string) string {
+		slash := strings.LastIndexByte(u, '/')
+		if slash >= 0 {
+			u = u[slash+1:]
+		}
+		if dot := strings.IndexByte(u, '.'); dot > 0 {
+			u = u[:dot]
+		}
+		return u
+	}
+	orig := extractKey(parsed.Data.WbiImg.ImgURL) + extractKey(parsed.Data.WbiImg.SubURL)
+	if len(orig) < 64 {
+		return ""
+	}
+	var b strings.Builder
+	for _, idx := range biliWbiMixinTable {
+		if idx < len(orig) {
+			b.WriteByte(orig[idx])
+		}
+		if b.Len() >= 32 {
+			break
+		}
+	}
+	mixin := b.String()
+	if len(mixin) == 32 {
+		s.mu.Lock()
+		s.wbiMixin = mixin
+		s.wbiAt = time.Now()
+		s.mu.Unlock()
+	}
+	return mixin
+}
+
+func signBiliWBI(params url.Values, mixin string) string {
+	params.Set("wts", strconv.FormatInt(time.Now().Unix(), 10))
+	encoded := params.Encode()
+	sum := md5.Sum([]byte(encoded + mixin))
+	return encoded + "&w_rid=" + hex.EncodeToString(sum[:])
 }
 
 func (s *DanmakuStore) biliGet(ctx context.Context, rawURL, referer string) ([]byte, error) {
@@ -914,8 +1427,12 @@ func (s *DanmakuStore) biliGet(ctx context.Context, rawURL, referer string) ([]b
 	if referer != "" {
 		req.Header.Set("Referer", referer)
 	}
-	if b3 := s.getBuvid3(ctx); b3 != "" {
-		req.Header.Set("Cookie", "buvid3="+b3)
+	if b3, b4 := s.ensureBiliCookies(ctx); b3 != "" {
+		cookie := fmt.Sprintf("buvid3=%s; b_nut=%d", b3, time.Now().Unix())
+		if b4 != "" {
+			cookie += "; buvid4=" + b4
+		}
+		req.Header.Set("Cookie", cookie)
 	}
 	resp, err := s.http.Do(req)
 	if err != nil {
@@ -1036,12 +1553,110 @@ func (s *DanmakuStore) fetchBiliSeason(ctx context.Context, seasonURL string) (D
 	return DanmakuAnime{Title: showTitle, Source: "bili", Episodes: eps}, nil
 }
 
+func (s *DanmakuStore) searchBiliAll(ctx context.Context, query string) ([]DanmakuAnime, error) {
+	out, err := s.search360KanBili(ctx, query)
+	if len(out) > 0 {
+		return out, nil
+	}
+	wbiOut, wbiErr := s.searchBiliKeyword(ctx, query)
+	if len(wbiOut) > 0 {
+		return wbiOut, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return nil, wbiErr
+}
+
+func (s *DanmakuStore) search360KanBili(ctx context.Context, query string) ([]DanmakuAnime, error) {
+	if s.kan360Base == "" {
+		return nil, nil
+	}
+	u := strings.TrimRight(s.kan360Base, "/") + "/index?force_v=1&kw=" + url.QueryEscape(query)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", danmakuDefaultUA)
+	req.Header.Set("Referer", "https://www.360kan.com/")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var parsed struct {
+		Data struct {
+			LongData struct {
+				Rows []struct {
+					TitleTxt  string            `json:"titleTxt"`
+					Playlinks map[string]string `json:"playlinks"`
+				} `json:"rows"`
+			} `json:"longData"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	var out []DanmakuAnime
+	seenSeason := map[string]bool{}
+	for i, row := range parsed.Data.LongData.Rows {
+		if i >= 5 {
+			break
+		}
+		var biliURL string
+		for k, v := range row.Playlinks {
+			if strings.HasPrefix(k, "bilibili") && v != "" {
+				biliURL = v
+				break
+			}
+		}
+		if biliURL == "" {
+			continue
+		}
+		var seasonURL, dedupKey string
+		if m := reBiliEP.FindStringSubmatch(biliURL); m != nil {
+			dedupKey = "ep" + m[1]
+			seasonURL = s.biliBase + "/pgc/view/web/season?ep_id=" + m[1]
+		} else if m := reBiliSS.FindStringSubmatch(biliURL); m != nil {
+			dedupKey = "ss" + m[1]
+			seasonURL = s.biliBase + "/pgc/view/web/season?season_id=" + m[1]
+		}
+		if seasonURL == "" || seenSeason[dedupKey] {
+			continue
+		}
+		seenSeason[dedupKey] = true
+		anime, sErr := s.fetchBiliSeason(ctx, seasonURL)
+		if sErr == nil && len(anime.Episodes) > 0 {
+			if anime.Title == "" {
+				anime.Title = strings.TrimSpace(reStripTag.ReplaceAllString(row.TitleTxt, ""))
+			}
+			out = append(out, anime)
+		}
+	}
+	return out, nil
+}
+
 func (s *DanmakuStore) searchBiliKeyword(ctx context.Context, query string) ([]DanmakuAnime, error) {
 	var out []DanmakuAnime
 	var firstErr error
+	mixin := s.getBiliWBI(ctx)
 	for _, st := range []string{"media_bangumi", "media_ft"} {
-		u := fmt.Sprintf("%s/x/web-interface/search/type?search_type=%s&keyword=%s",
-			s.biliBase, st, url.QueryEscape(query))
+		v := url.Values{}
+		v.Set("search_type", st)
+		v.Set("keyword", query)
+		var u string
+		if mixin != "" {
+			u = s.biliBase + "/x/web-interface/wbi/search/type?" + signBiliWBI(v, mixin)
+		} else {
+			u = s.biliBase + "/x/web-interface/search/type?" + v.Encode()
+		}
 		body, err := s.biliGet(ctx, u, "https://search.bilibili.com/")
 		if err != nil {
 			if firstErr == nil {
@@ -1079,6 +1694,79 @@ func (s *DanmakuStore) searchBiliKeyword(ctx context.Context, query string) ([]D
 	return out, firstErr
 }
 
+func (s *DanmakuStore) searchBiliUGC(ctx context.Context, query string) ([]DanmakuAnime, error) {
+	mixin := s.getBiliWBI(ctx)
+	v := url.Values{}
+	v.Set("search_type", "video")
+	v.Set("keyword", query)
+	var u string
+	if mixin != "" {
+		u = s.biliBase + "/x/web-interface/wbi/search/type?" + signBiliWBI(v, mixin)
+	} else {
+		u = s.biliBase + "/x/web-interface/search/type?" + v.Encode()
+	}
+	body, err := s.biliGet(ctx, u, "https://search.bilibili.com/")
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Data struct {
+			Result []struct {
+				BVID  string `json:"bvid"`
+				Title string `json:"title"`
+			} `json:"result"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	var out []DanmakuAnime
+	for i, item := range parsed.Data.Result {
+		if i >= 5 {
+			break
+		}
+		bvid := strings.TrimSpace(item.BVID)
+		if bvid == "" {
+			continue
+		}
+		cleanTitle := strings.TrimSpace(reStripTag.ReplaceAllString(item.Title, ""))
+		if cleanTitle == "" {
+			cleanTitle = bvid
+		}
+		out = append(out, DanmakuAnime{
+			Title:  cleanTitle,
+			Source: "bili_ugc",
+			Episodes: []DanmakuEpisode{{
+				Key:     fmt.Sprintf("bili_bv:%s|%s|视频弹幕", bvid, sanitizePipe(cleanTitle)),
+				Title:   "视频弹幕",
+				Episode: 1,
+			}},
+		})
+	}
+	return out, nil
+}
+
+func (s *DanmakuStore) fetchBiliBVComments(ctx context.Context, bvid string) ([]DanmakuItem, error) {
+	body, err := s.biliGet(ctx, s.biliBase+"/x/player/pagelist?bvid="+url.QueryEscape(bvid), "https://www.bilibili.com/")
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Data []struct {
+			CID int64 `json:"cid"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	for _, p := range parsed.Data {
+		if p.CID > 0 {
+			return s.fetchBiliComments(ctx, strconv.FormatInt(p.CID, 10))
+		}
+	}
+	return nil, errors.New("未找到该 B 站视频的分P CID")
+}
+
 func (s *DanmakuStore) fetchBiliComments(ctx context.Context, cid string) ([]DanmakuItem, error) {
 	raw, err := s.biliGet(ctx, s.biliBase+"/x/v1/dm/list.so?oid="+url.QueryEscape(cid), "https://www.bilibili.com/")
 	if err != nil {
@@ -1086,6 +1774,989 @@ func (s *DanmakuStore) fetchBiliComments(ctx context.Context, cid string) ([]Dan
 	}
 	xmlBytes := decompressDanmakuBytes(raw)
 	return parseBilibiliXML(xmlBytes, "bili")
+}
+
+// --- Renren (人人美剧) Client ---
+
+func randomHex(nBytes int) string {
+	b := make([]byte, nBytes)
+	_, _ = rand.Read(b)
+	return strings.ToUpper(hex.EncodeToString(b))
+}
+
+func randomRenrenAliID() string {
+	const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	var b strings.Builder
+	b.WriteString("aY")
+	for i := 0; i < 22; i++ {
+		n, _ := rand.Int(rand.Reader, big.NewInt(int64(len(chars))))
+		b.WriteByte(chars[n.Int64()])
+	}
+	return b.String()
+}
+
+func renrenTVSign(apiPath string, ts int64, params map[string]string) string {
+	var b strings.Builder
+	b.WriteString(apiPath)
+	b.WriteByte('t')
+	b.WriteString(strconv.FormatInt(ts, 10))
+	if len(params) > 0 {
+		keys := make([]string, 0, len(params))
+		for k := range params {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			b.WriteString(k)
+			b.WriteString(params[k])
+		}
+	}
+	b.WriteString(renrenTVSecret)
+	sum := md5.Sum([]byte(b.String()))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *DanmakuStore) doRenrenTVGet(ctx context.Context, hostBase, apiPath string, params map[string]string) ([]byte, int, error) {
+	ts := time.Now().UnixMilli()
+	sign := renrenTVSign(apiPath, ts, params)
+	v := url.Values{}
+	for k, val := range params {
+		v.Set(k, val)
+	}
+	target := strings.TrimRight(hostBase, "/") + apiPath
+	if enc := v.Encode(); enc != "" {
+		target += "?" + enc
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("clientVersion", "1.2.2")
+	req.Header.Set("p", "Android")
+	req.Header.Set("deviceid", renrenTVDeviceID)
+	req.Header.Set("token", "")
+	req.Header.Set("aliid", randomRenrenAliID())
+	req.Header.Set("umid", "")
+	req.Header.Set("clienttype", "android_qwtv_RRSP")
+	req.Header.Set("pkt", "rrmj")
+	req.Header.Set("t", strconv.FormatInt(ts, 10))
+	req.Header.Set("sign", sign)
+	req.Header.Set("isAgree", "1")
+	req.Header.Set("et", "2")
+	req.Header.Set("User-Agent", "okhttp/3.12.13")
+
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, resp.StatusCode, err
+	}
+	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+		if zr, gErr := gzip.NewReader(bytes.NewReader(raw)); gErr == nil {
+			defer zr.Close()
+			if dec, rErr := io.ReadAll(io.LimitReader(zr, 8<<20)); rErr == nil {
+				raw = dec
+			}
+		}
+	}
+	return raw, resp.StatusCode, nil
+}
+
+type renrenSearchCandidate struct {
+	id       string
+	title    string
+	seasonNo int
+}
+
+func (s *DanmakuStore) searchRenren(ctx context.Context, query string, targetSeason int) ([]DanmakuAnime, error) {
+	if s.renrenSearchBase == "" {
+		return nil, nil
+	}
+	u := strings.TrimRight(s.renrenSearchBase, "/") + "/search/comprehensive/precise-mixed?keywords=" + url.QueryEscape(query) + "&searchAfter=&size=20"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("aliId", randomHex(16))
+	req.Header.Set("ct", "win_rrsp_gw")
+	req.Header.Set("cv", "1.24.2")
+	req.Header.Set("token", "")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "Boost.Beast/351")
+
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var parsed struct {
+		Code string `json:"code"`
+		Data struct {
+			SeasonList []struct {
+				ID       json.Number `json:"id"`
+				Title    string      `json:"title"`
+				Alias    string      `json:"alias"`
+				Name     string      `json:"name"`
+				SeasonNo int         `json:"seasonNo"`
+			} `json:"seasonList"`
+			FuzzySeasonList []struct {
+				ID       json.Number `json:"id"`
+				Title    string      `json:"title"`
+				Alias    string      `json:"alias"`
+				Name     string      `json:"name"`
+				SeasonNo int         `json:"seasonNo"`
+			} `json:"fuzzySeasonList"`
+			SeriesList []struct {
+				Name       string `json:"name"`
+				SeasonList []struct {
+					ID       json.Number `json:"id"`
+					Title    string      `json:"title"`
+					Alias    string      `json:"alias"`
+					Name     string      `json:"name"`
+					SeasonNo int         `json:"seasonNo"`
+				} `json:"seasonList"`
+			} `json:"seriesList"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	if parsed.Code != "" && parsed.Code != "0000" {
+		return nil, fmt.Errorf("renren code %s", parsed.Code)
+	}
+
+	var cands []renrenSearchCandidate
+	seenID := map[string]bool{}
+	addCand := func(id, title string, seasonNo int) {
+		id = strings.TrimSpace(id)
+		if id == "" || seenID[id] {
+			return
+		}
+		seenID[id] = true
+		cands = append(cands, renrenSearchCandidate{
+			id:       id,
+			title:    strings.TrimSpace(reStripTag.ReplaceAllString(title, "")),
+			seasonNo: seasonNo,
+		})
+	}
+	for _, item := range parsed.Data.SeasonList {
+		t := firstNonEmpty(item.Title, item.Alias, item.Name)
+		addCand(item.ID.String(), t, item.SeasonNo)
+	}
+	for _, series := range parsed.Data.SeriesList {
+		for _, item := range series.SeasonList {
+			t := firstNonEmpty(item.Title, item.Alias, item.Name)
+			if t == "" && series.Name != "" && item.SeasonNo > 0 {
+				t = fmt.Sprintf("%s 第%d季", series.Name, item.SeasonNo)
+			}
+			addCand(item.ID.String(), t, item.SeasonNo)
+		}
+	}
+	for _, item := range parsed.Data.FuzzySeasonList {
+		t := firstNonEmpty(item.Title, item.Alias, item.Name)
+		addCand(item.ID.String(), t, item.SeasonNo)
+	}
+	if len(cands) == 0 {
+		return nil, nil
+	}
+
+	qNorm := normDanmakuTitle(query)
+	sort.SliceStable(cands, func(i, j int) bool {
+		score := func(c renrenSearchCandidate) int {
+			sc := titleOverlapScore(normDanmakuTitle(c.title), []string{qNorm})
+			if targetSeason > 0 && c.seasonNo == targetSeason {
+				sc += 50
+			}
+			return sc
+		}
+		return score(cands[i]) > score(cands[j])
+	})
+
+	limit := len(cands)
+	if limit > 4 {
+		limit = 4
+	}
+	out := make([]DanmakuAnime, 0, limit)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for i := 0; i < limit; i++ {
+		c := cands[i]
+		wg.Add(1)
+		go func(cand renrenSearchCandidate) {
+			defer wg.Done()
+			anime, dErr := s.fetchRenrenDramaDetail(ctx, cand.id, cand.title)
+			if dErr == nil && len(anime.Episodes) > 0 {
+				mu.Lock()
+				out = append(out, anime)
+				mu.Unlock()
+			}
+		}(c)
+	}
+	wg.Wait()
+	return out, nil
+}
+
+func (s *DanmakuStore) fetchRenrenDramaDetail(ctx context.Context, seriesID, fallbackTitle string) (DanmakuAnime, error) {
+	params := map[string]string{
+		"isAgeLimit": "false",
+		"seriesId":   seriesID,
+		"episodeId":  "",
+		"clarity":    "HD",
+		"caption":    "0",
+		"hevcOpen":   "1",
+	}
+	var lastErr error
+	for _, host := range s.renrenDetailBases {
+		raw, status, err := s.doRenrenTVGet(ctx, host, "/qwtv/drama/details", params)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if status >= 400 {
+			lastErr = fmt.Errorf("HTTP %d", status)
+			continue
+		}
+		var parsed struct {
+			Code string `json:"code"`
+			Data struct {
+				DramaInfo struct {
+					Title string `json:"title"`
+				} `json:"dramaInfo"`
+				EpisodeList []struct {
+					Sid       string `json:"sid"`
+					EpisodeNo int    `json:"episodeNo"`
+					Title     string `json:"title"`
+				} `json:"episodeList"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			lastErr = err
+			continue
+		}
+		if parsed.Code != "0000" || len(parsed.Data.EpisodeList) == 0 {
+			continue
+		}
+		showTitle := firstNonEmpty(parsed.Data.DramaInfo.Title, fallbackTitle)
+		eps := make([]DanmakuEpisode, 0, len(parsed.Data.EpisodeList))
+		for i, ep := range parsed.Data.EpisodeList {
+			sid := strings.TrimSpace(ep.Sid)
+			if sid == "" {
+				continue
+			}
+			epNum := ep.EpisodeNo
+			if epNum <= 0 {
+				epNum = i + 1
+			}
+			epLabel := strings.TrimSpace(ep.Title)
+			if epLabel == "" {
+				epLabel = fmt.Sprintf("第%d集", epNum)
+			}
+			eps = append(eps, DanmakuEpisode{
+				Key:     fmt.Sprintf("renren:%s|%s|%s", sid, sanitizePipe(showTitle), sanitizePipe(epLabel)),
+				Title:   epLabel,
+				Episode: epNum,
+			})
+		}
+		if len(eps) > 0 {
+			return DanmakuAnime{Title: showTitle, Source: "renren", Episodes: eps}, nil
+		}
+	}
+	return DanmakuAnime{}, lastErr
+}
+
+func (s *DanmakuStore) fetchRenrenComments(ctx context.Context, epSid string) ([]DanmakuItem, error) {
+	if idx := strings.IndexByte(epSid, '-'); idx >= 0 {
+		epSid = epSid[idx+1:]
+	}
+	apiPath := "/v1/produce/danmu/EPISODE/" + url.PathEscape(epSid)
+	var lastErr error
+	for idx, host := range s.renrenDanmuBases {
+		var raw []byte
+		var status int
+		var err error
+		if idx == 0 {
+			raw, status, err = s.doRenrenTVGet(ctx, host, apiPath, nil)
+		} else {
+			req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(host, "/")+apiPath, nil)
+			if rErr != nil {
+				continue
+			}
+			req.Header.Set("User-Agent", "Boost.Beast/351")
+			resp, rErr := s.http.Do(req)
+			if rErr != nil {
+				lastErr = rErr
+				continue
+			}
+			status = resp.StatusCode
+			raw, err = io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+			resp.Body.Close()
+		}
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if status == 404 {
+			if bytes.Contains(raw, []byte("Document not found")) {
+				return nil, nil
+			}
+			continue
+		}
+		if status >= 400 {
+			lastErr = fmt.Errorf("HTTP %d", status)
+			continue
+		}
+		type rrItem struct {
+			P       string `json:"p"`
+			D       string `json:"d"`
+			Content string `json:"content"`
+		}
+		var arr []rrItem
+		if bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) {
+			if err := json.Unmarshal(raw, &arr); err != nil {
+				lastErr = err
+				continue
+			}
+		} else {
+			var wrapped struct {
+				Data []rrItem `json:"data"`
+			}
+			if err := json.Unmarshal(raw, &wrapped); err != nil {
+				lastErr = err
+				continue
+			}
+			arr = wrapped.Data
+		}
+		out := make([]DanmakuItem, 0, len(arr))
+		for _, it := range arr {
+			if item, ok := parseDanmakuP(it.P, firstNonEmpty(it.D, it.Content), "renren"); ok {
+				out = append(out, item)
+			}
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
+		return out, nil
+	}
+	return nil, lastErr
+}
+
+// --- iQiyi (爱奇艺) Client ---
+
+func (s *DanmakuStore) searchIqiyi(ctx context.Context, query string) ([]DanmakuAnime, error) {
+	if s.iqiyiSearchBase == "" {
+		return nil, nil
+	}
+	u := fmt.Sprintf("%s/portal/lw/search/homePageV3?key=%s&current_page=1&page_size=8&version=13.072.22029&mode=1",
+		strings.TrimRight(s.iqiyiSearchBase, "/"), url.QueryEscape(query))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", danmakuDefaultUA)
+	req.Header.Set("Referer", "https://www.iqiyi.com/")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var parsed struct {
+		Data struct {
+			Templates []struct {
+				AlbumInfo struct {
+					Title   string      `json:"title"`
+					QipuID  json.Number `json:"qipuId"`
+					SiteID  string      `json:"siteId"`
+					PageURL string      `json:"pageUrl"`
+					Videos  []struct {
+						QipuID json.Number `json:"qipuId"`
+						Title  string      `json:"title"`
+					} `json:"videos"`
+				} `json:"albumInfo"`
+			} `json:"templates"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	var out []DanmakuAnime
+	for _, tpl := range parsed.Data.Templates {
+		alb := tpl.AlbumInfo
+		if alb.Title == "" || alb.SiteID != "iqiyi" || strings.Contains(alb.PageURL, "immersiveShort") {
+			continue
+		}
+		aid := strings.TrimSpace(alb.QipuID.String())
+		if aid == "" {
+			continue
+		}
+		var eps []DanmakuEpisode
+		if len(alb.Videos) > 0 && s.iqiyiAlbumBase != "" {
+			eps = s.fetchIqiyiEpisodes(ctx, aid, alb.Title)
+			if len(eps) == 0 {
+				for idx, v := range alb.Videos {
+					vid := strings.TrimSpace(v.QipuID.String())
+					if vid == "" {
+						continue
+					}
+					epTitle := firstNonEmpty(v.Title, fmt.Sprintf("第%d集", idx+1))
+					eps = append(eps, DanmakuEpisode{
+						Key:     fmt.Sprintf("iqiyi:%s|%s|%s", vid, sanitizePipe(alb.Title), sanitizePipe(epTitle)),
+						Title:   epTitle,
+						Episode: idx + 1,
+					})
+				}
+			}
+		} else {
+			eps = []DanmakuEpisode{{
+				Key:     fmt.Sprintf("iqiyi:%s|%s|正片", aid, sanitizePipe(alb.Title)),
+				Title:   "正片",
+				Episode: 1,
+			}}
+		}
+		if len(eps) > 0 {
+			out = append(out, DanmakuAnime{Title: alb.Title, Source: "iqiyi", Episodes: eps})
+			if len(out) >= 3 {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *DanmakuStore) fetchIqiyiEpisodes(ctx context.Context, aid, showTitle string) []DanmakuEpisode {
+	u := fmt.Sprintf("%s/albums/album/avlistinfo?aid=%s&size=100&page=1",
+		strings.TrimRight(s.iqiyiAlbumBase, "/"), url.QueryEscape(aid))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("User-Agent", danmakuDefaultUA)
+	req.Header.Set("Referer", "https://www.iqiyi.com/")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil || resp.StatusCode >= 400 {
+		return nil
+	}
+	var parsed struct {
+		Data struct {
+			Epsodelist []struct {
+				TvID  json.Number `json:"tvId"`
+				Name  string      `json:"name"`
+				Order int         `json:"order"`
+			} `json:"epsodelist"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil
+	}
+	eps := make([]DanmakuEpisode, 0, len(parsed.Data.Epsodelist))
+	for idx, ep := range parsed.Data.Epsodelist {
+		tvid := strings.TrimSpace(ep.TvID.String())
+		if tvid == "" {
+			continue
+		}
+		epNum := ep.Order
+		if epNum <= 0 {
+			epNum = idx + 1
+		}
+		epTitle := firstNonEmpty(ep.Name, fmt.Sprintf("第%d集", epNum))
+		eps = append(eps, DanmakuEpisode{
+			Key:     fmt.Sprintf("iqiyi:%s|%s|%s", tvid, sanitizePipe(showTitle), sanitizePipe(epTitle)),
+			Title:   epTitle,
+			Episode: epNum,
+		})
+	}
+	return eps
+}
+
+func (s *DanmakuStore) fetchIqiyiComments(ctx context.Context, tvid string) ([]DanmakuItem, error) {
+	if s.iqiyiBulletBase == "" || len(tvid) < 4 {
+		return nil, errors.New("爱奇艺剧集编号无效")
+	}
+	s1 := tvid[len(tvid)-4 : len(tvid)-2]
+	s2 := tvid[len(tvid)-2:]
+	base := strings.TrimRight(s.iqiyiBulletBase, "/")
+
+	var out []DanmakuItem
+	const batchSize = 6
+	for start := 1; start <= 36; start += batchSize {
+		type pageRes struct {
+			page  int
+			items []DanmakuItem
+			done  bool
+		}
+		results := make([]pageRes, batchSize)
+		var wg sync.WaitGroup
+		for j := 0; j < batchSize; j++ {
+			page := start + j
+			wg.Add(1)
+			go func(slot, p int) {
+				defer wg.Done()
+				u := fmt.Sprintf("%s/bullet/%s/%s/%s_300_%d.z", base, s1, s2, url.PathEscape(tvid), p)
+				req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+				if rErr != nil {
+					results[slot] = pageRes{page: p, done: true}
+					return
+				}
+				req.Header.Set("User-Agent", danmakuDefaultUA)
+				req.Header.Set("Referer", "https://www.iqiyi.com/")
+				resp, rErr := s.http.Do(req)
+				if rErr != nil {
+					results[slot] = pageRes{page: p, done: true}
+					return
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode >= 400 {
+					results[slot] = pageRes{page: p, done: true}
+					return
+				}
+				raw, rErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+				if rErr != nil || len(raw) == 0 {
+					results[slot] = pageRes{page: p, done: true}
+					return
+				}
+				var xmlBytes []byte
+				if zr, zErr := zlib.NewReader(bytes.NewReader(raw)); zErr == nil {
+					xmlBytes, _ = io.ReadAll(io.LimitReader(zr, 8<<20))
+					zr.Close()
+				} else {
+					xmlBytes = decompressDanmakuBytes(raw)
+				}
+				items := parseIqiyiBulletXML(xmlBytes)
+				results[slot] = pageRes{page: p, items: items, done: len(items) == 0}
+			}(j, page)
+		}
+		wg.Wait()
+		stop := false
+		for _, r := range results {
+			out = append(out, r.items...)
+			if r.done {
+				stop = true
+			}
+			if len(out) >= danmakuMaxExternal {
+				stop = true
+			}
+		}
+		if stop {
+			break
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
+	return out, nil
+}
+
+func parseIqiyiBulletXML(raw []byte) []DanmakuItem {
+	dec := xml.NewDecoder(bytes.NewReader(raw))
+	dec.Strict = false
+	var out []DanmakuItem
+	var inBullet bool
+	var curTag string
+	var content, colorStr string
+	var showTime float64
+	var pos int
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if t.Name.Local == "bulletInfo" {
+				inBullet = true
+				content, colorStr = "", ""
+				showTime, pos = 0, 0
+			} else if inBullet {
+				curTag = t.Name.Local
+			}
+		case xml.CharData:
+			if !inBullet {
+				continue
+			}
+			val := string(t)
+			switch curTag {
+			case "content":
+				content += val
+			case "showTime":
+				if f, pErr := strconv.ParseFloat(strings.TrimSpace(val), 64); pErr == nil {
+					showTime = f
+				}
+			case "color":
+				colorStr = strings.TrimSpace(val)
+			case "position":
+				pos, _ = strconv.Atoi(strings.TrimSpace(val))
+			}
+		case xml.EndElement:
+			if t.Name.Local == "bulletInfo" && inBullet {
+				inBullet = false
+				clean := strings.TrimSpace(content)
+				if clean != "" && showTime >= 0 {
+					mode := 1
+					if pos == 1 {
+						mode = 5
+					} else if pos == 2 {
+						mode = 4
+					}
+					color := 0xFFFFFF
+					if colorStr != "" {
+						if c, cErr := strconv.ParseInt(strings.TrimPrefix(colorStr, "#"), 16, 32); cErr == nil && c > 0 && c <= 0xFFFFFF {
+							color = int(c)
+						}
+					}
+					out = append(out, DanmakuItem{
+						Time:   showTime,
+						Mode:   mode,
+						Color:  color,
+						Text:   clean,
+						Source: "iqiyi",
+					})
+				}
+			}
+			curTag = ""
+		}
+	}
+	return out
+}
+
+// --- Tencent Video (腾讯视频) Client ---
+
+func (s *DanmakuStore) searchTencent(ctx context.Context, query string) ([]DanmakuAnime, error) {
+	if s.tencentSearchBase == "" {
+		return nil, nil
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"version":     "24072901",
+		"clientType":  1,
+		"filterValue": "",
+		"uuid":        "115list-danmaku",
+		"retry":       0,
+		"query":       query,
+		"pagenum":     0,
+		"pagesize":    8,
+		"queryFrom":   0,
+		"isneedQc":    true,
+		"extraInfo":   map[string]string{"isNewMarkLabel": "1", "multi_terminal_pc": "1"},
+	})
+	u := strings.TrimRight(s.tencentSearchBase, "/") + "/trpc.videosearch.mobile_search.MultiTerminalSearch/MbSearch?vplatform=2"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", danmakuDefaultUA)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://v.qq.com")
+	req.Header.Set("Referer", "https://v.qq.com/")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var parsed struct {
+		Data struct {
+			NormalList struct {
+				ItemList []struct {
+					Doc struct {
+						ID string `json:"id"`
+					} `json:"doc"`
+					VideoInfo struct {
+						Title        string `json:"title"`
+						EpisodeSites []struct {
+							EnName          string `json:"enName"`
+							EpisodeInfoList []struct {
+								ID    string `json:"id"`
+								Title string `json:"title"`
+							} `json:"episodeInfoList"`
+						} `json:"episodeSites"`
+					} `json:"videoInfo"`
+				} `json:"itemList"`
+			} `json:"normalList"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	var out []DanmakuAnime
+	for _, item := range parsed.Data.NormalList.ItemList {
+		showTitle := strings.TrimSpace(reStripTag.ReplaceAllString(item.VideoInfo.Title, ""))
+		if showTitle == "" {
+			continue
+		}
+		var hasQQ bool
+		var eps []DanmakuEpisode
+		for _, site := range item.VideoInfo.EpisodeSites {
+			if site.EnName != "qq" {
+				continue
+			}
+			hasQQ = true
+			for idx, ep := range site.EpisodeInfoList {
+				vid := strings.TrimSpace(ep.ID)
+				if vid == "" {
+					continue
+				}
+				epTitle := firstNonEmpty(ep.Title, fmt.Sprintf("第%d集", idx+1))
+				eps = append(eps, DanmakuEpisode{
+					Key:     fmt.Sprintf("tencent:%s|%s|%s", vid, sanitizePipe(showTitle), sanitizePipe(epTitle)),
+					Title:   epTitle,
+					Episode: extractEpisodeNum(epTitle, idx+1),
+				})
+			}
+			break
+		}
+		if !hasQQ {
+			continue
+		}
+		if len(eps) == 0 && item.Doc.ID != "" {
+			eps = s.fetchTencentCoverVideos(ctx, item.Doc.ID, showTitle)
+		}
+		if len(eps) > 0 {
+			out = append(out, DanmakuAnime{Title: showTitle, Source: "tencent", Episodes: eps})
+			if len(out) >= 3 {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+func (s *DanmakuStore) fetchTencentCoverVideos(ctx context.Context, cid, showTitle string) []DanmakuEpisode {
+	payload, _ := json.Marshal(map[string]any{
+		"page_params": map[string]string{
+			"req_from": "web_vsite", "page_id": "vsite_episode_list", "page_type": "detail_operation",
+			"id_type": "1", "cid": cid, "lid": "", "page_num": "", "page_size": "100", "page_context": "",
+		},
+		"has_cache": 1,
+	})
+	u := strings.TrimRight(s.tencentSearchBase, "/") + "/trpc.universal_backend_service.page_server_rpc.PageServer/GetPageData?video_appid=3000010&vplatform=2"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(payload))
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("User-Agent", danmakuDefaultUA)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://v.qq.com")
+	req.Header.Set("Referer", "https://v.qq.com/")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil || resp.StatusCode >= 400 {
+		return nil
+	}
+	var parsed struct {
+		Data struct {
+			ModuleListDatas []struct {
+				ModuleDatas []struct {
+					ItemDataLists struct {
+						ItemDatas []struct {
+							ItemParams struct {
+								VID       string `json:"vid"`
+								Title     string `json:"title"`
+								IsTrailer string `json:"is_trailer"`
+							} `json:"item_params"`
+						} `json:"item_datas"`
+					} `json:"item_data_lists"`
+				} `json:"module_datas"`
+			} `json:"module_list_datas"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil
+	}
+	var eps []DanmakuEpisode
+	for _, ml := range parsed.Data.ModuleListDatas {
+		for _, md := range ml.ModuleDatas {
+			for idx, it := range md.ItemDataLists.ItemDatas {
+				vid := strings.TrimSpace(it.ItemParams.VID)
+				if vid == "" || it.ItemParams.IsTrailer == "1" {
+					continue
+				}
+				epTitle := firstNonEmpty(it.ItemParams.Title, "正片")
+				eps = append(eps, DanmakuEpisode{
+					Key:     fmt.Sprintf("tencent:%s|%s|%s", vid, sanitizePipe(showTitle), sanitizePipe(epTitle)),
+					Title:   epTitle,
+					Episode: extractEpisodeNum(epTitle, idx+1),
+				})
+			}
+		}
+	}
+	return eps
+}
+
+func (s *DanmakuStore) fetchTencentComments(ctx context.Context, vid string) ([]DanmakuItem, error) {
+	if s.tencentBarrageBase == "" || vid == "" {
+		return nil, errors.New("腾讯视频编号无效")
+	}
+	base := strings.TrimRight(s.tencentBarrageBase, "/")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/barrage/base/"+url.PathEscape(vid), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", danmakuDefaultUA)
+	req.Header.Set("Referer", "https://v.qq.com/")
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	var idxParsed struct {
+		SegmentIndex map[string]struct {
+			SegmentName  string `json:"segment_name"`
+			SegmentStart string `json:"segment_start"`
+		} `json:"segment_index"`
+	}
+	if err := json.Unmarshal(body, &idxParsed); err != nil {
+		return nil, err
+	}
+	type segRef struct {
+		start int64
+		name  string
+	}
+	segs := make([]segRef, 0, len(idxParsed.SegmentIndex))
+	for _, v := range idxParsed.SegmentIndex {
+		if v.SegmentName == "" {
+			continue
+		}
+		st, _ := strconv.ParseInt(v.SegmentStart, 10, 64)
+		segs = append(segs, segRef{start: st, name: v.SegmentName})
+	}
+	sort.Slice(segs, func(i, j int) bool { return segs[i].start < segs[j].start })
+	if len(segs) == 0 {
+		return nil, nil
+	}
+	const maxSegs = 72
+	if len(segs) > maxSegs {
+		sampled := make([]segRef, 0, maxSegs)
+		step := float64(len(segs)) / float64(maxSegs)
+		for i := 0; i < maxSegs; i++ {
+			idx := int(float64(i) * step)
+			if idx >= len(segs) {
+				idx = len(segs) - 1
+			}
+			sampled = append(sampled, segs[idx])
+		}
+		segs = sampled
+	}
+
+	var out []DanmakuItem
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for _, sg := range segs {
+		wg.Add(1)
+		go func(segName string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			su := fmt.Sprintf("%s/barrage/segment/%s/%s", base, url.PathEscape(vid), url.PathEscape(segName))
+			sReq, rErr := http.NewRequestWithContext(ctx, http.MethodGet, su, nil)
+			if rErr != nil {
+				return
+			}
+			sReq.Header.Set("User-Agent", danmakuDefaultUA)
+			sReq.Header.Set("Referer", "https://v.qq.com/")
+			sResp, rErr := s.http.Do(sReq)
+			if rErr != nil {
+				return
+			}
+			defer sResp.Body.Close()
+			if sResp.StatusCode >= 400 {
+				return
+			}
+			sBody, rErr := io.ReadAll(io.LimitReader(sResp.Body, 4<<20))
+			if rErr != nil {
+				return
+			}
+			var segParsed struct {
+				BarrageList []struct {
+					TimeOffset   string `json:"time_offset"`
+					Content      string `json:"content"`
+					ContentStyle string `json:"content_style"`
+				} `json:"barrage_list"`
+			}
+			if json.Unmarshal(sBody, &segParsed) != nil {
+				return
+			}
+			local := make([]DanmakuItem, 0, len(segParsed.BarrageList))
+			for _, b := range segParsed.BarrageList {
+				text := strings.TrimSpace(b.Content)
+				if text == "" {
+					continue
+				}
+				ms, pErr := strconv.ParseFloat(strings.TrimSpace(b.TimeOffset), 64)
+				if pErr != nil || ms < 0 {
+					continue
+				}
+				color := 0xFFFFFF
+				mode := 1
+				if b.ContentStyle != "" {
+					var st struct {
+						Color    string `json:"color"`
+						Position int    `json:"position"`
+					}
+					if json.Unmarshal([]byte(b.ContentStyle), &st) == nil {
+						if st.Color != "" {
+							if c, cErr := strconv.ParseInt(strings.TrimPrefix(st.Color, "#"), 16, 32); cErr == nil && c > 0 && c <= 0xFFFFFF {
+								color = int(c)
+							}
+						}
+						if st.Position == 1 {
+							mode = 5
+						} else if st.Position == 2 {
+							mode = 4
+						}
+					}
+				}
+				local = append(local, DanmakuItem{
+					Time:   ms / 1000.0,
+					Mode:   mode,
+					Color:  color,
+					Text:   text,
+					Source: "tencent",
+				})
+			}
+			if len(local) > 0 {
+				mu.Lock()
+				out = append(out, local...)
+				mu.Unlock()
+			}
+		}(sg.name)
+	}
+	wg.Wait()
+	sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
+	return out, nil
 }
 
 func decompressDanmakuBytes(raw []byte) []byte {
@@ -1190,15 +2861,42 @@ func sanitizePipe(s string) string {
 	return strings.ReplaceAll(strings.TrimSpace(s), "|", " ")
 }
 
-var reFirstDigits = regexp.MustCompile(`\d+`)
+var (
+	reEpSxxEyy       = regexp.MustCompile(`(?i)\bS\d{1,2}E(\d{1,4})\b`)
+	reEpChinese      = regexp.MustCompile(`第\s*([0-9]+|[一二三四五六七八九十百]+)\s*[集话話期回]`)
+	reEpPrefix       = regexp.MustCompile(`(?i)(?:^|[\s_\-])EP?\.?\s*0*(\d{1,4})\b`)
+	reEpLeadingNum   = regexp.MustCompile(`^\s*0*(\d{1,4})(?:\s|[.:：\-]|$)`)
+	reMovieFeatureKw = regexp.MustCompile(`正片|完整版|电影|剧场版|原声|普通话|国语|粤语|中字`)
+)
 
 func extractEpisodeNum(title string, fallback int) int {
-	trimmed := strings.TrimSpace(title)
-	if n, err := strconv.Atoi(trimmed); err == nil && n > 0 {
+	trimmed := strings.TrimSpace(reBracketHead.ReplaceAllString(title, ""))
+	if trimmed == "" {
+		return fallback
+	}
+	if n, err := strconv.Atoi(trimmed); err == nil && n > 0 && n < 2000 {
 		return n
 	}
-	if m := reFirstDigits.FindString(trimmed); m != "" {
-		if n, err := strconv.Atoi(m); err == nil && n > 0 && n < 2000 {
+	if m := reEpSxxEyy.FindStringSubmatch(trimmed); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 && n < 2000 {
+			return n
+		}
+	}
+	if m := reEpChinese.FindStringSubmatch(trimmed); m != nil {
+		if n := parseCNNumber(m[1]); n > 0 && n < 2000 {
+			return n
+		}
+	}
+	if m := reEpPrefix.FindStringSubmatch(trimmed); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 && n < 2000 {
+			return n
+		}
+	}
+	if reMovieFeatureKw.MatchString(trimmed) {
+		return fallback
+	}
+	if m := reEpLeadingNum.FindStringSubmatch(trimmed); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 && n < 1900 {
 			return n
 		}
 	}

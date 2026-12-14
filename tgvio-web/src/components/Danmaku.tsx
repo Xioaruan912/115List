@@ -450,6 +450,24 @@ export function DanmakuSendBox({ disabled, onSend, compact = false }: {
   );
 }
 
+function formatDanmakuSource(src?: string): string {
+  switch (src) {
+    case "bili": return "B站";
+    case "bili_ugc":
+    case "bili_bv": return "B站视频";
+    case "renren": return "人人美剧";
+    case "iqiyi": return "爱奇艺";
+    case "tencent": return "腾讯视频";
+    case "dandan":
+    case "dandan_mirror": return "弹弹play";
+    case "custom":
+    case "local_api": return "聚合源";
+    case "local": return "本地文件";
+    case "room": return "家庭弹幕";
+    default: return src || "";
+  }
+}
+
 /** Bottom-bar Danmaku toggle + rich settings & source-matching popover / mobile sheet. */
 export function DanmakuMenu({
   open,
@@ -529,8 +547,23 @@ export function DanmakuMenu({
           <div className="min-w-0">
             <p className="truncate text-[12.5px] font-medium text-white">{sourceLabel}</p>
             <p className="mt-0.5 font-mono text-[11px] text-white/50 tabular">
-              {count > 0 ? `已加载 ${count.toLocaleString()} 条弹幕` : "可手动搜剧或导入 XML/JSON"}
+              {count > 0
+                ? `${matched?.source ? `${formatDanmakuSource(matched.source)} · ` : ""}已加载 ${count.toLocaleString()} 条弹幕`
+                : "可手动搜剧或导入 XML/JSON"}
             </p>
+            {count === 0 && !loading && !privateMode && !searchOpen && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchOpen(true);
+                  if (animes.length === 0) void runSearch();
+                }}
+                className="mt-1.5 inline-flex items-center gap-1 rounded-[7px] bg-white/10 px-2 py-0.5 text-[11px] text-accent hover:bg-white/16"
+              >
+                <MagnifyingGlassIcon size={11} />
+                搜全网 / B站解说弹幕
+              </button>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {!privateMode && (
@@ -582,8 +615,8 @@ export function DanmakuMenu({
                 {animes.slice(0, 5).map((anime, aIdx) => (
                   <div key={`${anime.source}-${aIdx}`} className="space-y-1">
                     <p className="truncate text-[11.5px] font-medium text-white/80">
-                      <span className="mr-1.5 rounded bg-white/12 px-1 py-0.5 font-mono text-[10px] uppercase text-accent">
-                        {anime.source}
+                      <span className="mr-1.5 rounded bg-white/12 px-1.5 py-0.5 font-mono text-[10px] text-accent">
+                        {formatDanmakuSource(anime.source)}
                       </span>
                       {anime.title}
                     </p>

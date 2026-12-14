@@ -221,8 +221,8 @@ function DanmakuSettingsSection() {
             </div>
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-muted">
-                <input type="checkbox" className="size-4 accent-[var(--accent)]" checked={!!st?.bilibili_enabled} onChange={e => void apply({ bilibili_enabled: e.target.checked }, e.target.checked ? "已开启内置 B 站源" : "已关闭内置 B 站源")} />
-                启用内置 B 站直连弹幕源
+                <input type="checkbox" className="size-4 accent-[var(--accent)]" checked={!!st?.bilibili_enabled} onChange={e => void apply({ bilibili_enabled: e.target.checked }, e.target.checked ? "已开启内置多平台弹幕源" : "已关闭内置多平台弹幕源")} />
+                启用内置多平台弹幕源（B站 / 人人美剧 / 爱奇艺 / 腾讯 / 弹弹play）
               </label>
               <button type="submit" disabled={saving} className="btn btn-primary h-9 px-4 text-[13px]">保存</button>
             </div>
