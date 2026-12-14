@@ -376,7 +376,9 @@ func FsGet(c *gin.Context, req *FsGetReq, user *model.User) {
 			common.ErrorResp(c, err, 500)
 			return
 		}
-		if storage.Config().MustProxy() || storage.GetStorage().WebProxy {
+		if !user.IsGuest() && !storage.Config().MustProxy() && !storage.GetStorage().WebProxy && needs115Relay(storage.Config().Name, obj.GetName(), c.Request) {
+			rawURL = common.GetApiUrl(c) + "/tgvio/relay/" + issueRelay(reqPath, obj)
+		} else if storage.Config().MustProxy() || storage.GetStorage().WebProxy {
 			rawURL = common.GenerateDownProxyURL(storage.GetStorage(), reqPath)
 			if rawURL == "" {
 				query := ""
