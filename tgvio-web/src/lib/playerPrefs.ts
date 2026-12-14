@@ -260,3 +260,98 @@ export function mapRotatedDelta(dx: number, dy: number, rotated: boolean): { x: 
   // Screen +X -> local -Y, screen +Y -> local +X
   return { x: dy, y: -dx };
 }
+
+
+export const DANMAKU_PREFS_KEY = "tgvio-web:danmaku-prefs";
+export const DANMAKU_DELAY_KEY = "tgvio-web:danmaku-delay";
+
+export type DanmakuArea = 0.25 | 0.5 | 0.75 | 1;
+export type DanmakuFontSize = "sm" | "md" | "lg";
+export type DanmakuSpeed = "slow" | "normal" | "fast";
+export type DanmakuDensity = "low" | "medium" | "high" | "all";
+
+export interface DanmakuPrefs {
+  enabled: boolean;
+  opacity: number;
+  area: DanmakuArea;
+  fontSize: DanmakuFontSize;
+  speed: DanmakuSpeed;
+  density: DanmakuDensity;
+  avoidSubtitles: boolean;
+  mergeRepeats: boolean;
+  blockTop: boolean;
+  blockBottom: boolean;
+  blockColor: boolean;
+  blockWords: string[];
+}
+
+export const DEFAULT_DANMAKU_PREFS: DanmakuPrefs = {
+  enabled: true,
+  opacity: 0.85,
+  area: 0.5,
+  fontSize: "md",
+  speed: "normal",
+  density: "medium",
+  avoidSubtitles: true,
+  mergeRepeats: true,
+  blockTop: false,
+  blockBottom: false,
+  blockColor: false,
+  blockWords: [],
+};
+
+export function loadDanmakuPrefs(): DanmakuPrefs {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DANMAKU_PREFS_KEY) ?? "{}") as Partial<DanmakuPrefs>;
+    const area: DanmakuArea = raw.area === 0.25 || raw.area === 0.5 || raw.area === 0.75 || raw.area === 1 ? raw.area : 0.5;
+    const fontSize: DanmakuFontSize = raw.fontSize === "sm" || raw.fontSize === "lg" ? raw.fontSize : "md";
+    const speed: DanmakuSpeed = raw.speed === "slow" || raw.speed === "fast" ? raw.speed : "normal";
+    const density: DanmakuDensity = raw.density === "low" || raw.density === "high" || raw.density === "all" ? raw.density : "medium";
+    const opacity = typeof raw.opacity === "number" && Number.isFinite(raw.opacity) ? Math.min(1, Math.max(0.2, raw.opacity)) : 0.85;
+    return {
+      enabled: raw.enabled !== false,
+      opacity,
+      area,
+      fontSize,
+      speed,
+      density,
+      avoidSubtitles: raw.avoidSubtitles !== false,
+      mergeRepeats: raw.mergeRepeats !== false,
+      blockTop: !!raw.blockTop,
+      blockBottom: !!raw.blockBottom,
+      blockColor: !!raw.blockColor,
+      blockWords: Array.isArray(raw.blockWords) ? raw.blockWords.filter((w): w is string => typeof w === "string" && !!w.trim()).slice(0, 30) : [],
+    };
+  } catch {
+    return { ...DEFAULT_DANMAKU_PREFS, blockWords: [] };
+  }
+}
+
+export function saveDanmakuPrefs(next: DanmakuPrefs): void {
+  try { localStorage.setItem(DANMAKU_PREFS_KEY, JSON.stringify(next)); } catch { /* ignore */ }
+}
+
+export function loadDanmakuDelay(path: string): number {
+  try {
+    const map = JSON.parse(localStorage.getItem(DANMAKU_DELAY_KEY) ?? "{}") as Record<string, number>;
+    const v = map[path];
+    return typeof v === "number" && Number.isFinite(v) ? Math.max(-600, Math.min(600, v)) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveDanmakuDelay(path: string, seconds: number): number {
+  const clamped = Math.round(Math.max(-600, Math.min(600, seconds)) * 10) / 10;
+  try {
+    const map = JSON.parse(localStorage.getItem(DANMAKU_DELAY_KEY) ?? "{}") as Record<string, number>;
+    if (Math.abs(clamped) < 0.05) delete map[path];
+    else map[path] = clamped;
+    const keys = Object.keys(map);
+    if (keys.length > 200) {
+      for (const k of keys.slice(0, keys.length - 200)) delete map[k];
+    }
+    localStorage.setItem(DANMAKU_DELAY_KEY, JSON.stringify(map));
+  } catch { /* ignore */ }
+  return clamped;
+}

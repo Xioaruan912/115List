@@ -1,3 +1,6 @@
+import { danmakuApi, type DanmakuComment, type DanmakuMatch } from "../api/danmaku";
+import { computeDanmakuHeatmap, parseDanmakuFile, type DanmakuHeatmap } from "../lib/danmaku";
+import { DanmakuLayer, DanmakuMenu, DanmakuSendBox } from "./Danmaku";
 import { PlaybackDiagnostics, usePlaybackClock } from "./PlaybackDiagnostics";
 import { bufferAhead, preloadLevel } from "../lib/playbackHealth";
 import { PrivateCinema, MovieQueue } from "./PrivateCinema";
@@ -23,7 +26,7 @@ import { buildExternalPlayers } from "../lib/externalPlayers";
 import { absolute } from "../lib/links";
 import { spring } from "../lib/motion";
 import {
-  LONG_SPEEDS, QUALITY_KEY, clearVideoSubDelay, loadFit, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, nearestPreviewFrame, saveFit, saveSkipIntro, saveSkipOutro, saveSound, saveSpeed, saveSubDelay, saveSubStyle, swipeSeekSeconds, type PreviewFrame, type SubtitleStyle, type VideoFit,
+  LONG_SPEEDS, QUALITY_KEY, clearVideoSubDelay, loadDanmakuDelay, loadDanmakuPrefs, loadFit, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, nearestPreviewFrame, saveDanmakuDelay, saveDanmakuPrefs, saveFit, saveSkipIntro, saveSkipOutro, saveSound, saveSpeed, saveSubDelay, saveSubStyle, swipeSeekSeconds, type DanmakuPrefs, type PreviewFrame, type SubtitleStyle, type VideoFit,
 } from "../lib/playerPrefs";
 import { formatClock, resumeAt, saveProgress, watched } from "../lib/progress";
 import { decodeSubtitle, rememberSubtitleTrack, rememberedSubtitleTrack, setSubtitlesOff, shiftSubtitleContent, subtitlesOff, takePreferred, type SubtitleTrack } from "../lib/subtitles";
@@ -105,13 +108,14 @@ function Flash({ flash }: { flash: { id: number; kind: "play" | "pause" } | null
   );
 }
 
-function Scrubber({ video, time, duration, buffered, bookmarks, previewFrames = [], loopRange, rotated = false, onSeek, onScrub, onPreview }: {
+function Scrubber({ video, time, duration, buffered, bookmarks, previewFrames = [], heatmap = null, loopRange, rotated = false, onSeek, onScrub, onPreview }: {
   video: HTMLVideoElement | null;
   time: number;
   duration: number;
   buffered: [number, number][];
   bookmarks: AdultBookmark[];
   previewFrames?: PreviewFrame[];
+  heatmap?: DanmakuHeatmap | null;
   loopRange?: { a: number | null; b: number | null };
   rotated?: boolean;
   onSeek: (time: number) => void;
@@ -132,6 +136,10 @@ function Scrubber({ video, time, duration, buffered, bookmarks, previewFrames = 
   const tip = drag ?? hover;
   const hoverTarget = tip !== null && duration > 0 ? tip * duration : 0;
   const hoverFrame = tip !== null && drag === null && duration > 0 ? nearestPreviewFrame(previewFrames, hoverTarget) : null;
+  const peakAtHover = tip !== null && heatmap
+    ? (heatmap.values[Math.min(heatmap.values.length - 1, Math.max(0, Math.floor(tip * heatmap.values.length)))] ?? 0) >= 0.85
+    : false;
+  const heatmapClipId = "dm-hm-clip";
   const loopStart = loopRange?.a !== null && loopRange?.a !== undefined && duration > 0 ? Math.min(100, Math.max(0, (loopRange.a / duration) * 100)) : null;
   const loopEnd = loopRange?.b !== null && loopRange?.b !== undefined && duration > 0 ? Math.min(100, Math.max(0, (loopRange.b / duration) * 100)) : null;
   return (
@@ -167,6 +175,22 @@ function Scrubber({ video, time, duration, buffered, bookmarks, previewFrames = 
       onPointerCancel={() => { setDrag(null); onScrub(false); onPreview(null); }}
       onPointerLeave={() => setHover(null)}
     >
+      {heatmap && tip !== null && (
+        <svg viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden
+          className="pointer-events-none absolute inset-x-0 bottom-[14px] h-6 w-full overflow-visible">
+          <defs>
+            <clipPath id={heatmapClipId}>
+              <rect x="0" y="0" width={Math.max(0, Math.min(100, shown * 100))} height="24" />
+            </clipPath>
+          </defs>
+          <path d={heatmap.fillPath} fill="rgb(255 255 255 / 0.14)" />
+          <path d={heatmap.linePath} fill="none" stroke="rgb(255 255 255 / 0.34)" strokeWidth="0.65" vectorEffect="non-scaling-stroke" />
+          <g clipPath={`url(#${heatmapClipId})`}>
+            <path d={heatmap.fillPath} fill="rgb(196 236 92 / 0.28)" />
+            <path d={heatmap.linePath} fill="none" stroke="var(--accent)" strokeWidth="0.9" vectorEffect="non-scaling-stroke" />
+          </g>
+        </svg>
+      )}
       <div className={`relative w-full overflow-hidden rounded-full bg-white/18 transition-[height] duration-200 ${drag !== null ? "h-[6px]" : "h-[3px] group-hover/scrub:h-[5px]"}`}>
         {duration > 0 && buffered.map(([start, end], index) => (
           <span key={index} className="absolute inset-y-0 bg-white/30" style={{ left: `${start / duration * 100}%`, width: `${(end - start) / duration * 100}%` }} />
@@ -219,9 +243,10 @@ function Scrubber({ video, time, duration, buffered, bookmarks, previewFrames = 
               <span className="mt-1 block font-mono text-[11px] font-medium text-white tabular">{formatClock(hoverTarget)}</span>
             </motion.div>
           ) : (
-            <motion.span className="pointer-events-none absolute bottom-7 -translate-x-1/2 rounded-md bg-black/75 px-2 py-1 font-mono text-[11.5px] text-white backdrop-blur-md tabular"
+            <motion.span className="pointer-events-none absolute bottom-7 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-md bg-black/75 px-2 py-1 font-mono text-[11.5px] text-white backdrop-blur-md tabular"
               style={{ left: `${Math.min(95, Math.max(5, tip * 100))}%` }} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}>
               {formatClock(hoverTarget)}
+              {peakAtHover && <span className="rounded bg-accent px-1 py-px text-[9.5px] font-semibold text-accent-ink">高能</span>}
             </motion.span>
           )
         )}
@@ -266,6 +291,8 @@ type VideoPlayerProps = {
     current: string;
     onSelect: (name: string) => void;
   };
+  /** Danmaku context (folder password + optional same-folder .xml file). */
+  danmakuContext?: { password?: string; sidecarXmlUrl?: string };
   onDownload: () => void;
   onCopy: () => void;
 };
@@ -274,7 +301,7 @@ export function VideoPlayer(props: VideoPlayerProps) {
   return <VideoSession key={props.path} {...props} />;
 }
 
-function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, next: directoryNext, onSearchSubtitles, onUploadSubtitle, meta, onAspect, onDownload, onCopy, onLandscapeChange, onLockedChange, onControlsChange, onToggleChrome, webFullscreen = false, onToggleWebFullscreen, playlist }: VideoPlayerProps) {
+function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, danmakuContext, next: directoryNext, onSearchSubtitles, onUploadSubtitle, meta, onAspect, onDownload, onCopy, onLandscapeChange, onLockedChange, onControlsChange, onToggleChrome, webFullscreen = false, onToggleWebFullscreen, playlist }: VideoPlayerProps) {
   const cinema = useContext(PrivateCinema);
   const privateSession = !!cinema;
   const incognito = !!cinema?.incognito;
@@ -440,6 +467,12 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
   const folderKey = path.slice(0, Math.max(1, path.lastIndexOf("/")));
   const [subDelay, setSubDelay] = useState(() => loadVideoSubDelay(path, folderKey));
   const [subMenu, setSubMenu] = useState(false);
+  const [danmakuMenu, setDanmakuMenu] = useState(false);
+  const [danmakuPrefs, setDanmakuPrefs] = useState<DanmakuPrefs>(loadDanmakuPrefs);
+  const [danmakuDelay, setDanmakuDelay] = useState(() => loadDanmakuDelay(path));
+  const [danmakuComments, setDanmakuComments] = useState<DanmakuComment[]>([]);
+  const [danmakuMatch, setDanmakuMatch] = useState<DanmakuMatch | null>(null);
+  const [danmakuLoading, setDanmakuLoading] = useState(false);
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [bakingDelay, setBakingDelay] = useState(false);
   const [loopRange, setLoopRange] = useState<{ a: number | null; b: number | null }>({ a: null, b: null });
@@ -1170,8 +1203,84 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     }
   }, [adultVideo, path]);
 
-  const latest = useRef({ playNext, tracks, speed, locked, adultVideo, incognito, writeSignal, addAdultBookmark, toggleFit, applySpeed, captureScreenshot, onToggleWebFullscreen, phase });
-  latest.current = { playNext, tracks, speed, locked, adultVideo, incognito, writeSignal, addAdultBookmark, toggleFit, applySpeed, captureScreenshot, onToggleWebFullscreen, phase };
+  useEffect(() => {
+    setDanmakuDelay(loadDanmakuDelay(path));
+    setDanmakuComments([]);
+    setDanmakuMatch(null);
+    if (cloudInfo === undefined) return;
+
+    const ctrl = new AbortController();
+    const sidecarUrl = danmakuContext?.sidecarXmlUrl;
+    if (sidecarUrl) {
+      setDanmakuLoading(true);
+      void fetch(sidecarUrl, { signal: ctrl.signal })
+        .then(r => r.ok ? r.text() : "")
+        .then(xml => {
+          if (ctrl.signal.aborted || !xml) return;
+          setDanmakuComments(parseDanmakuFile(xml, "sidecar.xml"));
+        })
+        .catch(() => undefined)
+        .finally(() => { if (!ctrl.signal.aborted) setDanmakuLoading(false); });
+      return () => ctrl.abort();
+    }
+
+    if (sensitiveMedia || incognito) return;
+    setDanmakuLoading(true);
+    void danmakuApi.match(path, danmakuContext?.password ?? "", ctrl.signal)
+      .then(res => {
+        if (ctrl.signal.aborted || !res.enabled || res.private) return;
+        setDanmakuComments(res.comments ?? []);
+        setDanmakuMatch(res.matched ?? null);
+      })
+      .catch(() => undefined)
+      .finally(() => { if (!ctrl.signal.aborted) setDanmakuLoading(false); });
+    return () => ctrl.abort();
+  }, [path, cloudInfo, sensitiveMedia, incognito, danmakuContext?.password, danmakuContext?.sidecarXmlUrl]);
+
+  const danmakuHeatmap = useMemo(() => computeDanmakuHeatmap(danmakuComments, duration), [danmakuComments, duration]);
+
+  const updateDanmakuPrefs = useCallback((next: DanmakuPrefs) => {
+    setDanmakuPrefs(next);
+    saveDanmakuPrefs(next);
+  }, []);
+
+  const onImportDanmaku = useCallback((file: File) => {
+    if (file.size > 12 * 1024 * 1024) { setNotice("弹幕文件不能超过 12 MB"); return; }
+    void file.text().then(text => {
+      const parsed = parseDanmakuFile(text, file.name);
+      if (!parsed.length) { setNotice("未在文件中识别到有效弹幕"); return; }
+      setDanmakuComments(parsed);
+      setDanmakuMatch({ key: "local:" + file.name, anime: file.name, episode_title: "", source: "local", count: parsed.length });
+      setNotice(`已加载本地弹幕 ${parsed.length} 条`);
+    }).catch(() => setNotice("读取本地弹幕失败"));
+  }, []);
+
+  const onSendDanmaku = useCallback(async (req: { text: string; m: 1 | 4 | 5; c: number }): Promise<boolean> => {
+    if (sensitiveMedia || incognito) return false;
+    const at = Math.max(0, ref.current?.currentTime ?? time);
+    try {
+      const res = await danmakuApi.send({
+        path,
+        password: danmakuContext?.password ?? "",
+        t: at,
+        m: req.m,
+        c: req.c,
+        text: req.text,
+      });
+      const item: DanmakuComment = { ...res.item, self: true };
+      setDanmakuComments(prev => [...prev, item].sort((a, b) => a.t - b.t));
+      if (!danmakuPrefs.enabled) {
+        updateDanmakuPrefs({ ...danmakuPrefs, enabled: true });
+      }
+      return true;
+    } catch {
+      setNotice("发送弹幕失败");
+      return false;
+    }
+  }, [sensitiveMedia, incognito, path, danmakuContext?.password, time, danmakuPrefs, updateDanmakuPrefs]);
+
+  const latest = useRef({ playNext, tracks, speed, locked, adultVideo, incognito, writeSignal, addAdultBookmark, toggleFit, applySpeed, captureScreenshot, onToggleWebFullscreen, phase, danmakuPrefs, updateDanmakuPrefs });
+  latest.current = { playNext, tracks, speed, locked, adultVideo, incognito, writeSignal, addAdultBookmark, toggleFit, applySpeed, captureScreenshot, onToggleWebFullscreen, phase, danmakuPrefs, updateDanmakuPrefs };
 
   useEffect(() => {
     if (!carryFullscreen) return;
@@ -1275,6 +1384,12 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
       else if (key === "c" && latest.current.tracks.length) {
         handled();
         setTrackName(name => { const on = name ? null : latest.current.tracks[0].name; setSubtitlesOff(!on); return on; });
+      }
+      else if (key === "d") {
+        handled();
+        const nextOn = !latest.current.danmakuPrefs.enabled;
+        latest.current.updateDanmakuPrefs({ ...latest.current.danmakuPrefs, enabled: nextOn });
+        setNotice(nextOn ? "已开启弹幕" : "已关闭弹幕");
       }
       else if (key === "arrowup") { handled(); setVolume({ volume: Math.min(1, v.volume + 0.1), muted: false }); }
       else if (key === "arrowdown") { handled(); setVolume({ volume: Math.max(0, v.volume - 0.1) }); }
@@ -1439,8 +1554,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
     }, 260);
   };
 
-  const closeAllMenus = (): void => { setSpeedMenu(false); setQualityMenu(false); setSubMenu(false); setToolsMenu(false); setVolumeMenu(false); setTranscriptOpen(false); };
-  const visible = !locked && (keyFocus || (chrome ?? active) || !playing || scrubbing || speedMenu || qualityMenu || subMenu || toolsMenu || volumeMenu || episodeDrawerOpen);
+  const closeAllMenus = (): void => { setSpeedMenu(false); setQualityMenu(false); setSubMenu(false); setDanmakuMenu(false); setToolsMenu(false); setVolumeMenu(false); setTranscriptOpen(false); };
+  const visible = !locked && (keyFocus || (chrome ?? active) || !playing || scrubbing || speedMenu || qualityMenu || subMenu || danmakuMenu || toolsMenu || volumeMenu || episodeDrawerOpen);
   useEffect(() => { onControlsChange?.(visible); }, [visible, onControlsChange]);
   // Actual controls change height with the safe area, device rotation and available playback tools.
   useEffect(() => {
@@ -1654,6 +1769,13 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
           }
           originFailed();
         }}
+      />
+
+      <DanmakuLayer
+        video={ref.current}
+        comments={danmakuComments}
+        prefs={danmakuPrefs}
+        delay={danmakuDelay}
       />
 
       {track && (localSub || urlOfTrack(track.name)) && phase === "ready" && (
@@ -2029,7 +2151,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
             <span className="truncate">{size ? size.replace("×", " × ") : "视频"}{speed !== 1 && " · " + speed + "×"}</span>
             <span className="shrink-0 tabular">{Math.min(100,Math.floor(time / duration * 100))}%</span>
           </div>}
-          <Scrubber video={ref.current} time={time} duration={duration} buffered={buffered} bookmarks={bookmarks} previewFrames={previewFrames} loopRange={loopRange} rotated={cssLandscape} onScrub={setScrubbing}
+          <Scrubber video={ref.current} time={time} duration={duration} buffered={buffered} bookmarks={bookmarks} previewFrames={previewFrames} heatmap={danmakuPrefs.enabled ? danmakuHeatmap : null} loopRange={loopRange} rotated={cssLandscape} onScrub={setScrubbing}
             onPreview={setScrubPreview}
             onSeek={value => { const v = video(); if (v) v.currentTime = value; setTime(value); }} />
           <div className="transport-line flex flex-wrap items-center gap-0.5 text-white sm:flex-nowrap sm:gap-1">
@@ -2067,6 +2189,38 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, ne
               </span>
             )}
             <span className="transport-space flex-1" />
+            {!sensitiveMedia && !incognito && (
+              <DanmakuSendBox onSend={onSendDanmaku} />
+            )}
+            <DanmakuMenu
+              open={danmakuMenu}
+              onOpen={open => { if (open) closeAllMenus(); setDanmakuMenu(open); }}
+              prefs={danmakuPrefs}
+              onPrefs={updateDanmakuPrefs}
+              delay={danmakuDelay}
+              onDelay={sec => setDanmakuDelay(saveDanmakuDelay(path, sec))}
+              count={danmakuComments.length}
+              matched={danmakuMatch}
+              privateMode={sensitiveMedia || incognito}
+              loading={danmakuLoading}
+              mobileSheet={!cssLandscape && isMobile}
+              onSearch={async q => (await danmakuApi.search(path, danmakuContext?.password ?? "", q)).animes}
+              onSelectEpisode={async key => {
+                setDanmakuLoading(true);
+                try {
+                  const res = await danmakuApi.comments(path, danmakuContext?.password ?? "", key, true);
+                  setDanmakuComments(res.comments ?? []);
+                  setDanmakuMatch(res.matched ?? null);
+                  setNotice(`已切换弹幕：${res.matched?.episode_title || res.matched?.anime || "已绑定"}`);
+                } catch {
+                  setNotice("切换弹幕源失败");
+                } finally {
+                  setDanmakuLoading(false);
+                }
+              }}
+              onImportLocal={onImportDanmaku}
+              onSend={(!sensitiveMedia && !incognito) ? onSendDanmaku : undefined}
+            />
             {playlist && playlist.items.length > 1 && (
               <motion.button type="button" whileTap={{ scale: 0.92 }}
                 aria-label="选集"

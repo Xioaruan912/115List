@@ -43,8 +43,8 @@
   .transport-line .transport-quality, .transport-line .transport-rate { left:0; right:auto; }
   .transport-line .transport-rate { min-width:80px; }
   .transport-line { position:relative; }
-  .transport-line > div:has(> :is(.transport-captions,.transport-tools)) { position:static; }
-  .transport-line :is(.transport-captions,.transport-tools) {
+  .transport-line > div:has(> :is(.transport-captions,.transport-tools,.transport-danmaku)) { position:static; }
+  .transport-line :is(.transport-captions,.transport-tools,.transport-danmaku) {
     left:50%; right:auto; translate:-50% 0; bottom:52px;
     max-width:100%; max-height:min(64cqh,460px);
   }

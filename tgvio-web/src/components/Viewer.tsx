@@ -396,6 +396,17 @@ function ViewerBody({ session }: { session: ViewerSession }) {
       },
     };
   }, [videoName, obj, allFiles, subDirList.data, subFolder, dir]);
+  const sidecarXmlUrl = useMemo(() => {
+    if (!videoName) return undefined;
+    const stem = videoName.replace(/\.[^.]+$/, "").toLowerCase();
+    const xmlObj = allFiles.find(item => {
+      if (item.is_dir || !/\.xml$/i.test(item.name)) return false;
+      const itemStem = item.name.replace(/\.xml$/i, "").replace(/\.danmaku$/i, "").toLowerCase();
+      return itemStem === stem || itemStem.startsWith(stem + ".");
+    });
+    return xmlObj ? proxyUrl(join(dir, xmlObj.name), xmlObj) : undefined;
+  }, [videoName, allFiles, dir]);
+
   const canWriteFolder = can(me, Perm.Write, list.data?.write);
   const canSearchSubtitles = canWriteFolder;
   const [preferredExt, setPreferredExt] = useState(loadPreferredExternal);
@@ -726,6 +737,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
           >
             {kind === "image" && <ImageView key={obj.name} src={src} fallback={fallback} thumb={obj.thumb} zoom={zoom} panX={panX} panY={panY} onAspect={setAspect} />}
             {kind === "video" && <VideoPlayer key={obj.name} path={path} src={src} subtitles={subtitles}
+              danmakuContext={{ password: passwordFor(dir), sidecarXmlUrl }}
               webFullscreen={webFullscreen}
               onToggleWebFullscreen={() => setWebFullscreen(v => !v)}
               playlist={videoFiles.length > 1 ? {

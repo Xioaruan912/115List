@@ -1648,6 +1648,36 @@ func (t *TMDB) Library() []Poster {
 	return out
 }
 
+// CachedPosterForPath returns a copy of the cached TMDB poster matching realPath
+// or its parent/grandparent series folder without initiating any network or storage calls.
+func (t *TMDB) CachedPosterForPath(realPath string) *Poster {
+	clean := stdpath.Clean(realPath)
+	candidates := []string{clean}
+	if p1 := stdpath.Dir(clean); p1 != "/" && p1 != "." && p1 != clean {
+		candidates = append(candidates, p1)
+		if p2 := stdpath.Dir(p1); p2 != "/" && p2 != "." && p2 != p1 {
+			candidates = append(candidates, p2)
+		}
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, cand := range candidates {
+		dir := stdpath.Dir(cand)
+		base := stdpath.Base(cand)
+		if entry := t.entries[Key(base)]; entry != nil && !entry.None && entry.ID > 0 && entry.Dir == dir {
+			cp := *entry
+			return &cp
+		}
+		for _, entry := range t.entries {
+			if !entry.None && entry.ID > 0 && entry.Dir == dir && entry.Name == base {
+				cp := *entry
+				return &cp
+			}
+		}
+	}
+	return nil
+}
+
 // IsMediaFile reports whether a name is a video (or disc image) rather than a folder.
 func IsMediaFile(name string) bool { return mediaExt.MatchString(name) }
 

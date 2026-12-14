@@ -79,6 +79,8 @@ func memberRouteAllowed(route string, writable bool) bool {
 		"/api/tgvio/video", "/api/tgvio/series", "/api/tgvio/search", "/api/tgvio/posters",
 		"/api/tgvio/posters/seasons", "/api/tgvio/thumbs", "/api/tgvio/subtitles/status",
 		"/api/tgvio/subtitles/search", "/api/tgvio/subtitles/files",
+		"/api/tgvio/danmaku/status", "/api/tgvio/danmaku/match",
+		"/api/tgvio/danmaku/search", "/api/tgvio/danmaku/comments", "/api/tgvio/danmaku/send",
 		"/api/tgvio/progress", "/api/tgvio/watchlist":
 		return true
 	case "/api/fs/mkdir", "/api/fs/rename", "/api/fs/move", "/api/fs/copy", "/api/fs/remove",

@@ -4,6 +4,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { useState, type ReactNode } from "react";
+import { danmakuAdmin, type DanmakuPatch } from "../../api/danmaku";
 import { notifyAdmin, type NotifyPatch, type NotifyStatus } from "../../api/notify";
 import { posterAdmin, posters, type PosterLanguage, type PosterSettings as Settings } from "../../api/posters";
 import { subtitleAdmin } from "../../api/subtitles";
@@ -89,6 +90,142 @@ function SubtitleTokenRow() {
             }}>
             <input className="field font-mono text-[12.5px]" type="password" autoComplete="off" spellCheck={false} placeholder="粘贴令牌（留空保存即移除）" value={value} onChange={event => setValue(event.target.value)} autoFocus />
             <button className="btn btn-primary shrink-0">保存</button>
+          </motion.form>
+        )}
+      </AnimatePresence>
+    </>
+  );
+}
+
+function DanmakuSettingsSection() {
+  const client = useQueryClient();
+  const query = useQuery({ queryKey: ["danmaku-admin"], queryFn: danmakuAdmin.get });
+  const [editing, setEditing] = useState(false);
+  const [customUrl, setCustomUrl] = useState("");
+  const [appId, setAppId] = useState("");
+  const [appSecret, setAppSecret] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [testState, setTestState] = useState<{ kind: "idle" | "busy" | "ok" | "bad"; text?: string }>({ kind: "idle" });
+
+  const st = query.data;
+  const apply = async (patch: DanmakuPatch, okText: string): Promise<boolean> => {
+    setSaving(true);
+    try {
+      const next = await danmakuAdmin.save(patch);
+      client.setQueryData(["danmaku-admin"], next);
+      toast.success(okText);
+      return true;
+    } catch (error) {
+      toast.error("保存弹幕配置失败", error);
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runTest = async () => {
+    setTestState({ kind: "busy" });
+    try {
+      const res = await danmakuAdmin.test();
+      setTestState({ kind: "ok", text: res.message });
+    } catch (error) {
+      setTestState({ kind: "bad", text: reason(error) });
+    }
+  };
+
+  return (
+    <>
+      <Row
+        title="内置弹幕服务"
+        hint={st
+          ? [
+              st.custom_api_url ? "已接自定义聚合源" : "",
+              st.dandan_app_id && st.dandan_secret_set ? `弹弹play (${st.dandan_secret_hint})` : "",
+              st.bilibili_enabled ? "内置 B 站弹幕源" : "",
+            ].filter(Boolean).join(" · ") || "仅本地与家庭弹幕"
+          : "自动为影视库与番剧匹配在线弹幕，支持 B 站、弹弹play 与开源 danmu_api 聚合源。"}
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="btn btn-line h-9 px-3.5 text-[13px]"
+            disabled={testState.kind === "busy"}
+            onClick={() => void runTest()}
+          >
+            {testState.kind === "busy" ? <><ArrowsClockwiseIcon size={15} className="spin" />测试中</> : <><PlugsConnectedIcon size={15} />测试连接</>}
+          </button>
+          <button
+            type="button"
+            className="btn btn-line h-9 px-3.5 text-[13px]"
+            onClick={() => {
+              setCustomUrl(st?.custom_api_url ?? "");
+              setAppId(st?.dandan_app_id ?? "");
+              setAppSecret("");
+              setEditing(v => !v);
+            }}
+          >
+            <KeyIcon size={15} />配置弹幕源
+          </button>
+          <button
+            type="button"
+            role="switch"
+            disabled={!st || saving}
+            aria-checked={!!st?.enabled}
+            aria-label="内置弹幕服务"
+            className="switch"
+            onClick={() => st && void apply({ enabled: !st.enabled }, st.enabled ? "已关闭在线弹幕" : "已开启内置弹幕")}
+          />
+        </div>
+      </Row>
+      <AnimatePresence initial={false}>
+        {testState.text && testState.kind !== "busy" && (
+          <motion.p key="dm-test" className={`pb-4 text-[12.5px] ${testState.kind === "bad" ? "text-danger" : "text-muted"}`} initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}>
+            {testState.text}
+          </motion.p>
+        )}
+        {editing && (
+          <motion.form
+            key="dm-form"
+            className="space-y-3 overflow-hidden pb-5"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={spring.soft}
+            onSubmit={async e => {
+              e.preventDefault();
+              const patch: DanmakuPatch = {
+                custom_api_url: customUrl.trim(),
+                dandan_app_id: appId.trim(),
+              };
+              if (appSecret.trim()) patch.dandan_app_secret = appSecret.trim();
+              const ok = await apply(patch, "已保存弹幕源设置");
+              if (ok) {
+                setAppSecret("");
+                setEditing(false);
+              }
+            }}
+          >
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <label className="block space-y-1 sm:col-span-2">
+                <span className="text-[12px] text-muted">自定义 danmu_api 聚合地址（兼容弹弹play v2，可覆盖爱优腾芒/B站）</span>
+                <input className="field font-mono text-[12.5px]" type="url" placeholder="https://danmu.example.com" value={customUrl} onChange={e => setCustomUrl(e.target.value)} />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[12px] text-muted">弹弹play AppId（可选）</span>
+                <input className="field font-mono text-[12.5px]" type="text" placeholder="选填" value={appId} onChange={e => setAppId(e.target.value)} />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-[12px] text-muted">弹弹play AppSecret（留空保持原密钥）</span>
+                <input className="field font-mono text-[12.5px]" type="password" autoComplete="off" placeholder={st?.dandan_secret_set ? `已保存 (${st.dandan_secret_hint})` : "选填"} value={appSecret} onChange={e => setAppSecret(e.target.value)} />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-muted">
+                <input type="checkbox" className="size-4 accent-[var(--accent)]" checked={!!st?.bilibili_enabled} onChange={e => void apply({ bilibili_enabled: e.target.checked }, e.target.checked ? "已开启内置 B 站源" : "已关闭内置 B 站源")} />
+                启用内置 B 站直连弹幕源
+              </label>
+              <button type="submit" disabled={saving} className="btn btn-primary h-9 px-4 text-[13px]">保存</button>
+            </div>
           </motion.form>
         )}
       </AnimatePresence>
@@ -505,6 +642,7 @@ export default function PosterSettings() {
         </AnimatePresence>
 
         <SubtitleTokenRow />
+        <DanmakuSettingsSection />
         <AutoSubtitleAndNotifySection />
 
         <Row title="语言" hint="片名和简介用哪种语言。换了以后会重新匹配（手动选的保留）。">

@@ -361,6 +361,11 @@ it("opens the episode drawer (选集) and supports holding ArrowRight for 3x boo
     fireEvent.keyDown(window, { key: "ArrowRight" });
     fireEvent.keyUp(window, { key: "ArrowRight" });
     expect(video().currentTime).toBe(15);
+
+    // D key toggles danmaku on/off
+    expect(screen.getByRole("button", { name: "关闭弹幕" })).toBeDefined();
+    fireEvent.keyDown(window, { key: "d" });
+    expect(screen.getByRole("button", { name: "开启弹幕" })).toBeDefined();
   } finally {
     vi.useRealTimers();
   }
