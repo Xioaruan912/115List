@@ -54,7 +54,15 @@ function cancelRefresh(recovery: PlaybackRecovery): void {
   request?.abort();
 }
 
-export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
+interface PrivateControls {
+  shield:boolean;
+  sound:()=>{volume:number;muted:boolean};
+  hear:(muted:boolean)=>void;
+  get:()=>{longSpeed:number;longFit:VideoFit};
+  set:(value:{longSpeed?:number;longFit?:VideoFit})=>void;
+}
+export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, controls?:PrivateControls) {
+  const qualityScope=controls?"phone-private":space.prefScope;
   const {
     path, src, fallback, chrome, cloud, subtitles, onUploadSubtitle, meta, onAspect,
     onControlsChange, onLockedChange, onToggleChrome,
@@ -76,9 +84,9 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState<[number, number][]>([]);
-  const [{ volume, muted }, setSound] = useState(() => loadSound(space.speedScope));
-  const [speed, setSpeed] = useState(() => loadSpeed(LONG_SPEEDS, 1, space.speedScope));
-  const [fitMode, setFitMode] = useState<VideoFit>(() => loadFit(space.prefScope));
+  const [{ volume, muted }, setSound] = useState(() => controls?.sound()??loadSound(space.speedScope));
+  const [speed, setSpeed] = useState(() => controls?.get().longSpeed??loadSpeed(LONG_SPEEDS, 1, space.speedScope));
+  const [fitMode, setFitMode] = useState<VideoFit>(() => controls?.get().longFit??loadFit(space.prefScope));
   const [mirrored, setMirrored] = useState(false);
   const [speedMenu, setSpeedMenu] = useState(false);
   const [toolsMenu, setToolsMenu] = useState(false);
@@ -211,7 +219,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
 
   const updateSubStyle = (next: SubtitleStyle): void => {
     setSubStyle(next);
-    saveSubStyle(next);
+    if(!controls || !space.incognito)saveSubStyle(next);
   };
   const onPickLocalSub = (file: File): void => {
     if (file.size > 4 * 1024 * 1024) { setNotice("字幕文件不能超过 4 MB"); return; }
@@ -369,8 +377,8 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    if (!source && cloudInfo !== undefined) setSource(firstSource(cloudInfo, space.prefScope));
-  }, [cloudInfo, source, space.prefScope]);
+    if (!source && cloudInfo !== undefined) setSource(firstSource(cloudInfo, qualityScope));
+  }, [cloudInfo, source, qualityScope]);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(""), 4000);
@@ -380,24 +388,24 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
 
   const applySpeed = useCallback((nextSpeed: number) => {
     setSpeed(nextSpeed);
-    if (!space.incognito) saveSpeed(nextSpeed, space.speedScope);
+    if(controls)controls.set({longSpeed:nextSpeed});else if (!space.incognito) saveSpeed(nextSpeed, space.speedScope);
     const v = ref.current;
     if (v) v.playbackRate = nextSpeed;
-  }, [space.incognito, space.speedScope]);
+  }, [space.incognito, space.speedScope,controls]);
 
   const toggleFit = useCallback(() => {
     setFitMode(cur => {
       const nextFit: VideoFit = cur === "contain" ? "cover" : "contain";
-      if (!space.incognito) saveFit(space.prefScope, nextFit);
+      if(controls)controls.set({longFit:nextFit});else if (!space.incognito) saveFit(space.prefScope, nextFit);
       setNotice(nextFit === "cover" ? "画面：铺满裁剪" : "画面：完整适应");
       return nextFit;
     });
-  }, [space.incognito, space.prefScope]);
+  }, [space.incognito, space.prefScope,controls]);
 
   const setFitModeAndSave = useCallback((mode: VideoFit) => {
     setFitMode(mode);
-    if (!space.incognito) saveFit(space.prefScope, mode);
-  }, [space.incognito, space.prefScope]);
+    if(controls)controls.set({longFit:mode});else if (!space.incognito) saveFit(space.prefScope, mode);
+  }, [space.incognito, space.prefScope,controls]);
 
   const showFailure = useCallback(() => {
     recovery.current.restoring = false;
@@ -496,11 +504,11 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
     if (message) setNotice(message);
     if (rememberChoice && !space.incognito) try {
       localStorage.setItem(
-        qualityKey(space.prefScope),
+        qualityKey(qualityScope),
         nextSource.kind === "origin" ? "origin" : nextSource.kind === "abr" ? "auto" : nextSource.quality.name,
       );
     } catch { /* ignore */ }
-  }, [captureCheckpoint, src, space.incognito, space.prefScope]);
+  }, [captureCheckpoint, src, space.incognito, qualityScope]);
 
   const originFailed = useCallback(() => {
     const r = recovery.current;
@@ -540,7 +548,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
     progressAt.current = performance.now();
     const start = (): void => {
       v.volume = volume;
-      v.muted = muted;
+      v.muted = controls?.shield || muted;
       v.playbackRate = speed;
       progressAt.current = performance.now();
       if (r.restoring || privacyPause.current || (space.kind === "private-long" && document.hidden)) return;
@@ -764,7 +772,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
       const done = () => {
         if (settled) return;
         settled = true;
-        pinnedImagesRef.current = [img, ...pinnedImagesRef.current.slice(0, 1)];
+        if(!controls || !signal?.aborted)pinnedImagesRef.current = [img, ...pinnedImagesRef.current.slice(0, 1)];
         resolve();
       };
       img.onload = () => {
@@ -777,9 +785,9 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
         if (typeof img.decode === "function") void img.decode().then(done, done);
         else done();
       }
-      signal?.addEventListener("abort", done, { once: true });
+      signal?.addEventListener("abort", ()=>{if(controls && !settled)img.removeAttribute("src");done()}, { once: true });
     });
-  }, []);
+  }, [controls]);
 
   const applyVideoStoryboard = useCallback(async (sb: VideoStoryboard, signal: AbortSignal): Promise<boolean> => {
     if (!sb.ready || !sb.sprite_url || !sb.frames?.length) return false;
@@ -810,7 +818,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
 
   const previewReady = playing && !waiting && !hidden && !seeking && !document.hidden &&
     preloadLevel() === "full" && !!ref.current && bufferAhead(ref.current) >= Math.min(5, duration - time) && duration > 1;
-  useScrubPreview(previewReady, cloudInfo, space.incognito, url, duration, applyVideoStoryboard, preloadAndPinSprite, setActiveSpriteUrl, setPreviewFrames);
+  useScrubPreview(previewReady, cloudInfo, space.incognito || (!!controls && (!cloudInfo || !previewReady || time<=0 || controls.shield)), url, duration, applyVideoStoryboard, preloadAndPinSprite, setActiveSpriteUrl, setPreviewFrames);
 
   const effectivePreviewFrames = previewFrames.length > 0 ? previewFrames : (space.extraPreviewFrames ?? []);
 
@@ -887,10 +895,10 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
       const value = { ...state, ...nextSound };
       const v = ref.current;
       if (v) { v.volume = value.volume; v.muted = value.muted; }
-      if (!space.incognito) saveSound(value, space.speedScope);
+      if(controls)controls.hear(value.muted);else if (!space.incognito) saveSound(value, space.speedScope);
       return value;
     });
-  }, [space.incognito, space.speedScope]);
+  }, [space.incognito, space.speedScope,controls]);
 
   const switchAudioTrack = useCallback((index: number) => {
     const picked = audioTracks.find(t => t.index === index);
@@ -1068,7 +1076,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
       onDurationChange={event => setDuration(event.currentTarget.duration || 0)}
       onLoadedData={event => {
         const v = event.currentTarget;
-        if (!liveSnapAttemptedRef.current && previewFrames.length === 0 && !space.incognito && v.videoWidth > 0 && v.videoHeight > 0) {
+        if (!controls && !liveSnapAttemptedRef.current && previewFrames.length === 0 && !space.incognito && v.videoWidth > 0 && v.videoHeight > 0) {
           liveSnapAttemptedRef.current = true;
           try {
             const c = document.createElement("canvas");
@@ -1101,7 +1109,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
         if (recovery.current.attempted) recoveryBaseline.current = event.currentTarget.currentTime;
       }}
       onPlay={event => {
-        if (space.kind === "private-long" && (document.hidden || queueOpen)) { event.currentTarget.pause(); return; }
+        if (space.kind === "private-long" && (document.hidden || queueOpen || controls?.shield)) { event.currentTarget.pause(); return; }
         privacyPause.current = false;
         shouldPlay.current = true;
         if (recovery.current.checkpoint) recovery.current.checkpoint.paused = false;

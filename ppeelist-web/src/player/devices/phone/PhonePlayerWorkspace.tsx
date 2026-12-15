@@ -1,4 +1,8 @@
-import { useCallback } from "react";
+import { EyeSlashIcon } from "@phosphor-icons/react";
+import { hidePrivate,PrivatePhone } from "./private/Session";
+import {useLongControls} from "./private/LongControls";
+import {fineSeek} from "./private/policy";
+import { useCallback,useContext,useState,useEffect } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { DanmakuLayer } from "../../../components/Danmaku";
 import { SubtitleLayer, TranscriptDrawer } from "../../../components/Subtitles";
@@ -28,8 +32,14 @@ export function PhonePlayerWorkspace({
   space: SpaceAdapter;
   isNarrow: boolean;
 }) {
-  const core = useMediaCore(props, space);
-  const touchBrightness = useTouchBrightness();
+  const mobile=useContext(PrivatePhone);
+  const phone=space.kind==="private-long"?mobile?.session:undefined;
+  const base=useMediaCore(props,space,phone);
+  const controls=useLongControls(base,space.bookmarks,phone);
+  const core=controls?{...base,previewFrames:controls.previewFrames}:base;
+  const [rate,setRate]=useState("");
+  const touchBrightness = useTouchBrightness(phone);
+  useEffect(()=>{if(phone && mobile?.covered)core.setVolume({muted:true})},[phone,mobile?.covered,core.setVolume]);
 
   const { cssLandscape, setRotatedLandscape, toggleLandscapeOrPortrait } = usePhoneOrientation({
     defaultLandscape: space.allowAutoRotatePhone && !!props.defaultLandscape,
@@ -129,6 +139,7 @@ export function PhonePlayerWorkspace({
       </AnimatePresence>
 
       <TouchStage
+        precision={phone?{hold:phone.get().hold,badge:setRate,lock:core.applySpeed,seek:fineSeek}:undefined}
         rotated={cssLandscape}
         locked={core.locked}
         phase={core.phase}
@@ -160,7 +171,7 @@ export function PhonePlayerWorkspace({
         activePreview={core.activePreview}
         duration={core.duration}
         previewFrames={core.previewFrames}
-        allowLiveDecoder={space.kind === "private-long" && !space.incognito && !core.hidden}
+        allowLiveDecoder={!phone && space.kind === "private-long" && !space.incognito && !core.hidden}
         source={core.source}
         url={core.url}
         cloudInfo={core.cloudInfo}
@@ -168,7 +179,7 @@ export function PhonePlayerWorkspace({
 
       <BrightnessHud brightnessHud={touchBrightness.brightnessHud} />
 
-      <HoldSpeedBadge hold2x={core.hold2x} holdArrow3x={core.holdArrow3x} speed={core.speed} />
+      {phone && core.hold2x?<div className="pointer-events-none absolute inset-x-0 top-[14%] text-center text-white"><span className="rounded-full bg-black/75 px-4 py-2 text-sm">{rate}</span></div>:<HoldSpeedBadge hold2x={core.hold2x} holdArrow3x={core.holdArrow3x} speed={core.speed} />}
 
       <BufferingCapsule
         show={showBuffering}
@@ -228,7 +239,7 @@ export function PhonePlayerWorkspace({
       />
 
       {space.hiddenOverlay && <div className="absolute inset-0 z-[100] bg-black" />}
-      {space.renderQueueDrawer?.({
+      {controls?controls.drawer:space.renderQueueDrawer?.({
         open: core.queueOpen,
         onClose: () => core.setQueueOpen(false),
         previewFrames: core.previewFrames,
@@ -238,6 +249,7 @@ export function PhonePlayerWorkspace({
         onToggleSideGestures: touchBrightness.setSideGesturesEnabled,
       })}
 
+      {phone && (core.locked || core.queueOpen) && <button type="button" aria-label="立即隐藏" className="absolute right-4 top-[max(4rem,env(safe-area-inset-top))] z-[90] grid size-11 place-items-center rounded-full bg-black/70 text-white" onClick={hidePrivate}><EyeSlashIcon size={21}/></button>}
       <LockShield
         locked={core.locked}
         lockHint={core.lockHint}
@@ -287,6 +299,7 @@ export function PhonePlayerWorkspace({
       />
 
       <PhoneTransportBar
+        controls={controls}
         core={core}
         space={space}
         props={props}

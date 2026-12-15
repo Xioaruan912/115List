@@ -29,6 +29,7 @@ export function PrivateLongVideoPlayer(props: VideoPlayerProps) {
   const { path, next: directoryNext } = props;
   const cinema = useContext(PrivateCinema);
   const incognito = !!cinema?.incognito;
+  const phone=!!cinema?.phone;
   const next = cinema ? cinema.next : directoryNext;
 
   const writeSignal = useMemo(() => privateProgressSignal(), [path, incognito]);
@@ -59,7 +60,7 @@ export function PrivateLongVideoPlayer(props: VideoPlayerProps) {
           adultBookmarksRef.current = list;
           setBookmarks(list);
         }
-        if (match?.key && !incognito && preloadLevel() !== "off") {
+        if (!phone && match?.key && !incognito && preloadLevel() !== "off") {
           void adult
             .storyboard(match.key)
             .then(async sb => {
@@ -87,7 +88,7 @@ export function PrivateLongVideoPlayer(props: VideoPlayerProps) {
     return () => {
       alive = false;
     };
-  }, [path, incognito]);
+  }, [path, incognito,phone]);
 
   const addAdultBookmark = useCallback(async () => {
     if (bookmarkWrite.current) return;

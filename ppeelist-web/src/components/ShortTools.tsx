@@ -9,7 +9,7 @@ export function usePrivatePrivacy(onLock?: () => void, enabled = true, pref = "s
   const [delay, setDelay] = useState(() => {
     try {
       const n = Number(localStorage.getItem(pref) ?? 60);
-      if ([0, 30, 60, 300].includes(n)) return n;
+      if ((pref==="ppeelist:phone-lock" && n===-1) || [0, 30, 60, 300].includes(n)) return n;
     } catch { /* use default */ }
     return 60;
   });
@@ -24,6 +24,7 @@ export function usePrivatePrivacy(onLock?: () => void, enabled = true, pref = "s
       if (document.hidden) {
         since ||= Date.now();
         if (curtain.current) curtain.current.hidden = false;
+        if(delay===-1){lock.current?.();return}
         if (delay) timer = window.setTimeout(() => lock.current?.(), delay * 1000);
       } else {
         if (delay && since && Date.now() - since >= delay * 1000 && lock.current) {

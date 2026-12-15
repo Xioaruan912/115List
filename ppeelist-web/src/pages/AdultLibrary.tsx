@@ -3,6 +3,9 @@ import { usePrivatePrivacy } from "../components/ShortTools";
 import { Sheet } from "../components/Sheet";
 import { cloudVideo } from "../api/fs";
 import { FolderIcon, ListBulletsIcon, ShieldCheckIcon } from "@phosphor-icons/react";
+import { usePlayerDevice } from "../player/shared/device";
+import { PrivatePhone, usePrivateSession, PhoneOptions, budget } from "../player/devices/phone/private/Session";
+import { resumeAt } from "../player/devices/phone/private/policy";
 import { privatePicks, isFinished, isInProgress, startTime } from "../lib/privatePlayback";
 import "../styles/vault.css";
 import { EyeIcon, EyeSlashIcon, FunnelIcon } from "@phosphor-icons/react";
@@ -221,10 +224,19 @@ export default function AdultLibrary() {
   const [autoplay,setAutoplay] = useState(false);
   const [currentKey,setCurrentKey] = useState("");
   const suggested = useRef(new Set<string>());
-  const privacy = usePrivatePrivacy(() => void lockNow(), unlocked && section === "long", "long-lock");
+  const phone = usePlayerDevice().device === "phone";
+  const privacy = usePrivatePrivacy(() => void lockNow(), unlocked && (phone || section === "long"), phone ? "ppeelist:phone-lock" : "long-lock");
+  const mobile=usePrivateSession(phone && unlocked,privacy);
+  const [previousKey,setPreviousKey]=useState("");
+  const [mode,setMode]=useState<"order"|"shuffle"|"single">("order");
+  useEffect(()=>{
+    if(!unlocked && phone)privacy.setIncognito(false);
+    if(phone && privacy.incognito){cancelPrivateProgress();setPreviousKey("");suggested.current.clear()}
+  },[phone,unlocked,privacy.incognito,privacy.setIncognito]);
   useEffect(() => {
     if (!unlocked) cancelPrivateProgress();
     if (unlocked && section === "long") return;
+    setPreviousKey("");setMode("order");
     setPanel(null);
     setFolder("");
     setOrder([]);
@@ -234,6 +246,7 @@ export default function AdultLibrary() {
   }, [unlocked, section]);
   const switchSection = (next: "long" | "shorts"): void => {
     setSection(next);
+    if(phone && privacy.incognito)return;
     try { sessionStorage.setItem("ppeelist:space-section", next); } catch { /* ignore */ }
   };
   const [q, setQ] = useState("");
@@ -261,7 +274,7 @@ export default function AdultLibrary() {
   const toggleShowContinue = (): void => {
     setShowContinue(prev => {
       const next = !prev;
-      try { localStorage.setItem(CONTINUE_KEY, next ? "1" : "0"); } catch { /* ignore */ }
+      try { if(!phone || !privacy.incognito)localStorage.setItem(CONTINUE_KEY, next ? "1" : "0"); } catch { /* ignore */ }
       return next;
     });
   };
@@ -296,7 +309,9 @@ export default function AdultLibrary() {
       if (launch.current !== request || getAdultToken() !== token || useUi.getState().viewer !== previous || document.hidden) return;
       if (target.password) rememberPassword(target.dir, target.password);
       const fullPath = join(target.dir, target.name);
-      setSeekTarget(fullPath, startTime(item, at));
+      if(mobile.value?.session.shield)return;
+      setSeekTarget(fullPath, phone ? resumeAt(startTime(item,at),at) : startTime(item, at));
+      if(phone && currentKey!==item.key && !privacy.incognito)setPreviousKey(currentKey);
       setCurrentKey(item.key);
       setPanel(null);
       setActiveItem(null);
@@ -554,9 +569,17 @@ export default function AdultLibrary() {
   }
 
   const position = queue.findIndex(it => it.key === currentKey);
-  const upcoming = position >= 0 && autoplay ? queue[position + 1] : undefined;
+  const upcoming = position >= 0 && autoplay && (!phone || mode!=="single") ? queue[position + 1] : undefined;
   const cinema: Cinema = {
     incognito: privacy.incognito, autoplay, setAutoplay, queue, folders,
+    phone:phone ? {mode, previous:items.find(it=>it.key===previousKey),select(next){
+      setMode(next);setAutoplay(true);
+      if(next==="shuffle"){
+        const tail=queue.filter(it=>it.key!==currentKey);
+        for(let i=tail.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[tail[i],tail[j]]=[tail[j],tail[i]]}
+        setOrder([...queue.filter(it=>it.key===currentKey),...tail].map(it=>it.key));
+      }
+    }}:undefined,
     current: items.find(it => it.key === currentKey),
     busy: !!opening, change: list => setOrder(list.map(it => it.key)),
     play: item => void playItem(item), lock: () => void lockNow(),
@@ -565,11 +588,11 @@ export default function AdultLibrary() {
       play: () => { if (!document.hidden && useUi.getState().viewer) void playItem(upcoming); },
       prewarm: signal => {
         const connection = (navigator as Navigator & {connection?: { saveData?: boolean; effectiveType?: string }}).connection;
-        if (document.hidden || privacy.incognito || connection?.saveData || connection?.effectiveType?.includes("2g")) return;
+        if (document.hidden || (phone && (mobile.value?.session.shield || budget()!=="full")) || privacy.incognito || connection?.saveData || connection?.effectiveType?.includes("2g")) return;
         const session = useUi.getState().viewer;
         const token = getAdultToken();
-        void adult.play(upcoming.key).then(target => {
-          if (!signal?.aborted && !document.hidden && token === getAdultToken() && session === useUi.getState().viewer) {
+        void (phone?adult.play(upcoming.key,signal):adult.play(upcoming.key)).then(target => {
+          if (!signal?.aborted && !document.hidden && !mobile.value?.session.shield && token === getAdultToken() && session === useUi.getState().viewer) {
             return cloudVideo(join(target.dir,target.name), target.password || passwordFor(target.dir), true,undefined,signal);
           }
         }).catch(() => undefined);
@@ -578,6 +601,8 @@ export default function AdultLibrary() {
   };
 
   return (
+    <PrivatePhone.Provider value={mobile.value}>
+    {mobile.curtain}
     <PrivateCinema.Provider value={section === "long" ? cinema : null}>
     <div className="min-h-dvh">
       {privacy.curtain}
@@ -702,8 +727,9 @@ export default function AdultLibrary() {
               <label className="flex min-h-11 items-center justify-between">无痕播放<input type="checkbox" className="size-5" checked={privacy.incognito} onChange={e => { if (e.target.checked) cancelPrivateProgress(); privacy.setIncognito(e.target.checked); }} /></label>
               <p className="text-sm text-muted">保留已有进度，不更新观看记录。主动添加的书签和收藏仍会保存。</p>
               <label className="flex min-h-11 items-center justify-between">切到后台后上锁<select className="field h-11 max-w-32" value={privacy.delay} onChange={e => privacy.changeDelay(Number(e.target.value))}>
-                <option value={30}>30 秒</option><option value={60}>1 分钟</option><option value={300}>5 分钟</option><option value={0}>仅遮挡</option>
+                {phone && <option value={-1}>立即上锁</option>}<option value={30}>30 秒</option><option value={60}>1 分钟</option><option value={300}>5 分钟</option><option value={0}>仅遮挡</option>
               </select></label>
+              <PhoneOptions/>
             </div>}
           </Sheet>}
           {folder && <button className="btn btn-line mb-2 max-w-full" onClick={() => setFolder("")}><FolderIcon/><span className="truncate">{folder}</span><XIcon/></button>}
@@ -844,7 +870,7 @@ export default function AdultLibrary() {
                   return (
                     <div key={item.key}
                       className="group relative flex w-[196px] shrink-0 items-center gap-2 rounded-[10px] bg-surface p-1.5 pr-7 hairline transition-colors hover:border-[var(--line-strong)] sm:w-[218px]">
-                      <button type="button" disabled={!!opening} onClick={() => void playItem(item, item.pos)} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                      <button type="button" disabled={!!opening} onClick={() => void playItem(item, phone ? undefined : item.pos)} className="flex min-w-0 flex-1 items-center gap-2 text-left">
                         <div className="relative h-[38px] w-[58px] shrink-0 overflow-hidden rounded-[6px] bg-bg">
                           {img && <img src={img} alt="" loading="lazy" className="size-full object-cover" />}
                           <span className="absolute inset-x-0 bottom-0 h-[2.5px] bg-black/50">
@@ -1130,6 +1156,6 @@ export default function AdultLibrary() {
       )}
       {viewerWanted && <Suspense fallback={null}><Viewer /></Suspense>}
     </div>
-    </PrivateCinema.Provider>
+    </PrivateCinema.Provider></PrivatePhone.Provider>
   );
 }

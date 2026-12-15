@@ -482,10 +482,10 @@ export const adult = {
     post<{ steps: AdultOrganizeStep[] }>("/ppeelist/adult/organize/plan", { flatten, by_actor }, adultQuery()),
   organizeApply: (steps: AdultOrganizeStep[]) =>
     post<{ done: number; errors?: string[] }>("/ppeelist/adult/organize/apply", { steps }, adultQuery()),
-  storyboard: (key: string) =>
-    get<{ ready: boolean; pending: boolean; dur?: number; frames: AdultStoryboardFrame[] }>("/ppeelist/adult/storyboard", { ...adultQuery(), key }),
-  play: (key: string) =>
-    get<{ dir: string; name: string; password?: string }>("/ppeelist/adult/play", { ...adultQuery(), key }),
+  storyboard: (key: string,signal?:AbortSignal) =>
+    get<{ ready: boolean; pending: boolean; dur?: number; frames: AdultStoryboardFrame[] }>("/ppeelist/adult/storyboard", { ...adultQuery(), key },signal),
+  play: (key: string,signal?:AbortSignal) =>
+    get<{ dir: string; name: string; password?: string }>("/ppeelist/adult/play", { ...adultQuery(), key },signal),
   mpvLinks: (key: string) =>
     get<AdultMPVLinks>("/ppeelist/adult/mpv", { ...adultQuery(), key }),
   strmExport: (mode: "cloud" | "local", local_dir?: string, with_nfo = true) =>

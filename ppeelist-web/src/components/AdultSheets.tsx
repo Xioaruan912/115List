@@ -1,10 +1,11 @@
+import { PrivatePhone } from "../player/devices/phone/private/Session";
 import { MovieActions } from "./PrivateCinema";
 import { bookmarkSeconds, isInProgress } from "../lib/privatePlayback";
 import {
   ArrowCounterClockwiseIcon, ArrowsClockwiseIcon, BellIcon, BookmarkSimpleIcon, BroadcastIcon, CaretLeftIcon, CaretRightIcon, ChatCenteredTextIcon, CheckIcon, CloudArrowDownIcon, CopyIcon, EyeIcon, FilmSlateIcon, FilmStripIcon, FolderOpenIcon, FolderSimpleIcon, HeartIcon, ImageIcon, LinkIcon, ListBulletsIcon, MagnetIcon, MagnifyingGlassIcon, PlayIcon, PlusIcon, SparkleIcon, StarIcon, SubtitlesIcon, TrashIcon, UserIcon, UserPlusIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext,useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import {
@@ -1351,9 +1352,12 @@ export function AdultDetailSheet({ opening, item, allItems, actorGroups, onPlay,
     };
   }, [item, enrichQuery.data]);
 
+  const mobile=useContext(PrivatePhone);
+  const showScenes=!mobile || (!mobile.privacy.incognito && !mobile.covered);
   const sbQuery = useQuery({
+    enabled:showScenes,
     queryKey: ["adult-storyboard", item.key],
-    queryFn: () => adult.storyboard(item.key),
+    queryFn: ctx => mobile?adult.storyboard(item.key,ctx.signal):adult.storyboard(item.key),
     staleTime: 10 * 60_000,
     refetchInterval: q => (q.state.data?.pending ? 3000 : false),
   });
@@ -1819,7 +1823,7 @@ export function AdultDetailSheet({ opening, item, allItems, actorGroups, onPlay,
       )}
 
       {/* 9-frame Storyboard quick jump (auto-loaded, pre-warmed in background) */}
-      {(sbQuery.isPending || sbQuery.data?.pending || (sbQuery.data?.ready && sbQuery.data.frames.length > 0)) && (
+      {showScenes && (sbQuery.isPending || sbQuery.data?.pending || (sbQuery.data?.ready && sbQuery.data.frames.length > 0)) && (
         <div className="mt-4 rounded-[12px] p-3 hairline">
           <p className="flex items-center gap-1.5 text-[12px] font-medium text-muted">
             <FilmStripIcon size={14} />场景预览快跳

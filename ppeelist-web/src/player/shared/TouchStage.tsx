@@ -1,9 +1,15 @@
-import { useRef, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect,useRef, type MouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { mapRotatedDelta, swipeSeekSeconds } from "../../lib/playerPrefs";
 import type { Phase } from "./types";
 import type { TouchBrightnessController } from "./useTouchBrightness";
 
 interface TouchStageProps {
+  precision?: {
+    hold:number;
+    badge:(text:string)=>void;
+    lock:(rate:number)=>void;
+    seek:(st:{fine?:{x:number;at:number}},x:number,y:number,coarse:number,start:number)=>number;
+  };
   rotated: boolean;
   locked: boolean;
   phase: Phase;
@@ -38,7 +44,7 @@ const DOUBLE_TAP_SEEK_SECS = 5;
  * - Left-edge vertical swipe adjusts gesture brightness (no right-side volume swipe)
  */
 export function TouchStage({
-  rotated,
+  precision,rotated,
   locked,
   phase,
   playing,
@@ -75,8 +81,24 @@ export function TouchStage({
     adjust?: "light";
     level?: number;
     side: number;
+    fine?:{x:number;at:number};
+    lockRate?:number;
   } | null>(null);
 
+  const enhanced=!!precision;
+  useEffect(()=>{
+    if(!enhanced)return;
+    const reset=()=>{
+      clearTimeout(holdRef.current.timer);
+      clearTimeout(taps.current.timer);
+      if(holdRef.current.active && videoRef.current)videoRef.current.playbackRate=holdRef.current.prevSpeed;
+      holdRef.current.active=false;
+      swipeRef.current=null;
+      onSetHold2x(false);onSwipeHudChange(null);
+    };
+    document.addEventListener("visibilitychange",reset);
+    return ()=>{document.removeEventListener("visibilitychange",reset);clearTimeout(holdRef.current.timer);clearTimeout(taps.current.timer)};
+  },[enhanced,videoRef,onSetHold2x,onSwipeHudChange]);
   const startHold2x = (): void => {
     if (locked || phase !== "ready" || !playing) return;
     clearTimeout(holdRef.current.timer);
@@ -85,7 +107,8 @@ export function TouchStage({
       if (!v || v.paused || swipeRef.current?.active) return;
       holdRef.current.prevSpeed = v.playbackRate;
       holdRef.current.active = true;
-      v.playbackRate = Math.max(2, speed);
+      v.playbackRate = precision?.hold??Math.max(2, speed);
+      precision?.badge(v.playbackRate+"×");
       onSetHold2x(true);
     }, 350);
   };
@@ -102,6 +125,7 @@ export function TouchStage({
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>): void => {
     if (locked) return;
+    if(precision && !event.isPrimary){finishSwipe(false);return}
     const isTouch = event.pointerType !== "mouse";
     taps.current.touch = isTouch;
     taps.current.shown = visibleRef.current;
@@ -127,11 +151,18 @@ export function TouchStage({
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>): void => {
     const st = swipeRef.current;
-    if (!st || st.pointerId !== event.pointerId || holdRef.current.active) return;
+    if (!st || st.pointerId !== event.pointerId || (!precision && holdRef.current.active)) return;
     const dx = event.clientX - st.x;
     const dy = event.clientY - st.y;
     const { x: localX, y: localY } = mapRotatedDelta(dx, dy, rotated);
-    if (touchBrightness.sideGestures && !st.active && !st.adjust && Math.abs(localY) > 14 && Math.abs(localY) > Math.abs(localX) * 1.15 && st.side < 0.28) {
+    if(precision && holdRef.current.active){
+      const rate=Math.min(3,Math.max(1.25,precision.hold-Math.trunc(localY/36)*.25));
+      if(videoRef.current)videoRef.current.playbackRate=rate;
+      st.lockRate=localX>62?rate:undefined;
+      precision.badge(rate+"×"+(st.lockRate?" · 松手锁定":""));
+      return;
+    }
+    if (touchBrightness.sideGestures && !st.active && !st.adjust && Math.abs(localY) > 14 && Math.abs(localY) > Math.abs(localX) * 1.15 && (precision ? st.side>.055 && st.side<.17 : st.side < 0.28)) {
       clearTimeout(holdRef.current.timer);
       st.adjust = "light";
       st.level = touchBrightness.beginGesture();
@@ -159,7 +190,7 @@ export function TouchStage({
     }
     if (dur <= 0) return;
     const delta = swipeSeekSeconds(dx, dy, rotated, dur);
-    const target = Math.min(Math.max(0, dur - 0.5), Math.max(0, st.startTime + delta));
+    const target = Math.min(Math.max(0, dur - 0.5), Math.max(0, precision?precision.seek(st,localX,localY,st.startTime+delta,st.startTime):st.startTime + delta));
     st.target = target;
     const hud = { target, delta: Math.round(target - st.startTime) };
     swipeHudRef.current = hud;
@@ -167,8 +198,12 @@ export function TouchStage({
   };
 
   const finishSwipe = (commit: boolean): void => {
-    endHold2x();
     const st = swipeRef.current;
+    if(precision && holdRef.current.active){
+      swipeCommitAt.current=Date.now();
+      if(commit && st?.lockRate){holdRef.current.prevSpeed=st.lockRate;precision.lock(st.lockRate)}
+    }
+    endHold2x();
     swipeRef.current = null;
     if (st?.adjust === "light") {
       swipeCommitAt.current = Date.now();
@@ -176,7 +211,7 @@ export function TouchStage({
     }
     if (st?.active) {
       const target = st.target ?? swipeHudRef.current?.target ?? null;
-      if (commit && target !== null) {
+      if (commit && target !== null && (!precision || target!==st.startTime)) {
         onSeekTo(target);
       }
       swipeCommitAt.current = Date.now();

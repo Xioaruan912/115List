@@ -22,7 +22,7 @@ import type { SpaceAdapter, VideoPlayerProps } from "../../shared/types";
  * - ToolsMenu includes gesture brightness toggle + reset
  */
 export function PhoneTransportBar({
-  core,
+  core,controls,
   space,
   props,
   cssLandscape,
@@ -32,6 +32,7 @@ export function PhoneTransportBar({
   onToggleFullscreen,
 }: {
   core: MediaCore;
+  controls?: {bar:React.ReactNode;more:boolean};
   space: SpaceAdapter;
   props: VideoPlayerProps;
   cssLandscape: boolean;
@@ -58,12 +59,12 @@ export function PhoneTransportBar({
       transition={spring.snappy}
     >
       <div style={{ pointerEvents: core.visible ? "auto" : "none" }}>
-        {space.renderTopQueueBar?.({
+        {controls?controls.bar:space.renderTopQueueBar?.({
           closeAllMenus: core.closeAllMenus,
           pauseVideo: () => core.ref.current?.pause(),
           openQueue: () => core.setQueueOpen(true),
         })}
-        {core.duration > 0 && (
+        {!controls && core.duration > 0 && (
           <div className="transport-status pointer-events-none hidden items-center justify-between gap-3 text-[13px] text-white/75">
             <span className="truncate">{core.size ? core.size.replace("×", " × ") : "视频"}{core.speed !== 1 && " · " + core.speed + "×"}</span>
             <span className="shrink-0 tabular">{Math.min(100, Math.floor(core.time / core.duration * 100))}%</span>
@@ -83,8 +84,8 @@ export function PhoneTransportBar({
           onPreview={core.setScrubPreview}
           onSeek={core.seekTo}
         />
-        <div className="transport-line flex flex-wrap items-center gap-0.5 text-white sm:flex-nowrap sm:gap-1">
-          <div className="transport-play flex items-center gap-0.5">
+        <div style={controls?{flexWrap:"wrap"}:undefined} className="transport-line flex flex-wrap items-center gap-0.5 text-white sm:flex-nowrap sm:gap-1">
+          <div style={controls?{flex:"0 1 auto",gap:0}:undefined} className="transport-play flex items-center gap-0.5">
             <IconButton label={core.playing ? "暂停" : "播放"} active={!core.playing} onClick={core.toggle}>
               <AnimatePresence mode="popLayout" initial={false}>
                 <motion.span key={core.playing ? "pause" : "play"} initial={{ scale: 0.4, opacity: 0, rotate: -40 }} animate={{ scale: 1, opacity: 1, rotate: 0 }} exit={{ scale: 0.4, opacity: 0 }} transition={spring.pop}>
@@ -122,6 +123,9 @@ export function PhoneTransportBar({
 
           <span className="transport-space flex-1" />
 
+          {controls && <IconButton label={isFullscreenActive ? "退出全屏" : "全屏"} onClick={onToggleFullscreen}>{isFullscreenActive ? <CornersInIcon size={19}/> : <CornersOutIcon size={19}/>}</IconButton>}
+          {(!controls || controls.more) && <>
+          {controls && <span aria-hidden className="basis-full"/>}
           {space.danmaku && (
             <DanmakuMenu
               open={core.danmakuMenu}
@@ -278,9 +282,10 @@ export function PhoneTransportBar({
             <LockSimpleIcon size={18} />
           </IconButton>
 
-          <IconButton label={isFullscreenActive ? "退出全屏" : "全屏"} onClick={onToggleFullscreen}>
+          </>}
+          {!controls && <IconButton label={isFullscreenActive ? "退出全屏" : "全屏"} onClick={onToggleFullscreen}>
             {isFullscreenActive ? <CornersInIcon size={19} /> : <CornersOutIcon size={19} />}
-          </IconButton>
+          </IconButton>}
         </div>
       </div>
     </motion.div>

@@ -13,7 +13,10 @@ import {
 } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PrivatePhone,budget,hidePrivate } from "../../devices/phone/private/Session";
+import {fineSeek} from "../../devices/phone/private/policy";
+import {useShortZoom} from "../../devices/phone/private/useShortZoom";
+import { useContext,useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { adultImageSrc } from "../../../api/adult";
 import type { CloudQuality } from "../../../api/fs";
@@ -109,6 +112,11 @@ export function PrivateShortsPlayer({
   const client = useQueryClient();
   const reducedMotion = useReducedMotion();
   const { device } = usePlayerDevice();
+  const mobile=useContext(PrivatePhone);
+  const phone=device==="phone"?mobile?.session:undefined;
+  const options=phone?.get();
+  const covered=!!phone && !!mobile?.covered;
+  const left=options?.hand==="left";
   const allowTouchBrightness = device !== "pc";
   const [playlistItems, setPlaylistItems] = useState<ShortItem[]>(initialItems);
   const [activeTagFeed, setActiveTagFeed] = useState<string>("");
@@ -119,11 +127,11 @@ export function PrivateShortsPlayer({
   const prevItem = items.length > 1 ? items[(index - 1 + items.length) % items.length] : null;
   const nextItem = items.length > 1 ? items[(index + 1) % items.length] : null;
 
-  const [loop, setLoop] = useState(loadShortsLoop);
+  const [loop, setLoop] = useState(()=>options?.loop??loadShortsLoop());
   const [queueOpen, setQueueOpen] = useState(false);
   const [locked, setLocked] = useState(false);
-  const [brightness, setBrightness] = useState(1);
-  const [sideGestures, setSideGestures] = useState(true);
+  const [brightness, setBrightness] = useState(phone?.level??1);
+  const [sideGestures, setSideGestures] = useState(options?.light??true);
   const resumeQueue = useRef(false);
   const direction = useRef(1);
   const lastSwipe = useRef(0);
@@ -138,11 +146,12 @@ export function PrivateShortsPlayer({
       }
     };
   }, [current?.key, incognito, onSignal]);
-  const [cleanMode, setCleanMode] = useState(false);
-  const [speed, setSpeed] = useState(() => loadSpeed(SHORT_SPEEDS, 1,":short"));
-  const [fitMode, setFitMode] = useState<VideoFit>(() => loadFit("short"));
-  const [{ volume, muted }, setSound] = useState(()=>loadSound(":short"));
-  const [qualityPref, setQualityPref] = useState(preferredQuality);
+  const [cleanMode, updateClean] = useState(options?.clean??false);
+  const setCleanMode=(clean:boolean)=>{updateClean(clean);phone?.set({clean})};
+  const [speed, setSpeed] = useState(() => options?.shortSpeed??loadSpeed(SHORT_SPEEDS, 1,":short"));
+  const [fitMode, setFitMode] = useState<VideoFit>(() => options?.tall??loadFit("short"));
+  const [{ volume, muted }, setSound] = useState(()=>phone?.sound()??loadSound(":short"));
+  const [qualityPref, setQualityPref] = useState(()=>phone?preferredQualityFor("phone-short"):preferredQuality());
   const [localSaver, setLocalSaver] = useState(loadShortsSaver);
   const dataSaver = configuredSaver ?? localSaver;
   const originOnly = !dataSaver && qualityPref === "origin";
@@ -221,11 +230,13 @@ export function PrivateShortsPlayer({
     light: number;
     baseTime: number;
     edge: boolean;
+    fine?:{x:number;at:number};
     samples: Array<{ pos: number; t: number }>;
   } | null>(null);
   const tapRef = useRef<{ at: number; timer: number }>({ at: 0, timer: 0 });
   const holdRef = useRef<{ timer: number; active: boolean }>({ timer: 0, active: false });
   const trackRef = useRef<HTMLDivElement>(null);
+  const precision=useRef<{x:number;y:number;fine?:{x:number;at:number}}>({x:0,y:0});
   const progressInput = useRef<HTMLInputElement>(null);
   const wheelRef = useRef({ sum: 0, last: 0, lockUntil: 0 });
   const pendingSeekRef = useRef<{ identity: string; seconds: number } | null>(
@@ -297,6 +308,18 @@ export function PrivateShortsPlayer({
     };
   }, []);
 
+  const fitKey=(naturalSize.w && naturalSize.h?naturalSize.w>naturalSize.h:(current?.width??0)>(current?.height??0))?"wide":"tall";
+  const fitOrientation=useRef(fitKey);
+  fitOrientation.current=fitKey;
+  useEffect(()=>{
+    if(!phone || !("mediaSession" in navigator) || typeof MediaMetadata==="undefined")return;
+    const neutral=new MediaMetadata({title:"视频播放"});
+    if(!covered)navigator.mediaSession.metadata=neutral;
+    return ()=>{if(navigator.mediaSession.metadata===neutral)navigator.mediaSession.metadata=null};
+  },[phone,covered]);
+  const zoom=useShortZoom(!!phone,videoRef,identity,landscape,!!options?.smartCrop && !incognito && !dataSaver && fitMode==="contain",hasFrame && !covered && playing && !waiting);
+  useEffect(()=>{if(phone)setFitMode(phone.get()[fitKey])},[phone,identity,fitKey]);
+  useEffect(()=>{if(covered){setSound(s=>({...s,muted:true}));resumeQueue.current=false;wantsPlayback.current=false}},[covered]);
   // A delayed single tap or hold must never act on a different clip.
   useEffect(() => {
     const cancelGestures = () => {
@@ -362,7 +385,7 @@ export function PrivateShortsPlayer({
   const toggleDataSaver = (): void => {
     readTime(videoRef.current);
     const next = !dataSaver;
-    saveShortsSaver(next);
+    if(!phone)saveShortsSaver(next);
     setLocalSaver(next);
     onDataSaverChange?.(next);
     setNotice(next ? "已开启省流模式" : "已关闭省流模式");
@@ -402,9 +425,10 @@ export function PrivateShortsPlayer({
   const settleTrack = (delta = 0, duration = 155) => {
     const node = track.current;
     const target = -delta * (landscape ? vw : vh);
+    if(phone && delta && videoRef.current){videoRef.current.muted=true;videoRef.current.pause()}
     const commit = () => {
       resetTrack();
-      if (delta && !document.hidden) flushSync(() => {
+      if (delta && !document.hidden && !phone?.shield) flushSync(() => {
         setHasFrame(false);
         go(delta);
       });
@@ -429,7 +453,7 @@ export function PrivateShortsPlayer({
       const next = { ...state, muted: !state.muted };
       const v = videoRef.current;
       if (v) { v.muted = next.muted; v.volume = next.volume; }
-      if(!incognito)saveSound(next,":short");
+      if(phone)phone.hear(next.muted);else if(!incognito)saveSound(next,":short");
       setNotice(next.muted ? "已静音" : "已开启声音");
       return next;
     });
@@ -441,19 +465,19 @@ export function PrivateShortsPlayer({
     setSound(next);
     const v = videoRef.current;
     if (v) { v.volume = next.volume; v.muted = next.muted; }
-    if(!incognito)saveSound(next,":short");
+    if(phone)phone.hear(next.muted);else if(!incognito)saveSound(next,":short");
   }, []);
 
   const applyFit = useCallback((next: VideoFit) => {
     setFitMode(next);
-    if(!incognito)saveFit("short", next);
+    if(phone)phone.set({[fitOrientation.current]:next});else if(!incognito)saveFit("short", next);
     setNotice(next === "cover" ? "画面：铺满全屏" : "画面：完整适应");
   }, []);
 
   const toggleFit = useCallback(() => {
     setFitMode(cur => {
       const next: VideoFit = cur === "contain" ? "cover" : "contain";
-      if(!incognito)saveFit("short", next);
+      if(phone)phone.set({[fitOrientation.current]:next});else if(!incognito)saveFit("short", next);
       setNotice(next === "cover" ? "画面：铺满全屏" : "画面：完整适应");
       return next;
     });
@@ -461,7 +485,7 @@ export function PrivateShortsPlayer({
 
   const applySpeed = useCallback((nextSpeed: number) => {
     setSpeed(nextSpeed);
-    if(!incognito)saveSpeed(nextSpeed,":short");
+    if(phone)phone.set({shortSpeed:nextSpeed});else if(!incognito)saveSpeed(nextSpeed,":short");
     if (videoRef.current) videoRef.current.playbackRate = nextSpeed;
     setNotice(`播放速度 ${nextSpeed}×`);
   }, []);
@@ -470,7 +494,7 @@ export function PrivateShortsPlayer({
     setSpeed(cur => {
       const idx = SHORT_SPEEDS.indexOf(cur as (typeof SHORT_SPEEDS)[number]);
       const next = SHORT_SPEEDS[((idx >= 0 ? idx : 1) + 1) % SHORT_SPEEDS.length];
-      if(!incognito)saveSpeed(next,":short");
+      if(phone)phone.set({shortSpeed:next});else if(!incognito)saveSpeed(next,":short");
       if (videoRef.current) videoRef.current.playbackRate = next;
       setNotice(`播放速度 ${next}×`);
       return next;
@@ -480,7 +504,7 @@ export function PrivateShortsPlayer({
   const toggleLoop = useCallback(() => {
     setLoop(prev => {
       const next = !prev;
-      saveShortsLoop(next);
+      if(phone)phone.set({loop:next});else saveShortsLoop(next);
       setNotice(next ? "单条循环" : "播完自动连播");
       return next;
     });
@@ -495,7 +519,7 @@ export function PrivateShortsPlayer({
     setQualityPref(pref);
     setSettingsDrawer(false);
     if (!recovery) {
-      try { if(!incognito)localStorage.setItem(qualityKey("short"), pref); } catch { /* ignore */ }
+      try { if(!incognito)localStorage.setItem(qualityKey(phone?"phone-short":"short"), pref); } catch { /* ignore */ }
     }
     setNotice(pref === "origin" ? "已切换：原画直连" : !pref || pref === "auto" ? "已开启智能自适应清晰度" : `已切换：${pref}`);
   };
@@ -561,7 +585,7 @@ export function PrivateShortsPlayer({
 
   // Protect the active buffer first. Rapid swipes never start a speculative
   // decoder, and changing direction drops the old neighbour immediately.
-  const streamHealthy = playing && hasFrame && !waiting && !failed && !blocked && !queueOpen
+  const streamHealthy = (!phone || (!covered && scrubTime===null)) && playing && hasFrame && !waiting && !failed && !blocked && !queueOpen
     && (bufferedEnd - time >= 3 || (duration > 0 && bufferedEnd >= duration - .2));
   useEffect(() => {
     if (dataSaver || incognito || !current || !streamHealthy || items.length <= 1 || document.hidden) return;
@@ -575,7 +599,7 @@ export function PrivateShortsPlayer({
     };
     const run = async () => {
       const v = videoRef.current;
-      const level = preloadLevel();
+      const level = phone?budget():preloadLevel();
       if (!v || v.paused || v.seeking || document.hidden || level === "off" || ctrl.signal.aborted) return;
       if (bufferAhead(v) < Math.min(3, v.duration - v.currentTime - .2)) return;
       const [target] = warmPlan(items.length, index, direction.current);
@@ -588,6 +612,10 @@ export function PrivateShortsPlayer({
           candidate = new ShortStandby(spare.current, near, info, qualityPref);
           standby.current = candidate;
           await candidate.prepare(near.size);
+          if(phone && !ctrl.signal.aborted && !document.hidden && !phone.shield && items.length>2 && budget()==="full"){
+            const farther=items[(index+direction.current*2+items.length)%items.length];
+            if(farther && farther.key!==current.key && bufferAhead(v)>4)await getPlay(farther,ctrl.signal).catch(()=>undefined);
+          }
         } else if (!originOnly) {
           await prefetchHlsSegments(info.ticket, info.qualities, qualityPref, 1, ctrl.signal);
         }
@@ -602,7 +630,7 @@ export function PrivateShortsPlayer({
       connection?.removeEventListener?.("change", stop);
       stop();
     };
-  }, [incognito, dataSaver, streamHealthy, identity, index, items, qualityPref, getPlay, originOnly]);
+  }, [phone,incognito, dataSaver, streamHealthy, identity, index, items, qualityPref, getPlay, originOnly]);
 
   // Mid-clip stall rescue: downgrade fixed high bitrate to ABR auto if buffering stalls.
   useEffect(() => {
@@ -622,7 +650,7 @@ export function PrivateShortsPlayer({
   const applyMetadata = (v: HTMLVideoElement) => {
     readyIdentity.current = identity;
     v.volume = volume;
-    v.muted = muted;
+    v.muted = !!phone?.shield || muted;
     v.playbackRate = speed;
     const dur = v.duration || current.duration || 0;
     setDuration(dur);
@@ -674,9 +702,9 @@ export function PrivateShortsPlayer({
 
     const start = () => {
       v.volume = volume;
-      v.muted = muted;
+      v.muted = !!phone?.shield || muted;
       v.playbackRate = speed;
-      if (!wantsPlayback.current || document.hidden) { setWaiting(false); return; }
+      if (!wantsPlayback.current || document.hidden || phone?.shield) { setWaiting(false); return; }
       v.play().catch((err: unknown) => {
         if (!cancelled && err instanceof DOMException && err.name === "NotAllowedError") {
           setBlocked(true);
@@ -920,7 +948,7 @@ export function PrivateShortsPlayer({
         togglePlay();
       } else if (k === "m") { e.preventDefault(); toggleMute(); }
       else if (k === "l") { e.preventDefault(); void toggleStar(); }
-      else if (k === "c") { e.preventDefault(); setCleanMode(v => !v); }
+      else if (k === "c") { e.preventDefault(); setCleanMode(!cleanMode); }
       else if (k === "r") { e.preventDefault(); toggleLoop(); }
       else if (k === "s") { e.preventDefault(); cycleSpeed(); }
       else if (k === "f") { e.preventDefault(); toggleFit(); }
@@ -972,7 +1000,7 @@ export function PrivateShortsPlayer({
       const v = videoRef.current;
       if (!v || v.paused) return;
       holdRef.current.active = true;
-      v.playbackRate = 2;
+      v.playbackRate = options?.hold??2;
       setHold2x(true);
     }, 350);
   };
@@ -1024,7 +1052,7 @@ export function PrivateShortsPlayer({
   }, [client, incognito]);
 
   const onStageClick = (e: React.MouseEvent): void => {
-    if (holdRef.current.active) return;
+    if (phone?.shield || holdRef.current.active) return;
     if (settingsDrawer) { setSettingsDrawer(false); return; }
     const now = Date.now();
     if (now - tapRef.current.at < 260) {
@@ -1032,12 +1060,19 @@ export function PrivateShortsPlayer({
       tapRef.current.at = 0;
       const x = e.clientX || vw / 2;
       const y = e.clientY || vh / 2;
+      if(phone){
+        if(zoom.zoomed()){zoom.reset();return}
+        if(options?.action==="pause"){togglePlay();return}
+        if(options?.action==="seek"){seekBy((landscape?y/vh:x/vw)<.5?-5:5);return}
+        if(options?.action==="off")return;
+      }
       void toggleStar(true);
       setHeartPop({ id: now, x, y });
       return;
     }
+    if(phone && options?.action==="off" && !zoom.zoomed()){togglePlay();return}
     tapRef.current.at = now;
-    if (!playing && !waiting) {
+    if (!phone && !playing && !waiting) {
       togglePlay();
       return;
     }
@@ -1079,6 +1114,8 @@ export function PrivateShortsPlayer({
       : (activeQuality?.name ?? "");
   const canSwitchQuality = !dataSaver && !!playInfo && (originOnly || (playInfo.qualities?.length ?? 0) > 1 || ((playInfo.qualities?.length ?? 0) >= 1 && !!playInfo.origin_url));
   const thumbUrl = current.thumb ? adultImageSrc(current.thumb) : "";
+  const showNeighbor=!dataSaver && (!phone || (!incognito && !covered && budget()!=="off"));
+  const placeholder=phone && !covered?<div aria-hidden className="grid size-full place-items-center bg-[#101012] text-white/50"><PlayIcon size={32} weight="fill"/></div>:null;
   const shownTime = scrubTime ?? time;
   const pct = duration > 0 ? Math.min(1, Math.max(0, shownTime / duration)) : 0;
   const bufPct = duration > 0 ? Math.min(1, Math.max(0, bufferedEnd / duration)) : 0;
@@ -1086,7 +1123,7 @@ export function PrivateShortsPlayer({
   const isHorizontalClip = (naturalSize.w > naturalSize.h && naturalSize.h > 0)
     || ((current.width ?? 0) > (current.height ?? 0) && (current.height ?? 0) > 0);
   const scrubDelta = scrubTime !== null && scrubBaseTime !== null ? Math.round(scrubTime - scrubBaseTime) : null;
-  const isDesktop = vw >= 640;
+  const isDesktop = !phone && vw >= 640;
   // Use the letterbox below widescreen footage when the phone has enough room.
   const belowFrame = !isDesktop && !landscape && !cleanMode && fitMode === "contain"
     && isHorizontalClip && vh / 2 - vw * 0.32 >= 270;
@@ -1099,13 +1136,19 @@ export function PrivateShortsPlayer({
           ? { left: (vw - vh) / 2, top: (vh - vw) / 2, width: vh, height: vw, rotate: 90 }
           : { left: 0, top: 0, width: vw, height: vh, rotate: 0 }}
         initial={false}
-        transition={spring.soft}
+        transition={phone && reducedMotion?{duration:0}:spring.soft}
         onTouchStart={e => {
           if (locked || queueOpen || tagDrawer || batchDrawer || settingsDrawer || scrubTime !== null) return;
           if (e.target instanceof Element && e.target.closest("button, input, [role=slider]")) return;
           const t = e.touches[0];
           if (!t) return;
           settling.current?.finish();
+          if(zoom.start(e.touches)){
+            endHold();gestureRef.current=null;resetTrack();
+            if(e.touches.length>1)clearTimeout(tapRef.current.timer);
+            return;
+          }
+          if(phone && (t.clientX<20 || t.clientX>vw-20 || t.clientY<18 || t.clientY>vh-20))return;
           gestureRef.current = {
             x: t.clientX,
             y: t.clientY,
@@ -1118,15 +1161,18 @@ export function PrivateShortsPlayer({
           startHold();
         }}
         onTouchMove={e => {
+          if(zoom.move(e.touches))return;
+          if(phone && holdRef.current.active)return;
           const st = gestureRef.current;
           const t = e.touches[0];
           if (!st || !t || tagDrawer || batchDrawer || settingsDrawer) return;
           const local = mapRotatedDelta(t.clientX - st.x, t.clientY - st.y, landscape);
           if (!st.axis && (Math.abs(local.x) > 12 || Math.abs(local.y) > 12)) {
             clearTimeout(holdRef.current.timer);
+            if(phone && Math.abs(Math.abs(local.y)-Math.abs(local.x))<5 && Math.max(Math.abs(local.y),Math.abs(local.x))<30)return;
             st.axis = Math.abs(local.y) >= Math.abs(local.x) ? "v" : "h";
             if (allowTouchBrightness && st.axis === "v" && sideGestures && !landscape && !cleanMode && !st.edge) {
-              if (st.x < vw * .2) st.axis = "light";
+              if (phone ? st.x<vw*.135 && Math.abs(local.y)>Math.abs(local.x)*1.8 : st.x < vw * .2) st.axis = "light";
             }
             if (st.axis === "h" && !st.edge && duration >= 8) {
               setScrubBaseTime(st.baseTime);
@@ -1134,6 +1180,7 @@ export function PrivateShortsPlayer({
           }
           if (allowTouchBrightness && st.axis === "light") {
             const level = Math.max(.2, Math.min(1, st.light - local.y / (vh * .5)));
+            if(phone)phone.level=level;
             setBrightness(level);
             setNotice(`画面亮度 ${Math.round(level*100)}%`);
           } else if (st.axis === "v") {
@@ -1143,12 +1190,13 @@ export function PrivateShortsPlayer({
             moveTrack(items.length > 1 ? Math.max(-stageH, Math.min(stageH, local.y)) : rubberband(local.y, stageH));
           } else if (st.axis === "h" && !st.edge && duration >= 8) {
             const deltaSec = swipeSeekSeconds(local.x, 0, false, duration);
-            const target = Math.min(duration, Math.max(0, st.baseTime + deltaSec));
+            const target = Math.min(duration, Math.max(0, phone?fineSeek(st,local.x,local.y,st.baseTime+deltaSec,st.baseTime):st.baseTime + deltaSec));
             scrubValRef.current = target;
             setScrubTime(target);
           }
         }}
         onTouchEnd={e => {
+          zoom.end();
           endHold();
           const st = gestureRef.current;
           gestureRef.current = null;
@@ -1164,7 +1212,8 @@ export function PrivateShortsPlayer({
           }
           if (st.axis === "h") {
             const target = scrubValRef.current;
-            if (target !== null) commitSeek(target);
+            if (target !== null && (!phone || target!==st.baseTime)) commitSeek(target);
+            scrubValRef.current=null;
             setScrubTime(null);
             setScrubBaseTime(null);
             return;
@@ -1178,6 +1227,7 @@ export function PrivateShortsPlayer({
           settleTrack();
         }}
         onTouchCancel={() => {
+          zoom.end();
           if (!gestureRef.current) return;
           endHold();
           gestureRef.current = null;
@@ -1190,13 +1240,13 @@ export function PrivateShortsPlayer({
         <div ref={track} className="absolute inset-0 touch-none" style={{ filter: !allowTouchBrightness || brightness === 1 ? undefined : `brightness(${brightness})` }}>
           {items.length > 1 && (
             <div className="pointer-events-none absolute inset-x-0 -top-full h-full">
-              {!dataSaver && <NeighborSlide item={prevItem} fitMode={fitMode} />}
+              {showNeighbor && (!phone || prevItem?.thumb)?<NeighborSlide item={prevItem} fitMode={fitMode} />:placeholder}
             </div>
           )}
 
           {/* Current Clip Stage */}
           <div className="relative size-full overflow-hidden bg-black">
-            {thumbUrl && (
+            {thumbUrl && (!phone || !hasFrame) && (
               <img src={thumbUrl} alt="" aria-hidden className="pointer-events-none absolute inset-0 size-full scale-110 object-cover opacity-28 blur-lg" />
             )}
 
@@ -1212,8 +1262,8 @@ export function PrivateShortsPlayer({
                 onLoadedMetadata={e => { if (playInfo) applyMetadata(e.currentTarget); }}
                 onLoadedData={() => setHasFrame(true)}
                 onPlay={e => {
-                  if (document.hidden) { e.currentTarget.pause(); return; }
-                  e.currentTarget.playbackRate = holdRef.current.active ? 2 : speed;
+                  if (document.hidden || phone?.shield || (phone && (!!settling.current?.delta || !wantsPlayback.current))) { e.currentTarget.pause(); return; }
+                  e.currentTarget.playbackRate = holdRef.current.active ? (options?.hold??2) : speed;
                   setPlaying(true);
                   setBlocked(false);
                 }}
@@ -1250,7 +1300,7 @@ export function PrivateShortsPlayer({
                 }}
                 onEnded={() => {
                   if (playInfo) { explicitSeek.current = null; markWatchedOnce(current.key); recordPosition(0); }
-                  if (!loop && !document.hidden && !queueOpen && !settling.current?.delta) go(1);
+                  if (!loop && !document.hidden && !phone?.shield && !queueOpen && !settling.current?.delta) go(1);
                 }}
                 onError={() => {
                   if (playInfo && !hlsRef.current && videoRef.current?.getAttribute("src")) nativeErrorRef.current?.();
@@ -1259,6 +1309,7 @@ export function PrivateShortsPlayer({
             ) : (
               <video key={i} ref={spare} playsInline muted preload="none" aria-hidden="true" className="pointer-events-none absolute size-px opacity-0" />
             )))}
+            {!thumbUrl && !hasFrame && !failed && phone && <div className="pointer-events-none absolute inset-0">{placeholder}</div>}
             {/* Cover-to-Frame Crossfade Overlay */}
             {thumbUrl && !failed && (
               <img
@@ -1266,6 +1317,7 @@ export function PrivateShortsPlayer({
                 src={thumbUrl}
                 alt=""
                 aria-hidden
+                style={phone && reducedMotion?{transition:"none"}:undefined}
                 className={`pointer-events-none absolute inset-0 size-full transition-opacity duration-200 ${fitMode === "cover" ? "object-cover" : "object-contain"} ${hasFrame ? "opacity-0" : "opacity-100"}`}
               />
             )}
@@ -1275,14 +1327,14 @@ export function PrivateShortsPlayer({
               className="absolute inset-0"
               onClick={onStageClick}
               onPointerDown={e => { if (e.pointerType === "mouse") startHold(); }}
-              onPointerUp={endHold}
-              onPointerLeave={endHold}
+              onPointerUp={e=>{if(!phone || e.pointerType==="mouse")endHold()}}
+              onPointerLeave={e=>{if(!phone || e.pointerType==="mouse")endHold()}}
             />
           </div>
 
           {items.length > 1 && (
             <div className="pointer-events-none absolute inset-x-0 top-full h-full">
-              {!dataSaver && <NeighborSlide item={nextItem} fitMode={fitMode} />}
+              {showNeighbor && (!phone || nextItem?.thumb)?<NeighborSlide item={nextItem} fitMode={fitMode} />:placeholder}
             </div>
           )}
         </div>
@@ -1310,7 +1362,7 @@ export function PrivateShortsPlayer({
               >
                 {landscape ? <CaretLeftIcon size={19} weight="bold" /> : <XIcon size={19} />}
               </button>
-              {onLock && <button type="button" className="h-11 shrink-0 rounded-full bg-black/55 px-3 text-sm" onClick={()=>window.dispatchEvent(new Event("private-hide"))}>隐藏</button>}
+              {onLock && <button type="button" style={phone && (locked || settingsDrawer || tagDrawer || batchDrawer || queueOpen)?{visibility:"hidden"}:undefined} className="h-11 shrink-0 rounded-full bg-black/55 px-3 text-sm" onClick={()=>window.dispatchEvent(new Event("private-hide"))}>隐藏</button>}
               <button type="button" aria-label="播放队列" title="播放队列与收藏夹" onClick={openQueue}
                 className="flex h-10 shrink-0 items-center gap-1 rounded-full bg-black/55 px-2 text-xs text-white tabular">
                 <ListBulletsIcon className={incognito ? "text-accent" : ""} size={16} />{index + 1} / {items.length}
@@ -1419,7 +1471,7 @@ export function PrivateShortsPlayer({
               className="pointer-events-none absolute left-1/2 top-18 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-black/80 px-4 py-1.5 text-[13px] font-medium text-accent backdrop-blur-xl"
               initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
             >
-              <FastForwardIcon size={15} weight="fill" />2× 倍速播放中
+              <FastForwardIcon size={15} weight="fill" />{options?.hold??2}× 倍速播放中
             </motion.div>
           )}
         </AnimatePresence>
@@ -1432,7 +1484,7 @@ export function PrivateShortsPlayer({
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.14)" }}
               initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0 }}
             >
-              {!dataSaver && playInfo && !failed && <ShortPreview
+              {!dataSaver && (!phone || (!incognito && !covered && budget()==="full")) && playInfo && !failed && <ShortPreview
                 src={usingOrigin ? apiBase + playInfo.origin_url : resolveCloudStream(playInfo.ticket, playInfo.qualities, sourcePref).playlistUrl}
                 hls={!usingOrigin} time={scrubTime} />}
               <span className="text-accent">{formatClock(scrubTime)}</span>
@@ -1519,8 +1571,8 @@ export function PrivateShortsPlayer({
 
         {/* Right-Side Action Rail + Explicit Up/Down Switchers */}
         {!cleanMode && (
-          <div className="absolute bottom-28 right-3 z-20 flex flex-col items-center gap-3 sm:bottom-24 sm:right-5">
-            {items.length > 1 && !landscape && !failed && (
+          <div style={phone?{left:left?12:"auto",right:left?"auto":12,bottom:"max(5rem,env(safe-area-inset-bottom))",maxHeight:"calc(100% - 10rem)",overflowY:"auto",gap:8}:undefined} className="absolute bottom-28 right-3 z-20 flex flex-col items-center gap-3 sm:bottom-24 sm:right-5">
+            {items.length > 1 && !landscape && !failed && (!phone || vh>vw) && (
               <div role="group" aria-label="切换短视频" className="flex flex-col gap-1.5 pb-1 sm:gap-2">
                 <button type="button" onClick={() => go(-1)} aria-label="上一条" title="上一条 (↑)"
                   className="grid size-11 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md hover:bg-white/20">
@@ -1567,12 +1619,12 @@ export function PrivateShortsPlayer({
 
         {/* Bottom Info + Scrubber */}
         {!cleanMode && (
-          <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-14 pr-20 sm:px-6 sm:pr-24">
+          <div style={left?{paddingLeft:80,paddingRight:16}:undefined} className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-14 pr-20 sm:px-6 sm:pr-24">
             <p className="line-clamp-2 text-[15.5px] font-medium leading-snug text-white">{formatShortTitle(current)}</p>
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[13px] text-white/75 tabular">
               {current.date && <span>{current.date}</span>}
-              {current.size ? <span>· {formatBytes(current.size)}</span> : null}
-              {tags.map(t => (
+              {current.size ? <span>{!phone || current.date?"· ":""}{formatBytes(current.size)}</span> : null}
+              {(phone?tags.slice(0,3):tags).map(t => (
                 <button key={t} type="button" onClick={() => switchToTagFeed(t)}
                   className="rounded-full bg-white/16 px-2.5 py-0.5 text-[12.5px] text-white transition-colors hover:bg-accent hover:text-accent-ink">
                   #{prettyShortTag(t)}
@@ -1586,6 +1638,7 @@ export function PrivateShortsPlayer({
               </button>
               <div
                 ref={trackRef}
+                style={phone?{height:44,display:duration>0 && duration<6?"none":undefined}:undefined}
                 className="group/sbar relative flex h-8 min-w-0 flex-1 cursor-pointer touch-none items-center rounded-md has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-accent"
                 onTouchStart={e => e.stopPropagation()}
                 onTouchMove={e => e.stopPropagation()}
@@ -1600,6 +1653,7 @@ export function PrivateShortsPlayer({
                   progressInput.current?.focus({ preventScroll: true });
                   e.currentTarget.setPointerCapture(e.pointerId);
                   setScrubBaseTime(videoRef.current?.currentTime ?? 0);
+                  precision.current={x:e.clientX,y:e.clientY};
                   scrubValRef.current = r * duration;
                   setScrubTime(scrubValRef.current);
                 }}
@@ -1608,7 +1662,9 @@ export function PrivateShortsPlayer({
                   e.stopPropagation();
                   const r = ratioAtPointer(e.clientX, e.clientY);
                   if (r !== null) {
-                    scrubValRef.current = r * duration;
+                    const st=precision.current;
+                    const d=mapRotatedDelta(e.clientX-st.x,e.clientY-st.y,landscape);
+                    scrubValRef.current = phone?Math.max(0,Math.min(duration,fineSeek(st,d.x,d.y,r*duration,r*duration))):r*duration;
                     setScrubTime(scrubValRef.current);
                   }
                 }}
@@ -1616,14 +1672,14 @@ export function PrivateShortsPlayer({
                   if (scrubValRef.current === null) return;
                   e.stopPropagation();
                   const r = ratioAtPointer(e.clientX, e.clientY);
-                  commitSeek(r !== null ? r * duration : scrubValRef.current);
+                  commitSeek(phone && precision.current.fine?scrubValRef.current:r !== null ? r * duration : scrubValRef.current);
                   scrubValRef.current = null;
                   setScrubTime(null);
                   setScrubBaseTime(null);
                 }}
                 onPointerCancel={() => { scrubValRef.current = null; setScrubTime(null); setScrubBaseTime(null); }}
               >
-                <div className={`relative w-full overflow-hidden rounded-full bg-white/25 transition-[height] duration-150 ${scrubTime !== null ? "h-[7px]" : "h-[4px] group-hover/sbar:h-[6px]"}`}>
+                <div className={`relative w-full overflow-hidden rounded-full bg-white/25 transition-[height] duration-150 ${scrubTime !== null ? "h-[7px]" : phone?"h-[2px]":"h-[4px] group-hover/sbar:h-[6px]"}`}>
                   <span className="absolute inset-y-0 left-0 origin-left bg-white/30" style={{ width: "100%", transform: `scaleX(${bufPct})` }} />
                   <span className="absolute inset-y-0 left-0 origin-left bg-accent" style={{ width: "100%", transform: `scaleX(${pct})` }} />
                 </div>
@@ -1686,16 +1742,22 @@ export function PrivateShortsPlayer({
                   <button className="h-11 flex-1 rounded-xl bg-white/10 text-sm" onClick={() => { setSettingsDrawer(false); setLocked(true); }}><LockSimpleIcon className="mr-1 inline" />防误触</button>
                   {onLock && <button className="h-11 flex-1 rounded-xl bg-white/10 text-sm" onClick={onLock}>立即上锁</button>}
                 </div>
+                {phone && !incognito && <div className="flex gap-2">{["不感兴趣","减少同类"].map((label,i)=>
+                  <button type="button" key={label} className="h-11 flex-1 rounded-xl bg-white/10 text-sm" onClick={()=>{
+                    if(i===0)phone.skip.add(current.key);else phone.scores.set(current.key,-6);
+                    setSettingsDrawer(false);setNotice("已调整本次推荐");
+                    if(items.length>1)go(1);
+                  }}>{label}</button>)}</div>}
                 <PlaybackDiagnostics video={videoRef} clock={clock} quality={qualityLabel} prepared={prepared}
                   bitrate={isAutoQuality ? playInfo?.qualities?.find(q => qualityShortSide(q) === abrHeight)?.bandwidth : activeQuality?.bandwidth} />
                 {allowTouchBrightness && (
                   <label className="flex min-h-10 items-center justify-between text-sm">左侧竖滑调节亮度
-                    <input className="size-5" type="checkbox" checked={sideGestures} onChange={e => setSideGestures(e.target.checked)} />
+                    <input className="size-5" type="checkbox" checked={sideGestures} onChange={e => {setSideGestures(e.target.checked);phone?.set({light:e.target.checked})}} />
                   </label>
                 )}
                 <div className="flex items-center justify-between gap-3">
-                  <p className="text-[13px] text-white/65">只加载当前视频，限 ≤720p，不自动播放原画</p>
-                  <button type="button" aria-pressed={dataSaver} className="h-9 shrink-0 rounded-full bg-white/10 px-3.5 text-[13px]"
+                  <p className="text-[13px] text-white/65">{phone?"省流时仅加载当前视频，最高 720p":"只加载当前视频，限 ≤720p，不自动播放原画"}</p>
+                  <button type="button" aria-pressed={dataSaver} className="h-9 shrink-0 rounded-full bg-white/10 px-3.5 text-[13px]" style={phone && dataSaver?{color:"var(--accent)"}:undefined}
                     onClick={toggleDataSaver}>省流模式</button>
                 </div>
                 <div>
@@ -1870,6 +1932,7 @@ export function PrivateShortsPlayer({
           )}
         </AnimatePresence>
         </div>
+        {phone && (locked || cleanMode || settingsDrawer || tagDrawer || batchDrawer || queueOpen) && <button type="button" aria-label="隐藏并退出" style={cleanMode?undefined:{left:62}} className="absolute left-4 top-[max(12px,env(safe-area-inset-top))] z-[80] grid size-11 place-items-center rounded-full bg-black/65" onClick={hidePrivate}><EyeSlashIcon size={20}/></button>}
         {locked && <div className="absolute inset-0 z-50 grid touch-none place-items-end p-6">
           <button type="button" autoFocus className="flex min-h-12 items-center gap-2 rounded-full bg-black/70 px-5" onClick={() => setLocked(false)}>
             <LockOpenIcon size={20} />解除防误触

@@ -6,7 +6,9 @@ import {
   TrashIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { PrivatePhone,PhoneOptions,budget } from "../player/devices/phone/private/Session";
+import { diversify } from "../player/devices/phone/private/policy";
+import { useContext,useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { adultImageSrc } from "../api/adult";
 import {
   formatShortTitle, prettyShortTag, shortOrientation, shorts, sortShortTags, type ShortItem, type ShortsListResp,
@@ -143,20 +145,30 @@ interface DisplayCard {
 }
 
 export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
-  const privacy = usePrivatePrivacy(onLock);
+  const mobile=useContext(PrivatePhone);
+  const phone=mobile?.session;
+  const standard=usePrivatePrivacy(onLock,!phone);
+  const privacy=mobile?.privacy??standard;
+  const restricted=!!phone&&(privacy.incognito||mobile?.covered);
+  const draft=phone?.draft??{};
   const [panel, setPanel] = useState<"privacy" | "folders" | "add" | null>(null);
-  const [folder, setFolder] = useState("");
-  const signals = useRef(new Map<string, number>());
+  const [folder, setFolder] = useState(String(draft.folder??""));
+  const signals = useRef(phone?.scores??new Map<string, number>());
   const onSignal = useCallback((key: string, ratio: number) => {
+    if(phone){
+      const prior=signals.current.get(key)??0;
+      if(prior>-5)signals.current.set(key,ratio>=.75?Math.min(4,Math.max(0,prior)+2):ratio<.15?-1:0);
+      return;
+    }
     signals.current.set(key, ratio >= .75 ? 2 : ratio < .15 ? -1 : 0);
-  }, []);
+  }, [phone]);
   const client = useQueryClient();
-  const [q, setQ] = useState("");
-  const [filter, setFilter] = useState<ShortsFilter>("all");
-  const [tag, setTag] = useState("");
-  const [dateFilter, setDateFilter] = useState("");
-  const [sortBy, setSortBy] = useState<ShortsSort>("recent");
-  const [randSeed, setRandSeed] = useState(1);
+  const [q, setQ] = useState(String(draft.q??""));
+  const [filter, setFilter] = useState<ShortsFilter>((draft.filter as ShortsFilter)??"all");
+  const [tag, setTag] = useState(String(draft.tag??""));
+  const [dateFilter, setDateFilter] = useState(String(draft.dateFilter??""));
+  const [sortBy, setSortBy] = useState<ShortsSort>((draft.sortBy as ShortsSort)??"recent");
+  const [randSeed, setRandSeed] = useState(Number(draft.randSeed??1));
   const [visibleCount, setVisibleCount] = useState(60);
   const [groupByBatch, setGroupByBatch] = useState(readGroupBatch);
   const [cardAspect, setCardAspect] = useState<ShortsCardAspect>(loadShortsCardAspect);
@@ -166,11 +178,15 @@ export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
   const [batchTagDraft, setBatchTagDraft] = useState("");
   const [batchBusy, setBatchBusy] = useState(false);
   const [hoveredKey, setHoveredKey] = useState("");
-  const [dataSaver, setDataSaver] = useState(loadShortsSaver);
+  const [dataSaver, setDataSaver] = useState(()=>phone?.get().saver??loadShortsSaver());
   const [feedState, setFeedState] = useState<{ items: ShortItem[]; start: number; seconds?: number } | null>(null);
   type Resume = { identity: string; key: string; seconds: number };
   const pointInFeed = useRef<Resume | null>(null);
-  const [resume, setResume] = useState<(Resume & { queue: string[] }) | null>(null);
+  const [resume, setResume] = useState<(Resume & { queue: string[] }) | null>((draft.resume as Resume & {queue:string[]})??null);
+  useEffect(()=>{
+    if(phone && !privacy.incognito) phone.draft={q,tag,folder,dateFilter,filter,sortBy,randSeed,resume};
+    if(phone && privacy.incognito)setResume(null);
+  },[phone,privacy.incognito,q,tag,folder,dateFilter,filter,sortBy,randSeed,resume]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [dupOpen, setDupOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<Array<{ key: string; path: string }> | null>(null);
@@ -188,7 +204,7 @@ export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
       cardWarmCtrl.current?.abort();
       clearTimeout(hoverWarmTimerRef.current);
     }
-    saveShortsSaver(enabled);
+    if(phone)phone.set({saver:enabled});else saveShortsSaver(enabled);
     setDataSaver(enabled);
   };
   useEffect(() => {
@@ -217,8 +233,9 @@ export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
     void preloadHlsModule().catch(() => undefined);
   }, []);
 
+  useEffect(()=>{if(restricted){cardWarmCtrl.current?.abort();warmedCardKeysRef.current.clear()}},[restricted]);
   const warmCard = useCallback((item?: ShortItem) => {
-    if (dataSaver || !item || warmedCardKeysRef.current.has(item.key)) return;
+    if (restricted || (phone && (phone.shield || budget()!=="full")) || dataSaver || !item || warmedCardKeysRef.current.has(item.key)) return;
     if (warmedCardKeysRef.current.size > 100) warmedCardKeysRef.current.clear();
     warmedCardKeysRef.current.add(item.key);
     let qPref = "";
@@ -227,7 +244,7 @@ export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
       if (!cardWarmCtrl.current || cardWarmCtrl.current.signal.aborted) cardWarmCtrl.current = new AbortController();
       void shorts.play(item.key, qPref, { signal: cardWarmCtrl.current.signal }).catch(() => { warmedCardKeysRef.current.delete(item.key); });
     }
-  }, [dataSaver]);
+  }, [dataSaver,phone,restricted]);
 
   const listQuery = useQuery({
     queryKey: ["shorts-list"],
@@ -360,7 +377,7 @@ export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
   const toggleGroupBatch = (): void => {
     setGroupByBatch(prev => {
       const next = !prev;
-      try { localStorage.setItem(GROUP_BATCH_KEY, next ? "1" : "0"); } catch { /* ignore */ }
+      try { if(!phone || !privacy.incognito)localStorage.setItem(GROUP_BATCH_KEY, next ? "1" : "0"); } catch { /* ignore */ }
       return next;
     });
   };
@@ -368,7 +385,7 @@ export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
   const toggleCardAspect = (): void => {
     setCardAspect(prev => {
       const next: ShortsCardAspect = prev === "portrait" ? "landscape" : "portrait";
-      saveShortsCardAspect(next);
+      if(!phone || !privacy.incognito)saveShortsCardAspect(next);
       return next;
     });
   };
@@ -414,7 +431,9 @@ export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
 
   const openShuffleFeed = (): void => {
     if (!filtered.length) return;
-    const ordered = discoverShorts(filtered, items, signals.current);
+    const ranked=discoverShorts(filtered,items,signals.current);
+    const ordered=phone?diversify(ranked,phone.skip):ranked;
+    if(!ordered.length){toast.info("已略过全部候选，可在隐私设置重置推荐");return}
     pointInFeed.current = null;
     lastActiveKeyRef.current = ordered[0]?.key ?? "";
     setFeedState({ items: ordered, start: 0 });
@@ -593,7 +612,7 @@ export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
         </div>
       </div>
 
-      {privacy.curtain}
+      {!phone && privacy.curtain}
       {(folder || privacy.incognito) && <div className="mt-3 flex flex-wrap gap-2">
         {folder && <button type="button" className="btn btn-line max-w-full" onClick={() => setFolder("")}><FolderIcon /><span className="truncate">{folder}</span><XIcon /></button>}
         {privacy.incognito && <button type="button" className="btn btn-line" onClick={() => setPanel("privacy")}><ShieldCheckIcon />无痕播放中</button>}
@@ -611,9 +630,11 @@ export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
           <p className="text-sm text-muted">不新增已看记录、续播位置或推荐偏好。主动收藏和打标签仍会保存。</p>
           <label className="flex items-center justify-between">切到后台后上锁
             <select className="field h-11 max-w-36" value={privacy.delay} onChange={e => privacy.changeDelay(Number(e.target.value))}>
-              <option value={30}>30 秒</option><option value={60}>1 分钟</option><option value={300}>5 分钟</option><option value={0}>仅遮挡</option>
+              {phone && <option value={-1}>立即上锁</option>}<option value={30}>30 秒</option><option value={60}>1 分钟</option><option value={300}>5 分钟</option><option value={0}>仅遮挡</option>
             </select>
           </label>
+          <PhoneOptions/>
+          {phone && !privacy.incognito && <button type="button" className="btn btn-line h-11 w-full" onClick={()=>{phone.scores.clear();phone.skip.clear();toast.info("已重置本次推荐")}}>重置本次推荐</button>}
         </div> : panel === "add" ? <FolderEditor items={items} keys={[...selected]} onDone={() => { setPanel(null); setSelectMode(false); setSelected(new Set()); }} />
         : <div className="space-y-2">
           {!folders.length && <p className="py-3 text-sm text-muted">多选视频后点「收藏夹」，或从播放队列创建。</p>}
@@ -804,7 +825,7 @@ export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
                     <ShortCardMedia
                       item={item}
                       thumb={thumb}
-                      hoverPreview={!dataSaver && !selectMode && hoveredKey === item.key}
+                      hoverPreview={!restricted && !dataSaver && !selectMode && hoveredKey === item.key}
                       cardAspect={effectiveAspect}
                     />
                     <span className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 via-black/20 to-transparent" />
