@@ -87,7 +87,7 @@ export interface MissingEpisodeGap {
 }
 
 export const libraryDuplicates = () =>
-  get<{ groups: LibraryDupGroup[]; misplaced?: MisplacedItem[]; missing_episodes?: MissingEpisodeGap[] }>("/tgvio/library/duplicates");
+  get<{ groups: LibraryDupGroup[]; misplaced?: MisplacedItem[]; missing_episodes?: MissingEpisodeGap[];coverage?:Record<string,number[]> }>("/tgvio/library/duplicates");
 
 export const relocateLibraryItem = (body: { path: string; title?: string; year?: number }) =>
   post<{ target: string }>("/tgvio/library/relocate", body);

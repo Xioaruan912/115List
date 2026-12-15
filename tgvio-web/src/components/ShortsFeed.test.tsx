@@ -2,12 +2,14 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
 import { shorts } from "../api/shorts";
+import {qualityKey} from "../lib/playbackPolicy";
 import { QUALITY_KEY } from "../lib/playerPrefs";
 import { ShortsFeed } from "./ShortsFeed";
 
 afterEach(() => {
   cleanup();
   localStorage.removeItem(QUALITY_KEY);
+  localStorage.removeItem(qualityKey("short"));
   localStorage.removeItem("tgvio-web:shorts-data-saver");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();

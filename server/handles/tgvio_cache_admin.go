@@ -85,6 +85,7 @@ type cacheBucketSpec struct {
 }
 
 var cacheBucketSpecs = []cacheBucketSpec{
+	{ID: "danmaku", Label: "外部弹幕缓存", Subdir: "danmaku/cache", Rebuildable: true},
 	{ID: "posters", Label: "TMDB 海报图片", Subdir: "posters", Rebuildable: true},
 	{ID: "thumbs", Label: "视频缩略图", Subdir: "thumbs", Rebuildable: true},
 	{ID: "shorts_thumbs", Label: "短视频封面", Subdir: "shorts_thumbs", Rebuildable: true},
@@ -332,7 +333,7 @@ func pruneCacheLRU(dataDir string, maxBytes int64) cachePruneResult {
 	}
 	root := filepath.Join(dataDir, "tgvio")
 	var files []lruFile
-	for _, sub := range []string{"adult_storyboards", "video_storyboards", "thumbs", "shorts_thumbs", "posters"} {
+	for _, sub := range []string{"adult_storyboards", "video_storyboards", "thumbs", "shorts_thumbs", "posters", "danmaku/cache"} {
 		dir := filepath.Join(root, sub)
 		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
@@ -408,6 +409,10 @@ func autoPruneLocalCacheIfNeeded() {
 	lastAutoCacheRun = time.Now()
 	pol := loadCachePolicy(flags.DataDir)
 	cachePolicyMu.Unlock()
+	expired := prunePlaybackCache(flags.DataDir, time.Now())
+	if expired.RemovedFiles > 0 {
+		recordCachePrune(flags.DataDir, expired)
+	}
 	if pol.MaxCacheMB <= 0 {
 		return
 	}
@@ -482,4 +487,33 @@ func TgvioCachePrune(c *gin.Context) {
 		"result": res,
 		"status": collectCacheStatus(flags.DataDir),
 	})
+}
+
+func prunePlaybackCache(dataDir string, now time.Time) cachePruneResult {
+	var res cachePruneResult
+	for _, sub := range []string{"video_storyboards", "danmaku/cache"} {
+		root := filepath.Join(dataDir, "tgvio", sub)
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() {
+				return nil
+			}
+			name := d.Name()
+			ttl := 30 * 24 * time.Hour
+			if sub == "danmaku/cache" {
+				if !strings.HasSuffix(name, ".json.gz") {
+					return nil
+				}
+				ttl = 12 * time.Hour
+			} else if name == ".none" {
+				ttl = 6 * time.Hour
+			} else if name != "sprite.jpg" && name != "sprite_coarse.jpg" && name != "meta.json" {
+				return nil
+			}
+			if info, e := d.Info(); e == nil && now.Sub(info.ModTime()) > ttl {
+				removeFileCounting(p, info.Size(), &res)
+			}
+			return nil
+		})
+	}
+	return res
 }

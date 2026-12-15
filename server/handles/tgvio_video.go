@@ -96,6 +96,7 @@ type tgvioVideoReq struct {
 	Password string `json:"password" form:"password"`
 	Share    string `json:"share" form:"share"`
 	SharePwd string `json:"share_pwd" form:"share_pwd"`
+	Lazy     bool   `json:"lazy" form:"lazy"`
 	Prewarm  bool   `json:"prewarm" form:"prewarm"`
 	Quality  string `json:"quality" form:"quality"`
 }
@@ -197,7 +198,7 @@ func TgvioVideo(c *gin.Context) {
 		return
 	}
 	var cloudSubs []tgvio.CloudSubtitle
-	if subProvider, ok := storage.(tgvio.CloudSubtitles); ok {
+	if subProvider, ok := storage.(tgvio.CloudSubtitles); ok && !req.Lazy && !req.Prewarm && err == nil && len(qualities) > 0 {
 		subCtx, cancel := context.WithTimeout(c.Request.Context(), 4*time.Second)
 		if cs, sErr := subProvider.CloudSubtitles(subCtx, obj); sErr == nil && len(cs) > 0 {
 			cloudSubs = cs
@@ -221,10 +222,19 @@ func TgvioVideo(c *gin.Context) {
 		ns := hlsSegmentNamespace(hlsObjectRevision(storage.GetStorage().ID, real, obj), ticket)
 		go prewarmCloudVideo(ns, cloud, obj, qualities, req.Quality, 1, nil)
 	}
+	var replyPreview gin.H
 	sbStore := tgvio.VideoStoryboards(flags.DataDir)
-	sbStore.Trigger(sbKey, cloud, obj, !req.Prewarm)
+	if req.Lazy && !req.Prewarm {
+		// Only read an existing preview. Clients request generation after buffering.
+		if cached, ok := sbStore.Get(sbKey); ok && !cached.Partial {
+			replyPreview = buildStoryboardPayload(ticket, cached, false)
+		}
+	}
 	reply := gin.H{"qualities": qualities, "ticket": ticket, "private": priv, "subtitles": cloudSubs}
-	if !req.Prewarm {
+	if replyPreview != nil {
+		reply["storyboard"] = replyPreview
+	}
+	if !req.Prewarm && !req.Lazy {
 		if sbMeta, sbPending := sbStore.Want(sbKey, cloud, obj); sbMeta != nil {
 			reply["storyboard"] = buildStoryboardPayload(ticket, sbMeta, sbPending)
 		}
@@ -996,4 +1006,31 @@ func TgvioVideoStoryboardImage(c *gin.Context) {
 	}
 	c.Header("Cache-Control", "private, max-age=86400")
 	c.File(p)
+}
+
+// Ticket ownership has already been checked by the playback endpoint.
+func TgvioVideoCloudSubs(c *gin.Context) {
+	t, ok := lookupTicket(c.Query("ticket"))
+	if !ok {
+		common.ErrorStrResp(c, "playback ticket expired", 410)
+		return
+	}
+	videoTickets.Lock()
+	provider, ok := t.storage.(tgvio.CloudSubtitles)
+	obj, subs := t.obj, t.cloudSubs
+	videoTickets.Unlock()
+	if ok && obj != nil && subs == nil {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 4*time.Second)
+		defer cancel()
+		var err error
+		subs, err = provider.CloudSubtitles(ctx, obj)
+		if err != nil {
+			common.ErrorStrResp(c, "cloud subtitles unavailable", 502)
+			return
+		}
+		videoTickets.Lock()
+		t.cloudSubs = subs
+		videoTickets.Unlock()
+	}
+	common.SuccessResp(c, gin.H{"subtitles": subs})
 }

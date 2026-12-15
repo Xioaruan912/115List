@@ -314,6 +314,7 @@ func normalizeTitle(s string) string {
 // ---------------------------------------------------------------- client
 
 type TMDB struct {
+	changes chan struct{}
 	dir     string
 	token   string
 	http    *http.Client
@@ -1801,8 +1802,22 @@ func (t *TMDB) work() {
 	}
 }
 
+// Changes is an invalidation signal only. Subscribers must refresh through the
+// normal filtered catalogue endpoint. No paths or card data are broadcast.
+func (t *TMDB) Changes() <-chan struct{} {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.changes == nil {
+		t.changes = make(chan struct{})
+	}
+	return t.changes
+}
 func (t *TMDB) save() {
 	t.mu.Lock()
+	if t.changes != nil {
+		close(t.changes)
+		t.changes = nil
+	}
 	defer t.mu.Unlock()
 	if t.saveAt != nil {
 		t.saveAt.Stop()

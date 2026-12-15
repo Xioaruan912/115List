@@ -47,6 +47,7 @@ function snapshot(v: HTMLVideoElement | null, clock: PlaybackClock) {
   return {
     "首帧耗时": clock.firstFrame === null ? (v && v.readyState >= 2 ? "未记录" : "等待首帧") : seconds(clock.firstFrame),
     "可播缓冲": v ? bufferAhead(v).toFixed(1) + " 秒" : "暂无",
+    "线路失败":clock.failures+" 次",
     "卡顿": clock.stalls + " 次 · " + seconds(clock.waited()),
     "丢帧 / 总帧": q ? q.droppedVideoFrames + " / " + q.totalVideoFrames : "不支持",
     "画面尺寸": v?.videoWidth ? v.videoWidth + " × " + v.videoHeight : "未知",

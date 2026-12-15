@@ -29,7 +29,7 @@ const (
 	sbWorkersLo     = 1
 	sbFetchConc     = 3
 	sbNoneTTL       = 6 * time.Hour
-	sbRangeSmallEnd = 655359  // 640 KB
+	sbRangeSmallEnd = 655359 // 640 KB
 	sbLimitSmall    = 768 << 10
 	sbRangeLargeEnd = 3145727 // 3 MB
 	sbLimitLarge    = 3200 << 10
@@ -291,7 +291,10 @@ func pickAnchorIndices(targets []int) (anchors []int, rest []int) {
 
 func (s *VideoStoryboardStore) build(ctx context.Context, job vsbJob) error {
 	qualities, err := job.cloud.CloudQualities(ctx, job.file)
-	if err != nil || len(qualities) == 0 {
+	if err != nil {
+		return err
+	}
+	if len(qualities) == 0 {
 		return errNoTranscode
 	}
 	smallest := qualities[0]
@@ -301,7 +304,10 @@ func (s *VideoStoryboardStore) build(ctx context.Context, job vsbJob) error {
 		}
 	}
 	playlist, err := job.cloud.CloudPlaylist(ctx, job.file, smallest.ID)
-	if err != nil || len(playlist.Segments) == 0 {
+	if err != nil {
+		return err
+	}
+	if len(playlist.Segments) == 0 {
 		return errNoTranscode
 	}
 	total := 0.0
@@ -331,7 +337,7 @@ func (s *VideoStoryboardStore) build(ctx context.Context, job vsbJob) error {
 		rest = nil
 	}
 	if len(stage1Frames) == 0 {
-		return errNoTranscode
+		return errors.New("preview frames temporarily unavailable")
 	}
 
 	if err := writeSpriteMeta(outDir, job.key, total, len(rest) > 0, sbCoarseCols, "sprite_coarse.jpg", stage1Frames); err != nil {

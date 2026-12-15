@@ -81,22 +81,19 @@ it("does not certify cached empty data after an audit refresh fails", async () =
   await screen.findByText(/重复与缺集.*刷新失败/);
   expect(screen.queryByText("片库结构整洁")).toBeNull();
 });
-it("lets the reader reach card 601 and retains the expanded grid on return", async () => {
+it("bounds the mounted poster count for 601 titles and restores scroll", async () => {
   localStorage.setItem("tgvio-web:library-group","0");
   vi.mocked(library).mockResolvedValue({items:Array.from({length:601},(_,i)=>film(i+1)),blur:false});
   const {mounted} = start();
   await screen.findByText("601 部");
   expect(screen.queryByText("影片601")).toBeNull();
-  expect(screen.getByRole("button",{name:/显示更多/}).tagName).toBe("BUTTON");
-  // Avoid recalculating every poster button's accessible name after each click.
-  for (let i=0;i<10 && !screen.queryByText("影片601");i++)
-    fireEvent.click(screen.getByText(/^显示更多（/));
-  expect(screen.getByText("影片601")).toBeTruthy();
+  expect(screen.queryByRole("button",{name:/显示更多/})).toBeNull();
+  expect(document.querySelectorAll("[data-card]").length).toBeLessThan(96);
   const scrollTo = vi.spyOn(window, "scrollTo").mockImplementation(() => undefined);
   Object.defineProperty(window, "scrollY", { configurable: true, value: 18500 });
   fireEvent.scroll(window);
   mounted.unmount(); start();
-  expect(await screen.findByText("影片601")).toBeTruthy();
+  await screen.findByText("601 部");
   expect(scrollTo).toHaveBeenCalledWith(0, 18500);
   scrollTo.mockRestore();
   Object.defineProperty(window, "scrollY", { configurable: true, value: 0 });

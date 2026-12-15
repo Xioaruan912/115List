@@ -130,12 +130,14 @@ export interface CloudVideo {
 }
 
 export function cloudVideo(path: string, password: string, prewarm?: boolean, quality?: string, signal?: AbortSignal): Promise<CloudVideo> {
-  return post<CloudVideo>("/tgvio/video", { path, password, ...(prewarm ? { prewarm: true } : {}), ...(quality ? { quality } : {}) }, undefined, signal);
+  return post<CloudVideo>("/tgvio/video", { path, password, lazy:true, ...(prewarm ? { prewarm: true } : {}), ...(quality ? { quality } : {}) }, undefined, signal);
 }
 
 export function cloudVideoInShare(share: string, sharePwd: string, path: string, signal?: AbortSignal): Promise<CloudVideo> {
   return post<CloudVideo>("/tgvio/video", { share, share_pwd: sharePwd, path }, undefined, signal);
 }
+
+export function cloudTracks(ticket:string,signal:AbortSignal){return get<{subtitles:CloudSubtitle[]|null}>("/tgvio/video/cloud-subs",{ticket},signal);}
 
 export function videoStreams(ticket: string, signal?: AbortSignal): Promise<{ streams: EmbeddedSubStream[] }> {
   return get<{ streams: EmbeddedSubStream[] }>("/tgvio/video/streams", { ticket }, signal);

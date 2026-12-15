@@ -8,7 +8,7 @@ export interface NextEpisode {
   title: string;
   thumb?: string;
   play: () => void;
-  prewarm?: () => void;
+  prewarm?: (signal?:AbortSignal) => void;
 }
 
 const COUNTDOWN = 8;

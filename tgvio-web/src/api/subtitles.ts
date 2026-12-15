@@ -7,6 +7,8 @@ export interface SubtitleBatchSaved { video: string; name: string }
 export interface SubtitleBatchResult { saved: SubtitleBatchSaved[]; skipped: number; errors?: string[] }
 export interface SubtitleAutoSeasonResult extends SubtitleBatchResult {
   pack_id: number;
+  pairs?: {video:string;file:string}[];
+  lang?:string;
   pack_name: string;
   matched: number;
   total_videos: number;
@@ -104,3 +106,18 @@ export const subtitleAdmin = {
   set: (token: string) => post<{ token_set: boolean; token_hint: string }>("/admin/tgvio/subtitles", { token }),
   test: () => post<{ quota: number }>("/admin/tgvio/subtitles/test"),
 };
+
+// Metadata fit, not a claim that the audio has been synchronised.
+export function subtitleFit(video:string,result:SubtitleResult){
+  const label=[result.name,result.video,result.lang].join(" ");
+  const episode=parseEpisodeTag(video);
+  const target=parseEpisodeTag(label);
+  const source=(s:string)=>s.toLowerCase().match(/web[ ._-]?(?:dl|rip)|blu[ ._-]?ray|bdrip|hdtv/)?.[0].replace(/[ ._-]/g,"");
+  const fps=(s:string)=>s.match(/(?:23\.976|24|25|29\.97|30)(?=\s*fps)/i)?.[0];
+  let score=30;
+  if(episode.ep && target.ep)score+=isMatchingEpisodeFile(video,label)?30:-50;
+  if(/双语|简英|简体|繁体|中文|chs|cht|chi\b/i.test(label))score+=20;
+  if(source(video)&&source(label))score+=source(video)===source(label)?12:-10;
+  if(fps(video)&&fps(label))score+=fps(video)===fps(label)?8:-25;
+  return Math.max(0,Math.min(100,score));
+}

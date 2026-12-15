@@ -469,6 +469,7 @@ func TgvioSubtitlesAutoSeason(c *gin.Context) {
 		return
 	}
 	common.SuccessResp(c, gin.H{
+		"pairs": bestMatches, "lang": bestRes.Lang,
 		"pack_id":      bestRes.ID,
 		"pack_name":    bestRes.Name,
 		"matched":      len(bestMatches),

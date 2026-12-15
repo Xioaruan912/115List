@@ -2,7 +2,7 @@ import { ArrowDownIcon, CaretLeftIcon, CheckIcon, MagnifyingGlassIcon, SparkleIc
 import { useQuery } from "@tanstack/react-query";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { isAdultPath } from "../api/adult";
-import { isMatchingEpisodeFile, matchEpisodeSubtitles, onlineSubtitles, type SubtitleBatchSaved, type SubtitleFile, type SubtitleResult } from "../api/subtitles";
+import { subtitleFit, type SubtitleBatchResult, isMatchingEpisodeFile, matchEpisodeSubtitles, onlineSubtitles, type SubtitleBatchSaved, type SubtitleFile, type SubtitleResult } from "../api/subtitles";
 import { hasExplicitPassword, passwordFor, useDir } from "../hooks/useDir";
 import * as actions from "../lib/actions";
 import { kindOf } from "../lib/kind";
@@ -96,7 +96,16 @@ export function SubtitleSearch({
   const busy = !!saving || batchBusy || autoBusy;
   const multiple = seasonVideos.length > 1;
   const season = writable && multiple && wholeSeason;
+  type Pair={video:string;file:string};
+  type Report={id:number;lang:string;replace:boolean;rows:(Pair&{status:string})[]};
+  const [report,setReport]=useState<Report|null>(null);
+  const showReport=(id:number,lang:string,pairs:Pair[],res:SubtitleBatchResult,replace:boolean,prior?:Report)=>{
+    const rows=pairs.map(pair=>({...pair,status:res.saved.some(x=>x.video===pair.video)?"已保存":
+      res.errors?.some(x=>x.startsWith(pair.video+":"))?"失败":"已跳过"}));
+    setReport({id,lang,replace,rows:prior?prior.rows.map(old=>rows.find(x=>x.video===old.video)??old):rows});
+  };
   const changeTarget = () => {
+    setReport(null);
     lastResult.current = null;
     setChosen(null);
     setShowAll(false);
@@ -177,8 +186,10 @@ export function SubtitleSearch({
     });
   };
 
-  const saveBatchPack = async (result: SubtitleResult): Promise<void> => {
-    if (!matchedPairs.length || batchBusy) return;
+  const saveBatchPack = async (result: Pick<SubtitleResult,"id"|"lang">, prior?:Report): Promise<void> => {
+    const pairs=prior?prior.rows.filter(x=>x.status==="失败"):matchedPairs;
+    if (!pairs.length || batchBusy) return;
+    const replace=prior?.replace??replaceExisting;
     setBatchBusy(true);
     try {
       const res = await onlineSubtitles.saveBatch(
@@ -186,12 +197,13 @@ export function SubtitleSearch({
         passwordFor(dir),
         result.id,
         result.lang ?? "",
-        matchedPairs.map(p => ({ video: p.video, file: p.file })),
-        replaceExisting,
+        pairs.map(p => ({ video: p.video, file: p.file })),
+        replace,
       );
+      showReport(result.id,result.lang??"",pairs,res,replace,prior);
       await refreshSaved(res.saved);
       const nextSaved: Record<string, string> = {};
-      for (const pair of matchedPairs) {
+      for (const pair of pairs) {
         const hit = res.saved.find(s => s.video === pair.video);
         if (hit) nextSaved[`${join(dir, pair.video)}:${result.id}:${pair.file}`] = hit.name;
       }
@@ -212,6 +224,7 @@ export function SubtitleSearch({
     setAutoBusy(true);
     try {
       const res = await onlineSubtitles.autoSeason(dir, passwordFor(dir), draft.trim(), replaceExisting);
+      if(res.pairs)showReport(res.pack_id,res.lang??"",res.pairs,res,replaceExisting);
       await refreshSaved(res.saved);
       setReplaceExisting(false);
       const summary = `已保存 ${res.saved.length} 集${res.skipped ? `，跳过 ${res.skipped} 集` : ""}`;
@@ -308,15 +321,23 @@ export function SubtitleSearch({
           )}
         </>}
       </fieldset>
+      {report && season && writable && <section className="my-3 rounded-[14px] bg-surface p-3">
+        <div className="max-h-44 overflow-auto" aria-live="polite">
+          {report.rows.map(row=><div key={row.video} className="flex min-h-9 items-center gap-3 text-sm">
+            <span className="min-w-0 flex-1 truncate">{row.video}</span><span className={row.status==="失败"?"text-danger":"text-muted"}>{row.status}</span>
+          </div>)}
+        </div>
+        {report.rows.some(row=>row.status==="失败") && <button disabled={busy} className="btn btn-line mt-2 h-11 w-full" onClick={()=>void saveBatchPack(report,report)}>仅重试失败集</button>}
+      </section>}
       {!chosen && statusQuery.data?.enabled && activePath && (
         <div className="mt-4">
           {results.isPending && <div className="space-y-2">{Array.from({ length: 4 }, (_, i) => <div key={i} className="skeleton h-14 rounded-[12px]" />)}</div>}
           {results.isError && <ErrorState compact error={results.error} onRetry={() => results.refetch()} />}
           {results.data && !results.data.items.some(result => result.id > 0) && <p className="py-10 text-center text-[13.5px] text-muted">没有找到，换个关键词试试</p>}
           <ul className="divide-y divide-line">
-            {results.data?.items.filter(result => result.id > 0).map(result => (
+            {results.data?.items.filter(result => result.id > 0).sort((a,b)=>season?0:subtitleFit(activeVideoName,b)-subtitleFit(activeVideoName,a)).map(result => (
               <li key={result.id}>
-                <button className="flex w-full items-center gap-2 py-3 text-left hover:bg-[var(--hover)] max-sm:-mx-1 max-sm:px-1 sm:rounded-[10px] sm:px-2" disabled={busy} onClick={event => { lastResult.current = event.currentTarget; setShowAll(false); setChosen(result); }}>
+                <button className="flex w-full items-center gap-2 py-3 text-left hover:bg-[var(--hover)] max-sm:-mx-1 max-sm:px-1 sm:rounded-[10px] sm:px-2" disabled={busy} onClick={event => { lastResult.current = event.currentTarget; setShowAll(false); setReport(null); setChosen(result); }}>
                   <span className="min-w-0 flex-1">
                     <span className="line-clamp-2 [overflow-wrap:anywhere] text-[14px] font-medium">{result.name}</span>
                     {result.video && result.video !== result.name && <span className="block truncate text-[12px] text-faint">{result.video}</span>}
@@ -326,6 +347,7 @@ export function SubtitleSearch({
                       {result.lang && <span className="rounded-[6px] px-1.5 py-0.5 hairline">{result.lang}</span>}
                       {result.type && <span className="rounded-[6px] px-1.5 py-0.5 font-mono hairline">{result.type}</span>}
                     </span>
+                    {!season && <span className="text-accent-text">匹配 {subtitleFit(activeVideoName,result)} 分</span>}
                     {result.score ? <span className="inline-flex items-center gap-0.5 tabular"><StarIcon size={10} weight="fill" className="text-accent-text" />{result.score}</span> : null}
                   </span>
                   <CaretRightIcon size={15} className="shrink-0 text-muted" />
@@ -348,10 +370,10 @@ export function SubtitleSearch({
           )}
           {season && !!files.data?.items?.length && writable && (
             matchedPairs.length ? (
-              <button type="button" disabled={busy || !!packSaved} onClick={() => void saveBatchPack(chosen)}
+              <button type="button" disabled={busy || !!packSaved || report?.id===chosen.id} onClick={() => void saveBatchPack(chosen)}
                 className="btn btn-primary mt-3 h-11 w-full">
                 <ArrowDownIcon size={16} />
-                {packSaved ? "已保存" : batchBusy ? "正在保存…" : `保存匹配的 ${matchedPairs.length} / ${seasonVideos.length} 集`}
+                {report?.id===chosen.id?"已处理":packSaved ? "已保存" : batchBusy ? "正在保存…" : `保存匹配的 ${matchedPairs.length} / ${seasonVideos.length} 集`}
               </button>
             ) : <p className="py-4 text-sm text-muted">没有匹配的集数，请换一个字幕包</p>
           )}

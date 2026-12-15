@@ -152,6 +152,9 @@ func TgvioProgressMerge(c *gin.Context) {
 	}
 	merged, accepted := watching().MergeForProfileAccepted(user.ID, profID, publicReq)
 	cleanMerged, _ := scrubUserProgress(user, profID, merged)
+	if len(accepted) > 0 {
+		notifyProgress(progressScope{user.ID, profID})
+	}
 	if profID == "" && len(accepted) > 0 && user.IsAdmin() {
 		// Keep automatic and manual Trakt sync scoped to the same local owner.
 		// Family profiles, other accounts and retry batches remain local.

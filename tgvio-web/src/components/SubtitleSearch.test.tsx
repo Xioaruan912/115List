@@ -77,6 +77,20 @@ describe("SubtitleSearch", () => {
     cleanup();
   });
 
+  it("retries only missing episodes from a partially saved season", async()=>{
+    const pairs=[1,2,3].map(ep=>({video:"Show.S01E0"+ep+".mkv",file:"Show.S01E0"+ep+".srt"}));
+    mocks.listDir.mockResolvedValue({content:pairs.map(p=>({name:p.video,size:1000,is_dir:false,type:2})),write:true,provider:"115 Cloud"});
+    mocks.autoSeason.mockResolvedValue({pairs,pack_id:12,lang:"chs",saved:[{video:pairs[0].video,name:"ok.srt"}],skipped:1,errors:[pairs[1].video+": missing"]});
+    mocks.saveBatch.mockResolvedValue({saved:[{video:pairs[1].video,name:"second.srt"}],skipped:0});
+    renderWithQuery(<SubtitleSearch path="/demo/season" isDir onClose={()=>{}}/>);
+    fireEvent.click(await screen.findByText("整季 · 3 集"));
+    fireEvent.click(await screen.findByText("自动匹配并保存整季"));
+    fireEvent.click(await screen.findByText("仅重试失败集"));
+    await waitFor(()=>expect(mocks.saveBatch).toHaveBeenCalledWith("/demo/season","",12,"chs",[pairs[1]],false));
+    await waitFor(()=>expect(screen.queryByText("仅重试失败集")).toBeNull());
+    expect(screen.getByText("已跳过")).toBeTruthy();
+  });
+
   it("downloads subtitle directly into the video's same directory", async () => {
     const onClose = vi.fn();
     renderWithQuery(

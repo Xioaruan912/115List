@@ -1,3 +1,4 @@
+import { preferredQualityFor,qualityKey } from "../lib/playbackPolicy";
 import { PlaybackDiagnostics, usePlaybackClock } from "./PlaybackDiagnostics";
 import { bufferAhead, connectionHints, preloadLevel } from "../lib/playbackHealth";
 import { ShortStandby } from "../lib/shortStandby";
@@ -27,7 +28,7 @@ import {
 } from "../lib/hlsPrewarm";
 import { rubberband, spring } from "../lib/motion";
 import {
-  QUALITY_KEY, SHORT_SPEEDS, loadFit, loadShortsLoop, loadSound, loadSpeed, mapRotatedDelta,
+  SHORT_SPEEDS, loadFit, loadShortsLoop, loadSound, loadSpeed, mapRotatedDelta,
   saveFit, saveShortsLoop, saveSound, saveSpeed, swipeSeekSeconds, type VideoFit,
 } from "../lib/playerPrefs";
 import { formatClock } from "../lib/progress";
@@ -45,7 +46,7 @@ function pickQuality(qs?: CloudQuality[], preferred = ""): CloudQuality | null {
 }
 
 function preferredQuality(): string {
-  try { return localStorage.getItem(QUALITY_KEY) ?? ""; } catch { return ""; }
+  return preferredQualityFor("short");
 }
 
 function useWindowSize() {
@@ -122,6 +123,8 @@ export function ShortsFeed({
   const [sideGestures, setSideGestures] = useState(true);
   const resumeQueue = useRef(false);
   const direction = useRef(1);
+  const lastSwipe = useRef(0);
+  const settleDelay = useRef(360);
   const viewing = useRef({ seconds: 0, last: 0, duration: 0 });
   useEffect(() => {
     const sample = { seconds: 0, last: 0, duration: 0 };
@@ -133,9 +136,9 @@ export function ShortsFeed({
     };
   }, [current?.key, incognito, onSignal]);
   const [cleanMode, setCleanMode] = useState(false);
-  const [speed, setSpeed] = useState(() => loadSpeed(SHORT_SPEEDS, 1));
+  const [speed, setSpeed] = useState(() => loadSpeed(SHORT_SPEEDS, 1,":short"));
   const [fitMode, setFitMode] = useState<VideoFit>(() => loadFit("short"));
-  const [{ volume, muted }, setSound] = useState(loadSound);
+  const [{ volume, muted }, setSound] = useState(()=>loadSound(":short"));
   const [qualityPref, setQualityPref] = useState(preferredQuality);
   const [localSaver, setLocalSaver] = useState(loadShortsSaver);
   const dataSaver = configuredSaver ?? localSaver;
@@ -347,6 +350,7 @@ export function ShortsFeed({
     if (v?.getAttribute("src")) { v.pause(); v.removeAttribute("src"); v.load(); }
     setFailureHint(hint);
     setOfferAutoRecovery(offerAuto);
+    clock.failures++;
     setFailed(true);
     setWaiting(false);
     setBlocked(false);
@@ -362,7 +366,11 @@ export function ShortsFeed({
   };
 
   const go = useCallback((delta: number) => {
-    direction.current = delta < 0 ? -1 : 1;
+    const now=performance.now();
+    const dir=delta<0?-1:1;
+    settleDelay.current=lastSwipe.current && now-lastSwipe.current<450?650:direction.current===dir?300:420;
+    lastSwipe.current=now;
+    direction.current=dir;
     if (items.length > 1) {
       wantsPlayback.current = true;
       const target = items[(index + delta + items.length) % items.length];
@@ -418,7 +426,7 @@ export function ShortsFeed({
       const next = { ...state, muted: !state.muted };
       const v = videoRef.current;
       if (v) { v.muted = next.muted; v.volume = next.volume; }
-      saveSound(next);
+      if(!incognito)saveSound(next,":short");
       setNotice(next.muted ? "已静音" : "已开启声音");
       return next;
     });
@@ -430,19 +438,19 @@ export function ShortsFeed({
     setSound(next);
     const v = videoRef.current;
     if (v) { v.volume = next.volume; v.muted = next.muted; }
-    saveSound(next);
+    if(!incognito)saveSound(next,":short");
   }, []);
 
   const applyFit = useCallback((next: VideoFit) => {
     setFitMode(next);
-    saveFit("short", next);
+    if(!incognito)saveFit("short", next);
     setNotice(next === "cover" ? "画面：铺满全屏" : "画面：完整适应");
   }, []);
 
   const toggleFit = useCallback(() => {
     setFitMode(cur => {
       const next: VideoFit = cur === "contain" ? "cover" : "contain";
-      saveFit("short", next);
+      if(!incognito)saveFit("short", next);
       setNotice(next === "cover" ? "画面：铺满全屏" : "画面：完整适应");
       return next;
     });
@@ -450,7 +458,7 @@ export function ShortsFeed({
 
   const applySpeed = useCallback((nextSpeed: number) => {
     setSpeed(nextSpeed);
-    saveSpeed(nextSpeed);
+    if(!incognito)saveSpeed(nextSpeed,":short");
     if (videoRef.current) videoRef.current.playbackRate = nextSpeed;
     setNotice(`播放速度 ${nextSpeed}×`);
   }, []);
@@ -459,7 +467,7 @@ export function ShortsFeed({
     setSpeed(cur => {
       const idx = SHORT_SPEEDS.indexOf(cur as (typeof SHORT_SPEEDS)[number]);
       const next = SHORT_SPEEDS[((idx >= 0 ? idx : 1) + 1) % SHORT_SPEEDS.length];
-      saveSpeed(next);
+      if(!incognito)saveSpeed(next,":short");
       if (videoRef.current) videoRef.current.playbackRate = next;
       setNotice(`播放速度 ${next}×`);
       return next;
@@ -484,7 +492,7 @@ export function ShortsFeed({
     setQualityPref(pref);
     setSettingsDrawer(false);
     if (!recovery) {
-      try { localStorage.setItem(QUALITY_KEY, pref); } catch { /* ignore */ }
+      try { if(!incognito)localStorage.setItem(qualityKey("short"), pref); } catch { /* ignore */ }
     }
     setNotice(pref === "origin" ? "已切换：原画直连" : !pref || pref === "auto" ? "已开启智能自适应清晰度" : `已切换：${pref}`);
   };
@@ -582,7 +590,7 @@ export function ShortsFeed({
         }
       } catch { stop(); }
     };
-    const timer = window.setTimeout(() => void run(), 360);
+    const timer = window.setTimeout(() => void run(), settleDelay.current);
     document.addEventListener("visibilitychange", stop);
     connection?.addEventListener?.("change", stop);
     return () => {
@@ -1299,6 +1307,7 @@ export function ShortsFeed({
               >
                 {landscape ? <CaretLeftIcon size={19} weight="bold" /> : <XIcon size={19} />}
               </button>
+              {onLock && <button type="button" className="h-11 shrink-0 rounded-full bg-black/55 px-3 text-sm" onClick={()=>window.dispatchEvent(new Event("private-hide"))}>隐藏</button>}
               <button type="button" aria-label="播放队列" title="播放队列与收藏夹" onClick={openQueue}
                 className="flex h-10 shrink-0 items-center gap-1 rounded-full bg-black/55 px-2 text-xs text-white tabular">
                 <ListBulletsIcon className={incognito ? "text-accent" : ""} size={16} />{index + 1} / {items.length}

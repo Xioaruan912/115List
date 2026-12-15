@@ -14,6 +14,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
+	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
 	"github.com/hashicorp/golang-lru/v2/expirable"
 )
@@ -57,6 +58,11 @@ var relayClient = func() *http.Client {
 	}}
 }()
 
+var relayBytes, relayRequests, relayFailures, relayRetries atomic.Uint64
+
+func TgvioRelayHealth(c *gin.Context) {
+	common.SuccessResp(c, gin.H{"bytes": relayBytes.Load(), "requests": relayRequests.Load(), "failures": relayFailures.Load(), "retries": relayRetries.Load()})
+}
 func TgvioRelay(c *gin.Context) {
 	c.Header("Cache-Control", "private, no-store")
 	id := c.Param("id")
@@ -111,20 +117,29 @@ func fetchRelay(ctx context.Context, in *http.Request, link *model.Link, ua stri
 }
 
 func serveRelay(w http.ResponseWriter, r *http.Request, open func(context.Context, bool) (*http.Response, error)) {
+	relayRequests.Add(1)
 	res, err := open(r.Context(), false)
 	if err == nil && (res.StatusCode == 403 || res.StatusCode == 401 || res.StatusCode == 410) && r.Context().Err() == nil {
 		res.Body.Close()
+		relayRetries.Add(1)
 		res, err = open(r.Context(), true)
 	}
 	if err != nil {
+		if r.Context().Err() == nil {
+			relayFailures.Add(1)
+		}
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 && res.StatusCode != 206 && res.StatusCode != 416 {
 		if res.StatusCode >= 400 {
+			relayFailures.Add(1)
 			w.WriteHeader(res.StatusCode)
 		} else {
+			if r.Context().Err() == nil {
+				relayFailures.Add(1)
+			}
 			w.WriteHeader(http.StatusBadGateway)
 		}
 		return
@@ -136,6 +151,10 @@ func serveRelay(w http.ResponseWriter, r *http.Request, open func(context.Contex
 	}
 	w.WriteHeader(res.StatusCode)
 	if r.Method != http.MethodHead && res.StatusCode != 416 {
-		_, _ = io.Copy(w, res.Body)
+		n, err := io.Copy(w, res.Body)
+		relayBytes.Add(uint64(n))
+		if err != nil && r.Context().Err() == nil {
+			relayFailures.Add(1)
+		}
 	}
 }

@@ -135,6 +135,7 @@ func Init(e *gin.Engine) {
 	g.GET("/tgvio/hls/:ticket/sub/:id", handles.TgvioCloudSub)
 	g.GET("/tgvio/hls/:ticket/embed-sub/:index", handles.TgvioVideoEmbeddedSub)
 	g.GET("/tgvio/hls/:ticket/storyboard/:file", handles.TgvioVideoStoryboardImage)
+	api.GET("/tgvio/video/cloud-subs", middlewares.Auth(true), handles.TgvioVideoCloudSubs)
 	api.GET("/tgvio/video/streams", middlewares.Auth(true), handles.TgvioVideoStreams)
 	api.GET("/tgvio/video/storyboard", middlewares.Auth(true), handles.TgvioVideoStoryboard)
 	// TGVIO posters from TMDB: lookups for signed-in users, images for anyone (they are public art).
@@ -203,6 +204,7 @@ func Init(e *gin.Engine) {
 	auth.POST("/tgvio/follow/update", middlewares.AuthNotGuest, handles.TgvioFollowUpdate)
 	auth.POST("/tgvio/follow/remove", middlewares.AuthNotGuest, handles.TgvioFollowRemove)
 	auth.POST("/tgvio/follow/check", middlewares.AuthNotGuest, handles.TgvioFollowCheck)
+	auth.GET("/tgvio/library/changes", middlewares.AuthNotGuest, handles.TgvioLibraryChanges)
 	auth.GET("/tgvio/library/news", middlewares.AuthNotGuest, handles.TgvioLibraryNews)
 	handles.StartTgvioAutoOrganize()
 	handles.StartTgvioStagedRecovery()
@@ -325,6 +327,7 @@ func admin(g *gin.RouterGroup) {
 	tgvioAdmin.POST("/subtitles/test", handles.TgvioSubtitlesTest)
 	tgvioAdmin.Any("/danmaku", handles.TgvioDanmakuAdmin)
 	tgvioAdmin.POST("/danmaku/test", handles.TgvioDanmakuAdminTest)
+	tgvioAdmin.GET("/playback-health", handles.TgvioRelayHealth)
 	tgvioAdmin.Any("/notify", handles.TgvioNotifyAdmin)
 	tgvioAdmin.POST("/notify/test", handles.TgvioNotifyTest)
 	tgvioAdmin.Any("/resources", handles.TgvioResourcesAdmin)

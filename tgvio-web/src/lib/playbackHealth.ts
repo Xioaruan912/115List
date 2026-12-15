@@ -26,6 +26,7 @@ export function preloadLevel(hints: LinkHints | undefined = connectionHints(), m
 export class PlaybackClock {
   firstFrame: number | null = null;
   stalls = 0;
+  failures = 0;
   private stalledAt: number | null = null;
   private elapsed = 0;
   private readonly opened = performance.now();

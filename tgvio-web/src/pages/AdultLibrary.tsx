@@ -125,6 +125,21 @@ export default function AdultLibrary() {
     retry: false,
   });
 
+  useEffect(()=>{
+    const hide=()=>{
+      document.querySelectorAll("video,audio").forEach(el=>(el as HTMLMediaElement).pause());
+      cancelPrivateProgress();
+      if(useUi.getState().viewer) useUi.getState().closeViewer();
+      navigate("/",{replace:true});
+    };
+    const shortcut=(e:KeyboardEvent)=>{
+      if(e.altKey && e.code==="KeyH"){e.preventDefault();hide();}
+    };
+    window.addEventListener("private-hide",hide);
+    window.addEventListener("keydown",shortcut,true);
+    return ()=>{window.removeEventListener("private-hide",hide);window.removeEventListener("keydown",shortcut,true);};
+  },[navigate]);
+
   // Always re-lock when leaving /@private or closing/reloading the page so reopening prompts for password.
   useEffect(() => {
     const lockQuietly = (): void => {
@@ -136,18 +151,9 @@ export default function AdultLibrary() {
     window.addEventListener("pagehide", lockQuietly);
     return () => {
       window.removeEventListener("pagehide", lockQuietly);
-      const wasOpen = !!getAdultToken() || !!client.getQueryData<Awaited<ReturnType<typeof adult.status>>>(["adult-status"])?.unlocked;
       lockQuietly();
-      if (wasOpen) {
-        client.removeQueries({ queryKey: ["shorts-list"] });
-        client.removeQueries({ queryKey: ["shorts-duplicates"] });
-        client.removeQueries({ queryKey: ["adult-offline-undone"] });
-        client.removeQueries({ queryKey: ["adult-library"] });
-        client.removeQueries({ queryKey: ["adult-status"] });
-        client.removeQueries({ queryKey: ["adult-follows"] });
-        client.removeQueries({ queryKey: ["adult-actors"] });
-        client.removeQueries({ queryKey: ["adult-wishlist"] });
-      }
+      client.removeQueries({predicate:q=>/^(adult-|shorts-|subtitle-search|subtitle-files)/.test(String(q.queryKey[0]))});
+      try { sessionStorage.removeItem("tgvio_seek_to"); } catch { /* unavailable */ }
     };
   }, [client]);
 
@@ -557,14 +563,14 @@ export default function AdultLibrary() {
     next: upcoming && {
       title: upcoming.title || upcoming.name,
       play: () => { if (!document.hidden && useUi.getState().viewer) void playItem(upcoming); },
-      prewarm: () => {
+      prewarm: signal => {
         const connection = (navigator as Navigator & {connection?: { saveData?: boolean; effectiveType?: string }}).connection;
         if (document.hidden || privacy.incognito || connection?.saveData || connection?.effectiveType?.includes("2g")) return;
         const session = useUi.getState().viewer;
         const token = getAdultToken();
         void adult.play(upcoming.key).then(target => {
-          if (!document.hidden && token === getAdultToken() && session === useUi.getState().viewer) {
-            return cloudVideo(join(target.dir,target.name), target.password || passwordFor(target.dir), true);
+          if (!signal?.aborted && !document.hidden && token === getAdultToken() && session === useUi.getState().viewer) {
+            return cloudVideo(join(target.dir,target.name), target.password || passwordFor(target.dir), true,undefined,signal);
           }
         }).catch(() => undefined);
       },
@@ -577,7 +583,7 @@ export default function AdultLibrary() {
       {privacy.curtain}
       <header className="vault-top glass sticky top-0 z-30 flex h-14 items-center gap-1 px-2 sm:gap-2 sm:px-6"
         style={{ borderBottom: "1px solid var(--line)" }}>
-        <button className="icon-btn max-sm:size-8" onClick={() => navigate("/")} title="返回文件" aria-label="返回文件">
+        <button className="icon-btn max-sm:size-8" onClick={() => window.dispatchEvent(new Event("private-hide"))} title="返回文件 · Alt+H" aria-label="返回文件">
           <ArrowLeftIcon size={17} />
         </button>
         <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">

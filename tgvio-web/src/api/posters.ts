@@ -119,7 +119,7 @@ export interface LibraryItem extends Poster {
   seasons?: number;
   /** Cached TMDB episode counts, starting at season 1. */
   episode_counts?: number[];
-  /** When it was first matched (ms). */
+  /** When it was first matched (Unix seconds). */
   at: number;
   /** Every folder or file it was found as. */
   places?: string[];

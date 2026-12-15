@@ -823,6 +823,7 @@ func TgvioLibraryDuplicates(c *gin.Context) {
 	}
 
 	var missingGaps []MissingEpisodeGap
+	coverage := map[string][]int{}
 	names().Walk(func(dir string, entries []tgvio.NameEntry) {
 		if !posters().InLibrary(dir) || isPrivateOrLockedRealPath(dir) || !mayOpen(dir) || extrasPath(dir) {
 			return
@@ -885,6 +886,12 @@ func TgvioLibraryDuplicates(c *gin.Context) {
 					miss = append(miss, ep)
 				}
 			}
+			if tvPoster.Kind == "tv" && tvPoster.ID > 0 {
+				key := "tv/" + strconv.Itoa(tvPoster.ID) + "/" + strconv.Itoa(season)
+				for ep := range epSet {
+					coverage[key] = append(coverage[key], ep)
+				}
+			}
 			if len(miss) == 0 || len(miss) > 12 {
 				continue
 			}
@@ -912,7 +919,7 @@ func TgvioLibraryDuplicates(c *gin.Context) {
 		missingGaps = []MissingEpisodeGap{}
 	}
 
-	common.SuccessResp(c, gin.H{"groups": groups, "misplaced": misplaced, "missing_episodes": missingGaps})
+	common.SuccessResp(c, gin.H{"groups": groups, "misplaced": misplaced, "missing_episodes": missingGaps, "coverage": coverage})
 }
 
 type relocateReq struct {

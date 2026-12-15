@@ -301,7 +301,7 @@ function flushOnExit(): void {
   void flush(true);
 }
 
-async function pull(): Promise<void> {
+export async function pullProgress(): Promise<void> {
   if (!syncing) return;
   const generation = accountGeneration;
   try {
@@ -349,14 +349,14 @@ export function syncProgress(account: string | null): void {
   }
   hasSynced = true;
   const generation = accountGeneration;
-  void flush().then(() => { if (generation === accountGeneration) return pull(); });
+  void flush().then(() => { if (generation === accountGeneration) return pullProgress(); });
   if (wired) return;
   wired = true;
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") flushOnExit();
-    else if (syncing) void pull().then(() => flush());
+    else if (syncing) void pullProgress().then(() => flush());
   });
-  window.addEventListener("online", () => { if (syncing) void pull().then(() => flush()); });
+  window.addEventListener("online", () => { if (syncing) void pullProgress().then(() => flush()); });
   window.addEventListener("pagehide", flushOnExit);
 }
 

@@ -34,9 +34,9 @@ export const DEFAULT_SUB_STYLE: SubtitleStyle = { size: "md", bottom: "mid", bg:
 export const LONG_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3] as const;
 export const SHORT_SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
 
-export function loadSound(): { volume: number; muted: boolean } {
+export function loadSound(scope=""): { volume: number; muted: boolean } {
   try {
-    const raw = JSON.parse(localStorage.getItem(VOLUME_KEY) ?? "{}") as { volume?: unknown; muted?: unknown };
+    const raw = JSON.parse(localStorage.getItem(VOLUME_KEY+scope) ?? "{}") as { volume?: unknown; muted?: unknown };
     const vol = typeof raw.volume === "number" && Number.isFinite(raw.volume) ? Math.min(1, Math.max(0, raw.volume)) : 1;
     return { volume: vol, muted: !!raw.muted };
   } catch {
@@ -44,29 +44,29 @@ export function loadSound(): { volume: number; muted: boolean } {
   }
 }
 
-export function saveSound(next: { volume: number; muted: boolean }): void {
+export function saveSound(next: { volume: number; muted: boolean },scope=""): void {
   try {
-    localStorage.setItem(VOLUME_KEY, JSON.stringify({
+    localStorage.setItem(VOLUME_KEY+scope, JSON.stringify({
       volume: Math.min(1, Math.max(0, next.volume)),
       muted: !!next.muted,
     }));
   } catch { /* ignore */ }
 }
 
-export function loadSpeed(allowed: readonly number[], fallback = 1): number {
+export function loadSpeed(allowed: readonly number[], fallback = 1, scope=""): number {
   try {
-    const v = Number(localStorage.getItem(SPEED_KEY));
+    const v = Number(localStorage.getItem(SPEED_KEY+scope));
     return allowed.includes(v) ? v : fallback;
   } catch {
     return fallback;
   }
 }
 
-export function saveSpeed(speed: number): void {
-  try { localStorage.setItem(SPEED_KEY, String(speed)); } catch { /* ignore */ }
+export function saveSpeed(speed: number,scope=""): void {
+  try { localStorage.setItem(SPEED_KEY+scope, String(speed)); } catch { /* ignore */ }
 }
 
-export function loadFit(scope: "long" | "short"): VideoFit {
+export function loadFit(scope: "long" | "short" | "private"): VideoFit {
   try {
     const v = localStorage.getItem(`${FIT_KEY}:${scope}`);
     return v === "cover" ? "cover" : "contain";
@@ -75,7 +75,7 @@ export function loadFit(scope: "long" | "short"): VideoFit {
   }
 }
 
-export function saveFit(scope: "long" | "short", fit: VideoFit): void {
+export function saveFit(scope: "long" | "short" | "private", fit: VideoFit): void {
   try { localStorage.setItem(`${FIT_KEY}:${scope}`, fit); } catch { /* ignore */ }
 }
 

@@ -49,6 +49,7 @@ export function clearAdultSession(): void {
   try {
     sessionStorage.removeItem(ADULT_TOKEN_KEY);
     sessionStorage.removeItem(ADULT_PATHS_KEY);
+    sessionStorage.removeItem(SEEK_TARGET_KEY);
     localStorage.removeItem(ADULT_TOKEN_KEY);
   } catch { /* ignore */ }
 }

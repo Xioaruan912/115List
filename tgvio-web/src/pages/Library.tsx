@@ -1,3 +1,7 @@
+import { PosterGrid } from "../components/PosterGrid";
+import { useLibraryChanges } from "../hooks/useLibraryChanges";
+import { LibraryUpdates, useUpdateHistory } from "../components/LibraryUpdates";
+import { SlidersHorizontalIcon } from "@phosphor-icons/react";
 import { LibrarySpotlight } from "../components/LibrarySpotlight";
 import "../styles/library.css";
 import { libraryQuery, syncLibrary } from "../lib/librarySync";
@@ -102,8 +106,8 @@ const Card = memo(function Card({ item, index, watchInfo, onOpen, onContextMenu 
           ? <img src={posterSrc(item.poster, "w342")} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
           : <span className="absolute inset-0 grid place-items-center text-faint"><FilmSlateIcon size={32} /></span>}
         {done && (
-          <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-full bg-black/65 py-0.5 pl-2 pr-2.5 text-[12px] font-medium text-white backdrop-blur-md">
-            <CheckIcon size={12} weight="bold" className="text-accent" />已看完
+          <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full bg-black/75 py-0.5 pl-2 pr-2.5 text-[12px] font-medium text-white backdrop-blur-md">
+            <CheckIcon size={12} weight="bold" className="text-accent" /><span className="max-sm:sr-only">已看完</span>
           </span>
         )}
         {item.seasons ? (
@@ -121,7 +125,7 @@ const Card = memo(function Card({ item, index, watchInfo, onOpen, onContextMenu 
           </span>
         )}
       </div>
-      <p className="mt-2 line-clamp-2 px-0.5 text-[14.5px] font-medium leading-snug" title={item.path}>{item.title}</p>
+      <p className="mt-2 h-[40px] line-clamp-2 px-0.5 text-[14.5px] font-medium leading-snug" title={item.path}>{item.title}</p>
       <p className="mt-0.5 flex items-center gap-2 px-0.5 text-[13px] text-muted tabular">
         {item.year ? <span>{item.year}</span> : null}
         {item.rating ? <span className="inline-flex items-center gap-0.5"><StarIcon size={11} weight="fill" className="text-accent-text" />{item.rating.toFixed(1)}</span> : null}
@@ -169,7 +173,7 @@ const ShelfCard = memo(function ShelfCard({ shelf, index, onOpen }: { shelf: She
           </span>
         </div>
       </div>
-      <p className="mt-2 line-clamp-2 px-0.5 text-[14.5px] font-medium leading-snug" title={shelf.dir ?? shelf.name}>{shelf.name}</p>
+      <p className="mt-2 h-[40px] line-clamp-2 px-0.5 text-[14.5px] font-medium leading-snug" title={shelf.dir ?? shelf.name}>{shelf.name}</p>
       <p className="mt-0.5 px-0.5 text-[13px] text-muted tabular">
         {[...new Set(shelf.members.map(member => member.year).filter(Boolean))].sort().filter((_, i, all) => i === 0 || i === all.length - 1).join(" - ")}
       </p>
@@ -304,7 +308,7 @@ const REGION_OPTIONS: [RegionFilter, string][] = [["all", "全部地区"], ["华
 const DECADE_OPTIONS: [DecadeFilter, string][] = [["all", "全部年代"], ["2020s", "2020后"], ["2010s", "2010s"], ["2000s", "2000s"], ["classic", "2000前"]];
 const SPEC_OPTIONS: [SpecFilter, string][] = [["all", "全部规格"], ["4k", "4K"], ["iso", "原盘 ISO"]];
 
-const GRID_STEP = 96;
+
 const VIEW_KEY = "tgvio-web:library-view";
 interface LibraryView {
   search: string;
@@ -319,7 +323,7 @@ interface LibraryView {
   listId: string;
   shelfDir: string | null;
   scroll: number;
-  visible: number;
+
 }
 function savedView(key: string): Partial<LibraryView> {
   try { return JSON.parse(sessionStorage.getItem(key) ?? "{}") as Partial<LibraryView>; } catch { return {}; }
@@ -990,7 +994,21 @@ function LibraryContent() {
   const scope = useLibraryScope();
   const [grouped, setGrouped] = useState(() => localStorage.getItem(GROUP_KEY) !== "0");
   const [shelfDir, setShelfDir] = useState<string | null>(saved.shelfDir ?? null);
-  const [visible, setVisible] = useState(() => Number.isSafeInteger(saved.visible) && saved.visible! >= GRID_STEP ? saved.visible! : GRID_STEP);
+  useLibraryChanges(!!me && !isGuest(me) && !viewerOpen, viewKey);
+  const [settings,setSettings]=useState(false);
+  const [updates,setUpdates]=useState(false);
+  const [density,setDensity]=useState(()=>{
+    const d=localStorage.getItem(viewKey+":size");
+    return d==="0"?0:d==="2"?2:1;
+  });
+  const sections=["精选","继续观看","最近入库","追剧","想看"];
+  const [order,setOrder]=useState<string[]>(()=>{
+    try{
+      const sorted=JSON.parse(localStorage.getItem(viewKey+":order")||"[]");
+      if(Array.isArray(sorted)&&sections.every(k=>sorted.includes(k))&&sorted.length===sections.length)return sorted;
+    }catch{ /* default */ }
+    return sections;
+  });
   // Kept as it changes; the scroll position as the page is left.
   const scrollAt = useRef(saved.scroll ?? 0);
   useEffect(() => {
@@ -1006,10 +1024,10 @@ function LibraryContent() {
       spec: specFilter,
       listId,
       shelfDir,
-      visible,
+
       scroll: scrollAt.current,
     } satisfies LibraryView));
-  }, [viewKey, search, sort, cat, genre, studioFilter, statusFilter, regionFilter, decadeFilter, specFilter, listId, shelfDir, visible]);
+  }, [viewKey, search, sort, cat, genre, studioFilter, statusFilter, regionFilter, decadeFilter, specFilter, listId, shelfDir]);
   useEffect(() => {
     const onScroll = (): void => { scrollAt.current = window.scrollY; };
     const saveScroll = () => sessionStorage.setItem(viewKey, JSON.stringify({ ...savedView(viewKey), scroll: scrollAt.current }));
@@ -1025,6 +1043,7 @@ function LibraryContent() {
   if (viewerOpen && !viewerWanted) setViewerWanted(true);
   const progressTick = useProgressTick();
   const all = useMemo(() => query.data?.items ?? [], [query.data]);
+  useUpdateHistory(viewKey,all,dupQuery.data?.coverage);
   const watchMap = useMemo(() => { void progressTick; return watchStatusMap(all); }, [all, progressTick]);
   const { items: newsItems, dismiss: dismissNews } = useActiveNews(!isKids);
   const byPath = useMemo(() => Object.fromEntries(all.map(item => [item.path, item])), [all]);
@@ -1043,7 +1062,7 @@ function LibraryContent() {
   const extraFilterCount = (statusFilter !== "all" ? 1 : 0) + (regionFilter !== "all" ? 1 : 0) + (decadeFilter !== "all" ? 1 : 0) + (specFilter !== "all" ? 1 : 0) + (chosenStudio !== "all" ? 1 : 0);
   const hasActiveFilter = !!deferred || !!shelfDir || chosen !== "all" || chosenGenre !== "all" || extraFilterCount > 0 || !!activeList;
   const resetFilters = (): void => {
-    setVisible(GRID_STEP);
+
     setSearch("");
     setCat("all");
     setGenre("all");
@@ -1260,9 +1279,9 @@ function LibraryContent() {
                 setSearch("");
                 e.currentTarget.blur();
               }
-            }} onChange={event => { document.documentElement.scrollTop = 0; setVisible(GRID_STEP); setSearch(event.target.value); }} placeholder="搜索" title="搜片名、原名、厂牌" aria-label="搜索片库"
+            }} onChange={event => { document.documentElement.scrollTop = 0; setSearch(event.target.value); }} placeholder="搜索" title="搜片名、原名、厂牌" aria-label="搜索片库"
               className="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink outline-none placeholder:text-faint" />
-            {search && <button aria-label="清空" onClick={() => { setVisible(GRID_STEP); setSearch(""); }} className="text-faint hover:text-ink"><XIcon size={14} /></button>}
+            {search && <button aria-label="清空" onClick={() => { setSearch(""); }} className="text-faint hover:text-ink"><XIcon size={14} /></button>}
           </label>
           <ProfileChip />
         </div>
@@ -1270,13 +1289,17 @@ function LibraryContent() {
 
       <main className="mx-auto w-full max-w-[1400px] px-3 pb-24 pt-3 sm:px-8 sm:pt-5" data-poster-blur={query.data?.blur ? "" : undefined}>
         {!deferred && query.isPending && <div className="cinema-stage skeleton" aria-hidden />}
-        {!deferred && !shelfDir && picks.length > 0 && <LibrarySpotlight items={picks} onOpen={open} />}
-        {query.data && !hasActiveFilter && <ContinueRow items={all} scopePaths={scope.paths} onPlay={path => {
+        {order.map(section=> <div className="contents" key={section}>
+          {section==="精选" && !deferred && !shelfDir && picks.length > 0 && <LibrarySpotlight items={picks} onOpen={open} />}
+          {section==="继续观看" && query.data && !hasActiveFilter && <ContinueRow items={all} scopePaths={scope.paths} onPlay={path => {
           useUi.getState().openViewer(parent(path), basename(path), null);
         }} />}
-
+          {section==="最近入库" && query.data && !hasActiveFilter && shelves.recent && <RecentRow items={all} onOpen={open} onCollapse={() => toggleShelf("recent")} />}
+          {section==="追剧" && query.data && !hasActiveFilter && shelves.news && <NewsRow items={newsItems} onDismiss={dismissNews} onOpen={dir => navigate(encodePath(dir))} onCollapse={() => toggleShelf("news")} />}
+          {section==="想看" && query.data && !hasActiveFilter && <WatchlistRow onOpenDir={dir => navigate(encodePath(dir))} />}
+        </div>)}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 sm:mt-8">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
         <h1
           {...libStealth.pointerProps}
           onClick={() => libStealth.handleClick()}
@@ -1288,6 +1311,8 @@ function LibraryContent() {
             {all.length > 0 && <button type="button" className="icon-btn" disabled={query.isFetching} aria-label="刷新片库" title="刷新片库" onClick={() => void syncLibrary(client)}>
               <ArrowsClockwiseIcon size={18} className={query.isFetching ? "motion-safe:animate-spin" : ""} />
             </button>}
+            <button type="button" aria-label="海报墙设置" className="icon-btn" onClick={()=>setSettings(true)}><SlidersHorizontalIcon size={18}/></button>
+            {!isKids && !isGuest(me) && <button className="btn btn-line h-11 px-3 text-sm" onClick={()=>setUpdates(true)}>更新</button>}
             {hasActiveFilter && (
               <button type="button" onClick={resetFilters} className="text-[12.5px] text-accent-text hover:underline">
                 重置筛选
@@ -1330,14 +1355,10 @@ function LibraryContent() {
           </div>
         )}
         </div>
-        {query.data && !hasActiveFilter && shelves.recent && <RecentRow items={all} onOpen={open} onCollapse={() => toggleShelf("recent")} />}
 
-        {query.data && !hasActiveFilter && shelves.news && <NewsRow items={newsItems} onDismiss={dismissNews} onOpen={dir => navigate(encodePath(dir))} onCollapse={() => toggleShelf("news")} />}
-
-        {query.data && !hasActiveFilter && <WatchlistRow onOpenDir={dir => navigate(encodePath(dir))} />}
 
         <div className={all.length || query.isPending ? "library-tools mt-3 flex flex-wrap items-center justify-between gap-2 sm:mt-4 sm:gap-3" : "hidden"}>
-            {counts.length > 1 && <CategoryFilter path="library" counts={counts} total={all.length} value={chosen} onChange={value => { setVisible(GRID_STEP); setCat(value); }} />}
+            {counts.length > 1 && <CategoryFilter path="library" counts={counts} total={all.length} value={chosen} onChange={value => { setCat(value); }} />}
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" aria-expanded={moreFiltersOpen} onClick={() => setMoreFiltersOpen(v => !v)}
               className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] transition-colors touch:h-11 ${moreFiltersOpen || extraFilterCount > 0 ? "bg-raised font-medium text-ink hairline" : "text-muted hairline hover:text-ink"}`}>
@@ -1345,14 +1366,14 @@ function LibraryContent() {
               <span>更多筛选</span>
               {extraFilterCount > 0 && <span className="rounded-full bg-accent px-1.5 py-px font-mono text-[11px] font-semibold text-accent-ink tabular">{extraFilterCount}</span>}
             </button>
-            <button aria-pressed={grouped} onClick={() => { localStorage.setItem(GROUP_KEY, grouped ? "0" : "1"); setVisible(GRID_STEP); setGrouped(!grouped); setShelfDir(null); }}
+            <button aria-pressed={grouped} onClick={() => { localStorage.setItem(GROUP_KEY, grouped ? "0" : "1"); setGrouped(!grouped); setShelfDir(null); }}
               className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[13px] transition-colors touch:h-11 ${grouped ? "bg-accent text-accent-ink" : "text-muted hairline hover:text-ink"}`}
               title="系列的电影合成一张卡片">
               <StackIcon size={14} />按系列
             </button>
             <Select variant="pill" label="排序" value={sort} className="h-8 rounded-full bg-surface px-3 text-[13px] text-ink hairline touch:h-11"
               options={SORTS}
-              onChange={value => { setVisible(GRID_STEP); setSort(value as LibrarySort); }} />
+              onChange={value => { setSort(value as LibrarySort); }} />
           </div>
         </div>
 
@@ -1363,7 +1384,7 @@ function LibraryContent() {
               <div className="flex flex-1 flex-wrap items-center gap-1.5">
                 {STATUS_OPTIONS.map(([k, label]) => (
                   <button key={k} type="button" aria-pressed={statusFilter === k}
-                    onClick={() => { setVisible(GRID_STEP); setStatusFilter(k); }}
+                    onClick={() => { setStatusFilter(k); }}
                     className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-10 ${statusFilter === k ? (k === "all" ? "bg-raised font-medium text-ink hairline" : "bg-accent font-medium text-accent-ink") : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
                     {label}
                   </button>
@@ -1375,7 +1396,7 @@ function LibraryContent() {
               <div className="flex flex-1 flex-wrap items-center gap-1.5">
                 {REGION_OPTIONS.map(([k, label]) => (
                   <button key={k} type="button" aria-pressed={regionFilter === k}
-                    onClick={() => { setVisible(GRID_STEP); setRegionFilter(k); }}
+                    onClick={() => { setRegionFilter(k); }}
                     className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-10 ${regionFilter === k ? (k === "all" ? "bg-raised font-medium text-ink hairline" : "bg-accent font-medium text-accent-ink") : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
                     {label}
                   </button>
@@ -1387,7 +1408,7 @@ function LibraryContent() {
               <div className="flex flex-1 flex-wrap items-center gap-1.5">
                 {DECADE_OPTIONS.map(([k, label]) => (
                   <button key={k} type="button" aria-pressed={decadeFilter === k}
-                    onClick={() => { setVisible(GRID_STEP); setDecadeFilter(k); }}
+                    onClick={() => { setDecadeFilter(k); }}
                     className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-10 ${decadeFilter === k ? (k === "all" ? "bg-raised font-medium text-ink hairline" : "bg-accent font-medium text-accent-ink") : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
                     {label}
                   </button>
@@ -1399,7 +1420,7 @@ function LibraryContent() {
               <div className="flex flex-1 flex-wrap items-center gap-1.5">
                 {SPEC_OPTIONS.map(([k, label]) => (
                   <button key={k} type="button" aria-pressed={specFilter === k}
-                    onClick={() => { setVisible(GRID_STEP); setSpecFilter(k); }}
+                    onClick={() => { setSpecFilter(k); }}
                     className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-10 ${specFilter === k ? (k === "all" ? "bg-raised font-medium text-ink hairline" : "bg-accent font-medium text-accent-ink") : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
                     {label}
                   </button>
@@ -1411,7 +1432,7 @@ function LibraryContent() {
                 <span className="w-9 shrink-0 text-[12px] text-faint">厂牌</span>
                 <div className="flex flex-1 flex-wrap items-center gap-1.5">
                   <button type="button" aria-pressed={chosenStudio === "all"}
-                    onClick={() => { setVisible(GRID_STEP); setStudioFilter("all"); }}
+                    onClick={() => { setStudioFilter("all"); }}
                     className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-10 ${chosenStudio === "all" ? "bg-raised font-medium text-ink hairline" : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
                     全部厂牌
                   </button>
@@ -1419,7 +1440,7 @@ function LibraryContent() {
                     const active = chosenStudio === s;
                     return (
                       <button key={s} type="button" aria-pressed={active}
-                        onClick={() => { setVisible(GRID_STEP); setStudioFilter(active ? "all" : s); }}
+                        onClick={() => { setStudioFilter(active ? "all" : s); }}
                         className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-10 ${active ? "bg-accent font-medium text-accent-ink" : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
                         <span className="tabular">{s}<span className={`ml-1 text-[11px] ${active ? "opacity-75" : "text-faint"}`}>{n}</span></span>
                       </button>
@@ -1446,7 +1467,7 @@ function LibraryContent() {
               const active = listId === l.id;
               return (
                 <button key={l.id} type="button" aria-pressed={active}
-                  onClick={() => { setVisible(GRID_STEP); setListId(active ? "" : l.id); }}
+                  onClick={() => { setListId(active ? "" : l.id); }}
                   className={`h-7 shrink-0 rounded-full px-3 transition-colors touch:h-10 ${active ? "bg-accent font-medium text-accent-ink" : "text-muted hairline hover:bg-[var(--hover)] hover:text-ink"}`}>
                   <span className="tabular">{l.name}<span className={`ml-1 text-[11px] ${active ? "opacity-75" : "text-faint"}`}>{l.items.length}</span></span>
                 </button>
@@ -1529,7 +1550,7 @@ function LibraryContent() {
           <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto scroll-px-2 px-2 pb-0.5 text-[12.5px] [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:px-0"
             role="group" aria-label="题材分类">
             <button type="button" aria-pressed={chosenGenre === "all"}
-              onClick={() => { setVisible(GRID_STEP); setGenre("all"); }}
+              onClick={() => { setGenre("all"); }}
               className={`h-7 shrink-0 rounded-full px-3 transition-colors touch:h-11 ${chosenGenre === "all" ? "bg-raised font-medium text-ink hairline" : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
               全部题材
             </button>
@@ -1537,7 +1558,7 @@ function LibraryContent() {
               const active = chosenGenre === g;
               return (
                 <button key={g} type="button" aria-pressed={active}
-                  onClick={() => { setVisible(GRID_STEP); setGenre(active ? "all" : g); }}
+                  onClick={() => { setGenre(active ? "all" : g); }}
                   className={`h-7 shrink-0 rounded-full px-3 transition-colors touch:h-11 ${active ? "bg-accent font-medium text-accent-ink" : "text-muted hairline hover:bg-[var(--hover)] hover:text-ink"}`}>
                   <span className="tabular">{g}<span className={`ml-1 text-[11px] ${active ? "opacity-75" : "text-faint"}`}>{n}</span></span>
                 </button>
@@ -1585,17 +1606,32 @@ function LibraryContent() {
           </div>
         )}
         {view.length > 0 && (
-          <div className={`${shelfDir ? "mt-5" : "mt-4 sm:mt-8"} grid grid-cols-3 gap-x-2.5 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-x-5 sm:gap-y-7`}>
-            {view.slice(0, visible).map((entry, index) => "members" in entry
+          <div className="mt-5 sm:mt-8">
+            <PosterGrid items={view} size={density} render={(entry,index)=>"members" in entry
               ? <ShelfCard key={entry.key} shelf={entry} index={index} onOpen={openShelf} />
               : <Card key={entry.path} item={entry} index={index} watchInfo={watchMap.get(entry.path)} onOpen={open}
-                  onContextMenu={(item, event) => setCardMenu({ x: event.clientX, y: event.clientY, item })} />)}
+                  onContextMenu={(item,event)=>setCardMenu({x:event.clientX,y:event.clientY,item})} />} />
           </div>
         )}
-        {view.length > visible && <div className="mt-8 text-center">
-          <button type="button" className="btn btn-line" onClick={() => setVisible(n => Math.min(n + GRID_STEP, view.length))}>显示更多（已显示 {visible} / {view.length} 张卡片）</button>
-        </div>}
       </main>
+      {settings && <Sheet open title="海报墙设置" onClose={()=>setSettings(false)} width={440}>
+        <h3 className="mb-2 font-medium">海报密度</h3>
+        <div role="group" aria-label="海报密度" className="mb-5 grid grid-cols-3 gap-1 rounded-[14px] bg-surface p-1">
+          {["紧凑","标准","宽松"].map((d,i)=><button key={d} aria-pressed={density===i} className={"btn h-11 "+(density===i?"btn-primary":"btn-ghost")}
+            onClick={()=>{setDensity(i);localStorage.setItem(viewKey+":size",String(i));}}>{d}</button>)}
+        </div>
+        <h3 className="font-medium">首页顺序</h3>
+        {order.map((name,i)=><div key={name} className="flex items-center border-b border-line py-1 text-sm">
+          <span className="flex-1">{name}</span>
+          {[-1,1].map(dir=><button key={dir} aria-label={name+(dir<0?"上移":"下移")} disabled={!order[i+dir]}
+            className="btn btn-ghost h-11 disabled:opacity-30" onClick={()=>{
+              const next=order.slice();next.splice(i,1);next.splice(i+dir,0,name);
+              setOrder(next);localStorage.setItem(viewKey+":order",JSON.stringify(next));
+            }}>{dir<0?"上移":"下移"}</button>)}
+        </div>)}
+      </Sheet>}
+      {updates && <LibraryUpdates items={all} news={newsItems} scope={viewKey} describe={newsLine} admin={!!me && isAdmin(me) && !activeProfileId}
+        close={()=>setUpdates(false)} open={item=>{setUpdates(false);open(item);}}/>}
       <LibraryDuplicatesSheet
         open={dupOpen && !isKids}
         groups={dupGroups}
@@ -1624,7 +1660,7 @@ function LibraryContent() {
         onAddToList={it => setAddListTarget(it)}
         onFilterStudio={studioName => {
           setCinemaTarget(null);
-          setVisible(GRID_STEP);
+
           setStudioFilter(studioName);
           setMoreFiltersOpen(true);
         }}
@@ -1636,11 +1672,11 @@ function LibraryContent() {
         onClose={() => setInsightsOpen(false)}
         onOpenDir={dir => navigate(encodePath(dir))}
         onFilterGenre={g => {
-          setVisible(GRID_STEP);
+
           setGenre(g);
         }}
         onFilterStudio={studioName => {
-          setVisible(GRID_STEP);
+
           setStudioFilter(studioName);
           setMoreFiltersOpen(true);
         }}

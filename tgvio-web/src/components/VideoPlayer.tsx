@@ -1,5 +1,10 @@
+import {Scrubber} from "./Scrubber";
+import { PreviewThumb, SceneStrip } from "./SceneStrip";
+import {useScrubPreview} from "../hooks/useScrubPreview";
+import {preferredQualityFor,qualityKey,skipSuggestion} from "../lib/playbackPolicy";
+import {useVideoTracks} from "../hooks/useVideoTracks";
 import { danmakuApi, type DanmakuComment, type DanmakuMatch } from "../api/danmaku";
-import { computeDanmakuHeatmap, parseDanmakuFile, type DanmakuHeatmap } from "../lib/danmaku";
+import { computeDanmakuHeatmap, parseDanmakuFile } from "../lib/danmaku";
 import { DanmakuLayer, DanmakuMenu, DanmakuSendBox } from "./Danmaku";
 import { PlaybackDiagnostics, usePlaybackClock } from "./PlaybackDiagnostics";
 import { bufferAhead, preloadLevel } from "../lib/playbackHealth";
@@ -15,7 +20,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { adult, adultImageSrc, getAdultToken, privateProgressSignal, consumeSeekTarget, isAdultPath, type AdultBookmark } from "../api/adult";
-import { videoStoryboard, videoStreams, type CloudQuality, type CloudVideo, type EmbeddedSubStream, type VideoStoryboard } from "../api/fs";
+import { type CloudQuality, type CloudVideo, type VideoStoryboard } from "../api/fs";
 import { hasExplicitPassword } from "../hooks/useDir";
 import { useCanHover, useIsCoarsePointer, useIsMobile } from "../hooks/useMedia";
 import { useCast, useMediaSession, type SessionMeta } from "../hooks/useMediaSession";
@@ -26,7 +31,7 @@ import { buildExternalPlayers } from "../lib/externalPlayers";
 import { absolute } from "../lib/links";
 import { spring } from "../lib/motion";
 import {
-  LONG_SPEEDS, QUALITY_KEY, clearVideoSubDelay, loadDanmakuDelay, loadDanmakuPrefs, loadFit, loadSessionBrightness, loadSideGestures, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, mapRotatedDelta, nearestPreviewFrame, saveDanmakuDelay, saveDanmakuPrefs, saveFit, saveSessionBrightness, saveSideGestures, saveSkipIntro, saveSkipOutro, saveSound, saveSpeed, saveSubDelay, saveSubStyle, swipeSeekSeconds, type DanmakuPrefs, type PreviewFrame, type SubtitleStyle, type VideoFit,
+  LONG_SPEEDS, clearVideoSubDelay, loadDanmakuDelay, loadDanmakuPrefs, loadFit, loadSessionBrightness, loadSideGestures, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, mapRotatedDelta, nearestPreviewFrame, saveDanmakuDelay, saveDanmakuPrefs, saveFit, saveSessionBrightness, saveSideGestures, saveSkipIntro, saveSkipOutro, saveSound, saveSpeed, saveSubDelay, saveSubStyle, swipeSeekSeconds, type DanmakuPrefs, type PreviewFrame, type SubtitleStyle, type VideoFit,
 } from "../lib/playerPrefs";
 import { formatClock, resumeAt, saveProgress, watched } from "../lib/progress";
 import { decodeSubtitle, rememberSubtitleTrack, rememberedSubtitleTrack, setSubtitlesOff, shiftSubtitleContent, subtitlesOff, takePreferred, type SubtitleTrack } from "../lib/subtitles";
@@ -74,9 +79,8 @@ function bestCloud(qualities: CloudQuality[]): CloudQuality {
   return sorted.find(q => qualityShortSide(q) > 0 && qualityShortSide(q) <= 1080) ?? sorted[sorted.length - 1];
 }
 
-function firstSource(info: CloudVideo | null): Source {
-  let preferred = "";
-  try { preferred = localStorage.getItem(QUALITY_KEY) ?? ""; } catch { /* ignore */ }
+function firstSource(info:CloudVideo|null,scope:string):Source{
+  const preferred=preferredQualityFor(scope);
   if (!info || preferred === "origin") return { kind: "origin" };
   if (!preferred || preferred === "auto") {
     const abrCandidates = info.qualities.filter(q => qualityShortSide(q) <= 1080);
@@ -94,30 +98,6 @@ function IconButton({ label, onClick, children, active = false }: { label: strin
   );
 }
 
-/** Renders a pre-decoded storyboard thumbnail (either a sprite tile slice or a single frame image). */
-function PreviewThumb({ frame, className }: { frame: PreviewFrame; className: string }) {
-  if (frame.sprite) {
-    const { cols, rows, col, row } = frame.sprite;
-    const posX = cols > 1 ? (col / (cols - 1)) * 100 : 0;
-    const posY = rows > 1 ? (row / (rows - 1)) * 100 : 0;
-    return (
-      <div
-        role="img"
-        aria-label="预览缩略图"
-        data-testid="scrub-preview-thumb"
-        className={`bg-black/50 ${className}`}
-        style={{
-          backgroundImage: `url("${frame.url}")`,
-          backgroundSize: `${cols * 100}% ${rows * 100}%`,
-          backgroundPosition: `${posX}% ${posY}%`,
-          backgroundRepeat: "no-repeat",
-        }}
-      />
-    );
-  }
-  return <img src={frame.url} alt="" data-testid="scrub-preview-thumb" className={className} />;
-}
-
 /** A big icon that pops in the centre and fades, like a tap acknowledgement. */
 function Flash({ flash }: { flash: { id: number; kind: "play" | "pause" } | null }) {
   return (
@@ -129,157 +109,6 @@ function Flash({ flash }: { flash: { id: number; kind: "play" | "pause" } | null
         </motion.span>
       )}
     </AnimatePresence>
-  );
-}
-
-function Scrubber({ video, time, duration, buffered, bookmarks, previewFrames = [], heatmap = null, loopRange, rotated = false, onSeek, onScrub, onPreview }: {
-  video: HTMLVideoElement | null;
-  time: number;
-  duration: number;
-  buffered: [number, number][];
-  bookmarks: AdultBookmark[];
-  previewFrames?: PreviewFrame[];
-  heatmap?: DanmakuHeatmap | null;
-  loopRange?: { a: number | null; b: number | null };
-  rotated?: boolean;
-  onSeek: (time: number) => void;
-  onScrub: (active: boolean) => void;
-  onPreview: (time: number | null) => void;
-}) {
-  const track = useRef<HTMLDivElement>(null);
-  const [hover, setHover] = useState<number | null>(null);
-  const [drag, setDrag] = useState<number | null>(null);
-  const at = (event: ReactPointerEvent): number => {
-    const rect = track.current!.getBoundingClientRect();
-    const ratio = rotated
-      ? (event.clientY - rect.top) / rect.height
-      : (event.clientX - rect.left) / rect.width;
-    return Math.min(1, Math.max(0, ratio));
-  };
-  const shown = drag ?? (duration ? time / duration : 0);
-  const tip = drag ?? hover;
-  const hoverTarget = tip !== null && duration > 0 ? tip * duration : 0;
-  const hoverFrame = tip !== null && drag === null && duration > 0 ? nearestPreviewFrame(previewFrames, hoverTarget) : null;
-  const peakAtHover = tip !== null && heatmap
-    ? (heatmap.values[Math.min(heatmap.values.length - 1, Math.max(0, Math.floor(tip * heatmap.values.length)))] ?? 0) >= 0.85
-    : false;
-  const heatmapClipId = "dm-hm-clip";
-  const loopStart = loopRange?.a !== null && loopRange?.a !== undefined && duration > 0 ? Math.min(100, Math.max(0, (loopRange.a / duration) * 100)) : null;
-  const loopEnd = loopRange?.b !== null && loopRange?.b !== undefined && duration > 0 ? Math.min(100, Math.max(0, (loopRange.b / duration) * 100)) : null;
-  return (
-    <div
-      ref={track}
-      className="group/scrub relative flex h-6 cursor-pointer touch-none items-center"
-      role="slider" aria-label="进度" aria-keyshortcuts="ArrowLeft ArrowRight Home End" aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={Math.round(time)} tabIndex={0}
-      aria-valuetext={formatClock(time) + " / " + formatClock(duration)}
-      onPointerDown={event => {
-        if (!duration) return;
-        try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch { /* ignore */ }
-        const v = at(event);
-        setDrag(v);
-        onScrub(true);
-        onPreview(v * duration);
-      }}
-      onPointerMove={event => {
-        const value = at(event);
-        if (event.pointerType === "mouse") setHover(value);
-        if (drag !== null) {
-          setDrag(value);
-          onPreview(value * duration);
-        }
-      }}
-      onPointerUp={event => {
-        if (event.pointerType !== "mouse") setHover(null);
-        if (drag !== null) {
-          onSeek(at(event) * duration);
-          setDrag(null);
-          onScrub(false);
-          onPreview(null);
-        }
-      }}
-      onPointerCancel={() => { setHover(null); setDrag(null); onScrub(false); onPreview(null); }}
-      onPointerLeave={() => setHover(null)}
-    >
-      {heatmap && tip !== null && (
-        <svg viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden
-          className="pointer-events-none absolute inset-x-0 bottom-[14px] h-6 w-full overflow-visible">
-          <defs>
-            <clipPath id={heatmapClipId}>
-              <rect x="0" y="0" width={Math.max(0, Math.min(100, shown * 100))} height="24" />
-            </clipPath>
-          </defs>
-          <path d={heatmap.fillPath} fill="rgb(255 255 255 / 0.14)" />
-          <path d={heatmap.linePath} fill="none" stroke="rgb(255 255 255 / 0.34)" strokeWidth="0.65" vectorEffect="non-scaling-stroke" />
-          <g clipPath={`url(#${heatmapClipId})`}>
-            <path d={heatmap.fillPath} fill="rgb(196 236 92 / 0.28)" />
-            <path d={heatmap.linePath} fill="none" stroke="var(--accent)" strokeWidth="0.9" vectorEffect="non-scaling-stroke" />
-          </g>
-        </svg>
-      )}
-      <div className={`relative w-full overflow-hidden rounded-full bg-white/18 transition-[height] duration-200 ${drag !== null ? "h-[6px]" : "h-[3px] group-hover/scrub:h-[5px]"}`}>
-        {duration > 0 && buffered.map(([start, end], index) => (
-          <span key={index} className="absolute inset-y-0 bg-white/30" style={{ left: `${start / duration * 100}%`, width: `${(end - start) / duration * 100}%` }} />
-        ))}
-        {!duration && video && <span className="scrub-wait absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/45 to-transparent" />}
-        <span className="absolute inset-y-0 left-0 origin-left bg-accent" style={{ width: "100%", transform: `scaleX(${shown})` }} />
-        {loopStart !== null && loopEnd !== null && loopEnd > loopStart && (
-          <span className="absolute inset-y-0 bg-white/75" style={{ left: `${loopStart}%`, width: `${loopEnd - loopStart}%` }} />
-        )}
-      </div>
-      {/* A-B loop ticks */}
-      {loopStart !== null && (
-        <span className="pointer-events-none absolute top-1/2 z-[1] h-3 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow" style={{ left: `${loopStart}%` }} />
-      )}
-      {loopEnd !== null && (
-        <span className="pointer-events-none absolute top-1/2 z-[1] h-3 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow" style={{ left: `${loopEnd}%` }} />
-      )}
-      {/* Saved bookmark ticks */}
-      {duration > 0 && bookmarks.map(bm => {
-        const left = Math.min(100, Math.max(0, (bm.at / duration) * 100));
-        return (
-          <button
-            key={bm.at}
-            type="button"
-            title={`跳转书签 ${bm.label || formatClock(bm.at)}`}
-            aria-label={`跳转书签 ${bm.label || formatClock(bm.at)}`}
-            onPointerDown={e => e.stopPropagation()}
-            onClick={e => { e.stopPropagation(); onSeek(bm.at); }}
-            style={{ left: `${left}%` }}
-            className="absolute top-1/2 z-[1] size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white ring-2 ring-black/60 transition-transform hover:scale-150 hover:bg-accent"
-          />
-        );
-      })}
-      {duration > 0 && (
-        <span className={`pointer-events-none absolute top-1/2 player-head size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent shadow-[0_0_0_4px_rgb(196_236_92/0.25)] transition-transform duration-200 ${drag !== null ? "scale-115" : "scale-0 group-hover/scrub:scale-100"}`}
-          style={{ left: `${shown * 100}%` }} />
-      )}
-      <AnimatePresence>
-        {tip !== null && drag === null && duration > 0 && (
-          hoverFrame ? (
-            <motion.div
-              className="pointer-events-none absolute bottom-7 -translate-x-1/2 overflow-hidden rounded-[10px] bg-black/85 p-1 text-center backdrop-blur-xl"
-              style={{
-                left: `${Math.min(86, Math.max(14, tip * 100))}%`,
-                boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.16), 0 12px 28px -8px rgb(0 0 0 / 0.7)",
-              }}
-              initial={{ opacity: 0, y: 6, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}
-            >
-              <PreviewThumb frame={hoverFrame} className="h-[90px] w-[160px] rounded-[7px] object-cover" />
-              <div className="mt-1 flex items-center justify-center gap-1.5">
-                <span className="font-mono text-[11px] font-medium text-white tabular">{formatClock(hoverTarget)}</span>
-                {peakAtHover && <span className="rounded bg-accent px-1 py-px text-[9.5px] font-semibold text-accent-ink">高能</span>}
-              </div>
-            </motion.div>
-          ) : (
-            <motion.span className="pointer-events-none absolute bottom-7 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-md bg-black/75 px-2 py-1 font-mono text-[11.5px] text-white backdrop-blur-md tabular"
-              style={{ left: `${Math.min(95, Math.max(5, tip * 100))}%` }} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}>
-              {formatClock(hoverTarget)}
-              {peakAtHover && <span className="rounded bg-accent px-1 py-px text-[9.5px] font-semibold text-accent-ink">高能</span>}
-            </motion.span>
-          )
-        )}
-      </AnimatePresence>
-    </div>
   );
 }
 
@@ -369,9 +198,11 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState<[number, number][]>([]);
-  const [{ volume, muted }, setSound] = useState(loadSound);
-  const [speed, setSpeed] = useState(() => loadSpeed(LONG_SPEEDS, 1));
-  const [fitMode, setFitMode] = useState<VideoFit>(() => loadFit("long"));
+  const [{ volume, muted }, setSound] = useState(()=>loadSound(privateSession?":private":""));
+  const prefScope=privateSession?"private":"long";
+  const speedScope=privateSession?":private":"";
+  const [speed, setSpeed] = useState(() => loadSpeed(LONG_SPEEDS, 1,speedScope));
+  const [fitMode, setFitMode] = useState<VideoFit>(() => loadFit(prefScope));
   const [mirrored, setMirrored] = useState(false);
   const [speedMenu, setSpeedMenu] = useState(false);
   const [toolsMenu, setToolsMenu] = useState(false);
@@ -425,49 +256,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   const recoveryBaseline = useRef(0);
   useEffect(() => () => cancelRefresh(recovery.current), []);
 
-  const sidecarTracks = subtitles?.tracks ?? [];
-  const [embeddedStreams, setEmbeddedStreams] = useState<EmbeddedSubStream[]>([]);
-  useEffect(() => {
-    setEmbeddedStreams([]);
-    if (!cloudInfo?.ticket || sidecarTracks.length > 0) return;
-    const ctrl = new AbortController();
-    void videoStreams(cloudInfo.ticket, ctrl.signal)
-      .then(res => { if (!ctrl.signal.aborted) setEmbeddedStreams(res.streams ?? []); })
-      .catch(() => undefined);
-    return () => ctrl.abort();
-  }, [cloudInfo?.ticket, sidecarTracks.length]);
-
-  const { tracks, urlOfTrack, embeddedHint } = useMemo(() => {
-    const urls = new Map<string, string>();
-    const list: SubtitleTrack[] = [...sidecarTracks];
-    if (subtitles) {
-      for (const t of sidecarTracks) urls.set(t.name, subtitles.urlOf(t.name));
-    }
-    if (cloudInfo?.ticket && cloudInfo.subtitles?.length) {
-      for (const cs of cloudInfo.subtitles) {
-        const key = `__cloud__:${cs.id}`;
-        list.push({ name: key, format: cs.format, label: `云端 · ${cs.title}`, rank: 2 });
-        urls.set(key, `${apiBase}/tgvio/hls/${encodeURIComponent(cloudInfo.ticket)}/sub/${encodeURIComponent(cs.id)}`);
-      }
-    }
-    let hint: { label: string } | null = null;
-    if (cloudInfo?.ticket && embeddedStreams.length > 0) {
-      for (const es of embeddedStreams) {
-        if (es.extractable && es.format) {
-          const key = `__embed__:${es.index}`;
-          list.push({ name: key, format: es.format, label: `内封 · ${es.label}`, rank: 3 });
-          urls.set(key, `${apiBase}/tgvio/hls/${encodeURIComponent(cloudInfo.ticket)}/embed-sub/${es.index}`);
-        } else if (es.bitmap && !hint) {
-          hint = { label: es.label };
-        }
-      }
-    }
-    return {
-      tracks: list,
-      urlOfTrack: (name: string) => urls.get(name) ?? "",
-      embeddedHint: list.length === 0 ? hint : null,
-    };
-  }, [sidecarTracks, subtitles, cloudInfo?.ticket, cloudInfo?.subtitles, embeddedStreams]);
+  const {tracks,urlOfTrack,embeddedHint}=useVideoTracks(cloudInfo,subtitles);
 
   // A cloud ticket can mark a file private after the component mounts.
   // Keep subtitle selection in memory until we know the path may be stored.
@@ -566,7 +355,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
       setLocalSub(null);
       setTrackName(savedName);
       if (rememberTrack) rememberSubtitleTrack(path, savedName);
-      setSubDelay(clearVideoSubDelay(path, folderKey));
+      setSubDelay(rememberTrack?clearVideoSubDelay(path, folderKey):0);
       setNotice("已写入校准版字幕，外部播放器同步生效");
     } catch {
       setNotice("写入校准字幕失败");
@@ -587,6 +376,9 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   useEffect(() => { onLockedChange?.(locked); }, [locked, onLockedChange]);
   useEffect(() => () => { clearTimeout(lockHintTimer.current); onLockedChange?.(false); }, [onLockedChange]);
 
+  const learn=!!path.match(/S\d+E\d+|第\d+集/i) && !sensitiveMedia && !incognito && cloudInfo!==undefined;
+  const suggestion=useMemo(()=>learn?{intro:skipSuggestion(folderKey,"intro",path),outro:skipSuggestion(folderKey,"outro",path)}:null,[learn,folderKey,path]);
+  const fromTime=useRef(0);
   const [introSecs, setIntroSecs] = useState<number>(() => loadSkipIntro(folderKey, 90));
   const [introSkipped, setIntroSkipped] = useState(false);
   const [outroSecs, setOutroSecs] = useState<number>(() => loadSkipOutro(folderKey, 0));
@@ -595,6 +387,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
 
   const [abrHeight, setAbrHeight] = useState(0);
   const nextPrewarmedRef = useRef("");
+  const nextRequest=useRef<AbortController|null>(null);
+  useEffect(()=>()=>nextRequest.current?.abort(),[]);
 
   useEffect(() => {
     void preloadHlsModule();
@@ -611,12 +405,12 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   }, [folderKey, path]);
 
   const updateIntroSecs = (nextVal: number): void => {
-    const savedVal = saveSkipIntro(folderKey, nextVal);
+    const savedVal = sensitiveMedia||incognito?Math.max(15,Math.min(600,nextVal)):saveSkipIntro(folderKey, nextVal);
     setIntroSecs(savedVal);
     setNotice(`片头跳过已设为 ${savedVal} 秒`);
   };
   const updateOutroSecs = (nextVal: number): void => {
-    const savedVal = saveSkipOutro(folderKey, nextVal);
+    const savedVal = sensitiveMedia||incognito?Math.max(0,Math.min(300,nextVal)):saveSkipOutro(folderKey, nextVal);
     setOutroSecs(savedVal);
     outroTriggeredRef.current = false;
     setNotice(savedVal > 0 ? `将在剩余 ${savedVal} 秒时自动切到下一集` : "已关闭自动跳过片尾");
@@ -624,12 +418,12 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   const skipIntroNow = (): void => {
     const v = video();
     if (!v || !duration) return;
-    const target = Math.min(duration - 5, time + introSecs);
+    const target = Math.min(duration - 5, suggestion?.intro && time<suggestion.intro?suggestion.intro:time+introSecs);
     v.currentTime = target;
     setTime(target);
     setIntroSkipped(true);
-    saveSkipIntro(folderKey, introSecs);
-    setNotice(`已跳过片头 +${introSecs}s`);
+    if(!sensitiveMedia&&!incognito)saveSkipIntro(folderKey, introSecs);
+    setNotice("已跳到 "+formatClock(target));
   };
 
   // Sleep timer countdown.
@@ -663,6 +457,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   }, [sleepMode]);
 
   const playNext = (): void => {
+    if(learn && duration>600 && time>duration-240)skipSuggestion(folderKey,"outro",path,duration-time);
     if (!next) return;
     carryFullscreen = !!document.fullscreenElement;
     next.play();
@@ -695,7 +490,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
     return () => { clearTimeout(timeout); load.abort(); };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (!source && cloudInfo !== undefined) setSource(firstSource(cloudInfo));
+    if (!source && cloudInfo !== undefined) setSource(firstSource(cloudInfo,prefScope));
   }, [cloudInfo, source]);
   useEffect(() => {
     if (!notice) return;
@@ -708,7 +503,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
 
   const applySpeed = useCallback((nextSpeed: number) => {
     setSpeed(nextSpeed);
-    saveSpeed(nextSpeed);
+    if(!incognito)saveSpeed(nextSpeed,speedScope);
     const v = ref.current;
     if (v) v.playbackRate = nextSpeed;
   }, []);
@@ -716,7 +511,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   const toggleFit = useCallback(() => {
     setFitMode(cur => {
       const next: VideoFit = cur === "contain" ? "cover" : "contain";
-      saveFit("long", next);
+      if(!incognito)saveFit(prefScope, next);
       setNotice(next === "cover" ? "画面：铺满裁剪" : "画面：完整适应");
       return next;
     });
@@ -724,6 +519,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
 
   const showFailure = useCallback(() => {
     recovery.current.restoring = false;
+    clock.failures++;
     setPhase("failed");
     setWaiting(false);
     setSeeking(false);
@@ -789,10 +585,19 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   }, [source, showFailure, captureCheckpoint]);
 
   useEffect(() => {
-    const onOnline = () => { if (recovery.current.waitForNetwork) reloadCloud(); };
+    const onOnline = () => {
+      const r=recovery.current;
+      if(!r.waitForNetwork)return;
+      if(source?.kind!=="origin"){reloadCloud(true);return;}
+      r.waitForNetwork=false;
+      r.queued=true;
+      setReloadKey(k=>k+1);
+      setPhase("loading");setWaiting(true);setStuck(false);
+      progressAt.current=performance.now();
+    };
     window.addEventListener("online", onOnline);
     return () => window.removeEventListener("online", onOnline);
-  }, [reloadCloud]);
+  }, [reloadCloud,source]);
 
   const switchTo = useCallback((nextSource: Source, message = "", rememberChoice = true) => {
     const r = recovery.current;
@@ -807,19 +612,25 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
     setPhase("loading"); setWaiting(true); setStuck(false); setQualityMenu(false);
     setSource(nextSource);
     if (message) setNotice(message);
-    if (rememberChoice) try {
+    if (rememberChoice && !incognito) try {
       localStorage.setItem(
-        QUALITY_KEY,
+        qualityKey(prefScope),
         nextSource.kind === "origin" ? "origin" : nextSource.kind === "abr" ? "auto" : nextSource.quality.name,
       );
     } catch { /* ignore */ }
-  }, [captureCheckpoint, src]);
+  }, [captureCheckpoint, src,incognito,prefScope]);
 
   // Follow a bounded chain. Do not bounce back to a failed cloud source after
   // the user has chosen the original; proxy URLs retain the existing auth/signing.
   const originFailed = useCallback(() => {
     const r = recovery.current;
     if (r.queued) return;
+    if(navigator.onLine===false){
+      captureCheckpoint();
+      r.waitForNetwork=true;
+      showFailure();
+      return;
+    }
     if (cloudInfo && !attemptedCloud.current) {
       const quality = bestCloud(cloudInfo.qualities);
       switchTo({ kind: "cloud", quality }, `原画未能播放，正在尝试云端 ${quality.name}`, false);
@@ -937,9 +748,12 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   useEffect(() => {
     const id = cinema?.next ? cinema.queue[cinema.queue.findIndex(it => it.key === cinema.current?.key) + 1]?.key : next?.title;
     if (!id || !next?.prewarm || nextPrewarmedRef.current === id || duration <= 60 || hidden || !playing || waiting || incognito || document.hidden || preloadLevel() === "off") return;
+    if(ref.current && bufferAhead(ref.current)<Math.min(5,duration-time-0.2))return;
     if (time / duration >= 0.85 || duration - time <= 90) {
       nextPrewarmedRef.current = id;
-      next.prewarm();
+      nextRequest.current?.abort();
+      nextRequest.current=new AbortController();
+      next.prewarm(nextRequest.current.signal);
     }
   }, [next, time, duration, cinema, hidden, incognito, playing, waiting]);
 
@@ -1087,7 +901,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
       const value = { ...state, ...nextSound };
       const v = ref.current;
       if (v) { v.volume = value.volume; v.muted = value.muted; }
-      saveSound(value);
+      if(!incognito)saveSound(value,speedScope);
       return value;
     });
   }, []);
@@ -1292,7 +1106,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
         adultBookmarksRef.current = list;
         setBookmarks(list);
       }
-      if (match?.key) {
+      if (match?.key && !incognito && preloadLevel()!=="off") {
         void adult.storyboard(match.key).then(async sb => {
           if (!alive || !sb.ready || !sb.frames?.length) return;
           const urls = sb.frames.map(f => ({ at: f.at, url: adultImageSrc(f.url) }));
@@ -1309,134 +1123,9 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
     return () => { alive = false; };
   }, [adultVideo, path]);
 
-  // Cloud HLS storyboard loader: immediately consume from cloudInfo or poll with fast backoff
-  // so Stage 1 (12 anchors) and Stage 2 (36 frames) are pre-decoded before the user scrubs.
-  useEffect(() => {
-    if (!cloudInfo?.ticket || incognito) return;
-    const ctrl = new AbortController();
-    const run = async () => {
-      let currentPartial = false;
-      if (cloudInfo.storyboard?.ready) {
-        await applyVideoStoryboard(cloudInfo.storyboard, ctrl.signal);
-        currentPartial = !!cloudInfo.storyboard.partial;
-        if (!cloudInfo.storyboard.pending && !currentPartial) return;
-      }
-      const delays = [450, 800, 1200, 1800, 2600, 3500, 4500, 5000, 6000, 7000];
-      for (const waitMs of delays) {
-        if (ctrl.signal.aborted) return;
-        await new Promise<void>(r => {
-          const t = window.setTimeout(r, waitMs);
-          ctrl.signal.addEventListener("abort", () => { clearTimeout(t); r(); }, { once: true });
-        });
-        if (ctrl.signal.aborted) return;
-        try {
-          const sb = await videoStoryboard(cloudInfo.ticket!, ctrl.signal);
-          if (ctrl.signal.aborted) return;
-          if (sb.ready) {
-            await applyVideoStoryboard(sb, ctrl.signal);
-            currentPartial = !!sb.partial;
-            if (!sb.pending && !currentPartial) return;
-          } else if (!sb.pending) {
-            return;
-          }
-        } catch {
-          if (ctrl.signal.aborted) return;
-        }
-      }
-    };
-    void run();
-    return () => ctrl.abort();
-  }, [cloudInfo, incognito, applyVideoStoryboard]);
-
-  // Direct/origin video offscreen sprite pre-generator (when no cloud HLS storyboard exists).
-  useEffect(() => {
-    if (cloudInfo !== null || incognito || !url || !Number.isFinite(duration) || duration <= 1) return;
-    if (typeof document === "undefined") return;
-    let cancelled = false;
-    let objectUrl = "";
-    const sampler = document.createElement("video");
-    sampler.muted = true;
-    sampler.playsInline = true;
-    sampler.preload = "auto";
-    sampler.crossOrigin = "anonymous";
-
-    const cleanupSampler = () => {
-      sampler.removeAttribute("src");
-      try { sampler.load(); } catch { /* ignore */ }
-    };
-
-    const generate = async () => {
-      const count = Math.min(16, Math.max(6, Math.ceil(duration)));
-      const cols = Math.min(4, count);
-      const rows = Math.ceil(count / cols);
-      const tileW = 240;
-      const tileH = 135;
-      const canvas = document.createElement("canvas");
-      canvas.width = cols * tileW;
-      canvas.height = rows * tileH;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return;
-
-      await new Promise<void>(resolve => {
-        const done = () => resolve();
-        sampler.addEventListener("loadeddata", done, { once: true });
-        sampler.addEventListener("error", done, { once: true });
-        window.setTimeout(done, 4000);
-        sampler.src = url;
-        try { sampler.load(); } catch { resolve(); }
-      });
-      if (cancelled || !sampler.videoWidth || !sampler.videoHeight) { cleanupSampler(); return; }
-
-      const tiles: PreviewFrame[] = [];
-      for (let i = 0; i < count; i++) {
-        if (cancelled) { cleanupSampler(); return; }
-        const frac = count === 1 ? 0.2 : 0.04 + (0.91 * i) / (count - 1);
-        const at = Math.max(0.05, Math.min(duration - 0.1, duration * frac));
-        await new Promise<void>(resolve => {
-          const timer = window.setTimeout(resolve, 1200);
-          const onSeeked = () => { clearTimeout(timer); resolve(); };
-          sampler.addEventListener("seeked", onSeeked, { once: true });
-          try { sampler.currentTime = at; } catch { clearTimeout(timer); resolve(); }
-        });
-        if (cancelled) { cleanupSampler(); return; }
-        const col = i % cols;
-        const row = Math.floor(i / cols);
-        try {
-          ctx.drawImage(sampler, col * tileW, row * tileH, tileW, tileH);
-          tiles.push({ at, url: "", sprite: { cols, rows, col, row, tileW, tileH } });
-        } catch {
-          cleanupSampler();
-          return;
-        }
-      }
-      cleanupSampler();
-      if (cancelled || !tiles.length) return;
-
-      let spriteUrl = "";
-      try {
-        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", 0.76));
-        if (blob && typeof URL.createObjectURL === "function") {
-          objectUrl = URL.createObjectURL(blob);
-          spriteUrl = objectUrl;
-        } else {
-          spriteUrl = canvas.toDataURL("image/jpeg", 0.76);
-        }
-      } catch {
-        return;
-      }
-      if (cancelled || !spriteUrl) return;
-      await preloadAndPinSprite(spriteUrl);
-      if (cancelled) return;
-      setActiveSpriteUrl(spriteUrl);
-      setPreviewFrames(tiles.map(t => ({ ...t, url: spriteUrl })));
-    };
-    void generate();
-    return () => {
-      cancelled = true;
-      cleanupSampler();
-      if (objectUrl && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(objectUrl);
-    };
-  }, [cloudInfo, incognito, url, duration, preloadAndPinSprite]);
+  const previewReady=playing && !waiting && !hidden && !seeking && !document.hidden &&
+    preloadLevel()==="full" && !!ref.current && bufferAhead(ref.current)>=Math.min(5,duration-time) && duration>1;
+  useScrubPreview(previewReady,cloudInfo,incognito,url,duration,applyVideoStoryboard,preloadAndPinSprite,setActiveSpriteUrl,setPreviewFrames);
 
   const persistProgress = useCallback((pos: number, dur: number) => {
     if (incognito) return;
@@ -1523,10 +1212,9 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   }, [adultVideo, path]);
 
   useEffect(() => {
+    if(!danmakuPrefs.enabled || cloudInfo===undefined){setDanmakuLoading(false);return;}
+    if(danmakuComments.length){setDanmakuLoading(false);return;}
     setDanmakuDelay(loadDanmakuDelay(path));
-    setDanmakuComments([]);
-    setDanmakuMatch(null);
-    if (cloudInfo === undefined) return;
 
     const ctrl = new AbortController();
     const sidecarUrl = danmakuContext?.sidecarXmlUrl;
@@ -1554,9 +1242,9 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
       .catch(() => undefined)
       .finally(() => { if (!ctrl.signal.aborted) setDanmakuLoading(false); });
     return () => ctrl.abort();
-  }, [path, cloudInfo, sensitiveMedia, incognito, danmakuContext?.password, danmakuContext?.sidecarXmlUrl]);
+  }, [path, cloudInfo, sensitiveMedia, incognito, danmakuPrefs.enabled, danmakuContext?.password, danmakuContext?.sidecarXmlUrl]);
 
-  const danmakuHeatmap = useMemo(() => computeDanmakuHeatmap(danmakuComments, duration), [danmakuComments, duration]);
+  const danmakuHeatmap = useMemo(() => danmakuPrefs.enabled ? computeDanmakuHeatmap(danmakuComments, duration):null, [danmakuPrefs.enabled,danmakuComments, duration]);
 
   const updateDanmakuPrefs = useCallback((next: DanmakuPrefs) => {
     setDanmakuPrefs(next);
@@ -2043,11 +1731,18 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
           }
         }}
         onSeeking={() => {
+          fromTime.current=lastPosition.current??0;
           seekStartedAtRef.current = performance.now();
           mediaClock.current = null;
           setSeeking(true);
         }}
         onSeeked={event => {
+          const to=event.currentTarget.currentTime;
+          const from=fromTime.current;
+          if(learn && duration>600 && !recovery.current.restoring && !recovery.current.queued && from>1 && to-from>15){
+            if(from<50 && to<240)skipSuggestion(folderKey,"intro",path,to);
+            if(duration-to<8 && duration-from<240)skipSuggestion(folderKey,"outro",path,duration-from);
+          }
           setSeeking(false);
           if (!recovery.current.queued && !recovery.current.restoring) lastPosition.current = event.currentTarget.currentTime;
           if (recovery.current.attempted) recoveryBaseline.current = event.currentTarget.currentTime;
@@ -2189,7 +1884,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
           if (v) { v.currentTime = targetSec; setTime(targetSec); }
         }}
         onDelay={(nextDelay, cue) => {
-          const saved = saveSubDelay(path, nextDelay);
+          const saved = rememberTrack?saveSubDelay(path, nextDelay):nextDelay;
           setSubDelay(saved);
           if (cue) setNotice(`已按台词校准（${saved > 0 ? "+" : ""}${saved.toFixed(1)}s）`);
         }}
@@ -2430,6 +2125,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
           </div>
           <MovieQueue playing />
           <label className="flex min-h-11 items-center justify-between text-sm">左侧竖滑调节亮度<input className="size-5" type="checkbox" checked={sideGestures} onChange={e => { setSideGestures(e.target.checked); saveSideGestures(e.target.checked); }} /></label>
+          {!incognito && <SceneStrip frames={previewFrames} seek={at=>{if(ref.current)ref.current.currentTime=at;setQueueOpen(false);}}/>}
           <button type="button" className="mt-2 h-11 w-full rounded-xl bg-white/10" onClick={cinema.lock}><LockSimpleIcon className="mr-2 inline" />立即上锁</button>
         </div>
       </div>}
@@ -2457,6 +2153,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
         </div>
       )}
 
+      {!locked && next && !!suggestion?.outro && !outroSecs && time>duration-suggestion.outro && duration>600 &&
+        <button className="absolute bottom-24 right-4 z-[3] h-11 rounded-full bg-black/80 px-4 text-sm text-white" onClick={playNext}>跳过片尾 · 下一集</button>}
       {/* Skip Intro pill for series / long videos during first 3.5 minutes */}
       <AnimatePresence>
         {!locked && !introSkipped && phase === "ready" && duration > 600 && time >= 2 && time < 210 && (
@@ -2464,7 +2162,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
             initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring.snappy}
             className="transport-skip absolute bottom-20 right-3 z-[3] inline-flex items-center gap-1.5 rounded-full bg-black/70 px-3.5 py-1.5 text-[12.5px] font-medium text-white backdrop-blur-md hover:bg-black/85 sm:bottom-24 sm:right-5"
             style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.16)" }}>
-            <FastForwardIcon size={14} weight="fill" className="text-accent" />跳过片头 +{introSecs}s
+            <FastForwardIcon size={14} weight="fill" className="text-accent" />{suggestion?.intro && time<suggestion.intro?"跳到 "+formatClock(suggestion.intro):"跳过片头 +"+introSecs+"s"}
           </motion.button>
         )}
       </AnimatePresence>
@@ -2576,6 +2274,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
         >
           <div style={{ pointerEvents: visible ? "auto" : "none" }}>
           {cinema && <div className="flex justify-end gap-2">
+            <button type="button" className="min-h-11 rounded-full bg-black/70 px-3 text-sm text-white" onClick={()=>window.dispatchEvent(new Event("private-hide"))}>隐藏</button>
             <button type="button" className="flex min-h-10 items-center gap-1.5 rounded-full bg-black/70 px-3 text-sm text-white ring-1 ring-white/25 hover:bg-white/20" aria-label="播放队列"
               onClick={() => { closeAllMenus(); ref.current?.pause(); setQueueOpen(true); }}>
               <ListBulletsIcon size={18}/>{incognito ? "无痕 · " : ""}队列 {cinema.queue.length || ""}
@@ -2632,7 +2331,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
               prefs={danmakuPrefs}
               onPrefs={updateDanmakuPrefs}
               delay={danmakuDelay}
-              onDelay={sec => setDanmakuDelay(saveDanmakuDelay(path, sec))}
+              onDelay={sec => setDanmakuDelay(rememberTrack?saveDanmakuDelay(path, sec):sec)}
               count={danmakuComments.length}
               matched={danmakuMatch}
               privateMode={sensitiveMedia || incognito}
@@ -2798,7 +2497,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
               embeddedHint={embeddedHint}
               onOpen={open => { if (open) closeAllMenus(); setSubMenu(open); }}
               onPick={picked => { setLocalSub(null); setTrackName(picked?.name ?? null); if (rememberTrack) rememberSubtitleTrack(path, picked?.name ?? null); setSubtitlesOff(!picked); setSubMenu(false); }}
-              onDelay={value => setSubDelay(saveSubDelay(path, value))}
+              onDelay={value => setSubDelay(rememberTrack?saveSubDelay(path, value):value)}
               onStyle={updateSubStyle}
               onPickLocal={onPickLocalSub}
               onSaveLocal={onUploadSubtitle ? () => void onSaveLocalSub() : undefined}
@@ -2868,7 +2567,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
                       <span className="inline-flex items-center gap-1.5 text-white/75"><FrameCornersIcon size={15} />画面填充</span>
                       <div className="flex rounded-full bg-white/10 p-0.5 text-[12px]">
                         {(["contain", "cover"] as const).map(mode => (
-                          <button key={mode} type="button" onClick={() => { setFitMode(mode); saveFit("long", mode); }}
+                          <button key={mode} type="button" onClick={() => { setFitMode(mode); if(!incognito)saveFit(prefScope, mode); }}
                             className={`rounded-full px-3 py-1 transition-colors ${fitMode === mode ? "bg-accent text-accent-ink font-medium" : "text-white/75 hover:text-white"}`}>
                             {mode === "contain" ? "适应" : "铺满"}
                           </button>
