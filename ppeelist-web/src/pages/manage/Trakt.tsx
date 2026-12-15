@@ -1,7 +1,19 @@
-import { LinkSimpleIcon } from "@phosphor-icons/react";
+import {
+  LinkSimpleIcon,
+  ArrowsClockwiseIcon,
+  KeyIcon,
+  CopyIcon,
+  ArrowUpIcon,
+  ArrowDownIcon,
+} from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { trakt as api } from "../../api/trakt";
+import { copyText } from "../../lib/links";
+import { PageHeader } from "./Form";
+import { Row, Panel, Help } from "./Sections";
+import { ConfirmAction } from "./Records";
+import { ErrorState } from "../../components/ErrorState";
 import { toast } from "../../stores/toast";
 
 const day = (sec?: number): string => {
@@ -20,14 +32,20 @@ export default function Trakt() {
   const query = useQuery({ queryKey: ["trakt"], queryFn: api.get, staleTime: 30_000 });
   const [id, setId] = useState("");
   const [busy, setBusy] = useState(false);
-  const [syncing, setSyncing] = useState(false);
+  const [syncing, setSyncing] = useState<"push" | "pull" | null>(null);
+  const [confirm, setConfirm] = useState(false);
   const [syncResult, setSyncResult] = useState("");
-  useEffect(() => { if (query.data?.client_id) setId(query.data.client_id); }, [query.data?.client_id]);
+  useEffect(() => {
+    if (query.data?.client_id) setId(query.data.client_id);
+  }, [query.data?.client_id]);
   const status = query.data;
   const connected = !!status?.connected;
 
   const save = async (): Promise<void> => {
-    if (!id.trim()) { toast.error("先填 Client ID"); return; }
+    if (!id.trim()) {
+      toast.error("先填 Client ID");
+      return;
+    }
     setBusy(true);
     try {
       await api.setId(id.trim());
@@ -35,7 +53,9 @@ export default function Trakt() {
       toast.success("已保存 Client ID");
     } catch (e) {
       toast.error("保存失败", e);
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   };
 
   const connect = async (): Promise<void> => {
@@ -50,18 +70,20 @@ export default function Trakt() {
   };
 
   const sync = async (direction: "push" | "pull"): Promise<void> => {
-    setSyncing(true);
+    setSyncing(direction);
     try {
       const r = await api.sync(direction);
-      setSyncResult(direction === "push"
-        ? `已推送：电影 ${r.movies ?? 0} 部、剧集 ${r.episodes ?? 0} 集（${r.shows ?? 0} 部剧）`
-        : `已从 Trakt 同步 ${r.marked ?? 0} 个已看、${r.in_progress ?? 0} 个进行中（电影 ${r.movies ?? 0} 部）`);
+      setSyncResult(
+        direction === "push"
+          ? `已推送：电影 ${r.movies ?? 0} 部、剧集 ${r.episodes ?? 0} 集（${r.shows ?? 0} 部剧）`
+          : `已从 Trakt 同步 ${r.marked ?? 0} 个已看、${r.in_progress ?? 0} 个进行中（电影 ${r.movies ?? 0} 部）`,
+      );
       await query.refetch();
       toast.success("同步完成");
     } catch (e) {
       toast.error("同步失败", e);
     } finally {
-      setSyncing(false);
+      setSyncing(null);
     }
   };
 
@@ -74,88 +96,153 @@ export default function Trakt() {
       toast.success(next ? "已开启自动同步" : "已关闭自动同步");
     } catch (e) {
       toast.error("设置失败", e);
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   };
 
   const disconnect = async (): Promise<void> => {
     setBusy(true);
     try {
       await api.disconnect();
+      setConfirm(false);
+      setSyncResult("");
       await query.refetch();
       toast.success("已断开 Trakt");
     } catch (e) {
       toast.error("断开失败", e);
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   };
 
+  const locked = busy || !!syncing;
+  const changed = id.trim() !== (status?.client_id ?? "");
   return (
-    <div className="space-y-4">
-      <section className="panel p-5">
-        <h2 className="text-xl font-semibold">Trakt</h2>
-        <p className="mt-1 text-sm text-muted">使用公开应用（PKCE）的 Client ID 连接。</p>
-        <div className="mt-4 flex flex-wrap items-end gap-2">
-          <label className="min-w-[260px] flex-1">
-            <span className="mb-1 block text-[12px] text-muted">Client ID</span>
-            <input className="input h-10 w-full" value={id} onChange={e => setId(e.target.value)} placeholder="Trakt Client ID" spellCheck={false} />
-          </label>
-          <button className="btn btn-line h-10 px-3" disabled={busy} onClick={save}>保存</button>
-        </div>
-        {status?.redirect && (
-          <p className="mt-3 break-all text-[12px] text-faint">
-            Trakt 应用里的 <b>Redirect URI</b> 必须填：<code className="select-all text-muted">{status.redirect}</code>
-          </p>
-        )}
-      </section>
-
-      <section className="panel p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-[15px] font-semibold">连接状态</h2>
-            <p className="mt-1 text-[13px] text-muted">
-              {connected ? `已连接${status?.expires_at ? `，令牌有效到 ${day(status.expires_at)}` : ""}。` : "尚未连接。"}
-            </p>
+    <div className="records-page">
+      <PageHeader title="Trakt" />
+      {query.isError ? (
+        <ErrorState className="overflow-x-clip" error={query.error} onRetry={() => query.refetch()} />
+      ) : !status ? (
+        <div role="status" aria-label="读取中" className="skeleton h-44 rounded-2xl" />
+      ) : (
+        <div className="manage-stack">
+          <div className="records-list">
+            <Row
+              title={connected ? "已连接 Trakt" : "尚未连接"}
+              status={connected && status.expires_at ? "令牌有效期至 " + day(status.expires_at) : undefined}
+              hint="连接后同步播放记录，播放到 80% 时标为已看。"
+            >
+              {connected ? (
+                <button className="btn btn-line" disabled={locked} onClick={() => setConfirm(true)}>
+                  断开连接
+                </button>
+              ) : (
+                <button
+                  className="btn btn-primary"
+                  disabled={locked || changed || !status.client_id}
+                  onClick={connect}
+                >
+                  <LinkSimpleIcon size={16} />
+                  连接 Trakt
+                </button>
+              )}
+            </Row>
           </div>
-          {connected
-            ? <button className="btn btn-line h-10 px-3" disabled={busy} onClick={disconnect}>断开</button>
-            : <button className="btn btn-primary h-10 px-4" disabled={busy || !status?.client_id} onClick={connect}><LinkSimpleIcon size={15} />连接 Trakt</button>}
+          <Panel title="应用配置" icon={KeyIcon} fold initial={!connected}>
+            <div className="py-4">
+              <label htmlFor="trakt-id" className="font-medium">
+                Client ID
+              </label>
+              <Help label="Client ID">填写 Trakt 公开应用（PKCE）的 Client ID。</Help>
+              <div className="mt-2 flex items-center gap-3">
+                <input
+                  id="trakt-id"
+                  className="field min-w-0 flex-1"
+                  value={id}
+                  disabled={locked}
+                  onChange={(e) => setId(e.target.value)}
+                  placeholder="Trakt Client ID"
+                  spellCheck={false}
+                />
+                <button
+                  className="btn btn-line shrink-0"
+                  disabled={locked || !id.trim() || !changed}
+                  onClick={save}
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+            {status.redirect && (
+              <Row
+                title="回调地址"
+                hint="将此地址填入 Trakt 应用的 Redirect URI。"
+                status={<code className="select-all break-all">{status.redirect}</code>}
+              >
+                <button
+                  className="btn btn-line"
+                  onClick={async () => {
+                    try {
+                      await copyText(status.redirect);
+                      toast.success("已复制回调地址");
+                    } catch {
+                      toast.info("请选中地址手动复制");
+                    }
+                  }}
+                >
+                  <CopyIcon size={16} />
+                  复制
+                </button>
+              </Row>
+            )}
+          </Panel>
+          <Panel title="观看记录同步" icon={ArrowsClockwiseIcon}>
+            <Row
+              title="自动拉取"
+              hint="每 10 分钟从 Trakt 同步观看进度。"
+              status={connected && status.last_sync_at ? "上次同步 " + dateTime(status.last_sync_at) : undefined}
+            >
+              <button
+                type="button"
+                role="switch"
+                aria-checked={status.auto_sync ?? true}
+                aria-label="自动拉取 Trakt 观看记录"
+                className="switch"
+                disabled={locked}
+                onClick={() => void toggleAutoSync()}
+              />
+            </Row>
+            <Row title="手动同步" hint="推送本库已看记录，或从 Trakt 拉取已看记录和播放进度。">
+              <div className="flex flex-wrap gap-2">
+                <button className="btn btn-line" disabled={!connected || locked} onClick={() => sync("push")}>
+                  <ArrowUpIcon size={16} />
+                  {syncing === "push" ? "推送中…" : "推送已看"}
+                </button>
+                <button className="btn btn-line" disabled={!connected || locked} onClick={() => sync("pull")}>
+                  <ArrowDownIcon size={16} />
+                  {syncing === "pull" ? "拉取中…" : "拉取进度"}
+                </button>
+              </div>
+            </Row>
+            {connected && (syncResult || status.last_sync_detail) && (
+              <p role="status" className="pb-4 text-sm text-muted">
+                {syncResult || status.last_sync_detail}
+              </p>
+            )}
+          </Panel>
         </div>
-        <p className="mt-3 max-w-[70ch] text-[12.5px] leading-relaxed text-faint">
-          连接后同步播放记录，播放到 80% 时标为已看。
-        </p>
-      </section>
-
-      <section className="panel p-5">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h2 className="text-[15px] font-semibold">观看记录同步</h2>
-            <p className="mt-1 max-w-[70ch] text-[13px] leading-relaxed text-muted">
-              每 10 分钟从 Trakt 同步进度。
-            </p>
-          </div>
-          <label className="flex shrink-0 cursor-pointer items-center gap-2 pt-0.5 text-[13px] text-muted">
-            <span>自动拉取</span>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={status?.auto_sync ?? true}
-              aria-label="自动拉取 Trakt 观看记录"
-              className="switch"
-              disabled={busy}
-              onClick={() => void toggleAutoSync()}
-            />
-          </label>
-        </div>
-        <div className="mt-4 flex flex-wrap gap-2">
-          <button className="btn btn-line h-10 px-3" disabled={!connected || syncing} onClick={() => sync("push")}>推送已看到 Trakt</button>
-          <button className="btn btn-line h-10 px-3" disabled={!connected || syncing} onClick={() => sync("pull")}>立即从 Trakt 拉取</button>
-        </div>
-        {syncResult && <p className="mt-3 text-[12.5px] text-muted">{syncResult}</p>}
-        {!syncResult && status?.last_sync_at ? (
-          <p className="mt-3 text-[12.5px] text-faint">
-            上次同步：{dateTime(status.last_sync_at)}{status.last_sync_detail ? ` · ${status.last_sync_detail}` : ""}
-          </p>
-        ) : null}
-      </section>
+      )}
+      {confirm && (
+        <ConfirmAction
+          title="断开 Trakt 连接？"
+          action="确认断开"
+          onClose={() => setConfirm(false)}
+          onConfirm={disconnect}
+        >
+          断开后将停止同步观看记录。
+        </ConfirmAction>
+      )}
     </div>
   );
 }

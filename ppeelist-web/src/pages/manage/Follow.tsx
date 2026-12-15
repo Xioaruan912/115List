@@ -1,12 +1,24 @@
-import { ArrowsClockwiseIcon, CheckIcon, FolderOpenIcon, FunnelSimpleIcon, MagnifyingGlassIcon, TrashIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import {
+  ArrowsClockwiseIcon,
+  CheckIcon,
+  FolderOpenIcon,
+  FunnelSimpleIcon,
+  MagnifyingGlassIcon,
+  TrashIcon,
+  WarningCircleIcon,
+} from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { useLocation } from "wouter";
+import { Link, useLocation } from "wouter";
 import { follow, type Follow as FollowEntry } from "../../api/follow";
 import { formatDate } from "../../lib/format";
 import { seasonNumeral } from "../../lib/magnets";
 import { basename, encodePath, parent } from "../../lib/path";
 import { toast } from "../../stores/toast";
+import { Sheet } from "../../components/Sheet";
+import { BellRingingIcon } from "@phosphor-icons/react";
+import { PageHeader } from "./Form";
+import { Records, RecordRow, ConfirmAction } from "./Records";
 import { useUi } from "../../stores/ui";
 
 const day = (at: number): string => {
@@ -20,6 +32,7 @@ export default function Follow() {
   const query = useQuery({ queryKey: ["follow"], queryFn: follow.list, staleTime: 30_000 });
   const [busy, setBusy] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
+  const [target, setTarget] = useState<FollowEntry | null>(null);
   const [draftQuery, setDraftQuery] = useState("");
   const [draftFilter, setDraftFilter] = useState("");
   const items = query.data?.items ?? [];
@@ -33,7 +46,9 @@ export default function Follow() {
       await client.invalidateQueries({ queryKey: ["follow"] });
     } catch (e) {
       toast.error("检查失败", e);
-    } finally { setBusy(""); }
+    } finally {
+      setBusy("");
+    }
   };
 
   const openEdit = (item: FollowEntry): void => {
@@ -65,104 +80,177 @@ export default function Follow() {
     try {
       await follow.remove(path);
       await client.invalidateQueries({ queryKey: ["follow"] });
+      setTarget(null);
       toast.success("已取消追番", title);
     } catch (e) {
       toast.error("取消失败", e);
-    } finally { setBusy(""); }
+    } finally {
+      setBusy("");
+    }
   };
 
+  const selected = items.find((item) => item.path === editing);
+  const name = (item: FollowEntry) => item.title + (item.season > 0 ? " · 第 " + item.season + " 季" : "");
   return (
-    <div className="space-y-4">
-      <section className="panel p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="text-xl font-semibold">追番</h2>
-            <p className="mt-1 text-sm text-muted">每 6 小时检查新集</p>
-          </div>
-          <button className="btn btn-line h-10 px-3" disabled={!!busy || items.length === 0} onClick={check}>
-            <ArrowsClockwiseIcon size={15} className={busy === "check" ? "animate-spin" : ""} />立即检查
-          </button>
-        </div>
-      </section>
-
-      {items.length === 0 ? (
-        <section className="panel p-5 text-[13px] text-muted">还没有追的季。打开一部剧的季页面，点「追番」即可。</section>
-      ) : (
-        <section className="panel divide-y divide-line">
-          {items.map(item => {
-            const isMulti = !item.site || item.site === "multi";
-            const isEditing = editing === item.path;
-            return (
-              <div key={item.path} className="p-4">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="truncate text-[14px] font-medium">{item.title}{item.season > 0 ? ` 第 ${item.season} 季` : ""}</p>
-                      <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${isMulti ? "bg-accent-soft text-accent-text" : "text-muted hairline"}`}>
-                        {isMulti ? "多源直搜" : item.site}
-                      </span>
-                      {item.filter && (
-                        <span className="rounded-full px-2 py-0.5 text-[11px] text-muted hairline">筛选: {item.filter}</span>
-                      )}
-                    </div>
-                    <p className="mt-0.5 truncate text-[12px] text-muted">{item.path}</p>
-                    <p className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[12px] text-faint tabular">
-                      <span>搜索词：{item.query || item.title}</span>
-                      <span>加入于 {day(item.at)}</span>
-                      {item.last_checked ? <span>上次检查：{formatDate(item.last_checked * 1000)}</span> : <span>尚未巡检</span>}
-                    </p>
-                    {item.last_added && item.last_added.length > 0 && (
-                      <p className="mt-1 text-[12px] text-accent-text">最近命中：{item.last_added.join("、")}</p>
-                    )}
-                    {item.last_error && (
-                      <p className="mt-1 inline-flex items-center gap-1 text-[12px] text-danger">
-                        <WarningCircleIcon size={13} weight="fill" />{item.last_error}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    <button className={`btn btn-ghost h-9 px-2.5 text-[13px] ${isEditing ? "text-accent-text" : ""}`} onClick={() => openEdit(item)}>
-                      <FunnelSimpleIcon size={15} />规则
+    <div className="records-page">
+      <PageHeader title="追番" detail="每 6 小时检查新集">
+        <button type="button" className="btn btn-line" disabled={!!busy || !items.length} onClick={check}>
+          <ArrowsClockwiseIcon size={17} className={busy === "check" ? "spin" : ""} />
+          {busy === "check" ? "检查中…" : "立即检查"}
+        </button>
+      </PageHeader>
+      <Records
+        items={items}
+        query={query}
+        placeholder="搜索剧名、目录或关键词"
+        search={(item) => [name(item), item.original, item.path, item.query, item.filter].join(" ")}
+        filters={[
+          ["有新集", (item) => !!item.last_added?.length],
+          ["异常", (item) => !!item.last_error],
+        ]}
+        empty={
+          <>
+            在剧集的季页面点「追番」即可订阅。
+            <Link href="/@library" className="btn btn-line">
+              前往片库
+            </Link>
+          </>
+        }
+      >
+        {(rows) => (
+          <ul className="records-list">
+            {rows.map((item) => (
+              <RecordRow
+                key={item.path}
+                icon={BellRingingIcon}
+                name={name(item)}
+                highlight={!!item.last_added?.length && !item.last_error}
+                detail={item.last_checked ? formatDate(item.last_checked * 1000) + " 检查" : undefined}
+                actions={
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-ghost records-wide"
+                      disabled={!!busy}
+                      onClick={() => openEdit(item)}
+                    >
+                      <FunnelSimpleIcon size={16} />
+                      规则
                     </button>
-                    <button className="btn btn-ghost h-9 px-2.5 text-[13px] text-accent-text" onClick={() => useUi.getState().openDialog({
-                      kind: "resources",
-                      query: item.season > 0 ? `${item.query || item.title} 第${seasonNumeral(item.season)}季` : (item.query || item.title),
-                      base: parent(item.path),
-                      folder: basename(item.path),
-                    })}>
-                      <MagnifyingGlassIcon size={15} />找资源
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      onClick={() =>
+                        useUi
+                          .getState()
+                          .openDialog({
+                            kind: "resources",
+                            query:
+                              item.season > 0
+                                ? (item.query || item.title) + " 第" + seasonNumeral(item.season) + "季"
+                                : item.query || item.title,
+                            base: parent(item.path),
+                            folder: basename(item.path),
+                          })
+                      }
+                    >
+                      <MagnifyingGlassIcon size={16} />
+                      找资源
                     </button>
-                    <button className="btn btn-ghost h-9 px-2.5 text-[13px]" onClick={() => navigate(encodePath(item.path))}>
-                      <FolderOpenIcon size={15} />打开
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={"打开目录 " + name(item)}
+                      title="打开目录"
+                      onClick={() => navigate(encodePath(item.path))}
+                    >
+                      <FolderOpenIcon size={19} />
                     </button>
-                    <button className="btn btn-ghost h-9 px-2.5 text-[13px] text-danger" disabled={!!busy} onClick={() => void remove(item.path, item.title)}>
-                      <TrashIcon size={15} />取消
+                    <button
+                      type="button"
+                      className="icon-btn hover:text-danger"
+                      aria-label={"取消追番 " + name(item)}
+                      title="取消追番"
+                      disabled={!!busy}
+                      onClick={() => setTarget(item)}
+                    >
+                      <TrashIcon size={18} />
                     </button>
-                  </div>
-                </div>
-
-                {isEditing && (
-                  <div className="mt-3 grid gap-3 rounded-[12px] bg-[var(--hover)] p-3 sm:grid-cols-2">
-                    <label className="block">
-                      <span className="text-[11.5px] text-muted">搜索关键词</span>
-                      <input className="field mt-1 h-9 text-[13px]" value={draftQuery} onChange={e => setDraftQuery(e.target.value)} placeholder="如：葬送的芙莉莲" />
-                    </label>
-                    <label className="block">
-                      <span className="text-[11.5px] text-muted">必含筛选词（空格分隔，留空不限）</span>
-                      <input className="field mt-1 h-9 text-[13px]" value={draftFilter} onChange={e => setDraftFilter(e.target.value)} placeholder="如：1080p 简日 或 LoliHouse" />
-                    </label>
-                    <div className="flex justify-end gap-2 sm:col-span-2">
-                      <button type="button" className="btn btn-ghost h-8 px-3 text-[12.5px]" onClick={() => setEditing(null)}>取消</button>
-                      <button type="button" className="btn btn-primary h-8 px-3 text-[12.5px]" disabled={busy === `edit:${item.path}`} onClick={() => void saveEdit(item.path)}>
-                        <CheckIcon size={14} weight="bold" />保存规则
-                      </button>
-                    </div>
-                  </div>
+                  </>
+                }
+              >
+                {item.last_error ? (
+                  <span className="text-danger">
+                    <WarningCircleIcon size={16} weight="fill" className="mr-1 inline" />
+                    {item.last_error}
+                  </span>
+                ) : item.last_added?.length ? (
+                  <span className="records-good">{item.last_added.join("、")}</span>
+                ) : item.last_checked ? (
+                  "暂无新集"
+                ) : (
+                  "尚未检查"
                 )}
-              </div>
-            );
-          })}
-        </section>
+              </RecordRow>
+            ))}
+          </ul>
+        )}
+      </Records>
+      {selected && (
+        <Sheet
+          open
+          onClose={() => setEditing(null)}
+          title={"追番规则 · " + name(selected)}
+          width={540}
+          footer={
+            <>
+              <button className="btn btn-ghost" onClick={() => setEditing(null)}>
+                取消
+              </button>
+              <button className="btn btn-primary" disabled={!!busy} onClick={() => void saveEdit(selected.path)}>
+                <CheckIcon size={16} />
+                保存规则
+              </button>
+            </>
+          }
+        >
+          <div className="records-editor">
+            <div className="text-muted">
+              {selected.path}
+              <p className="mt-1 text-sm">
+                {!selected.site || selected.site === "multi" ? "多源直搜" : selected.site} · {day(selected.at)} 加入
+              </p>
+            </div>
+            <label>
+              <span className="label">搜索关键词</span>
+              <input
+                className="field"
+                value={draftQuery}
+                onChange={(e) => setDraftQuery(e.target.value)}
+                placeholder={selected.title}
+              />
+            </label>
+            <label>
+              <span className="label">必含筛选词（空格分隔）</span>
+              <input
+                className="field"
+                value={draftFilter}
+                onChange={(e) => setDraftFilter(e.target.value)}
+                placeholder="留空不限"
+              />
+            </label>
+          </div>
+        </Sheet>
+      )}
+      {target && (
+        <ConfirmAction
+          title="取消追番？"
+          action="确认取消追番"
+          onClose={() => setTarget(null)}
+          onConfirm={() => remove(target.path, target.title)}
+        >
+          将停止自动追更「{name(target)}」，已入库的文件会保留。<p className="mt-2 text-muted">{target.path}</p>
+        </ConfirmAction>
       )}
     </div>
   );

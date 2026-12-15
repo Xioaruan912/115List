@@ -128,24 +128,24 @@ export function Mount115Sheet({ onClose }: { onClose: () => void }) {
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>取消</button>
         <button className="btn btn-primary" disabled={busy || !source || folder.id === "0" || !mountPath.trim()} onClick={() => void submit()}>
-          <FolderSimplePlusIcon size={16} />{busy ? "挂载中…" : `挂载「${folder.id === "0" ? "…" : folder.name}」`}
+          <FolderSimplePlusIcon size={16} />{busy ? "挂载中…" : "确认挂载"}
         </button>
       </>}>
       {sources.isPending && <div className="skeleton h-[380px] rounded-[14px]" />}
       {sources.isError && <ErrorState compact error={sources.error} onRetry={() => sources.refetch()} />}
       {sources.data && sources.data.length === 0 && (
         <p className="rounded-[14px] bg-surface px-4 py-3.5 text-[13.5px] text-muted hairline">
-          还没有已登录的 115 存储。先用「添加」选 115 Cloud 填一次 Cookie，之后的文件夹都能在这里点选挂载。
+          请先添加 115 Cloud 存储并登录。
         </p>
       )}
       {sources.data && sources.data.length > 0 && (
-        <div className="flex flex-col gap-4">
+        <div className="records-editor">
           {sources.data.length > 1 && (
             <div>
-              <label className="label" htmlFor="m115-source">用哪个存储的登录</label>
-              <Select label="用哪个存储的登录" value={String(source)} onChange={next => { setSource(Number(next)); setFolder({ id: "0", name: "115 网盘" }); }}
+              <label className="label" htmlFor="m115-source">来源存储</label>
+              <Select label="来源存储" value={String(source)} onChange={next => { setSource(Number(next)); setFolder({ id: "0", name: "115 网盘" }); }}
                 options={sources.data.map(item => [String(item.id), `${item.mount_path}${item.status === "work" ? "" : "（异常）"}`] as const)} />
-              <p className="mt-1.5 text-[12.5px] text-faint">同一个账号的存储看到的是同一个网盘，选哪个都行；新存储会沿用它的登录和设置。</p>
+              <p className="mt-1.5 text-sm text-muted">沿用所选存储的登录和设置。</p>
             </div>
           )}
           <FolderBrowser115 key={source} source={source} onChange={setFolder} />
@@ -153,8 +153,8 @@ export function Mount115Sheet({ onClose }: { onClose: () => void }) {
             <label className="label" htmlFor="m115-path">挂载到</label>
             <input id="m115-path" className="field" value={mountPath} spellCheck={false} autoComplete="off"
               onChange={event => { setEdited(true); setPath(event.target.value); }} />
-            <p className="mt-1.5 text-[12.5px] text-faint">
-              {folder.id === "0" ? "点进要挂载的文件夹，停在它里面。" : <>挂载的是当前打开的「{folder.name}」，文件夹 ID {folder.id}。</>}
+            <p className="mt-1.5 text-sm text-muted">
+              {folder.id === "0" ? "请先打开要挂载的文件夹。" : <>已选 {folder.name} · ID {folder.id}</>}
             </p>
           </div>
         </div>

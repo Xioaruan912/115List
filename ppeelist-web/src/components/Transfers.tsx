@@ -222,13 +222,18 @@ function since(start: string | null): number {
   return Number.isFinite(at) && at > 0 ? (Date.now() - at) / 1000 : 0;
 }
 
-function TaskRow({ type, task, fresh, onChange, focused, rowRef }: {
-  type: TaskType; task: TaskInfo; fresh: boolean; onChange?: () => Promise<unknown>; focused?: boolean; rowRef?: Ref<HTMLLIElement>;
-}) {
+export function taskStatus(type: TaskType, task: TaskInfo) {
   const directory = directoryCopyStatus(type, task.status, task.state);
   const failed = task.state === 7 || (type !== "upload" && task.state >= 5 && !!task.error);
   const done = task.state === 2 && (!directory || directory.kind === "complete");
   const live = RUNNING.has(task.state) && !failed;
+  return { directory, failed, done, live };
+}
+
+export function TaskRow({ type, task, fresh, onChange, focused, rowRef }: {
+  type: TaskType; task: TaskInfo; fresh: boolean; onChange?: () => Promise<unknown>; focused?: boolean; rowRef?: Ref<HTMLLIElement>;
+}) {
+  const { directory, failed, done, live } = taskStatus(type, task);
   const progress = Math.max(0, Math.min(100, task.progress || 0));
   const bytes = task.total_bytes ? task.total_bytes * progress / 100 : 0;
   // Speed from the last two looks at this task, smoothed.
@@ -303,7 +308,7 @@ function OwnTaskList() {
 }
 
 /** Downloads 找资源 made, as the server's organizer left them: organized, or waiting for a person. */
-function AutoOrganized() {
+export function AutoOrganized() {
   const me = useSession(state => state.me);
   const recent = useQuery({ queryKey: ["organize-recent"], queryFn: organize.recent, retry: false,
     refetchInterval: q => (q.state.data?.active.length ? 3000 : 15_000) });
