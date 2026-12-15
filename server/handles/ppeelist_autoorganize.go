@@ -587,10 +587,10 @@ func scanLibraryRoots(ctx context.Context) {
 
 // autoGiveUp: how long a folder waits for its download before the organizer
 // gives up on it. 115's cloud download sometimes never finishes, and nothing
-// else would ever clear the queue. OPENLIST_AUTO_ORGANIZE_GIVE_UP_MINUTES
+// else would ever clear the queue. PPEELIST_AUTO_ORGANIZE_GIVE_UP_MINUTES
 // changes it (0 waits forever).
 var autoGiveUp = func() time.Duration {
-	raw := strings.TrimSpace(ppeelist.Env("OPENLIST_AUTO_ORGANIZE_GIVE_UP_MINUTES", "TGVIO_AUTO_ORGANIZE_GIVE_UP_MINUTES"))
+	raw := strings.TrimSpace(ppeelist.Env("AUTO_ORGANIZE_GIVE_UP_MINUTES"))
 	if raw == "" {
 		return 10 * time.Minute
 	}

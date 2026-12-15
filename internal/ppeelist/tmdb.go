@@ -29,9 +29,9 @@ import (
 // A name is cleaned ("[周星驰] 大话西游 (1995) [tt0112778][20.27GB].iso" becomes
 // an IMDb lookup; "Chainsaw.Man.Reze.Arc.2025.2160p.WEB-DL" becomes the query
 // "Chainsaw Man Reze Arc", 2025), looked up once in the background and kept in
-// <data>/tgvio/posters.json; images are fetched once into <data>/tgvio/posters/.
-// Nothing here talks to the drive. The read token lives in <data>/tgvio/tmdb_token
-// (or OPENLIST_TMDB_TOKEN) and never leaves the server.
+// <data>/ppeelist/posters.json; images are fetched once into <data>/ppeelist/posters/.
+// Nothing here talks to the drive. The read token lives in <data>/ppeelist/tmdb_token
+// (or PPEELIST_TMDB_TOKEN) and never leaves the server.
 
 // Poster is what the front end gets for one name.
 type Poster struct {
@@ -342,7 +342,7 @@ var (
 func Posters(dataDir string) *TMDB {
 	tmdbOnce.Do(func() {
 		dir := DataDir(dataDir)
-		token := strings.TrimSpace(Env("OPENLIST_TMDB_TOKEN", "TGVIO_TMDB_TOKEN"))
+		token := strings.TrimSpace(Env("TMDB_TOKEN"))
 		if token == "" {
 			if raw, err := os.ReadFile(filepath.Join(dir, "tmdb_token")); err == nil {
 				token = strings.TrimSpace(string(raw))
@@ -1907,7 +1907,7 @@ func (t *TMDB) Image(ctx context.Context, size, file string) (string, error) {
 
 // ---------------------------------------------------------------- settings
 
-// PosterConfig is what an admin sets in the web UI; it lives in <data>/tgvio/tmdb.json.
+// PosterConfig is what an admin sets in the web UI; it lives in <data>/ppeelist/tmdb.json.
 type PosterConfig struct {
 	Enabled  bool   `json:"enabled"`
 	Language string `json:"language"`
@@ -1971,7 +1971,7 @@ func (t *TMDB) TokenHint() string {
 	return "…" + t.token[len(t.token)-4:]
 }
 
-// SetToken stores a new read token (or API key) in <data>/tgvio/tmdb_token, mode 0600.
+// SetToken stores a new read token (or API key) in <data>/ppeelist/tmdb_token, mode 0600.
 func (t *TMDB) SetToken(token string) error {
 	token = strings.TrimSpace(token)
 	if err := os.MkdirAll(t.dir, 0o700); err != nil {

@@ -194,7 +194,7 @@ func NewDanmakuStore(dir string, client *http.Client) *DanmakuStore {
 		bindings:           map[string]danmakuBinding{},
 		http:               client,
 		localHTTP:          &http.Client{Timeout: 12 * time.Second},
-		localAPIURL:        strings.TrimRight(strings.TrimSpace(Env("OPENLIST_TGVIO_DANMAKU_LOCAL_URL", "TGVIO_DANMAKU_LOCAL_URL")), "/"),
+		localAPIURL:        strings.TrimRight(strings.TrimSpace(Env("DANMAKU_LOCAL_URL")), "/"),
 		biliBase:           "https://api.bilibili.com",
 		kan360Base:         "https://api.so.360kan.com",
 		renrenSearchBase:   "https://api.pleasfun.com",
@@ -208,10 +208,10 @@ func NewDanmakuStore(dir string, client *http.Client) *DanmakuStore {
 		dandanBase:         dandanOfficialBase,
 		dandanMirrorBase:   "https://api.danmaku.weeblify.app",
 	}
-	if alt := strings.TrimSpace(Env("TGVIO_BILI_BASE", "")); alt != "" {
+	if alt := strings.TrimSpace(Env("BILI_BASE")); alt != "" {
 		s.biliBase = strings.TrimRight(alt, "/")
 	}
-	if alt := strings.TrimSpace(Env("TGVIO_DANDAN_BASE", "")); alt != "" {
+	if alt := strings.TrimSpace(Env("DANDAN_BASE")); alt != "" {
 		s.dandanBase = strings.TrimRight(alt, "/")
 	}
 	if raw, err := os.ReadFile(s.cfgPath); err == nil {

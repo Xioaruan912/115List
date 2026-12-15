@@ -36,7 +36,7 @@ const traktAPI = "https://api.trakt.tv"
 
 // traktRedirect must be the redirect URI registered in the Trakt application.
 var traktRedirect = func() string {
-	if v := ppeelist.Env("PPEELIST_TRAKT_REDIRECT", "OPENLIST_TRAKT_REDIRECT"); v != "" {
+	if v := ppeelist.Env("TRAKT_REDIRECT"); v != "" {
 		return v
 	}
 	return "https://file.722225.xyz/api/tgvio/trakt/callback"

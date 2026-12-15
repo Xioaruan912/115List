@@ -5,8 +5,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,13 +42,6 @@ const (
 	breakerQuiet = 10 * time.Minute
 )
 
-func envFloat(name string, fallback float64) float64 {
-	if value, err := strconv.ParseFloat(os.Getenv(name), 64); err == nil && value > 0 {
-		return value
-	}
-	return fallback
-}
-
 func newAPIGuard(perSecond float64, burst int) *apiGuard {
 	return &apiGuard{
 		normal: rate.NewLimiter(rate.Limit(perSecond), burst),
@@ -59,8 +50,8 @@ func newAPIGuard(perSecond float64, burst int) *apiGuard {
 	}
 }
 
-// OPENLIST_115_API_RATE (formerly TGVIO_115_API_RATE) overrides the shared pace (calls per second, default 4).
-var guard = newAPIGuard(envFloat("OPENLIST_115_API_RATE", envFloat("TGVIO_115_API_RATE", 4)), 8)
+// Shared pace in API calls per second across all mounts.
+var guard = newAPIGuard(ppeelist.PositiveFloatEnv("115_API_RATE", 4), 8)
 
 func init() {
 	ppeelist.Provide("115_breaker", func() any { return guard.state() })

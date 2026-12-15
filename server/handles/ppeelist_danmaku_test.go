@@ -43,7 +43,7 @@ func TestTgvioDanmakuMatchSendAndPrivacyIsolation(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	t.Setenv("TGVIO_DANDAN_BASE", ts.URL)
+	t.Setenv("PPEELIST_DANDAN_BASE", ts.URL)
 	store := ppeelist.NewDanmakuStore(t.TempDir(), ts.Client())
 	appID := "test-app"
 	appSecret := "test-secret"

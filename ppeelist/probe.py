@@ -1,4 +1,4 @@
-"""Run on the host: `python3 tgvio/probe.py list|rw|batch`.
+"""Run on the host: `python3 ppeelist/probe.py list|rw|batch`.
 
 list: print every top-level listing the site depends on, as JSON.
 rw:    upload, read back and delete a probe file under /115/软件.
