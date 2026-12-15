@@ -15,10 +15,14 @@ import { isGuest } from "../lib/perm";
  */
 export function usePosters(dir: string, items: Obj[]): { items: Record<string, Poster>; blur: boolean } {
   const me = useSession(state => state.me);
-  const names = useMemo(() => items.filter(item => item.is_dir || isFilm(item)).map(item => item.name), [items]);
+  const entries = useMemo(
+    () => items.filter(item => item.is_dir || isFilm(item)).map(item => ({ name: item.name, is_dir: item.is_dir, size: item.size })),
+    [items],
+  );
+  const names = useMemo(() => entries.map(item => item.name), [entries]);
   const query = useQuery({
     queryKey: ["posters", dir, names.length, digest(names)],
-    queryFn: () => posters.lookup(dir, names),
+    queryFn: () => posters.lookup(dir, entries, { fullListing: true }),
     enabled: names.length > 0 && !!me && !isGuest(me),
     staleTime: 5 * 60_000,
     retry: false,

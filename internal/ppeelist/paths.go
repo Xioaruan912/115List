@@ -4,6 +4,8 @@ import (
 	stdpath "path"
 	"strings"
 	"time"
+
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/core"
 )
 
 // When a file or folder is renamed, moved or removed, by any way (the browser,
@@ -92,12 +94,22 @@ func PathRemoved(path string) {
 func (t *TMDB) forgetUnder(path string) {
 	dir, name := stdpath.Dir(path), Key(stdpath.Base(path))
 	t.mu.Lock()
+	t.ensureIndexLocked()
 	changed := false
 	for key, entry := range t.entries {
 		if under(entry.Dir, path) || key == name && entry.Dir == dir {
 			delete(t.entries, key)
 			changed = true
 		}
+	}
+	for pk, entry := range t.byPath {
+		if under(entry.Dir, path) || (Key(entry.Name) == name && entry.Dir == dir) {
+			delete(t.byPath, pk)
+			changed = true
+		}
+	}
+	if t.index.ForgetUnder(core.SpaceOrdinary, path) {
+		changed = true
 	}
 	t.mu.Unlock()
 	if changed {

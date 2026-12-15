@@ -235,10 +235,20 @@ export const libraryNews = () => get<{ items: NewsItem[]; computing: boolean; at
 
 export interface SeasonInfo { season: number; name: string; poster?: string; year?: number; episodes: number; /** First air date. */ air?: string }
 
+export interface PosterLookupEntry {
+  name: string;
+  is_dir?: boolean;
+  size?: number;
+}
+
 export interface PosterLookup { items: Record<string, Poster>; pending: number; enabled: boolean; blur: boolean }
 
 export const posters = {
-  lookup: (dir: string, names: string[]) => post<PosterLookup>("/ppeelist/posters", { dir, names }),
+  lookup: (dir: string, items: (string | PosterLookupEntry)[], opts?: { fullListing?: boolean }) => {
+    const entries = items.map(item => (typeof item === "string" ? { name: item } : item));
+    const names = entries.map(entry => entry.name);
+    return post<PosterLookup>("/ppeelist/posters", { dir, names, entries, full_listing: !!opts?.fullListing });
+  },
   seasons: (id: number) => get<SeasonInfo[]>("/ppeelist/posters/seasons", { id }),
   search: (query: string) => post<{ query: string; results: Poster[] }>("/ppeelist/posters/search", { query }),
   /** `dir`: the folder it is in, recorded with the choice (片库 lists titles by their folder). */

@@ -12,6 +12,9 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/core"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/series"
 )
 
 // Renaming a folder's videos after TMDB, so a library reads the same way
@@ -257,8 +260,8 @@ func (t *TMDB) isRoot(dir string) bool {
 
 var collectionSuffix = regexp.MustCompile(`(?i)\s*(?:[（(]?系列[）)]?|collection)\s*$`)
 
-// extrasFolder: a release's bonus folders, no episodes of the series.
-var extrasFolder = regexp.MustCompile(`(?i)^(?:pv|pvs|sp|specials?|extras?|bonus|featurettes?|ncop|nced|ncop[&+ ]?nced|menu|menus|cds?|scans?|artwork|trailers?|previews?|samples?|特典|映像特典|花絮|预告|菜单|音楽|音乐)$`)
+// extrasFolder: a release's bonus or subtitle folders, no episodes of the series.
+var extrasFolder = regexp.MustCompile(`(?i)^(?:subs?|subtitles?|字幕|外挂字幕|中字字幕|pv|pvs|sp|specials?|extras?|bonus|featurettes?|ncop|nced|ncop[&+ ]?nced|menu|menus|cds?|scans?|artwork|trailers?|previews?|samples?|screenshots?|screens?|特典|映像特典|花絮|预告|菜单|音楽|音乐)$`)
 
 // IsSpecialsFolder reports whether a folder name explicitly denotes Season 0 / Specials.
 func IsSpecialsFolder(name string) bool {
@@ -455,10 +458,11 @@ func (t *TMDB) EpisodeStills(ctx context.Context, dir string, names []string) ma
 		return out
 	}
 	folder := pathBase(dir)
+	parentDir := stdpath.Dir(dir)
 	t.mu.Lock()
-	entry := t.entries[Key(folder)]
+	entry := t.entryAtLocked(parentDir, folder)
 	if entry == nil {
-		entry = t.entries[Key(pathBase(stdpath.Dir(dir))+" "+folder)]
+		entry = t.entryAtLocked(parentDir, pathBase(parentDir)+" "+folder)
 	}
 	t.mu.Unlock()
 	if entry == nil || entry.None || entry.Kind != "tv" {
@@ -502,11 +506,9 @@ func (t *TMDB) EpisodeStills(ctx context.Context, dir string, names []string) ma
 // resolve answers a name from the store, or looks it up now and stores it.
 func (t *TMDB) resolve(ctx context.Context, name, in string) (*Poster, error) {
 	t.mu.Lock()
-	entry := t.entries[Key(name)]
-	t.mu.Unlock()
+	entry := t.entryAtLocked(in, name)
 	// Kept: a choice made by hand, or a match found by the current rules. A
 	// match found by older rules is looked up again (it may have been wrong).
-	t.mu.Lock()
 	stray := t.strayLocked(in, name, entry)
 	t.mu.Unlock()
 	if entry != nil && !stray && (entry.Manual || !entry.None && entry.Rev >= cleanerRev) {
@@ -518,9 +520,7 @@ func (t *TMDB) resolve(ctx context.Context, name, in string) (*Poster, error) {
 	}
 	p.Name, p.Dir = name, in
 	t.mu.Lock()
-	if cur := t.entries[Key(name)]; cur == nil || !cur.Manual {
-		t.entries[Key(name)] = p
-	}
+	t.storeEntryLocked(in, name, p, "", "", core.SourceAuto, 85, "resolve")
 	t.mu.Unlock()
 	t.save()
 	return p, nil
@@ -639,9 +639,24 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 	if inherit != nil && inherit.ID > 0 && (subject.None || subject.ID != inherit.ID || subject.Kind != inherit.Kind) &&
 		(inherit.Kind == "tv" || inherit.Kind == "movie" && inherit.Film) {
 		// A series keeps its own film in a folder of its own ("黑色五叶草/黑色五叶草：
-		// 魔法帝之剑 (2023)"): a folder named with the film's year is that film, and
-		// nobody has to number it as an episode of the series.
-		if !ownFilmFolder(dir, subject) {
+		// 魔法帝之剑 (2023)"), or an independent spin-off ("嗜血法医 (2006)/嗜血法医：
+		// 杀魔新生 第一季 (2021)"): verify before forcing parent inheritance.
+		keepOwn := ownFilmFolder(dir, subject)
+		if !keepOwn && inherit.Kind == "tv" && !subject.None && subject.Kind == "tv" && subject.ID != inherit.ID {
+			if above, err := t.Details(ctx, inherit.Kind, inherit.ID); err == nil && above != nil {
+				ps := series.ParentSeries{
+					ID:         above.ID,
+					Title:      above.Title,
+					Original:   above.Original,
+					FolderName: pathBase(stdpath.Dir(dir)),
+					Year:       above.Year,
+				}
+				if res := series.VerifySeasonInheritance(ps, pathBase(dir)); res.SpinOffCandidate || res.YearConflict {
+					keepOwn = true
+				}
+			}
+		}
+		if !keepOwn {
 			above, err := t.Details(ctx, inherit.Kind, inherit.ID)
 			if err != nil {
 				return nil, err
@@ -680,6 +695,25 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 			return nil, err
 		}
 		plan.Subject = subject
+		// Low-confidence automatic match guard: if the folder match was neither manual,
+		// inherited, nor tagged with an explicit TMDB/IMDb ID, and its cleaned stem has
+		// zero token overlap with either Title or Original, require human confirmation
+		// instead of auto-renaming or moving.
+		if !subject.Manual && !plan.Inherited && SeasonOf(folder) == 0 {
+			q, _, tid, iid := CleanName(folder)
+			if tid == 0 && iid == "" && q != "" {
+				nq := normalizeTitle(q)
+				nt := normalizeTitle(base.Title)
+				no := normalizeTitle(base.Original)
+				if nq != "" && !strings.Contains(nt, nq) && !strings.Contains(nq, nt) && (no == "" || (!strings.Contains(no, nq) && !strings.Contains(nq, no))) {
+					// Keep silent if Latin vs CJK translation already came from TMDB search unless it was a 1-char / mismatched stem;
+					// only flag if query & title share the same script (both ASCII or both CJK) yet completely disagree!
+					if isLatin(q) == isLatin(base.Title) && (no == "" || isLatin(q) == isLatin(base.Original)) {
+						plan.Need = "confirm"
+					}
+				}
+			}
+		}
 	}
 	title := SafeName(base.Title)
 
@@ -1609,7 +1643,8 @@ func markConflicts(plan *RenamePlan, entries []RenameEntry) {
 // chosen by hand for the same title stays as chosen.
 func (t *TMDB) RenamedAs(ctx context.Context, dir, oldName, newName, newDir string, as RenameInherit) {
 	t.mu.Lock()
-	old := t.entries[Key(oldName)]
+	t.ensureIndexLocked()
+	old := t.entryAtLocked(dir, oldName)
 	t.mu.Unlock()
 	if old != nil && old.Manual && !old.None && old.Kind == as.Kind && old.ID == as.ID {
 		t.Renamed(dir, oldName, newName, newDir)
@@ -1626,6 +1661,8 @@ func (t *TMDB) RenamedAs(ctx context.Context, dir, oldName, newName, newDir stri
 	p.Name, p.Dir, p.At = newName, newDir, time.Now().Unix()
 	t.mu.Lock()
 	delete(t.entries, Key(oldName))
+	delete(t.byPath, core.InstanceKey(core.SpaceOrdinary, dir, oldName))
+	t.index.Delete(core.SpaceOrdinary, dir, oldName, true)
 	// A record of the same title left at this folder under its old name
 	// ("黑色五叶草" beside the new "黑色五叶草 (2017)") would be taken for the
 	// series' folder: the one just renamed is it.
@@ -1635,8 +1672,14 @@ func (t *TMDB) RenamedAs(ctx context.Context, dir, oldName, newName, newDir stri
 				delete(t.entries, k)
 			}
 		}
+		for pk, e := range t.byPath {
+			if pk != core.InstanceKey(core.SpaceOrdinary, newDir, newName) && !e.Manual && !e.None && e.Kind == p.Kind && e.ID == p.ID && e.Dir == newDir && SeasonOf(e.Name) == 0 {
+				delete(t.byPath, pk)
+				t.index.Delete(core.SpaceOrdinary, newDir, e.Name, true)
+			}
+		}
 	}
-	t.entries[Key(newName)] = p
+	t.storeEntryLocked(newDir, newName, p, "", "", core.SourceExplicitTag, 95, "renamed-as")
 	t.mu.Unlock()
 	t.save()
 }
@@ -1645,16 +1688,23 @@ func (t *TMDB) RenamedAs(ctx context.Context, dir, oldName, newName, newDir stri
 // video keeps its poster (and a choice made by hand) without a new lookup.
 func (t *TMDB) Renamed(dir, oldName, newName, newDir string) {
 	t.mu.Lock()
-	entry, ok := t.entries[Key(oldName)]
+	t.ensureIndexLocked()
+	entry := t.entryAtLocked(dir, oldName)
+	ok := entry != nil
 	if ok && entry.None && !entry.Manual {
 		// "Nothing found" was about the old name; the new one gets its own look.
 		delete(t.entries, Key(oldName))
-	} else if ok && entry.Dir == dir {
+		delete(t.byPath, core.InstanceKey(core.SpaceOrdinary, dir, oldName))
+		t.index.Delete(core.SpaceOrdinary, dir, oldName, true)
+	} else if ok && (entry.Dir == dir || entry.Dir == "") {
 		moved := *entry
 		moved.Name = newName
 		moved.Dir = newDir
 		delete(t.entries, Key(oldName))
+		delete(t.byPath, core.InstanceKey(core.SpaceOrdinary, dir, oldName))
 		t.entries[Key(newName)] = &moved
+		t.byPath[core.InstanceKey(core.SpaceOrdinary, newDir, newName)] = &moved
+		t.index.Rename(core.SpaceOrdinary, dir, oldName, newDir, newName)
 	}
 	t.mu.Unlock()
 	if ok {

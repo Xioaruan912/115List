@@ -6,6 +6,7 @@
 
 - **全局前端工作区**：改前端页面、状态、存储与接口先读 [前端 AGENTS.md](ppeelist-web/AGENTS.md) 与 [ppeelist-web 代码地图](ppeelist-web/README.md)。新页面、组件、UI 改版和视觉打磨须读 [前端规范](docs/frontend-workflow.md)，依次执行 `ui-ux-pro-max`、`frontend-design`、真实浏览器验收、`impeccable`。展示页和动效 README 按其中的苹果工作流分级。纯业务逻辑跳过设计流程。
 - **播放器工作区**：改播放器、手势、亮度或设备适配先读 [播放器 AGENTS.md](ppeelist-web/src/player/AGENTS.md)，严格按设备（`pc` / `ipad` / `phone`）与媒体空间（`ordinary` / `private-long` / `private-short`）隔离开发。
+- **影视库隔离架构**：改影视库识别、层级分类、缓存索引与详情展示先读 [后端影视库 AGENTS.md](internal/ppeelist/media/AGENTS.md) 与 [前端影视库 AGENTS.md](ppeelist-web/src/media/AGENTS.md)，严格遵守媒体类型 × 内容层级 × 公共能力隔离边界。
 - **后端核心与兼容**：改 `internal/ppeelist/`、`server/handles/ppeelist_*.go`、`drivers/115/` 先读 [后端 AGENTS.md](internal/ppeelist/AGENTS.md)。接口与构建见 [技术说明](ppeelist/README.md)，发布前看 [核对清单](docs/ppeelist-release-checklist.md)。
 - **排查旧问题**时按需检索 [月度记录](docs/handover/)，再对照当前实现与测试。例如 `git grep -n -E '^### .*字幕' -- docs/handover/`。
 

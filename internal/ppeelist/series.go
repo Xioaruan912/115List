@@ -212,7 +212,7 @@ func (t *TMDB) SeriesRoot(dir string, view *SeriesView) string {
 	}
 	parent := stdpath.Dir(dir)
 	t.mu.Lock()
-	entry := t.entries[Key(pathBase(parent))]
+	entry := t.entryAtLocked(stdpath.Dir(parent), pathBase(parent))
 	t.mu.Unlock()
 	if entry == nil || entry.None || entry.Kind != "tv" || entry.ID != view.Base.ID {
 		return ""

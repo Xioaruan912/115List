@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/series"
 )
 
 // Some series are split into seasons on TMDB only in an episode group of type
@@ -172,17 +174,23 @@ func (t *TMDB) SeriesFolderIn(dir string, id int) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	best := ""
+	consider := func(name string, e *Poster) {
+		if e == nil || e.Dir != dir || e.None || e.Kind != "tv" || e.ID != id || SeasonOf(name) > 0 || IsMediaFile(name) {
+			return
+		}
+		if best == "" || len(name) < len(best) {
+			best = name
+		}
+	}
+	for _, e := range t.byPath {
+		consider(e.Name, e)
+	}
 	for key, e := range t.entries {
 		name := e.Name
 		if name == "" {
 			name = key
 		}
-		if e.Dir != dir || e.None || e.Kind != "tv" || e.ID != id || SeasonOf(name) > 0 || IsMediaFile(name) {
-			continue
-		}
-		if best == "" || len(name) < len(best) {
-			best = name
-		}
+		consider(name, e)
 	}
 	return best
 }
@@ -195,8 +203,8 @@ func (t *TMDB) IsSeriesFolder(dir string) bool {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	e := t.entries[Key(pathBase(dir))]
-	return e != nil && !e.None && e.Kind == "tv" && e.Dir == stdpath.Dir(dir) && SeasonOf(pathBase(dir)) == 0
+	e := t.entryAtLocked(stdpath.Dir(dir), pathBase(dir))
+	return e != nil && !e.None && e.Kind == "tv" && (e.Dir == stdpath.Dir(dir) || e.Dir == "") && SeasonOf(pathBase(dir)) == 0
 }
 
 func firstYear(years ...int) int {
@@ -213,26 +221,45 @@ func (t *TMDB) parentSeriesLocked(dir string) *Poster {
 	if dir == "/" || dir == "" {
 		return nil
 	}
-	p := t.entries[Key(pathBase(dir))]
-	if p == nil || p.None || p.Kind != "tv" || p.Season > 0 || SeasonOf(pathBase(dir)) > 0 || p.Dir != stdpath.Dir(dir) {
+	p := t.entryAtLocked(stdpath.Dir(dir), pathBase(dir))
+	if p == nil || p.None || p.Kind != "tv" || p.Season > 0 || SeasonOf(pathBase(dir)) > 0 || (p.Dir != stdpath.Dir(dir) && p.Dir != "") {
 		return nil
 	}
 	return p
 }
 
+func (t *TMDB) verifyChildSeasonLocked(dir, name string, parent *Poster) series.InheritanceResult {
+	if parent == nil {
+		return series.InheritanceResult{}
+	}
+	ps := series.ParentSeries{
+		ID:         parent.ID,
+		Title:      parent.Title,
+		Original:   parent.Original,
+		FolderName: pathBase(dir),
+		Year:       parent.Year,
+	}
+	return series.VerifySeasonInheritance(ps, name)
+}
+
 // lookupIn looks a name up as seen in dir: a season's folder inside a
 // series' own folder is that series' season ("亢奋 (2019)/亢奋 第三季 (2026)"
-// is 亢奋's third season, not whatever a search for "亢奋" of 2026 finds).
+// is 亢奋's third season), UNLESS VerifySeasonInheritance detects a spin-off or
+// year conflict (e.g. "嗜血法医 (2006)/嗜血法医：杀魔新生 第一季 (2021)").
 func (t *TMDB) lookupIn(ctx context.Context, name, dir string) (*Poster, error) {
 	if season := SeasonOf(name); season > 0 {
 		t.mu.Lock()
 		var p *Poster
+		var res series.InheritanceResult
 		if parent := t.parentSeriesLocked(dir); parent != nil {
-			c := *parent
-			p = &c
+			res = t.verifyChildSeasonLocked(dir, name, parent)
+			if res.Inherited {
+				c := *parent
+				p = &c
+			}
 		}
 		t.mu.Unlock()
-		if p != nil {
+		if p != nil && res.Inherited {
 			p.Manual, p.Rev, p.At = false, cleanerRev, time.Now().Unix()
 			t.ApplySeason(ctx, p, season)
 			p.Season = season // also when TMDB has no page of that season (one from an episode group)
@@ -243,11 +270,19 @@ func (t *TMDB) lookupIn(ctx context.Context, name, dir string) (*Poster, error) 
 }
 
 // strayLocked: a season's folder whose record names another series than the
-// series' folder it sits in (found by an older search): looked up again. t.mu is held.
+// series' folder it sits in (or a spin-off that was falsely inherited as parent.ID): looked up again. t.mu is held.
 func (t *TMDB) strayLocked(dir, name string, entry *Poster) bool {
 	if entry == nil || entry.Manual || SeasonOf(name) == 0 {
 		return false
 	}
 	parent := t.parentSeriesLocked(dir)
-	return parent != nil && (entry.None || entry.Kind != "tv" || entry.ID != parent.ID)
+	if parent == nil {
+		return false
+	}
+	res := t.verifyChildSeasonLocked(dir, name, parent)
+	if !res.Inherited {
+		// Spin-off or year-conflicting folder that was previously forced onto parent.ID must re-resolve.
+		return entry.Kind == "tv" && entry.ID == parent.ID
+	}
+	return entry.None || entry.Kind != "tv" || entry.ID != parent.ID
 }

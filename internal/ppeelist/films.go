@@ -242,19 +242,36 @@ func (t *TMDB) Films(ctx context.Context, dir string, entries []RenameEntry) (*F
 	var libEntries []Poster
 	t.mu.Lock()
 	if own != nil {
-		for _, entry := range t.entries {
-			if entry.Dir != up || entry.None || entry.Kind != "movie" || entry.Name == "" || entry.Name == pathBase(dir) {
-				continue
+		considerSibling := func(entry *Poster) {
+			if entry == nil || entry.Dir != up || entry.None || entry.Kind != "movie" || entry.Name == "" || entry.Name == pathBase(dir) {
+				return
 			}
 			if cur := byFilm[entry.ID]; cur == "" || cur != "." && mediaExt.MatchString(cur) && !mediaExt.MatchString(entry.Name) {
 				byFilm[entry.ID] = entry.Name
 			}
 		}
+		for _, entry := range t.byPath {
+			considerSibling(entry)
+		}
+		for _, entry := range t.entries {
+			considerSibling(entry)
+		}
+	}
+	seenLib := map[string]bool{}
+	collectLib := func(entry *Poster) {
+		if entry != nil && !entry.None && entry.Kind == "movie" && entry.Name != "" && partIDs[entry.ID] {
+			k := entry.Dir + "/" + entry.Name
+			if !seenLib[k] {
+				seenLib[k] = true
+				libEntries = append(libEntries, *entry)
+			}
+		}
+	}
+	for _, entry := range t.byPath {
+		collectLib(entry)
 	}
 	for _, entry := range t.entries {
-		if !entry.None && entry.Kind == "movie" && entry.Name != "" && partIDs[entry.ID] {
-			libEntries = append(libEntries, *entry)
-		}
+		collectLib(entry)
 	}
 	t.mu.Unlock()
 	for _, entry := range libEntries {

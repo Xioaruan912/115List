@@ -69,18 +69,24 @@ function adoptFilm(path: string, list: FsList, client: QueryClient): void {
   }, () => undefined);
 }
 
+const AUX_OR_EPISODE_RE = /^(?:subs?|subtitles?|字幕|外挂字幕|中字字幕|extras?|bonus|featurettes?|behind\s*the\s*scenes|samples?|screenshots?|screens?|scans?|fonts?|artwork|booklets?|menus?|covers?|proof|liner|posters?|storyboards?|ncop|nced|pv|pvs|sp|specials?|ova|oad|trailers?|预告片?|花絮|特典|菜单|cds?|cd\s*\d+|disc\s*\d+)$/i;
+const SINGLE_EP_TAG_RE = /(?:s\d{1,2}[ ._-]?e\d{1,3}|\b\d{1,2}x\d{2,3}\b|(?:^|[\s._\-\[])e[p]?\d{1,3}(?:$|[\s._\-\]])|第\s*\d{1,4}\s*[集话話])/i;
+
 /**
  * A folder of films with no pictures of its own ("[周星驰] [原盘电影集]" holding
  * one folder per film) is covered with the posters of what it holds. Asks the
  * poster store only, once more a few seconds later if it was still looking.
  */
 async function posterMosaic(path: string, list: FsList, cover: Cover): Promise<void> {
-  const names = (list.content ?? []).filter(item => item.is_dir || isFilm(item)).map(item => item.name).slice(0, 2000); // all of them: the server forgets names it is not sent
-  if (!names.length) return;
+  const entries = (list.content ?? [])
+    .filter(item => (item.is_dir || isFilm(item)) && !AUX_OR_EPISODE_RE.test(item.name.trim()) && !SINGLE_EP_TAG_RE.test(item.name))
+    .slice(0, 2000)
+    .map(item => ({ name: item.name, is_dir: item.is_dir, size: item.size }));
+  if (!entries.length) return;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const found = await posters.lookup(path, names);
-      const thumbs = names.map(name => found.items[name]?.poster).filter((src): src is string => !!src).slice(0, 4).map(src => posterSrc(src, "w185"));
+      const found = await posters.lookup(path, entries, { fullListing: false });
+      const thumbs = entries.map(entry => found.items[entry.name]?.poster).filter((src): src is string => !!src).slice(0, 4).map(src => posterSrc(src, "w185"));
       if (thumbs.length) { remember(path, { ...cover, thumbs }); return; }
       if (!found.pending) return;
     } catch { return; }

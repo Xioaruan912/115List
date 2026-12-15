@@ -62,18 +62,26 @@ func toPosterOut(p *ppeelist.Poster) *posterOut {
 func posters() *ppeelist.TMDB { return ppeelist.Posters(flags.DataDir) }
 
 type postersReq struct {
-	Dir   string   `json:"dir"` // the folder the names are in, as the user sees it
-	Names []string `json:"names"`
+	Dir         string                      `json:"dir"` // the folder the names are in, as the user sees it
+	Names       []string                    `json:"names"`
+	Entries     []ppeelist.PosterEntryInput `json:"entries,omitempty"`
+	FullListing bool                        `json:"full_listing,omitempty"`
 }
 
-// PpeelistPosters: POST /api/tgvio/posters {names}
+// PpeelistPosters: POST /api/tgvio/posters {names, entries, full_listing}
 // Known names answer at once; unknown ones are looked up in the background and
 // counted in "pending", so the page asks again a little later.
 func PpeelistPosters(c *gin.Context) {
 	var req postersReq
-	if err := c.ShouldBindJSON(&req); err != nil || len(req.Names) > 2000 {
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.Names) > 2000 || len(req.Entries) > 2000 {
 		common.ErrorStrResp(c, "give up to 2000 names", 400)
 		return
+	}
+	if len(req.Names) == 0 && len(req.Entries) > 0 {
+		req.Names = make([]string, len(req.Entries))
+		for i, e := range req.Entries {
+			req.Names[i] = e.Name
+		}
 	}
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
 	dir, err := user.JoinPath(req.Dir)
@@ -143,7 +151,13 @@ func PpeelistPosters(c *gin.Context) {
 		common.SuccessResp(c, gin.H{"items": items, "pending": pending, "enabled": len(items) > 0, "blur": false})
 		return
 	}
-	found, pending := posters().Lookup(dir, req.Names)
+	var found map[string]*ppeelist.Poster
+	var pending int
+	if len(req.Entries) > 0 {
+		found, pending = posters().LookupWithOptions(dir, req.Entries, ppeelist.LookupOptions{FullListing: req.FullListing})
+	} else {
+		found, pending = posters().Lookup(dir, req.Names)
+	}
 	items := make(map[string]*posterOut, len(found))
 	for name, p := range found {
 		if out := toPosterOut(p); out != nil {

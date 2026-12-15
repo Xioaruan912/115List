@@ -14,6 +14,8 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/sharing"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/classifier"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/core"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
@@ -288,13 +290,21 @@ func PpeelistLibrary(c *gin.Context) {
 		if prefix := stdpath.Base(entry.Dir) + " "; entry.Season > 0 && strings.HasPrefix(entry.Name, prefix) && entry.Dir != "/" {
 			continue
 		}
-		if libraryExtras.MatchString(strings.TrimSpace(entry.Name)) {
+		if libraryExtras.MatchString(strings.TrimSpace(entry.Name)) || classifier.HasAuxAncestor(entry.Dir) {
 			continue
 		}
-		// Anything inside an extras folder (PV/Scans/Fonts/Discs) belongs to
-		// the title above it: one card for the title, never one for its PVs.
+		// Anything inside an extras/subs folder belongs to the title above it.
 		if extrasPath(shown) {
 			continue
+		}
+		cls := classifier.Classify(core.ClassifyContext{
+			Space: core.SpaceOrdinary,
+			Dir:   entry.Dir,
+		}, core.EntryInput{Name: entry.Name})
+		if cls.Role == core.RoleAuxDir || cls.Role == core.RoleAuxFile || cls.Role == core.RoleCollectionDir || cls.Role == core.RoleCategoryDir {
+			if !entry.Manual {
+				continue
+			}
 		}
 		file := ppeelist.IsMediaFile(entry.Name) // a file shares its folder's access
 		key := entry.Kind + "/" + strconv.Itoa(entry.ID)
