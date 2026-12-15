@@ -24,6 +24,11 @@ export type FormFactor = "desktop" | "tablet" | "phone";
  * or JSDOM test stubs where `(hover: hover) and (pointer: fine)` is true.
  */
 export function touchFormFactor(vw: number, vh: number, coarsePointer: boolean): FormFactor {
+  const isIPadOS = typeof navigator !== "undefined" && (
+    /\biPad\b/i.test(navigator.userAgent)
+    || (/\bMacintosh\b/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+  );
+  if (isIPadOS) return "tablet";
   const fineHover = typeof matchMedia === "function" && matchMedia("(hover: hover) and (pointer: fine)").matches;
   const hasTouchPoints = typeof navigator !== "undefined" && navigator.maxTouchPoints > 0;
   const isTouchDevice = !fineHover && (coarsePointer || hasTouchPoints);

@@ -1,0 +1,212 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { danmakuApi, type DanmakuComment, type DanmakuMatch } from "../../../api/danmaku";
+import { computeDanmakuHeatmap, parseDanmakuFile } from "../../../lib/danmaku";
+import {
+  loadDanmakuDelay,
+  loadDanmakuPrefs,
+  saveDanmakuDelay,
+  saveDanmakuPrefs,
+  type DanmakuPrefs,
+} from "../../../lib/playerPrefs";
+import type { DanmakuIntegration } from "../../shared/types";
+
+interface UseOrdinaryDanmakuArgs {
+  path: string;
+  password?: string;
+  sidecarXmlUrl?: string;
+  cloudReady: boolean;
+  sensitiveMedia: boolean;
+  rememberTrack: boolean;
+  onNotice: (msg: string) => void;
+  getTime: () => number;
+}
+
+export function useOrdinaryDanmaku({
+  path,
+  password,
+  sidecarXmlUrl,
+  cloudReady,
+  sensitiveMedia,
+  rememberTrack,
+  onNotice,
+  getTime,
+}: UseOrdinaryDanmakuArgs): DanmakuIntegration & {
+  toggleEnabled: () => void;
+  updateDuration: (dur: number) => void;
+} {
+  const [prefs, setPrefs] = useState<DanmakuPrefs>(() => loadDanmakuPrefs());
+  const [comments, setComments] = useState<DanmakuComment[]>([]);
+  const [matched, setMatched] = useState<DanmakuMatch | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [delay, setDelay] = useState<number>(() => loadDanmakuDelay(path));
+  const [duration, setDuration] = useState(0);
+
+  useEffect(() => {
+    setComments([]);
+    setMatched(null);
+    setDelay(loadDanmakuDelay(path));
+  }, [path]);
+
+  useEffect(() => {
+    if (!prefs.enabled || !cloudReady) {
+      setLoading(false);
+      return;
+    }
+    if (comments.length > 0) {
+      setLoading(false);
+      return;
+    }
+    setDelay(loadDanmakuDelay(path));
+
+    const ctrl = new AbortController();
+    if (sidecarXmlUrl) {
+      setLoading(true);
+      void fetch(sidecarXmlUrl, { signal: ctrl.signal })
+        .then(r => (r.ok ? r.text() : ""))
+        .then(xml => {
+          if (ctrl.signal.aborted || !xml) return;
+          setComments(parseDanmakuFile(xml, "sidecar.xml"));
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (!ctrl.signal.aborted) setLoading(false);
+        });
+      return () => ctrl.abort();
+    }
+
+    if (sensitiveMedia) return;
+    setLoading(true);
+    void danmakuApi
+      .match(path, password ?? "", ctrl.signal)
+      .then(res => {
+        if (ctrl.signal.aborted || !res.enabled || res.private) return;
+        setComments(res.comments ?? []);
+        setMatched(res.matched ?? null);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoading(false);
+      });
+    return () => ctrl.abort();
+  }, [path, password, sidecarXmlUrl, cloudReady, sensitiveMedia, prefs.enabled, comments.length]);
+
+  const heatmap = useMemo(
+    () => (prefs.enabled ? computeDanmakuHeatmap(comments, duration) : null),
+    [prefs.enabled, comments, duration],
+  );
+
+  const onPrefs = useCallback((next: DanmakuPrefs) => {
+    setPrefs(next);
+    saveDanmakuPrefs(next);
+  }, []);
+
+  const toggleEnabled = useCallback(() => {
+    const next = { ...prefs, enabled: !prefs.enabled };
+    onPrefs(next);
+    onNotice(next.enabled ? "弹幕已开启" : "弹幕已关闭");
+  }, [prefs, onPrefs, onNotice]);
+
+  const onDelay = useCallback(
+    (sec: number) => {
+      setDelay(rememberTrack ? saveDanmakuDelay(path, sec) : sec);
+    },
+    [path, rememberTrack],
+  );
+
+  const onSearch = useCallback(
+    async (q: string) => (await danmakuApi.search(path, password ?? "", q)).animes,
+    [path, password],
+  );
+
+  const onSelectEpisode = useCallback(
+    async (key: string) => {
+      setLoading(true);
+      try {
+        const res = await danmakuApi.comments(path, password ?? "", key, true);
+        setComments(res.comments ?? []);
+        setMatched(res.matched ?? null);
+        onNotice(`已切换弹幕：${res.matched?.episode_title || res.matched?.anime || "已绑定"}`);
+      } catch {
+        onNotice("切换弹幕源失败");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [path, password, onNotice],
+  );
+
+  const onImportLocal = useCallback(
+    (file: File) => {
+      if (file.size > 12 * 1024 * 1024) {
+        onNotice("弹幕文件不能超过 12 MB");
+        return;
+      }
+      void file
+        .text()
+        .then(text => {
+          const parsed = parseDanmakuFile(text, file.name);
+          if (!parsed.length) {
+            onNotice("未在文件中识别到有效弹幕");
+            return;
+          }
+          setComments(parsed);
+          setMatched({
+            key: "local:" + file.name,
+            anime: file.name,
+            episode_title: "",
+            source: "local",
+            count: parsed.length,
+          });
+          onNotice(`已加载本地弹幕 ${parsed.length} 条`);
+        })
+        .catch(() => onNotice("读取本地弹幕失败"));
+    },
+    [onNotice],
+  );
+
+  const onSend = useCallback(
+    async (req: { text: string; m: 1 | 4 | 5; c: number }): Promise<boolean> => {
+      if (sensitiveMedia) return false;
+      const at = Math.max(0, getTime());
+      try {
+        const res = await danmakuApi.send({
+          path,
+          password: password ?? "",
+          t: at,
+          m: req.m,
+          c: req.c,
+          text: req.text,
+        });
+        const item: DanmakuComment = { ...res.item, self: true };
+        setComments(prev => [...prev, item].sort((a, b) => a.t - b.t));
+        if (!prefs.enabled) {
+          onPrefs({ ...prefs, enabled: true });
+        }
+        return true;
+      } catch {
+        onNotice("发送弹幕失败");
+        return false;
+      }
+    },
+    [sensitiveMedia, getTime, path, password, prefs, onPrefs, onNotice],
+  );
+
+  return {
+    enabled: !sensitiveMedia || !!sidecarXmlUrl,
+    prefs,
+    onPrefs,
+    delay,
+    onDelay,
+    comments,
+    matched,
+    loading,
+    heatmap,
+    privateMode: sensitiveMedia,
+    onSearch,
+    onSelectEpisode,
+    onImportLocal,
+    onSend: !sensitiveMedia ? onSend : undefined,
+    toggleEnabled,
+    updateDuration: setDuration,
+  };
+}

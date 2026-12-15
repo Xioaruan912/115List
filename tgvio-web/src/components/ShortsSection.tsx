@@ -21,7 +21,7 @@ import { toast, useToasts } from "../stores/toast";
 import { ErrorState } from "./ErrorState";
 import { Menu } from "./Menu";
 import { Sheet } from "./Sheet";
-import { ShortsFeed } from "./ShortsFeed";
+import { PrivateShortsPlayer } from "../player/spaces/private-short/PrivateShortsPlayer";
 
 type ShortsFilter = "all" | "unwatched" | "starred" | "portrait" | "landscape" | "batch" | "hd";
 type ShortsSort = "recent" | "random" | "duration" | "size";
@@ -968,7 +968,7 @@ export function ShortsSection({ onLock }: { onLock?: () => void } = {}) {
 
       {/* Full-Screen Immersive Shorts Feed */}
       {feedState && (
-        <ShortsFeed
+        <PrivateShortsPlayer
           items={feedState.items}
           allItems={items}
           allTags={allTags}

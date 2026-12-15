@@ -511,6 +511,13 @@ it("pre-decodes cloud storyboard sprite and renders thumbnail immediately on scr
 
 it("supports left-side vertical brightness swipe in ordinary player without right-side volume swipe, and shows buffering loader on seek", async () => {
   sessionStorage.clear();
+  vi.stubGlobal("innerWidth", 1024);
+  vi.stubGlobal("innerHeight", 768);
+  vi.stubGlobal("matchMedia", (q: string) => ({
+    matches: q.includes("pointer: coarse"),
+    media: q,
+    addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  }));
   render(player(undefined, "/115/剧集/嗜血法医/S02E04.mkv"));
   await waitFor(() => expect(video().src).toContain(playable));
   // Initially loading -> buffering loader visible immediately
@@ -584,6 +591,13 @@ it("clears seeking/buffering overlay as soon as playback clock advances even if 
 });
 
 it("seeks by 5s on left/right touch double-tap regardless of video length", async () => {
+  vi.stubGlobal("innerWidth", 1024);
+  vi.stubGlobal("innerHeight", 768);
+  vi.stubGlobal("matchMedia", (q: string) => ({
+    matches: q.includes("pointer: coarse"),
+    media: q,
+    addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(),
+  }));
   vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(3600);
   render(player(undefined, "/115/剧集/嗜血法医/S02E04.mkv"));
   await waitFor(() => expect(video().src).toContain(playable));

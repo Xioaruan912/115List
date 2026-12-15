@@ -1,0 +1,1222 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { usePlaybackClock } from "../../components/PlaybackDiagnostics";
+import { useScrubPreview } from "../../hooks/useScrubPreview";
+import { useVideoTracks } from "../../hooks/useVideoTracks";
+import { useCast, useMediaSession } from "../../hooks/useMediaSession";
+import { useWakeLock } from "../../hooks/useWakeLock";
+import type { CloudQuality, CloudVideo, VideoStoryboard } from "../../api/fs";
+import { apiBase } from "../../lib/config";
+import { buildExternalPlayers } from "../../lib/externalPlayers";
+import { createOptimizedHls, getCachedHls, preloadHlsModule, qualityShortSide } from "../../lib/hlsPrewarm";
+import { absolute } from "../../lib/links";
+import { bufferAhead, preloadLevel } from "../../lib/playbackHealth";
+import { preferredQualityFor, qualityKey } from "../../lib/playbackPolicy";
+import {
+  LONG_SPEEDS, loadFit, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, saveFit, saveSound, saveSpeed, saveSubStyle, type PreviewFrame, type SubtitleStyle, type VideoFit,
+} from "../../lib/playerPrefs";
+import { formatClock } from "../../lib/progress";
+import { decodeSubtitle, rememberSubtitleTrack, rememberedSubtitleTrack, setSubtitlesOff, shiftSubtitleContent, subtitlesOff, takePreferred, type SubtitleTrack } from "../../lib/subtitles";
+import type { AudioTrackOption, Phase, SleepMode, Source, SpaceAdapter, VideoPlayerProps } from "./types";
+
+export function externalPlayers(url: string, subUrl?: string, title?: string): { label: string; href: string }[] {
+  return buildExternalPlayers({ streamUrl: url, subUrl, title }).filter(p => p.kind !== "connector");
+}
+
+export function bestCloud(qualities: CloudQuality[]): CloudQuality {
+  const sorted = [...qualities].sort((a, b) => qualityShortSide(b) - qualityShortSide(a));
+  return sorted.find(q => qualityShortSide(q) > 0 && qualityShortSide(q) <= 1080) ?? sorted[sorted.length - 1];
+}
+
+function firstSource(info: CloudVideo | null, scope: string): Source {
+  const preferred = preferredQualityFor(scope);
+  if (!info || preferred === "origin") return { kind: "origin" };
+  if (!preferred || preferred === "auto") {
+    const abrCandidates = info.qualities.filter(q => qualityShortSide(q) <= 1080);
+    if (abrCandidates.length > 1) return { kind: "abr", seed: bestCloud(info.qualities) };
+  }
+  return { kind: "cloud", quality: info.qualities.find(q => q.name === preferred) ?? bestCloud(info.qualities) };
+}
+
+type PlaybackCheckpoint = { time: number | null; paused: boolean };
+const CLOUD_LOOKUP_LIMIT_MS = 10_000;
+type PlaybackRecovery = {
+  checkpoint: PlaybackCheckpoint | null;
+  request: AbortController | null;
+  queued: boolean;
+  restoring: boolean;
+  attempted: boolean;
+  waitForNetwork: boolean;
+};
+
+function cancelRefresh(recovery: PlaybackRecovery): void {
+  const request = recovery.request;
+  recovery.request = null;
+  request?.abort();
+}
+
+export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
+  const {
+    path, src, fallback, chrome, cloud, subtitles, onUploadSubtitle, meta, onAspect,
+    onControlsChange, onLockedChange, onToggleChrome,
+  } = props;
+
+  const root = useRef<HTMLDivElement>(null);
+  const dock = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLVideoElement>(null);
+  const clock = usePlaybackClock(ref, path);
+
+  const [url, setUrl] = useState(src);
+  const [phase, setPhase] = useState<Phase>("loading");
+  const [playing, setPlaying] = useState(false);
+  const [waiting, setWaiting] = useState(true);
+  const [seeking, setSeeking] = useState(false);
+  const seekStartedAtRef = useRef(0);
+  const [remaining, setRemaining] = useState(false);
+  const [keyFocus, setKeyFocus] = useState(false);
+  const [time, setTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [buffered, setBuffered] = useState<[number, number][]>([]);
+  const [{ volume, muted }, setSound] = useState(() => loadSound(space.speedScope));
+  const [speed, setSpeed] = useState(() => loadSpeed(LONG_SPEEDS, 1, space.speedScope));
+  const [fitMode, setFitMode] = useState<VideoFit>(() => loadFit(space.prefScope));
+  const [mirrored, setMirrored] = useState(false);
+  const [speedMenu, setSpeedMenu] = useState(false);
+  const [toolsMenu, setToolsMenu] = useState(false);
+  const [volumeMenu, setVolumeMenu] = useState(false);
+  const [qualityMenu, setQualityMenu] = useState(false);
+  const [subMenu, setSubMenu] = useState(false);
+  const [danmakuMenu, setDanmakuMenu] = useState(false);
+  const [episodeDrawerOpen, setEpisodeDrawerOpen] = useState(false);
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [scrubbing, setScrubbing] = useState(false);
+  const [scrubPreview, setScrubPreview] = useState<number | null>(null);
+  const [swipeHud, setSwipeHud] = useState<{ target: number; delta: number } | null>(null);
+  const [hold2x, setHold2x] = useState(false);
+  const [holdArrow3x, setHoldArrow3x] = useState(false);
+  const [sleepMode, setSleepMode] = useState<SleepMode>("off");
+  const [sleepRemain, setSleepRemain] = useState(0);
+  const [flash, setFlash] = useState<{ id: number; kind: "play" | "pause" } | null>(null);
+  const [skip, setSkip] = useState<{ id: number; side: -1 | 1; secs: number } | null>(null);
+  const [resumed, setResumed] = useState(0);
+  const [stuck, setStuck] = useState(false);
+  const [size, setSize] = useState("");
+  const [isVerticalVideo, setIsVerticalVideo] = useState(false);
+  const [ended, setEnded] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const [lockHint, setLockHint] = useState(false);
+  const lockHintTimer = useRef(0);
+  const privacyPause = useRef(space.kind === "private-long" && document.hidden);
+  const [hidden, setHidden] = useState(privacyPause.current);
+
+  const folderKey = path.slice(0, Math.max(1, path.lastIndexOf("/")));
+  const [introSecs, setIntroSecs] = useState<number>(() => loadSkipIntro(folderKey, 90));
+  const [introSkipped, setIntroSkipped] = useState(false);
+  const [outroSecs, setOutroSecs] = useState<number>(() => loadSkipOutro(folderKey, 0));
+  const outroTriggeredRef = useRef(false);
+  const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
+  const [abrHeight, setAbrHeight] = useState(0);
+  const nextPrewarmedRef = useRef("");
+  const nextRequest = useRef<AbortController | null>(null);
+  const fromTime = useRef(0);
+  const saved = useRef(0);
+  const progressAt = useRef(performance.now());
+
+  const [cloudInfo, setCloudInfo] = useState<CloudVideo | null | undefined>(cloud ? undefined : null);
+  useEffect(() => {
+    space.onCloudInfoChange?.(cloudInfo);
+  }, [cloudInfo, space]);
+  const [source, setSource] = useState<Source | null>(cloud ? null : { kind: "origin" });
+  const [reloadKey, setReloadKey] = useState(0);
+  const [notice, setNotice] = useState("");
+
+  const recovery = useRef<PlaybackRecovery>({
+    checkpoint: null, request: null, queued: false, restoring: false, attempted: false, waitForNetwork: false,
+  });
+  const cloudRef = useRef(cloud);
+  cloudRef.current = cloud;
+  const shouldPlay = useRef(true);
+  const lastPosition = useRef<number | null>(null);
+  const initialResumeApplied = useRef(false);
+  const attemptedCloud = useRef(false);
+  const mediaClock = useRef<number | null>(null);
+  const mediaVersion = useRef(0);
+  const recoveryBaseline = useRef(0);
+  useEffect(() => () => cancelRefresh(recovery.current), []);
+  useEffect(() => () => nextRequest.current?.abort(), []);
+  useEffect(() => { void preloadHlsModule(); }, []);
+
+  // Active controls tracking when outside Viewer chrome is absent
+  const [active, setActive] = useState(true);
+  useEffect(() => {
+    if (chrome !== undefined) return;
+    const element = root.current;
+    if (!element) return;
+    let timer = window.setTimeout(() => setActive(false), 3000);
+    const wake = (): void => { setActive(true); clearTimeout(timer); timer = window.setTimeout(() => setActive(false), 3000); };
+    element.addEventListener("pointermove", wake);
+    element.addEventListener("pointerdown", wake);
+    return () => { clearTimeout(timer); element.removeEventListener("pointermove", wake); element.removeEventListener("pointerdown", wake); };
+  }, [chrome]);
+
+  useEffect(() => {
+    if (!flash) return;
+    const timer = window.setTimeout(() => setFlash(null), 420);
+    return () => clearTimeout(timer);
+  }, [flash]);
+
+  const flashLockHint = useCallback((ms = 2200) => {
+    clearTimeout(lockHintTimer.current);
+    setLockHint(true);
+    lockHintTimer.current = window.setTimeout(() => setLockHint(false), ms);
+  }, []);
+  useEffect(() => { onLockedChange?.(locked); }, [locked, onLockedChange]);
+  useEffect(() => () => { clearTimeout(lockHintTimer.current); onLockedChange?.(false); }, [onLockedChange]);
+
+  // Subtitles
+  const { tracks, urlOfTrack, embeddedHint } = useVideoTracks(cloudInfo, subtitles);
+  const [trackName, setTrackName] = useState<string | null>(() => {
+    if (subtitlesOff()) return null;
+    const names = tracks.map(t => t.name);
+    const rem = space.rememberTrack ? rememberedSubtitleTrack(path) : null;
+    return (rem && names.includes(rem)) ? rem : (tracks[0]?.name ?? null);
+  });
+  const [localSub, setLocalSub] = useState<{ track: SubtitleTrack; content: string } | null>(null);
+  const [savingLocalSub, setSavingLocalSub] = useState(false);
+  const [subStyle, setSubStyle] = useState<SubtitleStyle>(loadSubStyle);
+  const track = localSub?.track ?? tracks.find(item => item.name === trackName) ?? null;
+  const trackNames = tracks.map(item => item.name).join("\n");
+  useEffect(() => {
+    const names = tracks.map(t => t.name);
+    const savedSub = takePreferred(names);
+    if (savedSub) {
+      setLocalSub(null);
+      setTrackName(savedSub);
+      if (space.rememberTrack) rememberSubtitleTrack(path, savedSub);
+      return;
+    }
+    if (subtitlesOff()) return;
+    const rem = space.rememberTrack ? rememberedSubtitleTrack(path) : null;
+    if (rem && names.includes(rem)) {
+      if (trackName !== rem) setTrackName(rem);
+      return;
+    }
+    if (trackName && names.includes(trackName)) return;
+    setTrackName(tracks[0]?.name ?? null);
+  }, [trackNames, path, space.rememberTrack]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [subDelay, setSubDelay] = useState(() => loadVideoSubDelay(path, folderKey));
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [bakingDelay, setBakingDelay] = useState(false);
+  const [loopRange, setLoopRange] = useState<{ a: number | null; b: number | null }>({ a: null, b: null });
+
+  const updateSubStyle = (next: SubtitleStyle): void => {
+    setSubStyle(next);
+    saveSubStyle(next);
+  };
+  const onPickLocalSub = (file: File): void => {
+    if (file.size > 4 * 1024 * 1024) { setNotice("字幕文件不能超过 4 MB"); return; }
+    void file.arrayBuffer().then(buf => {
+      const content = decodeSubtitle(buf);
+      const low = file.name.toLowerCase();
+      const format: SubtitleTrack["format"] = low.endsWith(".ass") || low.endsWith(".ssa") ? "ass" : low.endsWith(".vtt") ? "vtt" : "srt";
+      setLocalSub({ track: { name: file.name, label: file.name, format, rank: 0 }, content });
+      setSubtitlesOff(false);
+      setNotice(`已加载本地字幕：${file.name}`);
+    }).catch(() => setNotice("读取本地字幕失败"));
+  };
+  const onSaveLocalSub = async (): Promise<void> => {
+    if (!localSub || !onUploadSubtitle || savingLocalSub) return;
+    setSavingLocalSub(true);
+    try {
+      const savedName = await onUploadSubtitle(localSub.track.name, localSub.content, false);
+      setLocalSub(null);
+      setTrackName(savedName);
+      setNotice(`已保存到网盘：${savedName}`);
+    } catch {
+      setNotice("保存字幕到网盘失败");
+    } finally {
+      setSavingLocalSub(false);
+    }
+  };
+  const activeTrackUrl = track && !localSub ? urlOfTrack(track.name) : "";
+  const bakeSubtitleDelay = async (rawContent?: string): Promise<void> => {
+    if (!track || !onUploadSubtitle || bakingDelay || Math.abs(subDelay) < 0.1) return;
+    setBakingDelay(true);
+    try {
+      let text = rawContent ?? localSub?.content ?? "";
+      if (!text && activeTrackUrl) {
+        const resp = await fetch(activeTrackUrl);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        text = decodeSubtitle(await resp.arrayBuffer());
+      }
+      if (!text) {
+        setNotice("字幕尚未加载完成，请稍后再试");
+        return;
+      }
+      const shifted = shiftSubtitleContent(text, track.format, subDelay);
+      const savedName = await onUploadSubtitle(localSub ? localSub.track.name : track.name, shifted, true);
+      setLocalSub(null);
+      setTrackName(savedName);
+      if (space.rememberTrack) rememberSubtitleTrack(path, savedName);
+      setSubDelay(space.clearSubDelayPref(path, folderKey));
+      setNotice("已写入校准版字幕，外部播放器同步生效");
+    } catch {
+      setNotice("写入校准字幕失败");
+    } finally {
+      setBakingDelay(false);
+    }
+  };
+
+  useWakeLock(playing);
+
+  useEffect(() => {
+    setIntroSecs(loadSkipIntro(folderKey, 90));
+    setOutroSecs(loadSkipOutro(folderKey, 0));
+    setSubDelay(loadVideoSubDelay(path, folderKey));
+    outroTriggeredRef.current = false;
+    nextPrewarmedRef.current = "";
+    setAbrHeight(0);
+    setAudioTracks([]);
+  }, [folderKey, path]);
+
+  const suggestion = useMemo(
+    () => space.readIntroOutroSuggestion(folderKey, path),
+    [space, folderKey, path],
+  );
+
+  const updateIntroSecs = (nextVal: number): void => {
+    const savedVal = space.saveIntroSecsPref(folderKey, nextVal);
+    setIntroSecs(savedVal);
+    setNotice(`片头跳过已设为 ${savedVal} 秒`);
+  };
+  const updateOutroSecs = (nextVal: number): void => {
+    const savedVal = space.saveOutroSecsPref(folderKey, nextVal);
+    setOutroSecs(savedVal);
+    outroTriggeredRef.current = false;
+    setNotice(savedVal > 0 ? `将在剩余 ${savedVal} 秒时自动切到下一集` : "已关闭自动跳过片尾");
+  };
+  const skipIntroNow = (): void => {
+    const v = ref.current;
+    if (!v || !duration) return;
+    const target = Math.min(duration - 5, suggestion?.intro && time < suggestion.intro ? suggestion.intro : time + introSecs);
+    v.currentTime = target;
+    setTime(target);
+    setIntroSkipped(true);
+    space.saveIntroSecsPref(folderKey, introSecs);
+    setNotice("已跳到 " + formatClock(target));
+  };
+
+  // Sleep timer
+  const applySleep = (mode: SleepMode): void => {
+    setSleepMode(mode);
+    if (typeof mode === "number") {
+      setSleepRemain(mode * 60);
+      setNotice(`定时停止：${mode} 分钟后暂停`);
+    } else if (mode === "episode") {
+      setSleepRemain(0);
+      setNotice("定时停止：播完本集后暂停");
+    } else {
+      setSleepRemain(0);
+      setNotice("已关闭定时停止");
+    }
+  };
+  useEffect(() => {
+    if (typeof sleepMode !== "number") return;
+    const timer = window.setInterval(() => {
+      setSleepRemain(prev => {
+        if (prev <= 1) {
+          ref.current?.pause();
+          setSleepMode("off");
+          setNotice("定时已到，已自动暂停");
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [sleepMode]);
+
+  const playNext = useCallback((): void => {
+    if (duration > 600 && time > duration - 240) space.recordSkipSample(folderKey, "outro", path, duration - time);
+    if (!space.next) return;
+    space.next.play();
+  }, [duration, time, space, folderKey, path]);
+
+  const [element, setElement] = useState<HTMLVideoElement | null>(null);
+  useMediaSession(element, space.sessionMeta, playing, space.next ? playNext : undefined);
+  const cast = useCast(element);
+  const hlsRef = useRef<{ destroy: () => void; audioTrack?: number; audioTracks?: Array<{ id?: number; name?: string; lang?: string }> } | null>(null);
+
+  // Cloud lookup
+  useEffect(() => {
+    if (!cloud) return;
+    const load = new AbortController();
+    const timeout = window.setTimeout(() => {
+      load.abort();
+      setCloudInfo(null);
+    }, CLOUD_LOOKUP_LIMIT_MS);
+    void (async () => {
+      try {
+        const info = await cloud(load.signal);
+        if (!load.signal.aborted) setCloudInfo(info.qualities.length && info.ticket ? info : null);
+      } catch {
+        if (!load.signal.aborted) setCloudInfo(null);
+      } finally {
+        clearTimeout(timeout);
+      }
+    })();
+    return () => { clearTimeout(timeout); load.abort(); };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!source && cloudInfo !== undefined) setSource(firstSource(cloudInfo, space.prefScope));
+  }, [cloudInfo, source, space.prefScope]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 4000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  useEffect(() => () => hlsRef.current?.destroy(), []);
+
+  const applySpeed = useCallback((nextSpeed: number) => {
+    setSpeed(nextSpeed);
+    if (!space.incognito) saveSpeed(nextSpeed, space.speedScope);
+    const v = ref.current;
+    if (v) v.playbackRate = nextSpeed;
+  }, [space.incognito, space.speedScope]);
+
+  const toggleFit = useCallback(() => {
+    setFitMode(cur => {
+      const nextFit: VideoFit = cur === "contain" ? "cover" : "contain";
+      if (!space.incognito) saveFit(space.prefScope, nextFit);
+      setNotice(nextFit === "cover" ? "画面：铺满裁剪" : "画面：完整适应");
+      return nextFit;
+    });
+  }, [space.incognito, space.prefScope]);
+
+  const setFitModeAndSave = useCallback((mode: VideoFit) => {
+    setFitMode(mode);
+    if (!space.incognito) saveFit(space.prefScope, mode);
+  }, [space.incognito, space.prefScope]);
+
+  const showFailure = useCallback(() => {
+    recovery.current.restoring = false;
+    clock.failures++;
+    setPhase("failed");
+    setWaiting(false);
+    setSeeking(false);
+    setStuck(false);
+  }, [clock]);
+
+  const captureCheckpoint = useCallback((): PlaybackCheckpoint => {
+    const r = recovery.current;
+    const v = ref.current;
+    const position = v && Number.isFinite(v.currentTime) && (v.currentTime > 0 || (initialResumeApplied.current && v.readyState >= 1))
+      ? v.currentTime : lastPosition.current;
+    return r.checkpoint ??= { time: position, paused: !shouldPlay.current };
+  }, []);
+
+  const reloadCloud = useCallback((manual = false) => {
+    if (!source || source.kind === "origin") return;
+    const r = recovery.current;
+    if (r.request || r.queued) return;
+    const requestEntry = cloudRef.current;
+    if (!requestEntry || (!manual && r.attempted)) {
+      showFailure();
+      return;
+    }
+    recoveryBaseline.current = captureCheckpoint().time ?? 0;
+    if (navigator.onLine === false) {
+      r.waitForNetwork = true;
+      showFailure();
+      return;
+    }
+    r.waitForNetwork = false;
+    r.attempted = true;
+    const request = new AbortController();
+    r.request = request;
+    const timeout = window.setTimeout(() => {
+      if (r.request !== request) return;
+      cancelRefresh(r);
+      showFailure();
+    }, 12_000);
+    request.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
+    setPhase("loading");
+    setWaiting(true);
+    setStuck(false);
+    progressAt.current = performance.now();
+    void (async () => {
+      try {
+        const info = await requestEntry(request.signal);
+        if (r.request !== request) return;
+        if (!info.ticket || !info.qualities.length) { showFailure(); return; }
+        const seed = bestCloud(info.qualities);
+        const refreshed: Source = source.kind === "abr" ? { kind: "abr", seed } : {
+          kind: "cloud", quality: info.qualities.find(q => q.id === source.quality.id) ?? seed,
+        };
+        r.queued = true;
+        setCloudInfo(info);
+        setSource(refreshed);
+      } catch {
+        if (r.request === request) showFailure();
+      } finally {
+        clearTimeout(timeout);
+        if (r.request === request) r.request = null;
+      }
+    })();
+  }, [source, showFailure, captureCheckpoint]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      const r = recovery.current;
+      if (!r.waitForNetwork) return;
+      if (source?.kind !== "origin") { reloadCloud(true); return; }
+      r.waitForNetwork = false;
+      r.queued = true;
+      setReloadKey(k => k + 1);
+      setPhase("loading"); setWaiting(true); setStuck(false);
+      progressAt.current = performance.now();
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [reloadCloud, source]);
+
+  const switchTo = useCallback((nextSource: Source, message = "", rememberChoice = true) => {
+    const r = recovery.current;
+    captureCheckpoint();
+    cancelRefresh(r);
+    r.waitForNetwork = false;
+    r.restoring = false;
+    r.attempted = false;
+    r.queued = true;
+    if (nextSource.kind === "origin") setUrl(src);
+    setAbrHeight(0);
+    setPhase("loading"); setWaiting(true); setStuck(false); setQualityMenu(false);
+    setSource(nextSource);
+    if (message) setNotice(message);
+    if (rememberChoice && !space.incognito) try {
+      localStorage.setItem(
+        qualityKey(space.prefScope),
+        nextSource.kind === "origin" ? "origin" : nextSource.kind === "abr" ? "auto" : nextSource.quality.name,
+      );
+    } catch { /* ignore */ }
+  }, [captureCheckpoint, src, space.incognito, space.prefScope]);
+
+  const originFailed = useCallback(() => {
+    const r = recovery.current;
+    if (r.queued) return;
+    if (navigator.onLine === false) {
+      captureCheckpoint();
+      r.waitForNetwork = true;
+      showFailure();
+      return;
+    }
+    if (cloudInfo && !attemptedCloud.current) {
+      const quality = bestCloud(cloudInfo.qualities);
+      switchTo({ kind: "cloud", quality }, `原画未能播放，正在尝试云端 ${quality.name}`, false);
+    } else if (url !== fallback) {
+      captureCheckpoint();
+      r.queued = true;
+      setUrl(fallback);
+      setPhase("loading"); setWaiting(true); setStuck(false);
+      progressAt.current = performance.now();
+    } else showFailure();
+  }, [cloudInfo, switchTo, url, fallback, captureCheckpoint, showFailure]);
+
+  // Attach chosen source
+  useEffect(() => {
+    const v = ref.current;
+    if (!v || !source) return;
+    hlsRef.current?.destroy();
+    hlsRef.current = null;
+    setSeeking(false);
+    let cancelled = false;
+    let retryTimer = 0;
+    const r = recovery.current;
+    mediaVersion.current++;
+    r.restoring = r.queued;
+    r.queued = false;
+    mediaClock.current = null;
+    progressAt.current = performance.now();
+    const start = (): void => {
+      v.volume = volume;
+      v.muted = muted;
+      v.playbackRate = speed;
+      progressAt.current = performance.now();
+      if (r.restoring || privacyPause.current || (space.kind === "private-long" && document.hidden)) return;
+      v.play().catch((error: unknown) => {
+        if (!cancelled && error instanceof DOMException && error.name === "NotAllowedError") setPhase(state => state === "failed" ? state : "blocked");
+      });
+    };
+    if (source.kind === "origin") {
+      v.src = url;
+      start();
+      return () => { cancelled = true; };
+    }
+    attemptedCloud.current = true;
+    if (!cloudInfo?.ticket) { showFailure(); return; }
+    const playlistUrl = source.kind === "abr"
+      ? `${apiBase}/tgvio/hls/${cloudInfo.ticket}/auto/index.m3u8`
+      : `${apiBase}/tgvio/hls/${cloudInfo.ticket}/${encodeURIComponent(source.quality.id)}/index.m3u8`;
+    const native = v.canPlayType("application/vnd.apple.mpegurl") !== "" && /Apple/.test(navigator.vendor);
+    if (native) {
+      v.src = playlistUrl;
+      v.load();
+      start();
+    } else {
+      const attachHls = (Hls: typeof import("hls.js").default) => {
+        if (cancelled) return;
+        if (!Hls.isSupported()) {
+          if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = playlistUrl; v.load(); start(); } else showFailure();
+          return;
+        }
+        const hls = createOptimizedHls(Hls, "long");
+        hlsRef.current = hls;
+        const syncHlsAudio = () => {
+          const list = hls.audioTracks ?? [];
+          if (list.length <= 1) { setAudioTracks([]); return; }
+          setAudioTracks(list.map((tr, i) => ({
+            index: i,
+            label: tr.name || tr.lang?.toUpperCase() || `音轨 ${i + 1}`,
+            active: i === hls.audioTrack,
+            kind: "hls" as const,
+          })));
+        };
+        hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, syncHlsAudio);
+        hls.on(Hls.Events.AUDIO_TRACK_SWITCHED, syncHlsAudio);
+        hls.on(Hls.Events.MANIFEST_PARSED, syncHlsAudio);
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_event, data) => {
+          const lv = hls.levels?.[data.level];
+          const ss = lv ? (lv.width > 0 && lv.height > 0 ? Math.min(lv.width, lv.height) : lv.height) : 0;
+          if (ss > 0) setAbrHeight(ss);
+        });
+        let netRetries = 0;
+        let mediaRetries = 0;
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (cancelled || !data.fatal) return;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR && (data.response?.code === 410 || navigator.onLine === false)) {
+            clearTimeout(retryTimer);
+            reloadCloud();
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
+            mediaRetries++;
+            hls.recoverMediaError();
+          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netRetries < 2) {
+            netRetries++;
+            clearTimeout(retryTimer);
+            retryTimer = window.setTimeout(() => { if (!cancelled) hls.startLoad(); }, 800 * netRetries);
+          } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            reloadCloud();
+          } else {
+            showFailure();
+          }
+        });
+        hls.loadSource(playlistUrl);
+        hls.attachMedia(v);
+        start();
+      };
+      const syncHls = getCachedHls();
+      if (syncHls) {
+        attachHls(syncHls);
+      } else {
+        void preloadHlsModule().then(attachHls).catch(() => { if (!cancelled) showFailure(); });
+      }
+    }
+    return () => { cancelled = true; clearTimeout(retryTimer); };
+  }, [source, url, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Next episode prewarm
+  useEffect(() => {
+    const id = space.next?.title;
+    if (!id || !space.next?.prewarm || nextPrewarmedRef.current === id || duration <= 60 || hidden || !playing || waiting || space.incognito || document.hidden || preloadLevel() === "off") return;
+    if (ref.current && bufferAhead(ref.current) < Math.min(5, duration - time - 0.2)) return;
+    if (time / duration >= 0.85 || duration - time <= 90) {
+      nextPrewarmedRef.current = id;
+      nextRequest.current?.abort();
+      nextRequest.current = new AbortController();
+      space.next.prewarm(nextRequest.current.signal);
+    }
+  }, [space.next, time, duration, hidden, space.incognito, playing, waiting]);
+
+  // Stall fallback to ABR
+  useEffect(() => {
+    if (source?.kind !== "cloud" || !cloudInfo || phase !== "ready" || !playing || !waiting || scrubbing || hidden) return;
+    const options = cloudInfo.qualities.filter(q => qualityShortSide(q) > 0 && qualityShortSide(q) <= 1080);
+    if (options.length < 2 || !options.some(q => qualityShortSide(q) < qualityShortSide(source.quality))) return;
+    const timer = window.setTimeout(() => {
+      const v = ref.current;
+      const r = recovery.current;
+      if (!v || v.paused || v.seeking || v.ended || document.hidden || navigator.onLine === false || !shouldPlay.current ||
+          r.queued || r.request || r.restoring || r.waitForNetwork || bufferAhead(v) > 1) return;
+      switchTo({ kind: "abr", seed: bestCloud(options) }, "缓冲较慢，本次改用自动画质", false);
+    }, 5500);
+    return () => window.clearTimeout(timer);
+  }, [source, cloudInfo, phase, playing, waiting, scrubbing, hidden, switchTo]);
+
+  // Long stall recovery / error UI
+  useEffect(() => {
+    if (phase === "failed" || phase === "blocked") return;
+    const timer = window.setInterval(() => {
+      const v = ref.current;
+      if (!v) return;
+      const quiet = performance.now() - progressAt.current;
+      const stalled = shouldPlay.current && (phase === "loading" || waiting) && quiet > (duration ? 20_000 : 14_000);
+      const r = recovery.current;
+      if (stalled && r.request) return;
+      if (stalled && source && source.kind !== "origin" && !r.attempted && !r.waitForNetwork && shouldPlay.current) {
+        reloadCloud();
+        return;
+      }
+      setStuck(stalled);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [waiting, duration, phase, source, reloadCloud]);
+
+  // Clear stuck seeking/waiting flags on iOS/iPadOS WebKit HLS
+  useEffect(() => {
+    if (!seeking && !waiting) return;
+    let lastPos = ref.current?.currentTime ?? null;
+    const timer = window.setInterval(() => {
+      const v = ref.current;
+      const r = recovery.current;
+      if (!v || r.request || r.queued || r.restoring) return;
+      const nowPos = v.currentTime;
+      const delta = lastPos !== null ? nowPos - lastPos : 0;
+      lastPos = nowPos;
+      if (!v.paused && delta > 0.03 && delta < 1.5) {
+        setSeeking(false);
+        setWaiting(false);
+        if (v.videoWidth > 0) setPhase(p => (p === "loading" ? "ready" : p));
+        return;
+      }
+      const age = performance.now() - seekStartedAtRef.current;
+      if (seeking && age > 350 && !v.seeking && v.readyState >= 3) {
+        setSeeking(false);
+      } else if (seeking && v.paused && age > 800 && !v.seeking && v.readyState >= 2) {
+        setSeeking(false);
+      }
+      if (waiting && !v.seeking && v.readyState >= 3 && (!v.paused || !shouldPlay.current)) {
+        setWaiting(false);
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [seeking, waiting]);
+
+  // Private-session tab hide curtain
+  useEffect(() => {
+    if (space.kind !== "private-long") return;
+    const change = () => {
+      setHidden(document.hidden);
+      if (!document.hidden) return;
+      privacyPause.current = true;
+      shouldPlay.current = false;
+      setEnded(false);
+      ref.current?.pause();
+      if (document.pictureInPictureElement === ref.current && document.exitPictureInPicture) {
+        void document.exitPictureInPicture().catch(() => undefined);
+      }
+    };
+    document.addEventListener("visibilitychange", change);
+    return () => document.removeEventListener("visibilitychange", change);
+  }, [space.kind]);
+
+  // Flush final position on unmount
+  const flushRef = useRef(space.flushOnUnmount);
+  flushRef.current = space.flushOnUnmount;
+  const incognitoRef = useRef(space.incognito);
+  incognitoRef.current = space.incognito;
+  useLayoutEffect(() => () => {
+    const v = ref.current;
+    if (incognitoRef.current || !v || !(v.currentTime > 0) || outroTriggeredRef.current) return;
+    flushRef.current(path, v.currentTime, v.duration);
+  }, [path]);
+
+  useEffect(() => {
+    if (!resumed) return;
+    const timer = window.setTimeout(() => setResumed(0), 5200);
+    return () => clearTimeout(timer);
+  }, [resumed]);
+
+  useEffect(() => {
+    const onChange = (): void => {
+      setFullscreen(document.fullscreenElement === root.current);
+      if (!document.fullscreenElement) try { screen.orientation?.unlock?.(); } catch { /* not locked */ }
+    };
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, []);
+
+  // Storyboard preview frames
+  const [previewFrames, setPreviewFrames] = useState<PreviewFrame[]>([]);
+  const [activeSpriteUrl, setActiveSpriteUrl] = useState("");
+  const pinnedImagesRef = useRef<HTMLImageElement[]>([]);
+  const liveSnapAttemptedRef = useRef(false);
+
+  const preloadAndPinSprite = useCallback((spriteUrl: string, signal?: AbortSignal): Promise<void> => {
+    if (!spriteUrl) return Promise.resolve();
+    return new Promise<void>(resolve => {
+      if (signal?.aborted) { resolve(); return; }
+      const img = new Image();
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        pinnedImagesRef.current = [img, ...pinnedImagesRef.current.slice(0, 1)];
+        resolve();
+      };
+      img.onload = () => {
+        if (typeof img.decode === "function") void img.decode().then(done, done);
+        else done();
+      };
+      img.onerror = done;
+      img.src = spriteUrl;
+      if (img.complete && img.naturalWidth > 0) {
+        if (typeof img.decode === "function") void img.decode().then(done, done);
+        else done();
+      }
+      signal?.addEventListener("abort", done, { once: true });
+    });
+  }, []);
+
+  const applyVideoStoryboard = useCallback(async (sb: VideoStoryboard, signal: AbortSignal): Promise<boolean> => {
+    if (!sb.ready || !sb.sprite_url || !sb.frames?.length) return false;
+    const cols = Math.max(1, sb.cols || 6);
+    const rows = Math.max(1, sb.rows || 1);
+    const tileW = sb.tile_w || 240;
+    const tileH = sb.tile_h || 135;
+    const fullUrl = sb.sprite_url.startsWith("http") || sb.sprite_url.startsWith("blob:") || sb.sprite_url.startsWith("data:")
+      ? sb.sprite_url
+      : `${apiBase}${sb.sprite_url.startsWith("/") ? "" : "/"}${sb.sprite_url}`;
+    await preloadAndPinSprite(fullUrl, signal);
+    if (signal.aborted) return false;
+    setActiveSpriteUrl(fullUrl);
+    setPreviewFrames(sb.frames.map(f => ({
+      at: f.at,
+      url: fullUrl,
+      sprite: { cols, rows, col: f.col, row: f.row, tileW, tileH },
+    })));
+    return true;
+  }, [preloadAndPinSprite]);
+
+  useEffect(() => {
+    setPreviewFrames([]);
+    setActiveSpriteUrl("");
+    pinnedImagesRef.current = [];
+    liveSnapAttemptedRef.current = false;
+  }, [path]);
+
+  const previewReady = playing && !waiting && !hidden && !seeking && !document.hidden &&
+    preloadLevel() === "full" && !!ref.current && bufferAhead(ref.current) >= Math.min(5, duration - time) && duration > 1;
+  useScrubPreview(previewReady, cloudInfo, space.incognito, url, duration, applyVideoStoryboard, preloadAndPinSprite, setActiveSpriteUrl, setPreviewFrames);
+
+  const effectivePreviewFrames = previewFrames.length > 0 ? previewFrames : (space.extraPreviewFrames ?? []);
+
+  // PiP
+  type WebKitPiPVideo = HTMLVideoElement & {
+    webkitSupportsPresentationMode?: (mode: "picture-in-picture") => boolean;
+    webkitPresentationMode?: string;
+    webkitSetPresentationMode?: (mode: "inline" | "picture-in-picture") => void;
+  };
+  const pipElement = element as WebKitPiPVideo | null;
+  const standardPiP = typeof document !== "undefined" && !!document.pictureInPictureEnabled && typeof pipElement?.requestPictureInPicture === "function";
+  const webKitPiP = !!pipElement?.webkitSetPresentationMode && !!pipElement.webkitSupportsPresentationMode?.("picture-in-picture");
+  const pip = standardPiP || webKitPiP;
+  const [pipActive, setPiPActive] = useState(false);
+  useEffect(() => {
+    if (!pipElement) return;
+    const sync = (): void => setPiPActive(document.pictureInPictureElement === pipElement || pipElement.webkitPresentationMode === "picture-in-picture");
+    const events = ["enterpictureinpicture", "leavepictureinpicture", "webkitpresentationmodechanged"];
+    for (const event of events) pipElement.addEventListener(event, sync);
+    sync();
+    return () => { for (const event of events) pipElement.removeEventListener(event, sync); };
+  }, [pipElement]);
+  const togglePiP = async (): Promise<void> => {
+    if (!pipElement || !(standardPiP || webKitPiP)) return;
+    setToolsMenu(false);
+    try {
+      if (document.pictureInPictureElement === pipElement) await document.exitPictureInPicture();
+      else if (pipElement.webkitPresentationMode === "picture-in-picture") pipElement.webkitSetPresentationMode?.("inline");
+      else if (standardPiP) await pipElement.requestPictureInPicture();
+      else pipElement.webkitSetPresentationMode?.("picture-in-picture");
+    } catch {
+      setNotice("暂时无法开启画中画，请先播放视频后再试");
+    }
+  };
+
+  const toggle = useCallback(() => {
+    const v = ref.current;
+    if (!v || phase === "failed") return;
+    const r = recovery.current;
+    if (r.checkpoint && (r.request || r.queued || r.restoring)) {
+      r.checkpoint.paused = !r.checkpoint.paused;
+      shouldPlay.current = !r.checkpoint.paused;
+      if (r.checkpoint.paused && !v.paused) v.pause();
+      return;
+    }
+    if (v.paused) {
+      shouldPlay.current = true;
+      if (phase === "blocked") { setPhase("loading"); setWaiting(true); progressAt.current = performance.now(); }
+      void v.play().catch(() => setPhase("blocked"));
+      setFlash({ id: Date.now(), kind: "play" });
+    } else {
+      shouldPlay.current = false;
+      v.pause();
+      setFlash({ id: Date.now(), kind: "pause" });
+    }
+  }, [phase]);
+
+  const seekBy = useCallback((delta: number) => {
+    const v = ref.current;
+    if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
+    v.currentTime = Math.max(0, Math.min(v.duration - 0.1, v.currentTime + delta));
+    setTime(v.currentTime);
+    setSkip({ id: Date.now(), side: delta < 0 ? -1 : 1, secs: Math.abs(delta) });
+  }, []);
+
+  const seekTo = useCallback((target: number) => {
+    const v = ref.current;
+    if (v) v.currentTime = target;
+    setTime(target);
+  }, []);
+
+  const setVolume = useCallback((nextSound: { volume?: number; muted?: boolean }): void => {
+    setSound(state => {
+      const value = { ...state, ...nextSound };
+      const v = ref.current;
+      if (v) { v.volume = value.volume; v.muted = value.muted; }
+      if (!space.incognito) saveSound(value, space.speedScope);
+      return value;
+    });
+  }, [space.incognito, space.speedScope]);
+
+  const switchAudioTrack = useCallback((index: number) => {
+    const picked = audioTracks.find(t => t.index === index);
+    if (!picked) return;
+    if (picked.kind === "hls" && hlsRef.current) {
+      hlsRef.current.audioTrack = index;
+      setAudioTracks(prev => prev.map(t => ({ ...t, active: t.index === index })));
+      setNotice(`音轨已切至：${picked.label}`);
+      return;
+    }
+    const v = ref.current as (HTMLVideoElement & { audioTracks?: { length: number; [k: number]: { enabled: boolean } } }) | null;
+    if (v?.audioTracks && v.audioTracks.length > index) {
+      for (let i = 0; i < v.audioTracks.length; i++) v.audioTracks[i].enabled = i === index;
+      setAudioTracks(prev => prev.map(t => ({ ...t, active: t.index === index })));
+      setNotice(`音轨已切至：${picked.label}`);
+    }
+  }, [audioTracks]);
+
+  const captureScreenshot = useCallback(() => {
+    const v = ref.current;
+    if (!v || !v.videoWidth || !v.videoHeight) { setNotice("画面尚未加载完成"); return; }
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = v.videoWidth;
+      canvas.height = v.videoHeight;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) { setNotice("当前浏览器不支持画布截图"); return; }
+      if (mirrored) {
+        ctx.translate(canvas.width, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL("image/png");
+      const rawName = (meta?.title || path.split("/").pop() || "screenshot").replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]+/g, "_");
+      const stamp = formatClock(v.currentTime).replace(/:/g, "-");
+      const a = document.createElement("a");
+      a.href = dataUrl;
+      a.download = `${rawName}-${stamp}.png`;
+      a.click();
+      setNotice(`已保存截图 ${formatClock(v.currentTime)}`);
+    } catch {
+      setNotice("当前视频源受跨域限制，切换转码或同源播放后可截图");
+    }
+  }, [meta?.title, mirrored, path]);
+
+  const closeAllMenus = useCallback((): void => {
+    setSpeedMenu(false);
+    setQualityMenu(false);
+    setSubMenu(false);
+    setDanmakuMenu(false);
+    setToolsMenu(false);
+    setVolumeMenu(false);
+    setTranscriptOpen(false);
+  }, []);
+
+  const visible = !locked && (keyFocus || (chrome ?? active) || !playing || scrubbing || speedMenu || qualityMenu || subMenu || danmakuMenu || toolsMenu || volumeMenu || episodeDrawerOpen);
+  useEffect(() => { onControlsChange?.(visible); }, [visible, onControlsChange]);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+
+  // Measure real control bar height excluding gradient padding for paused orbit / subtitles
+  useLayoutEffect(() => {
+    const container = root.current;
+    const bar = dock.current;
+    if (!container || !bar || !visible || typeof ResizeObserver === "undefined") return;
+    const controls = bar.firstElementChild as HTMLElement | null;
+    if (!controls) return;
+    const measure = () => container.style.setProperty("--transport-height", (bar.offsetHeight - controls.offsetTop + 8) + "px");
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      container.style.removeProperty("--transport-height");
+    };
+  }, [visible, phase]);
+
+  const players = useMemo(() => externalPlayers(absolute(src)), [src]);
+  const showCover = phase !== "ready" || (waiting && time === 0);
+  const activePreview = swipeHud ? { target: swipeHud.target, delta: swipeHud.delta } : scrubPreview !== null ? { target: scrubPreview, delta: null as number | null } : null;
+
+  const toggleControls = useCallback(() => {
+    if (onToggleChrome) onToggleChrome();
+    else setActive(v => !v);
+  }, [onToggleChrome]);
+
+  // Video element props builder so PC has NO brightness filter while iPad/Phone pass theirs
+  const renderVideoElement = (brightnessFilter?: number): ReactNode => (
+    <video
+      ref={node => { ref.current = node; setElement(node); }}
+      {...{ "x-webkit-airplay": "allow" }}
+      playsInline
+      preload="metadata"
+      className={`absolute inset-0 size-full transition-transform duration-200 ${fitMode === "cover" ? "object-cover" : "object-contain"}`}
+      style={{
+        transform: mirrored ? "scaleX(-1)" : undefined,
+        ...(brightnessFilter !== undefined && brightnessFilter < 1 ? { filter: `brightness(${brightnessFilter})` } : {}),
+      }}
+      onLoadedMetadata={event => {
+        const v = event.currentTarget as HTMLVideoElement & {
+          audioTracks?: { length: number; [k: number]: { enabled: boolean; label?: string; language?: string } };
+        };
+        v.playbackRate = speed;
+        setDuration(v.duration || 0);
+        if (v.videoWidth) {
+          onAspect?.(v.videoWidth / v.videoHeight);
+          setSize(`${v.videoWidth}×${v.videoHeight}`);
+          setIsVerticalVideo(v.videoHeight > v.videoWidth);
+        }
+        if (!hlsRef.current && v.audioTracks && v.audioTracks.length > 1) {
+          const list: AudioTrackOption[] = [];
+          for (let i = 0; i < v.audioTracks.length; i++) {
+            const tr = v.audioTracks[i];
+            list.push({
+              index: i,
+              label: tr.label || tr.language?.toUpperCase() || `音轨 ${i + 1}`,
+              active: !!tr.enabled,
+              kind: "native",
+            });
+          }
+          setAudioTracks(list);
+        }
+        const r = recovery.current;
+        const initialTarget = (): number | null => {
+          if (initialResumeApplied.current) return null;
+          initialResumeApplied.current = true;
+          const jumpTo = space.readResumeAt(path);
+          if (jumpTo <= 0) return null;
+          setResumed(jumpTo);
+          return jumpTo;
+        };
+        const clampSeek = (seek: number): number => Math.max(0, Math.min(seek, Number.isFinite(v.duration) ? v.duration - 0.1 : Infinity));
+        if (r.restoring && r.checkpoint) {
+          const { time: seek, paused } = r.checkpoint;
+          const target = clampSeek(seek ?? lastPosition.current ?? initialTarget() ?? v.currentTime);
+          initialResumeApplied.current = true;
+          v.currentTime = target;
+          lastPosition.current = target;
+          recoveryBaseline.current = target;
+          setTime(target);
+          r.restoring = false;
+          r.checkpoint = null;
+          if (paused) {
+            setWaiting(false);
+            setPhase("ready");
+          } else {
+            const version = mediaVersion.current;
+            void v.play().catch((error: unknown) => {
+              if (ref.current === v && mediaVersion.current === version && error instanceof DOMException && error.name === "NotAllowedError") {
+                setPhase(state => state === "failed" ? state : "blocked");
+              }
+            });
+          }
+        } else {
+          const target = initialTarget();
+          if (target !== null) v.currentTime = clampSeek(target);
+          lastPosition.current = v.currentTime;
+        }
+        progressAt.current = performance.now();
+      }}
+      onDurationChange={event => setDuration(event.currentTarget.duration || 0)}
+      onLoadedData={event => {
+        const v = event.currentTarget;
+        if (!liveSnapAttemptedRef.current && previewFrames.length === 0 && !space.incognito && v.videoWidth > 0 && v.videoHeight > 0) {
+          liveSnapAttemptedRef.current = true;
+          try {
+            const c = document.createElement("canvas");
+            c.width = 240;
+            c.height = 135;
+            const ctx = c.getContext("2d");
+            if (ctx) {
+              ctx.drawImage(v, 0, 0, 240, 135);
+              const snap = c.toDataURL("image/jpeg", 0.72);
+              if (snap) setPreviewFrames(prev => prev.length ? prev : [{ at: v.currentTime || 0, url: snap }]);
+            }
+          } catch { /* ignore cross-origin canvas */ }
+        }
+      }}
+      onSeeking={() => {
+        fromTime.current = lastPosition.current ?? 0;
+        seekStartedAtRef.current = performance.now();
+        mediaClock.current = null;
+        setSeeking(true);
+      }}
+      onSeeked={event => {
+        const to = event.currentTarget.currentTime;
+        const from = fromTime.current;
+        if (duration > 600 && !recovery.current.restoring && !recovery.current.queued && from > 1 && to - from > 15) {
+          if (from < 50 && to < 240) space.recordSkipSample(folderKey, "intro", path, to);
+          if (duration - to < 8 && duration - from < 240) space.recordSkipSample(folderKey, "outro", path, duration - from);
+        }
+        setSeeking(false);
+        if (!recovery.current.queued && !recovery.current.restoring) lastPosition.current = event.currentTarget.currentTime;
+        if (recovery.current.attempted) recoveryBaseline.current = event.currentTarget.currentTime;
+      }}
+      onPlay={event => {
+        if (space.kind === "private-long" && (document.hidden || queueOpen)) { event.currentTarget.pause(); return; }
+        privacyPause.current = false;
+        shouldPlay.current = true;
+        if (recovery.current.checkpoint) recovery.current.checkpoint.paused = false;
+        event.currentTarget.playbackRate = hold2x ? Math.max(2, speed) : speed;
+        setPlaying(true);
+        setEnded(false);
+      }}
+      onPause={event => {
+        setPlaying(false);
+        const r = recovery.current;
+        if (r.request || r.queued || r.restoring || event.currentTarget.error) return;
+        shouldPlay.current = false;
+        if (r.checkpoint) r.checkpoint.paused = true;
+        space.writeProgress(path, event.currentTarget.currentTime, event.currentTarget.duration);
+      }}
+      onPlaying={event => {
+        setWaiting(false); setSeeking(false); setStuck(false);
+        if (event.currentTarget.videoWidth === 0) {
+          if (source?.kind === "origin") originFailed(); else showFailure();
+          event.currentTarget.pause();
+        } else {
+          setPhase("ready");
+        }
+      }}
+      onWaiting={() => setWaiting(true)}
+      onCanPlay={() => { setWaiting(false); setSeeking(false); }}
+      onCanPlayThrough={() => { setWaiting(false); setSeeking(false); }}
+      onProgress={event => {
+        const ranges = event.currentTarget.buffered;
+        setBuffered(Array.from({ length: ranges.length }, (_, i) => [ranges.start(i), ranges.end(i)] as [number, number]));
+      }}
+      onTimeUpdate={event => {
+        const v = event.currentTarget;
+        const r = recovery.current;
+        if (r.queued || r.restoring) return;
+        if ((r.attempted || r.waitForNetwork) && !v.paused && !v.seeking && v.currentTime - recoveryBaseline.current >= 0.25) {
+          cancelRefresh(r);
+          r.attempted = false;
+          r.checkpoint = null;
+          r.waitForNetwork = false;
+          setPhase("ready");
+          setWaiting(false);
+          setStuck(false);
+        }
+        lastPosition.current = v.currentTime;
+        if (loopRange.a !== null && loopRange.b !== null && loopRange.b > loopRange.a + 0.5 && v.currentTime >= loopRange.b) {
+          v.currentTime = loopRange.a;
+          setTime(loopRange.a);
+          return;
+        }
+        setTime(v.currentTime);
+        if (!v.paused) {
+          const prevClock = mediaClock.current;
+          const delta = prevClock !== null ? v.currentTime - prevClock : 0;
+          if (!r.request && prevClock !== null && delta > 0.03 && delta < 1.5) {
+            if (seeking) setSeeking(false);
+            if (waiting) setWaiting(false);
+            if (phase === "loading" && v.videoWidth > 0) setPhase("ready");
+          }
+          if (!v.seeking && v.currentTime !== mediaClock.current) {
+            mediaClock.current = v.currentTime;
+            progressAt.current = performance.now();
+          }
+        }
+        if (
+          outroSecs > 0
+          && space.next
+          && sleepMode !== "episode"
+          && !outroTriggeredRef.current
+          && v.duration > outroSecs + 60
+          && v.currentTime > 30
+          && v.duration - v.currentTime <= outroSecs
+        ) {
+          outroTriggeredRef.current = true;
+          space.writeProgress(path, v.duration, v.duration);
+          setNotice("跳过片尾 · 即将播放下一集");
+          playNext();
+          return;
+        }
+        if (Math.abs(v.currentTime - saved.current) < 4) return;
+        saved.current = v.currentTime;
+        space.writeProgress(path, v.currentTime, v.duration);
+      }}
+      onRateChange={event => { if (!hold2x) setSpeed(event.currentTarget.playbackRate); }}
+      onEnded={event => {
+        setPlaying(false);
+        setSeeking(false);
+        setWaiting(false);
+        space.writeProgress(path, event.currentTarget.duration, event.currentTarget.duration);
+        if (sleepMode === "episode") {
+          setSleepMode("off");
+          setEnded(false);
+          setNotice("本集已播完，定时停止生效");
+          return;
+        }
+        setEnded(true);
+      }}
+      onError={event => {
+        if (source?.kind !== "origin") {
+          if (!hlsRef.current && event.currentTarget.error?.code !== 1) reloadCloud();
+          return;
+        }
+        originFailed();
+      }}
+    />
+  );
+
+  space.bindRuntime?.({
+    setNotice,
+    getTime: () => ref.current?.currentTime ?? time,
+  });
+
+  return {
+    root, dock, ref, clock,
+    url, setUrl, phase, setPhase, playing, waiting, setWaiting, seeking,
+    remaining, setRemaining, keyFocus, setKeyFocus, time, setTime, duration, buffered,
+    volume, muted, setVolume, speed, applySpeed, fitMode, setFitModeAndSave, toggleFit, mirrored, setMirrored,
+    speedMenu, setSpeedMenu, toolsMenu, setToolsMenu, volumeMenu, setVolumeMenu, qualityMenu, setQualityMenu,
+    subMenu, setSubMenu, danmakuMenu, setDanmakuMenu, episodeDrawerOpen, setEpisodeDrawerOpen, queueOpen, setQueueOpen,
+    fullscreen, setFullscreen, scrubbing, setScrubbing, setScrubPreview, swipeHud, setSwipeHud,
+    hold2x, setHold2x, holdArrow3x, setHoldArrow3x, sleepMode, sleepRemain, applySleep,
+    flash, skip, setSkip, resumed, setResumed, stuck, setStuck, size, isVerticalVideo,
+    ended, setEnded, locked, setLocked, lockHint, setLockHint, flashLockHint, hidden,
+    cloudInfo, source, setReloadKey, notice, setNotice, recovery, progressAt,
+    tracks, urlOfTrack, embeddedHint, track, trackName, setTrackName, localSub, setLocalSub, savingLocalSub, subStyle, updateSubStyle,
+    subDelay, setSubDelay, transcriptOpen, setTranscriptOpen, bakingDelay, bakeSubtitleDelay, onPickLocalSub, onSaveLocalSub,
+    introSecs, introSkipped, updateIntroSecs, outroSecs, updateOutroSecs, skipIntroNow, suggestion,
+    audioTracks, switchAudioTrack, abrHeight, loopRange, setLoopRange,
+    previewFrames: effectivePreviewFrames, activeSpriteUrl,
+    pip, pipActive, togglePiP, cast, players, showCover, activePreview, visible, visibleRef,
+    playNext, toggle, seekBy, seekTo, captureScreenshot, switchTo, reloadCloud, captureCheckpoint,
+    closeAllMenus, toggleControls, renderVideoElement, folderKey,
+  };
+}
+
+export type MediaCore = ReturnType<typeof useMediaCore>;

@@ -1,0 +1,290 @@
+import { useCallback } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { DanmakuLayer } from "../../../components/Danmaku";
+import { SubtitleLayer, TranscriptDrawer } from "../../../components/Subtitles";
+import "../../../styles/playback.css";
+import {
+  BrightnessHud, BufferingCapsule, EpisodeDrawer, Flash, FullscreenTopBar, HoldSpeedBadge, LockShield, MicroProgressLine, PausedPlayOrbit, PlaybackErrorCard, SeekPreviewHud, SkipIntroOutroPills, SkipRipple, TopToastPills,
+} from "../../shared/Overlays";
+import { TouchStage } from "../../shared/TouchStage";
+import { bestCloud, useMediaCore } from "../../shared/useMediaCore";
+import { useTouchBrightness } from "../../shared/useTouchBrightness";
+import type { SpaceAdapter, VideoPlayerProps } from "../../shared/types";
+import { useKeyboardShortcuts } from "../pc/usePcShortcuts";
+import { IpadTransportBar } from "./IpadTransportBar";
+
+/**
+ * Isolated iPad Player Workspace:
+ * - TouchStage with horizontal seek, ±5s double-tap, hold 2x, left-edge gesture brightness (no right-side volume)
+ * - Tap-only anchored popovers & single unified fullscreen toggle
+ * - Supports external keyboards via useKeyboardShortcuts
+ */
+export function IpadPlayerWorkspace({
+  props,
+  space,
+}: {
+  props: VideoPlayerProps;
+  space: SpaceAdapter;
+}) {
+  const core = useMediaCore(props, space);
+  const touchBrightness = useTouchBrightness();
+
+  const toggleFullscreen = useCallback((): void => {
+    const v = core.ref.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    if (document.fullscreenElement) { void document.exitFullscreen(); return; }
+    const isStandalonePWA = typeof navigator !== "undefined" && (
+      (navigator as Navigator & { standalone?: boolean }).standalone === true
+      || (typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches)
+    );
+    if (isStandalonePWA && props.onToggleWebFullscreen) {
+      props.onToggleWebFullscreen();
+      return;
+    }
+    if (!props.webFullscreen && props.onToggleWebFullscreen) {
+      props.onToggleWebFullscreen();
+      return;
+    }
+    if (core.root.current?.requestFullscreen) {
+      void core.root.current.requestFullscreen().catch(() => {
+        if (props.onToggleWebFullscreen) props.onToggleWebFullscreen();
+        else v?.webkitEnterFullscreen?.();
+      });
+    } else if (props.onToggleWebFullscreen) {
+      props.onToggleWebFullscreen();
+    } else {
+      v?.webkitEnterFullscreen?.();
+    }
+  }, [core.ref, core.root, props.onToggleWebFullscreen, props.webFullscreen]);
+
+  useKeyboardShortcuts(core, space, {
+    toggleFullscreen,
+    onToggleWebFullscreen: props.onToggleWebFullscreen,
+  });
+
+  const anyMenuOpen = core.speedMenu || core.qualityMenu || core.subMenu || core.danmakuMenu || core.toolsMenu || core.volumeMenu;
+  const hidePills = core.toolsMenu || core.speedMenu || core.qualityMenu || core.subMenu;
+  const showBuffering = core.phase !== "failed" && !core.stuck && core.phase !== "blocked" && !core.activePreview && touchBrightness.brightnessHud === null && (core.waiting || core.seeking || (core.phase === "loading" && !core.playing));
+
+  return (
+    <div
+      ref={core.root}
+      className={`video-player absolute inset-0 overflow-hidden bg-stage-deep ${core.visible || core.locked ? "" : "cursor-none"}`}
+    >
+      {core.renderVideoElement(touchBrightness.brightness)}
+
+      {space.danmaku && (
+        <DanmakuLayer
+          video={core.ref.current}
+          comments={space.danmaku.comments}
+          prefs={space.danmaku.prefs}
+          delay={space.danmaku.delay}
+        />
+      )}
+
+      {core.track && (core.localSub || core.urlOfTrack(core.track.name)) && core.phase === "ready" && (
+        <SubtitleLayer
+          key={core.localSub ? `local:${core.localSub.track.name}` : core.track.name}
+          video={core.ref.current}
+          track={core.track}
+          url={core.localSub ? "" : core.urlOfTrack(core.track.name)}
+          localContent={core.localSub?.content}
+          delay={core.subDelay}
+          lifted={core.visible}
+          previewTime={core.activePreview?.target ?? null}
+          style={core.subStyle}
+          onFailed={() => { core.setNotice(`字幕「${core.track?.label}」读不出来`); core.setLocalSub(null); core.setTrackName(null); }}
+        />
+      )}
+
+      <TranscriptDrawer
+        open={core.transcriptOpen && !!core.track && core.phase === "ready"}
+        onClose={() => core.setTranscriptOpen(false)}
+        track={core.track}
+        url={core.localSub ? "" : (core.track ? core.urlOfTrack(core.track.name) : "")}
+        localContent={core.localSub?.content}
+        currentTime={core.time}
+        delay={core.subDelay}
+        mobileSheet={false}
+        onSeek={core.seekTo}
+        onDelay={(nextDelay, cue) => {
+          const savedVal = space.saveSubDelayPref(props.path, nextDelay);
+          core.setSubDelay(savedVal);
+          if (cue) core.setNotice(`已按台词校准（${savedVal > 0 ? "+" : ""}${savedVal.toFixed(1)}s）`);
+        }}
+        onBakeDelay={props.onUploadSubtitle ? raw => void core.bakeSubtitleDelay(raw) : undefined}
+        bakingDelay={core.bakingDelay}
+      />
+
+      <AnimatePresence>
+        {core.showCover && (
+          <motion.div key="cover" className="pointer-events-none absolute inset-0" initial={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.6 } }}>
+            {props.thumb && <img src={props.thumb} alt="" referrerPolicy="no-referrer" className="absolute inset-0 size-full scale-110 object-cover opacity-45 blur-2xl" />}
+            <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,rgb(6_6_7/0.2)_0%,rgb(6_6_7/0.85)_75%)]" />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <TouchStage
+        rotated={false}
+        locked={core.locked}
+        phase={core.phase}
+        playing={core.playing}
+        duration={core.duration}
+        time={core.time}
+        speed={core.speed}
+        visibleRef={core.visibleRef}
+        videoRef={core.ref}
+        episodeDrawerOpen={core.episodeDrawerOpen}
+        anyMenuOpen={anyMenuOpen}
+        closeAllMenus={core.closeAllMenus}
+        onCloseEpisodeDrawer={() => core.setEpisodeDrawerOpen(false)}
+        onTogglePlay={core.toggle}
+        onToggleControls={core.toggleControls}
+        onSeekBy={core.seekBy}
+        onSeekTo={core.seekTo}
+        onSetHold2x={core.setHold2x}
+        onSwipeHudChange={core.setSwipeHud}
+        onToggleFullscreen={toggleFullscreen}
+        touchBrightness={touchBrightness}
+      />
+
+      {core.activeSpriteUrl && (
+        <img src={core.activeSpriteUrl} alt="" aria-hidden decoding="sync" className="pointer-events-none absolute left-0 top-0 size-px opacity-0" />
+      )}
+
+      <SeekPreviewHud
+        activePreview={core.activePreview}
+        duration={core.duration}
+        previewFrames={core.previewFrames}
+        allowLiveDecoder={space.kind === "private-long" && !space.incognito && !core.hidden}
+        source={core.source}
+        url={core.url}
+        cloudInfo={core.cloudInfo}
+      />
+
+      <BrightnessHud brightnessHud={touchBrightness.brightnessHud} />
+
+      <HoldSpeedBadge hold2x={core.hold2x} holdArrow3x={core.holdArrow3x} speed={core.speed} />
+
+      <BufferingCapsule
+        show={showBuffering}
+        phase={core.phase}
+        seeking={core.seeking}
+        source={core.source}
+        url={core.url}
+        fallback={props.fallback}
+      />
+
+      <Flash flash={core.flash} />
+
+      <PausedPlayOrbit
+        show={!core.playing && core.phase === "ready" && !core.flash && !core.scrubbing && !core.locked && !core.activePreview}
+        time={core.time}
+        duration={core.duration}
+        onToggle={core.toggle}
+      />
+
+      <SkipRipple skip={core.skip} onClear={id => core.setSkip(cur => cur?.id === id ? null : cur)} />
+
+      <PlaybackErrorCard
+        phase={core.phase}
+        stuck={core.stuck}
+        waitForNetwork={core.recovery.current.waitForNetwork}
+        source={core.source}
+        cloudInfo={core.cloudInfo}
+        bestCloudFn={bestCloud}
+        players={core.players}
+        onToggle={core.toggle}
+        onSwitchTo={core.switchTo}
+        onDownload={props.onDownload}
+        onCopy={props.onCopy}
+        onContinueWaiting={() => { core.setStuck(false); core.progressAt.current = performance.now(); }}
+        onRetry={() => {
+          if (core.source && core.source.kind !== "origin") { core.reloadCloud(true); return; }
+          const r = core.recovery.current;
+          if (r.queued) return;
+          core.captureCheckpoint();
+          r.queued = true;
+          core.setUrl(`${props.src}${props.src.includes("?") ? "&" : "?"}_=${Date.now()}`);
+          core.setReloadKey(k => k + 1);
+          core.setPhase("loading"); core.setWaiting(true); core.setStuck(false);
+          core.progressAt.current = performance.now();
+        }}
+      />
+
+      <TopToastPills
+        notice={core.notice}
+        resumed={core.resumed}
+        hidePills={hidePills}
+        onRestartFromBeginning={() => { core.seekTo(0); core.setResumed(0); }}
+        showNextUp={core.ended && !core.hidden && !core.queueOpen && !!space.next && core.phase === "ready" && !hidePills}
+        next={space.next}
+        onPlayNext={core.playNext}
+        onCancelNextUp={() => core.setEnded(false)}
+      />
+
+      {space.hiddenOverlay && <div className="absolute inset-0 z-[100] bg-black" />}
+      {space.renderQueueDrawer?.({
+        open: core.queueOpen,
+        onClose: () => core.setQueueOpen(false),
+        previewFrames: core.previewFrames,
+        seekTo: at => { core.seekTo(at); core.setQueueOpen(false); },
+        allowBrightnessToggle: true,
+        sideGestures: touchBrightness.sideGestures,
+        onToggleSideGestures: touchBrightness.setSideGesturesEnabled,
+      })}
+
+      <LockShield
+        locked={core.locked}
+        lockHint={core.lockHint}
+        onFlash={() => core.flashLockHint(2400)}
+        onUnlock={() => { core.setLocked(false); core.setLockHint(false); }}
+      />
+
+      <SkipIntroOutroPills
+        locked={core.locked}
+        next={space.next}
+        suggestion={core.suggestion}
+        outroSecs={core.outroSecs}
+        time={core.time}
+        duration={core.duration}
+        introSkipped={core.introSkipped}
+        phase={core.phase}
+        introSecs={core.introSecs}
+        onPlayNext={core.playNext}
+        onSkipIntro={core.skipIntroNow}
+      />
+
+      <FullscreenTopBar
+        show={core.fullscreen && !core.locked}
+        visible={core.visible}
+        title={props.meta?.title || props.path.split("/").pop() || ""}
+        backLabel="退出全屏"
+        sleepMode={core.sleepMode}
+        sleepRemain={core.sleepRemain}
+        onBack={() => { if (document.fullscreenElement) void document.exitFullscreen(); }}
+      />
+
+      <MicroProgressLine
+        show={core.playing && !core.visible && !core.locked && core.phase === "ready"}
+        time={core.time}
+        duration={core.duration}
+      />
+
+      <EpisodeDrawer
+        open={core.episodeDrawerOpen}
+        playlist={props.playlist}
+        path={props.path}
+        onClose={() => core.setEpisodeDrawerOpen(false)}
+      />
+
+      <IpadTransportBar
+        core={core}
+        space={space}
+        props={props}
+        touchBrightness={touchBrightness}
+        onToggleFullscreen={toggleFullscreen}
+      />
+    </div>
+  );
+}
