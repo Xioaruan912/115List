@@ -34,7 +34,7 @@ export function useSubtitleText(url: string, localContent?: string) {
   });
 }
 
-export function SubtitleLayer({ video, track, url, localContent, delay, lifted, previewTime = null, style = DEFAULT_SUB_STYLE, onFailed }: {
+export function SubtitleLayer({ video, track, url, localContent, delay, lifted, previewTime = null, style = DEFAULT_SUB_STYLE, interactiveCues = false, onCopyCue, onActiveTextChange, onFailed }: {
   video: HTMLVideoElement | null;
   track: SubtitleTrack;
   url: string;
@@ -47,6 +47,10 @@ export function SubtitleLayer({ video, track, url, localContent, delay, lifted, 
   /** Active scrubber/swipe target time (seconds) while user is dragging. */
   previewTime?: number | null;
   style?: SubtitleStyle;
+  /** Allow hovering and clicking rendered cues to copy dialogue text (PC only). */
+  interactiveCues?: boolean;
+  onCopyCue?: (text: string) => void;
+  onActiveTextChange?: (text: string) => void;
   onFailed: () => void;
 }) {
   const text = useSubtitleText(url, localContent);
@@ -54,17 +58,18 @@ export function SubtitleLayer({ video, track, url, localContent, delay, lifted, 
   const content = localContent ?? text.data;
   if (!content || !video) return null;
   return track.format === "ass"
-    ? <AssLayer video={video} content={content} delay={delay} lifted={lifted} previewTime={previewTime} style={style} onFailed={onFailed} />
-    : <CueLayer video={video} content={content} delay={delay} lifted={lifted} previewTime={previewTime} style={style} />;
+    ? <AssLayer video={video} content={content} delay={delay} lifted={lifted} previewTime={previewTime} style={style} onActiveTextChange={onActiveTextChange} onFailed={onFailed} />
+    : <CueLayer video={video} content={content} delay={delay} lifted={lifted} previewTime={previewTime} style={style} interactiveCues={interactiveCues} onCopyCue={onCopyCue} onActiveTextChange={onActiveTextChange} />;
 }
 
-function AssLayer({ video, content, delay, lifted, previewTime, style, onFailed }: {
+function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveTextChange, onFailed }: {
   video: HTMLVideoElement;
   content: string;
   delay: number;
   lifted: boolean;
   previewTime: number | null;
   style: SubtitleStyle;
+  onActiveTextChange?: (text: string) => void;
   onFailed: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
@@ -105,6 +110,22 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onFailed 
     };
   }, [video, content]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (instance.current) instance.current.delay = delay; }, [delay]);
+  useEffect(() => {
+    if (!onActiveTextChange) return;
+    let last = "";
+    const syncActive = () => {
+      const joined = cuesAt(previewCues, video.currentTime - delay).map(c => c.text).join("\n");
+      if (joined !== last) { last = joined; onActiveTextChange(joined); }
+    };
+    syncActive();
+    video.addEventListener("timeupdate", syncActive);
+    video.addEventListener("seeked", syncActive);
+    return () => {
+      video.removeEventListener("timeupdate", syncActive);
+      video.removeEventListener("seeked", syncActive);
+      onActiveTextChange("");
+    };
+  }, [previewCues, video, delay, onActiveTextChange]);
   const previewLines = useMemo(
     () => (previewTime !== null ? cuesAt(previewCues, previewTime - delay).map(c => c.text) : []),
     [previewCues, previewTime, delay],
@@ -147,13 +168,16 @@ const BOTTOM_CLASS: Record<SubtitleBottom, { rest: string; lifted: string }> = {
   high: { rest: "bottom-[13%]", lifted: "bottom-[max(124px,calc(var(--transport-height,0px)+42px))]" },
 };
 
-function CueLayer({ video, content, delay, lifted, previewTime, style }: {
+function CueLayer({ video, content, delay, lifted, previewTime, style, interactiveCues = false, onCopyCue, onActiveTextChange }: {
   video: HTMLVideoElement;
   content: string;
   delay: number;
   lifted: boolean;
   previewTime: number | null;
   style: SubtitleStyle;
+  interactiveCues?: boolean;
+  onCopyCue?: (text: string) => void;
+  onActiveTextChange?: (text: string) => void;
 }) {
   const cues = useMemo(() => parseCues(content), [content]);
   const [lines, setLines] = useState<string[]>([]);
@@ -182,11 +206,26 @@ function CueLayer({ video, content, delay, lifted, previewTime, style }: {
       video.removeEventListener("timeupdate", syncNow);
     };
   }, [cues, video, delay, previewTime]);
+  useEffect(() => {
+    onActiveTextChange?.(lines.join("\n"));
+  }, [lines, onActiveTextChange]);
+  useEffect(() => () => { onActiveTextChange?.(""); }, [onActiveTextChange]);
   const pos = lifted ? BOTTOM_CLASS[style.bottom].lifted : BOTTOM_CLASS[style.bottom].rest;
   return (
     <div className={`pointer-events-none absolute inset-x-0 flex flex-col items-center gap-1 px-[6%] text-center transition-[bottom] duration-300 ease-[var(--ease-expo)] ${pos}`}>
       {lines.map((line, index) => (
-        <p key={index} className={cueClass(style)}>
+        <p
+          key={index}
+          title={interactiveCues ? "点击复制台词" : undefined}
+          onDoubleClick={interactiveCues ? e => e.stopPropagation() : undefined}
+          onClick={interactiveCues ? e => {
+            e.stopPropagation();
+            const joined = lines.join("\n");
+            void navigator.clipboard?.writeText(joined).catch(() => undefined);
+            onCopyCue?.(joined);
+          } : undefined}
+          className={`${cueClass(style)} ${interactiveCues ? "pointer-events-auto cursor-pointer select-text rounded-[8px] px-2.5 transition-colors hover:bg-black/78 hover:ring-1 hover:ring-accent/45" : ""}`}
+        >
           {line}
         </p>
       ))}

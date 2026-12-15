@@ -1,15 +1,21 @@
-import { useCallback, useEffect, type WheelEvent } from "react";
+import { useCallback, useState, type WheelEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { DanmakuLayer } from "../../../components/Danmaku";
 import { SubtitleLayer, TranscriptDrawer } from "../../../components/Subtitles";
+import { formatClock } from "../../../lib/progress";
 import "../../../styles/playback.css";
 import {
   BufferingCapsule, EpisodeDrawer, Flash, FullscreenTopBar, HoldSpeedBadge, LockShield, MicroProgressLine, PausedPlayOrbit, PlaybackErrorCard, SeekPreviewHud, SkipIntroOutroPills, SkipRipple, TopToastPills,
 } from "../../shared/Overlays";
 import { bestCloud, useMediaCore } from "../../shared/useMediaCore";
 import type { SpaceAdapter, VideoPlayerProps } from "../../shared/types";
+import { PcContextMenu } from "./PcContextMenu";
+import { PcShortcutsModal } from "./PcShortcutsModal";
 import { PcStage } from "./PcStage";
+import { PcStatsOverlay } from "./PcStatsOverlay";
 import { PcTransportBar } from "./PcTransportBar";
+import { PcVolumeHud } from "./PcVolumeHud";
+import { usePcAudioBoost } from "./usePcAudioBoost";
 import { useKeyboardShortcuts } from "./usePcShortcuts";
 
 /**
@@ -29,12 +35,18 @@ export function PcPlayerWorkspace({
   allowHover: boolean;
 }) {
   const core = useMediaCore(props, space);
+  const audioBoost = usePcAudioBoost(core);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [statsOpen, setStatsOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const [activeSubText, setActiveSubText] = useState("");
 
   const toggleFullscreen = useCallback((): void => {
     const v = core.ref.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     if (document.fullscreenElement) { void document.exitFullscreen(); return; }
-    if (core.root.current?.requestFullscreen) {
-      void core.root.current.requestFullscreen().catch(() => {
+    const target = props.fullscreenContainerRef?.current ?? core.root.current;
+    if (target?.requestFullscreen) {
+      void target.requestFullscreen().catch(() => {
         if (props.onToggleWebFullscreen) props.onToggleWebFullscreen();
         else v?.webkitEnterFullscreen?.();
       });
@@ -43,27 +55,52 @@ export function PcPlayerWorkspace({
     } else {
       v?.webkitEnterFullscreen?.();
     }
-  }, [core.ref, core.root, props.onToggleWebFullscreen]);
+  }, [core.ref, core.root, props.fullscreenContainerRef, props.onToggleWebFullscreen]);
 
-  useEffect(() => {
-    if (space.kind !== "private-long") return;
-    // Carry fullscreen across next-episode in desktop cinema if active
-  }, [space.kind]);
+  const stepFrame = useCallback((dir: -1 | 1): void => {
+    const v = core.ref.current;
+    if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
+    if (!v.paused) v.pause();
+    const nextTime = Math.max(0, Math.min(v.duration - 0.04, v.currentTime + dir * (1 / 24)));
+    v.currentTime = nextTime;
+    core.setTime(nextTime);
+    core.setNotice(`${dir > 0 ? "下一帧" : "上一帧"} · ${formatClock(nextTime)}`);
+  }, [core]);
+
+  const canMinimize = !!props.onMinimize && space.kind === "ordinary" && !space.sensitiveMedia && !space.incognito;
+  const handleMinimize = useCallback((): void => {
+    if (!canMinimize || !props.onMinimize) return;
+    const v = core.ref.current;
+    const startTime = v?.currentTime || core.time || 0;
+    if (v && !v.paused) v.pause();
+    props.onMinimize({
+      startTime,
+      activeUrl: core.url || props.src,
+      isHls: !!core.source && core.source.kind !== "origin",
+      volume: core.volume,
+      muted: core.muted,
+      speed: core.speed,
+    });
+  }, [canMinimize, props, core.ref, core.time, core.url, core.source, core.volume, core.muted, core.speed]);
 
   useKeyboardShortcuts(core, space, {
     toggleFullscreen,
     onToggleWebFullscreen: props.onToggleWebFullscreen,
+    shortcutsOpen,
+    onToggleShortcuts: () => setShortcutsOpen(v => !v),
+    contextMenuOpen: !!contextMenu,
+    onCloseContextMenu: () => setContextMenu(null),
+    onStepFrame: stepFrame,
+    onVolumeStep: audioBoost.stepPcVolume,
+    onToggleMute: audioBoost.togglePcMute,
   });
 
   const onStageWheel = (event: WheelEvent<HTMLDivElement>): void => {
-    if (core.locked || core.queueOpen || core.episodeDrawerOpen || core.transcriptOpen) return;
+    if (core.locked || core.queueOpen || core.episodeDrawerOpen || core.transcriptOpen || shortcutsOpen) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest(".transport-tools, .transport-captions, .transport-quality, .transport-rate")) return;
     if (Math.abs(event.deltaY) < 4) return;
-    const cur = core.muted ? 0 : core.volume;
-    const nextVol = Math.round(Math.min(1, Math.max(0, cur + (event.deltaY < 0 ? 0.05 : -0.05))) * 100) / 100;
-    core.setVolume({ volume: nextVol, muted: nextVol === 0 });
-    core.setNotice(nextVol === 0 ? "已静音" : `音量 ${Math.round(nextVol * 100)}%`);
+    audioBoost.stepPcVolume(event.deltaY < 0 ? 0.05 : -0.05);
   };
 
   const anyMenuOpen = core.speedMenu || core.qualityMenu || core.subMenu || core.danmakuMenu || core.toolsMenu || core.volumeMenu;
@@ -99,6 +136,9 @@ export function PcPlayerWorkspace({
           lifted={core.visible}
           previewTime={core.activePreview?.target ?? null}
           style={core.subStyle}
+          interactiveCues={true}
+          onCopyCue={() => core.setNotice("已复制台词")}
+          onActiveTextChange={setActiveSubText}
           onFailed={() => { core.setNotice(`字幕「${core.track?.label}」读不出来`); core.setLocalSub(null); core.setTrackName(null); }}
         />
       )}
@@ -136,8 +176,11 @@ export function PcPlayerWorkspace({
         phase={core.phase}
         episodeDrawerOpen={core.episodeDrawerOpen}
         anyMenuOpen={anyMenuOpen}
+        contextMenuOpen={!!contextMenu}
         onCloseEpisodeDrawer={() => core.setEpisodeDrawerOpen(false)}
         closeAllMenus={core.closeAllMenus}
+        onCloseContextMenu={() => setContextMenu(null)}
+        onOpenContextMenu={pos => { core.closeAllMenus(); setContextMenu(pos); }}
         onTogglePlay={core.toggle}
         onToggleFullscreen={toggleFullscreen}
       />
@@ -267,12 +310,74 @@ export function PcPlayerWorkspace({
         onClose={() => core.setEpisodeDrawerOpen(false)}
       />
 
+      <PcVolumeHud
+        show={audioBoost.hudOpen}
+        volume={audioBoost.effectiveVolume}
+        muted={core.muted}
+      />
+
+      <PcStatsOverlay
+        open={statsOpen}
+        onClose={() => setStatsOpen(false)}
+        videoRef={core.ref}
+        clock={core.clock}
+        source={core.source}
+        cloudInfo={core.cloudInfo}
+        abrHeight={core.abrHeight}
+        fitMode={core.fitMode}
+        speed={core.speed}
+        effectiveVolume={audioBoost.effectiveVolume}
+      />
+
+      <PcContextMenu
+        pos={contextMenu}
+        containerWidth={core.root.current?.clientWidth || window.innerWidth}
+        containerHeight={core.root.current?.clientHeight || window.innerHeight}
+        time={core.time}
+        fitMode={core.fitMode}
+        mirrored={core.mirrored}
+        statsOpen={statsOpen}
+        activeSubtitleText={activeSubText}
+        primaryPlayer={!space.incognito ? core.players[0] : undefined}
+        canMinimize={canMinimize}
+        onClose={() => setContextMenu(null)}
+        onCopyFrame={() => core.captureScreenshot("clipboard")}
+        onDownloadFrame={() => core.captureScreenshot("download")}
+        onCopyTimestamp={() => {
+          const stamp = formatClock(core.time);
+          void navigator.clipboard?.writeText(stamp).then(
+            () => core.setNotice(`已复制时间点 ${stamp}`),
+            () => core.setNotice(`时间点 ${stamp}`),
+          );
+        }}
+        onCopySubtitle={() => {
+          if (!activeSubText) return;
+          void navigator.clipboard?.writeText(activeSubText).then(
+            () => core.setNotice("已复制台词"),
+            () => core.setNotice("已复制台词"),
+          );
+        }}
+        onToggleFit={core.toggleFit}
+        onToggleMirror={() => core.setMirrored(m => !m)}
+        onMinimize={canMinimize ? handleMinimize : undefined}
+        onToggleStats={() => setStatsOpen(v => !v)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+      />
+
+      <PcShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
       <PcTransportBar
         core={core}
         space={space}
         props={props}
         isNarrow={isNarrow}
         allowHover={allowHover}
+        effectiveVolume={audioBoost.effectiveVolume}
+        shortcutsOpen={shortcutsOpen}
+        onChangePcVolume={audioBoost.setPcVolume}
+        onTogglePcMute={audioBoost.togglePcMute}
+        onToggleShortcuts={() => setShortcutsOpen(v => !v)}
+        onMinimize={canMinimize ? handleMinimize : undefined}
         onToggleFullscreen={toggleFullscreen}
       />
     </div>

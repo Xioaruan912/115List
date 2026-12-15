@@ -1,6 +1,6 @@
 import { useRef, type CSSProperties } from "react";
 import {
-  ArrowClockwiseIcon, ArrowCounterClockwiseIcon, BookmarkSimpleIcon, CornersInIcon, CornersOutIcon, FrameCornersIcon, LockSimpleIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, ScreencastIcon, SkipForwardIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
+  AppWindowIcon, ArrowClockwiseIcon, ArrowCounterClockwiseIcon, BookmarkSimpleIcon, CornersInIcon, CornersOutIcon, FrameCornersIcon, KeyboardIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, ScreencastIcon, SkipForwardIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { DanmakuMenu, DanmakuSendBox } from "../../../components/Danmaku";
@@ -27,6 +27,12 @@ export function PcTransportBar({
   props,
   isNarrow,
   allowHover,
+  effectiveVolume,
+  shortcutsOpen,
+  onChangePcVolume,
+  onTogglePcMute,
+  onToggleShortcuts,
+  onMinimize,
   onToggleFullscreen,
 }: {
   core: MediaCore;
@@ -34,6 +40,12 @@ export function PcTransportBar({
   props: VideoPlayerProps;
   isNarrow: boolean;
   allowHover: boolean;
+  effectiveVolume: number;
+  shortcutsOpen: boolean;
+  onChangePcVolume: (value: number) => void;
+  onTogglePcMute: () => void;
+  onToggleShortcuts: () => void;
+  onMinimize?: () => void;
   onToggleFullscreen: () => void;
 }) {
   const hoverTimersRef = useRef<{ quality: number; speed: number; volume: number }>({ quality: 0, speed: 0, volume: 0 });
@@ -51,7 +63,20 @@ export function PcTransportBar({
 
   if (core.phase === "failed" || core.phase === "blocked" || core.locked) return null;
 
-  const VolumeIcon = core.muted || core.volume === 0 ? SpeakerSlashIcon : core.volume < 0.5 ? SpeakerLowIcon : SpeakerHighIcon;
+  const VolumeIcon = core.muted || effectiveVolume === 0 ? SpeakerSlashIcon : effectiveVolume < 0.5 ? SpeakerLowIcon : SpeakerHighIcon;
+  const segments: Array<{ at: number; label: string }> = [];
+  if (core.duration > 180) {
+    const isSeries = !!space.next || (props.playlist && props.playlist.items.length > 1);
+    const introAt = core.suggestion?.intro || core.introSecs;
+    if (isSeries && introAt > 0 && introAt < core.duration * 0.45) {
+      segments.push({ at: introAt, label: "片头结束" });
+    }
+    const outroLen = core.suggestion?.outro || core.outroSecs;
+    const outroAt = outroLen > 0 ? core.duration - outroLen : 0;
+    if (outroAt > 60 && outroAt < core.duration - 5) {
+      segments.push({ at: outroAt, label: "片尾" });
+    }
+  }
 
   return (
     <motion.div
@@ -83,10 +108,13 @@ export function PcTransportBar({
           duration={core.duration}
           buffered={core.buffered}
           bookmarks={space.bookmarks}
+          segments={segments}
           previewFrames={core.previewFrames}
           heatmap={space.danmaku?.enabled ? space.danmaku.heatmap : null}
           loopRange={core.loopRange}
           rotated={false}
+          enableWheelSeek={true}
+          onWheelSeek={delta => core.seekBy(delta)}
           onScrub={core.setScrubbing}
           onPreview={core.setScrubPreview}
           onSeek={core.seekTo}
@@ -232,7 +260,9 @@ export function PcTransportBar({
           <div className="relative flex items-center max-sm:hidden"
             onMouseEnter={() => openHoverMenu("volume", core.setVolumeMenu)}
             onMouseLeave={() => closeHoverMenu("volume", core.setVolumeMenu)}>
-            <IconButton label={core.muted ? "取消静音" : "静音"} onClick={() => core.setVolume({ muted: !core.muted })}><VolumeIcon size={19} /></IconButton>
+            <IconButton label={core.muted ? "取消静音" : "静音"} active={effectiveVolume > 1} onClick={onTogglePcMute}>
+              <VolumeIcon size={19} className={effectiveVolume > 1 ? "text-accent" : undefined} />
+            </IconButton>
             <AnimatePresence>
               {core.volumeMenu && (
                 <motion.div
@@ -242,20 +272,28 @@ export function PcTransportBar({
                   transition={spring.snappy}
                   className="absolute bottom-9 left-1/2 -translate-x-1/2 pb-2"
                 >
-                  <div className="flex w-10 flex-col items-center gap-2 rounded-[12px] bg-[#141518]/92 py-2.5 backdrop-blur-2xl"
+                  <div className="flex w-11 flex-col items-center gap-2 rounded-[12px] bg-[#141518]/92 py-2.5 backdrop-blur-2xl"
                     style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}>
-                    <span className="font-mono text-[11px] font-medium text-white/90 tabular">{core.muted ? 0 : Math.round(core.volume * 100)}</span>
+                    <button
+                      type="button"
+                      title={effectiveVolume > 1 ? "点击重置为 100%" : undefined}
+                      onClick={() => { if (effectiveVolume > 1) onChangePcVolume(1); }}
+                      className={`font-mono text-[11px] font-medium tabular ${effectiveVolume > 1 ? "text-accent" : "text-white/90"}`}
+                    >
+                      {core.muted ? 0 : Math.round(effectiveVolume * 100)}%
+                    </button>
                     <div className="relative flex h-24 w-6 items-center justify-center">
+                      <span aria-hidden className="pointer-events-none absolute left-1/2 h-px w-3 -translate-x-1/2 bg-white/35" style={{ bottom: "33.333%" }} />
                       <input
                         type="range"
                         min={0}
-                        max={1}
-                        step={0.02}
-                        value={core.muted ? 0 : core.volume}
+                        max={3}
+                        step={0.05}
+                        value={core.muted ? 0 : effectiveVolume}
                         aria-label="音量"
-                        onChange={event => core.setVolume({ volume: Number(event.target.value), muted: Number(event.target.value) === 0 })}
+                        onChange={event => onChangePcVolume(Number(event.target.value))}
                         className="volume-range h-1.5 w-20 -rotate-90 cursor-pointer"
-                        style={{ "--v": `${(core.muted ? 0 : core.volume) * 100}%` } as CSSProperties}
+                        style={{ "--v": `${Math.min(100, ((core.muted ? 0 : effectiveVolume) / 3) * 100)}%` } as CSSProperties}
                       />
                     </div>
                   </div>
@@ -318,8 +356,14 @@ export function PcTransportBar({
             </IconButton>
           )}
 
-          <IconButton label="锁定屏幕防误触" onClick={() => { core.closeAllMenus(); core.setLocked(true); core.flashLockHint(1800); }}>
-            <LockSimpleIcon size={18} />
+          {onMinimize && !isNarrow && (
+            <IconButton label="小窗播放" onClick={onMinimize}>
+              <AppWindowIcon size={19} />
+            </IconButton>
+          )}
+
+          <IconButton label="快捷键一览" active={shortcutsOpen} onClick={() => { core.closeAllMenus(); onToggleShortcuts(); }}>
+            <KeyboardIcon size={19} />
           </IconButton>
 
           {props.onToggleWebFullscreen && (

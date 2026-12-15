@@ -330,10 +330,10 @@ it("keeps paused seeking, percentage jumps and lock controls consistent", async 
   expect(video().currentTime).toBe(900);
   fireEvent.click(screen.getByLabelText("显示剩余时间"));
   expect(screen.getByLabelText("显示总时长").textContent).toContain("−15:00");
-  fireEvent.click(screen.getByLabelText("锁定屏幕防误触"));
-  fireEvent.keyDown(window, { key: "0" });
-  expect(video().currentTime).toBe(900);
+  fireEvent.click(screen.getByLabelText("快捷键一览"));
+  expect(screen.getByRole("dialog", { name: "快捷键一览" })).toBeDefined();
   fireEvent.keyDown(window, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "快捷键一览" })).toBeNull());
   fireEvent.keyDown(window, { key: "Home" });
   expect(video().currentTime).toBe(0);
   fireEvent.click(screen.getByLabelText("后退 10 秒"));

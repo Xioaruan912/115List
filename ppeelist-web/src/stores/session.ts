@@ -10,6 +10,7 @@ import { setProfileHeaders } from "../lib/api";
 import { syncProgress } from "../lib/progress";
 import { isGuest } from "../lib/perm";
 import { progressAccountKey, useProfiles } from "./profiles";
+import { useMiniVideo } from "./miniVideo";
 
 type Status = "loading" | "ready" | "login" | "error";
 
@@ -78,6 +79,7 @@ export const useSession = create<SessionState>((set, getState) => ({
     const token = await auth.login(username, password, otp);
     if (generation !== sessionGeneration) return;
     syncProgress(null);
+    useMiniVideo.getState().stop();
     useProfiles.getState().reset();
     setToken(token);
     // A guest's "/" is the guest's base folder: nothing seen before may be reused.
@@ -90,6 +92,7 @@ export const useSession = create<SessionState>((set, getState) => ({
   async browseAsGuest() {
     const generation = ++sessionGeneration;
     useProfiles.getState().reset();
+    useMiniVideo.getState().stop();
     syncProgress(null);
     setToken("");
     queryClient.clear();
@@ -100,6 +103,7 @@ export const useSession = create<SessionState>((set, getState) => ({
   async signOut() {
     const generation = ++sessionGeneration;
     useProfiles.getState().reset();
+    useMiniVideo.getState().stop();
     syncProgress(null);
     await auth.logout();
     if (generation !== sessionGeneration) return;
@@ -114,6 +118,7 @@ export const useSession = create<SessionState>((set, getState) => ({
 onUnauthorized(() => {
   sessionGeneration++;
   useProfiles.getState().reset();
+  useMiniVideo.getState().stop();
   syncProgress(null);
   setToken("");
   useSession.setState({ status: "login", me: null });

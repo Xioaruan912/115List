@@ -4,6 +4,7 @@ import { lazy, Suspense, useEffect } from "react";
 import { Redirect, Router, useLocation } from "wouter";
 import { applyTheme } from "./components/theme";
 import { MiniAudioPlayer } from "./components/MiniAudioPlayer";
+import { MiniVideoPlayer } from "./components/MiniVideoPlayer";
 import { MobileNav } from "./components/MobileNav";
 import { NetworkBanner } from "./components/NetworkBanner";
 import { ProfileModals } from "./components/Profiles";
@@ -112,6 +113,7 @@ export function App() {
           <Routes />
           <MobileNav />
           <ProfileModals />
+          <MiniVideoPlayer />
         </Router>
         <NetworkBanner />
         <MiniAudioPlayer />

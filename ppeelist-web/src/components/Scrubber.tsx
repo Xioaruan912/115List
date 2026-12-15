@@ -6,16 +6,19 @@ import {nearestPreviewFrame,type PreviewFrame} from "../lib/playerPrefs";
 import {formatClock} from "../lib/progress";
 import {PreviewThumb} from "./SceneStrip";
 
-export function Scrubber({ video, time, duration, buffered, bookmarks, previewFrames = [], heatmap = null, loopRange, rotated = false, onSeek, onScrub, onPreview }: {
+export function Scrubber({ video, time, duration, buffered, bookmarks, segments = [], previewFrames = [], heatmap = null, loopRange, rotated = false, enableWheelSeek = false, onWheelSeek, onSeek, onScrub, onPreview }: {
   video: HTMLVideoElement | null;
   time: number;
   duration: number;
   buffered: [number, number][];
   bookmarks: AdultBookmark[];
+  segments?: Array<{ at: number; label: string }>;
   previewFrames?: PreviewFrame[];
   heatmap?: DanmakuHeatmap | null;
   loopRange?: { a: number | null; b: number | null };
   rotated?: boolean;
+  enableWheelSeek?: boolean;
+  onWheelSeek?: (deltaSeconds: number) => void;
   onSeek: (time: number) => void;
   onScrub: (active: boolean) => void;
   onPreview: (time: number | null) => void;
@@ -37,6 +40,9 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, previewFr
   const peakAtHover = tip !== null && heatmap
     ? (heatmap.values[Math.min(heatmap.values.length - 1, Math.max(0, Math.floor(tip * heatmap.values.length)))] ?? 0) >= 0.85
     : false;
+  const hoverSegment = tip !== null && duration > 0 && segments.length > 0
+    ? segments.find(seg => Math.abs(seg.at - hoverTarget) <= Math.max(4, duration * 0.015))
+    : undefined;
   const heatmapClipId = "dm-hm-clip";
   const loopStart = loopRange?.a !== null && loopRange?.a !== undefined && duration > 0 ? Math.min(100, Math.max(0, (loopRange.a / duration) * 100)) : null;
   const loopEnd = loopRange?.b !== null && loopRange?.b !== undefined && duration > 0 ? Math.min(100, Math.max(0, (loopRange.b / duration) * 100)) : null;
@@ -73,6 +79,14 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, previewFr
       }}
       onPointerCancel={() => { setHover(null); setDrag(null); onScrub(false); onPreview(null); }}
       onPointerLeave={() => setHover(null)}
+      onWheel={event => {
+        if (!enableWheelSeek || !duration || Math.abs(event.deltaY) < 2) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const delta = event.deltaY < 0 ? 5 : -5;
+        if (onWheelSeek) onWheelSeek(delta);
+        else onSeek(Math.max(0, Math.min(duration - 0.1, time + delta)));
+      }}
     >
       {heatmap && tip !== null && (
         <svg viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden
@@ -108,6 +122,19 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, previewFr
         <span className="pointer-events-none absolute top-1/2 z-[1] h-3 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow" style={{ left: `${loopEnd}%` }} />
       )}
       {/* Saved bookmark ticks */}
+      {duration > 0 && segments.map(seg => {
+        if (seg.at <= 0 || seg.at >= duration) return null;
+        const left = Math.min(100, Math.max(0, (seg.at / duration) * 100));
+        return (
+          <span
+            key={`${seg.label}-${seg.at}`}
+            title={`${seg.label} ${formatClock(seg.at)}`}
+            aria-hidden
+            style={{ left: `${left}%` }}
+            className="pointer-events-none absolute top-1/2 z-[1] h-2.5 w-[2px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80 ring-1 ring-black/65"
+          />
+        );
+      })}
       {duration > 0 && bookmarks.map(bm => {
         const left = Math.min(100, Math.max(0, (bm.at / duration) * 100));
         return (
@@ -141,6 +168,7 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, previewFr
               <PreviewThumb frame={hoverFrame} className="h-[90px] w-[160px] rounded-[7px] object-cover" />
               <div className="mt-1 flex items-center justify-center gap-1.5">
                 <span className="font-mono text-[11px] font-medium text-white tabular">{formatClock(hoverTarget)}</span>
+                {hoverSegment && <span className="rounded bg-white/15 px-1.5 py-px font-sans text-[10px] font-medium text-white/95">{hoverSegment.label}</span>}
                 {peakAtHover && <span className="rounded bg-accent px-1 py-px text-[9.5px] font-semibold text-accent-ink">高能</span>}
               </div>
             </motion.div>
@@ -148,6 +176,7 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, previewFr
             <motion.span className="pointer-events-none absolute bottom-7 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-md bg-black/75 px-2 py-1 font-mono text-[11.5px] text-white backdrop-blur-md tabular"
               style={{ left: `${Math.min(95, Math.max(5, tip * 100))}%` }} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}>
               {formatClock(hoverTarget)}
+              {hoverSegment && <span className="rounded bg-white/15 px-1.5 py-px font-sans text-[10px] font-medium text-white/95">{hoverSegment.label}</span>}
               {peakAtHover && <span className="rounded bg-accent px-1 py-px text-[9.5px] font-semibold text-accent-ink">高能</span>}
             </motion.span>
           )

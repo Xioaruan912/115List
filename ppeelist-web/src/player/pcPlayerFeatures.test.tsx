@@ -1,0 +1,340 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Router } from "wouter";
+import { MiniVideoPlayer } from "../components/MiniVideoPlayer";
+import { SubtitleLayer } from "../components/Subtitles";
+import { VideoPlayer } from "../components/VideoPlayer";
+import { Viewer } from "../components/Viewer";
+import type { FsList, Obj } from "../lib/types";
+import { useMiniVideo } from "../stores/miniVideo";
+import { useProfiles } from "../stores/profiles";
+import { useSession } from "../stores/session";
+import { useUi } from "../stores/ui";
+
+vi.mock("../lib/hlsPrewarm", async importOriginal => ({
+  ...await importOriginal<typeof import("../lib/hlsPrewarm")>(),
+  getCachedHls: vi.fn().mockReturnValue(null),
+  createOptimizedHls: vi.fn(),
+  preloadHlsModule: () => Promise.resolve(null),
+}));
+
+vi.mock("../hooks/useDir", () => {
+  const make = (name: string) => ({ name, type: 2, size: 1024, is_dir: false, modified: "", created: "", sign: "", thumb: "", hashinfo: "" }) satisfies Obj;
+  const data: FsList = {
+    content: [make("ep01.mp4"), make("ep02.mp4")],
+    total: 2,
+    write: false,
+    provider: "Local",
+    readme: "",
+    header: "",
+  };
+  return { useDir: () => ({ data }), passwordFor: () => "", hasExplicitPassword: () => false };
+});
+
+vi.mock("../hooks/useLibraryScope", () => ({
+  useLibraryScope: () => ({ enabled: false, paths: [], known: true, has: () => false }),
+}));
+
+vi.mock("../hooks/useResourceRoot", () => ({ useResourceRoot: () => ({ enabled: false }) }));
+
+const playable = "/synthetic/pc-demo.mp4";
+let paused = true;
+let curTime = 120;
+
+function stubPcDevice() {
+  vi.stubGlobal("innerWidth", 1440);
+  vi.stubGlobal("innerHeight", 900);
+  vi.stubGlobal("matchMedia", (q: string) => ({
+    matches: q.includes("hover: hover") || q.includes("pointer: fine"),
+    media: q,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+}
+
+beforeEach(() => {
+  paused = true;
+  curTime = 120;
+  sessionStorage.clear();
+  localStorage.clear();
+  useMiniVideo.getState().stop();
+  useUi.setState({ viewer: null, palette: false, dialog: null });
+  useSession.setState({ status: "ready", me: { id: 1, username: "demo", base_path: "/", role: 0, permission: 0, disabled: false, otp: false } as never });
+  useProfiles.setState({ activeLocked: false });
+
+  stubPcDevice();
+  vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockReturnValue("maybe");
+  vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockImplementation(() => paused);
+  vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(1800);
+  vi.spyOn(HTMLMediaElement.prototype, "currentTime", "get").mockImplementation(() => curTime);
+  vi.spyOn(HTMLMediaElement.prototype, "currentTime", "set").mockImplementation((val: number) => { curTime = val; });
+  vi.spyOn(HTMLVideoElement.prototype, "videoWidth", "get").mockReturnValue(1920);
+  vi.spyOn(HTMLVideoElement.prototype, "videoHeight", "get").mockReturnValue(1080);
+  vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => { paused = true; });
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => { paused = true; });
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(async () => { paused = false; });
+});
+
+afterEach(() => {
+  cleanup();
+  useMiniVideo.getState().stop();
+  useUi.setState({ viewer: null, palette: false, dialog: null });
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("PC player features (Tiers 1-3)", () => {
+  it("removes touch lock button, opens shortcuts modal via ? and button, and keeps zero brightness filter", async () => {
+    render(
+      <VideoPlayer
+        path="/tv/ep01.mp4"
+        src={playable}
+        fallback={playable}
+        thumb=""
+        onToggleWebFullscreen={vi.fn()}
+        onDownload={vi.fn()}
+        onCopy={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByRole("button", { name: "锁定屏幕防误触" })).toBeNull();
+    expect(screen.getByRole("button", { name: "快捷键一览" })).toBeDefined();
+    expect(document.querySelector("video")?.style.filter).toBe("");
+
+    fireEvent.keyDown(window, { key: "?", shiftKey: true });
+    expect(await screen.findByRole("dialog", { name: "快捷键一览" })).toBeDefined();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "快捷键一览" })).toBeNull());
+  });
+
+  it("opens custom frosted right-click context menu on PcStage and toggles persistent stats overlay", async () => {
+    render(
+      <VideoPlayer
+        path="/tv/ep01.mp4"
+        src={playable}
+        fallback={playable}
+        thumb=""
+        onDownload={vi.fn()}
+        onCopy={vi.fn()}
+      />,
+    );
+
+    const stage = screen.getByTestId("pc-stage");
+    fireEvent.contextMenu(stage, { clientX: 220, clientY: 160 });
+    expect(await screen.findByRole("menu", { name: "播放器右键菜单" })).toBeDefined();
+
+    fireEvent.click(screen.getByRole("menuitem", { name: /统计信息/ }));
+    expect(await screen.findByTestId("pc-stats-overlay")).toBeDefined();
+    expect(screen.getByText("1920 × 1080 · 适应")).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "关闭统计信息" }));
+    await waitFor(() => expect(screen.queryByTestId("pc-stats-overlay")).toBeNull());
+  });
+
+  it("steps frame-by-frame with comma/period and copies frame to clipboard with Shift+S", async () => {
+    const write = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { write } });
+    vi.stubGlobal("ClipboardItem", class { constructor(public items: Record<string, Blob>) {} });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
+      setTransform: vi.fn(),
+      clearRect: vi.fn(),
+      fillText: vi.fn(),
+      strokeText: vi.fn(),
+      save: vi.fn(),
+      restore: vi.fn(),
+      translate: vi.fn(),
+      scale: vi.fn(),
+      drawImage: vi.fn(),
+      font: "",
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      textBaseline: "top",
+      globalAlpha: 1,
+    } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation(cb => cb(new Blob(["png"], { type: "image/png" })));
+
+    render(
+      <VideoPlayer
+        path="/tv/ep01.mp4"
+        src={playable}
+        fallback={playable}
+        thumb=""
+        onDownload={vi.fn()}
+        onCopy={vi.fn()}
+      />,
+    );
+
+    const video = document.querySelector("video")!;
+    paused = false;
+    fireEvent.playing(video);
+
+    fireEvent.keyDown(window, { key: "." });
+    expect(paused).toBe(true);
+    expect(curTime).toBeCloseTo(120 + 1 / 24, 3);
+
+    fireEvent.keyDown(window, { key: "," });
+    expect(curTime).toBeCloseTo(120, 3);
+
+    fireEvent.keyDown(window, { key: "S", shiftKey: true });
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
+  });
+
+  it("fine-seeks on scrubber wheel without changing volume, and boosts stage wheel volume up to 300% with HUD", async () => {
+    const gainNode = { gain: { value: 1 }, connect: vi.fn() };
+    const limiterNode = {
+      threshold: { value: 0 },
+      knee: { value: 0 },
+      ratio: { value: 0 },
+      attack: { value: 0 },
+      release: { value: 0 },
+      connect: vi.fn(),
+    };
+    class MockAudioContext {
+      destination = {};
+      resume = vi.fn().mockResolvedValue(undefined);
+      createMediaElementSource = vi.fn().mockReturnValue({ connect: vi.fn() });
+      createGain = vi.fn().mockReturnValue(gainNode);
+      createDynamicsCompressor = vi.fn().mockReturnValue(limiterNode);
+    }
+    vi.stubGlobal("AudioContext", MockAudioContext);
+
+    render(
+      <VideoPlayer
+        path="/tv/ep01.mp4"
+        src={playable}
+        fallback={playable}
+        thumb=""
+        onDownload={vi.fn()}
+        onCopy={vi.fn()}
+      />,
+    );
+
+    const video = document.querySelector("video")!;
+    fireEvent.loadedMetadata(video);
+
+    const scrubber = screen.getByRole("slider", { name: "进度" });
+    fireEvent.wheel(scrubber, { deltaY: -100 });
+    expect(curTime).toBe(125);
+    expect(screen.queryByTestId("pc-volume-hud")).toBeNull();
+
+    const playerRoot = document.querySelector(".video-player") as HTMLElement;
+    fireEvent.wheel(playerRoot, { deltaY: -100 });
+    expect(await screen.findByTestId("pc-volume-hud")).toBeDefined();
+    expect(screen.getByText("105%")).toBeDefined();
+    expect(screen.getByText("增强")).toBeDefined();
+    expect(gainNode.gain.value).toBeCloseTo(1.05, 2);
+  });
+
+  it("allows click-to-copy on PC subtitles while keeping non-PC subtitles click-through", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    const onCopyCue = vi.fn();
+    const video = document.createElement("video");
+    Object.defineProperty(video, "currentTime", { value: 5 });
+    const srt = "1\n00:00:01,000 --> 00:00:10,000\nHello World\n";
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <SubtitleLayer
+          video={video}
+          track={{ name: "en.srt", label: "English", format: "srt", rank: 1 }}
+          url=""
+          localContent={srt}
+          delay={0}
+          lifted={false}
+          interactiveCues={true}
+          onCopyCue={onCopyCue}
+          onFailed={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    const cue = await screen.findByText("Hello World");
+    expect(cue.className).toContain("pointer-events-auto");
+    fireEvent.click(cue);
+    expect(writeText).toHaveBeenCalledWith("Hello World");
+    expect(onCopyCue).toHaveBeenCalledWith("Hello World");
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <SubtitleLayer
+          video={video}
+          track={{ name: "en.srt", label: "English", format: "srt", rank: 1 }}
+          url=""
+          localContent={srt}
+          delay={0}
+          lifted={false}
+          interactiveCues={false}
+          onFailed={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("Hello World").className).not.toContain("pointer-events-auto");
+  });
+
+  it("carries OS fullscreen across episode transitions and supports MiniVideoPlayer minimize + restore + privacy clear", async () => {
+    let fsEl: Element | null = null;
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fsEl });
+    const requestFs = vi.fn().mockImplementation(function (this: Element) {
+      fsEl = this;
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    const exitFs = vi.fn().mockImplementation(() => {
+      fsEl = null;
+      document.dispatchEvent(new Event("fullscreenchange"));
+      return Promise.resolve();
+    });
+    Object.defineProperty(HTMLElement.prototype, "requestFullscreen", { configurable: true, value: requestFs });
+    Object.defineProperty(document, "exitFullscreen", { configurable: true, value: exitFs });
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Router>
+          <Viewer />
+          <MiniVideoPlayer />
+        </Router>
+      </QueryClientProvider>,
+    );
+
+    act(() => useUi.getState().openViewer("/tv", "ep01.mp4", null));
+    const fsBtn = await screen.findByRole("button", { name: "全屏" });
+    fireEvent.click(fsBtn);
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "退出全屏" }).length).toBeGreaterThan(0));
+
+    // Switch to ep02.mp4 -> fullscreen stays active on the stable Viewer shell without exitFullscreen
+    fireEvent.click(screen.getByRole("button", { name: "下一集" }));
+    expect(await screen.findByRole("dialog", { name: "ep02.mp4" })).toBeDefined();
+    expect(exitFs).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("button", { name: "退出全屏" }).length).toBeGreaterThan(0);
+
+    // Exit fullscreen, then minimize to MiniVideoPlayer
+    const exitButtons = screen.getAllByRole("button", { name: "退出全屏" });
+    fireEvent.click(exitButtons[exitButtons.length - 1]);
+    await waitFor(() => expect(fsEl).toBeNull());
+    const minButtons = await screen.findAllByRole("button", { name: "小窗播放" });
+    fireEvent.click(minButtons[minButtons.length - 1]);
+    expect(await screen.findByTestId("mini-video-player")).toBeDefined();
+    expect(useUi.getState().viewer).toBeNull();
+
+    // Expand back to Viewer
+    fireEvent.click(screen.getByRole("button", { name: "返回大屏" }));
+    await waitFor(() => expect(useUi.getState().viewer?.name).toBe("ep02.mp4"));
+    await waitFor(() => expect(screen.queryByTestId("mini-video-player")).toBeNull());
+
+    // Privacy guard: locking profile clears any active MiniVideoPlayer
+    const minButtonsAfter = await screen.findAllByRole("button", { name: "小窗播放" });
+    fireEvent.click(minButtonsAfter[minButtonsAfter.length - 1]);
+    expect(await screen.findByTestId("mini-video-player")).toBeDefined();
+    act(() => {
+      useProfiles.setState({ activeLocked: true });
+    });
+    await waitFor(() => expect(screen.queryByTestId("mini-video-player")).toBeNull());
+  });
+});

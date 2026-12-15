@@ -5,7 +5,7 @@ import {
 } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { animate, AnimatePresence, motion, useIsPresent, useMotionValue, useTransform, type MotionValue, type PanInfo } from "motion/react";
-import { lazy, Suspense, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { lazy, Suspense, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isAdultPath } from "../api/adult";
 import { cloudVideo } from "../api/fs";
@@ -28,6 +28,7 @@ import { preferSubtitle, subtitlesFor } from "../lib/subtitles";
 import { onlineSubtitles } from "../api/subtitles";
 import type { Obj } from "../lib/types";
 import { useAudio } from "../stores/audio";
+import { useMiniVideo } from "../stores/miniVideo";
 import { usePrefs } from "../stores/prefs";
 import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
@@ -290,7 +291,7 @@ function Strip({ items, current, onPick }: { items: Obj[]; current: number; onPi
 
 type ViewerSession = NonNullable<ReturnType<typeof useUi.getState>["viewer"]>;
 
-function ViewerBody({ session }: { session: ViewerSession }) {
+function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSession; fullscreenContainerRef?: RefObject<HTMLElement | null> }) {
   const { dir, name, origin } = session;
   const privateSession = !!useContext(PrivateCinema);
   const list = useDir(dir);
@@ -428,11 +429,25 @@ function ViewerBody({ session }: { session: ViewerSession }) {
   const [manualPortrait, setManualPortrait] = useState(false);
   const [controlsShown, setControlsShown] = useState(true);
   const [playerLocked, setPlayerLocked] = useState(false);
+  const [osFullscreen, setOsFullscreen] = useState(false);
+  useEffect(() => {
+    const sync = (): void => {
+      const fs = document.fullscreenElement;
+      const target = fullscreenContainerRef?.current ?? layer.current;
+      setOsFullscreen(!!fs && !!target && (fs === target || target.contains(fs)));
+    };
+    sync();
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, [fullscreenContainerRef]);
   const candidatePath = obj ? join(dir, obj.name) : dir;
   const isSensitiveMedia = privateSession || isAdultPath(candidatePath) || hasExplicitPassword(dir) || Boolean(passwordFor(dir));
   const inOrdinaryLibrary = kind === "video" && !isSensitiveMedia && libraryScope.enabled && (libraryScope.has(candidatePath) || libraryScope.has(dir));
   const effectiveWebFullscreen = kind === "video" && (webFullscreen || (inOrdinaryLibrary && formFactor !== "desktop" && !manualWindowed));
   const wantPhoneLandscape = inOrdinaryLibrary && formFactor === "phone" && !manualPortrait;
+  useEffect(() => {
+    if (kind === "video") useMiniVideo.getState().stop();
+  }, [kind, candidatePath]);
   const toggleWebFullscreen = useCallback(() => {
     const next = !effectiveWebFullscreen;
     setWebFullscreen(next);
@@ -447,7 +462,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
   }, [kind]);
   // Videos start 16:9 (the tile they came from may be a square icon) until the metadata says otherwise.
   const aspect = obj ? aspects[obj.name] ?? (origin && kind !== "video" ? origin.width / origin.height : 16 / 9) : 16 / 9;
-  const box = kind === "video" && (effectiveWebFullscreen || (mobile && vh > vw))
+  const box = kind === "video" && (effectiveWebFullscreen || osFullscreen || (mobile && vh > vw))
     ? { left: 0, top: 0, width: vw, height: vh }
     : media ? fit(aspect, vw, vh, mobile, strip, kind === "video") : panelBox(vw, vh, mobile);
 
@@ -526,6 +541,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
       if (event.defaultPrevented || ui.viewer !== session || ui.dialog || ui.palette || ui.menu || more.open || extMenu.open) return;
       if (event.key === "Escape") {
         event.preventDefault();
+        if (osFullscreen || document.fullscreenElement) return;
         if (effectiveWebFullscreen) { toggleWebFullscreen(); return; }
         close();
       }
@@ -680,14 +696,14 @@ function ViewerBody({ session }: { session: ViewerSession }) {
   // which immediately returns empty qualities for non-115 storages.
   const cloudCapable = !list.data?.provider || list.data.provider === "unknown" || /115/.test(list.data.provider);
   const darkStage = media;
-  const showHeader = (kind === "video" ? controlsShown : chrome) && !closing && !landscapeFull && !playerLocked;
+  const showHeader = (kind === "video" ? controlsShown : chrome) && !closing && !landscapeFull && !playerLocked && !osFullscreen;
   // Chrome over a dark stage is white; over the light scrim (documents) it follows the theme.
   const tone = darkStage
     ? { bar: "bg-gradient-to-b from-black/60 to-transparent text-white", text: "text-white", sub: "text-white/60", chip: "bg-white/10", hover: "hover:bg-white/15", danger: "text-[#ff8a7e]" }
     : { bar: "text-ink", text: "text-ink", sub: "text-muted", chip: "bg-raised hairline", hover: "hover:bg-[var(--hover)]", danger: "text-danger" };
 
   return (
-    <motion.div ref={layer} tabIndex={-1} className="fixed inset-0 z-60 select-none overflow-hidden outline-none" role="dialog" aria-modal="true" aria-label={obj.name}
+    <motion.div ref={layer} tabIndex={-1} className="pointer-events-auto fixed inset-0 z-60 select-none overflow-hidden outline-none" role="dialog" aria-modal="true" aria-label={obj.name}
       initial={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.2 } }}>
       {/* Fade in and out on the wrapper; the drag-to-dismiss fade lives on the layer
           inside. One element doing both left the stage transparent until the next
@@ -738,7 +754,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
           style={{ pointerEvents: "none" }}
         >
           <motion.div
-            className={`pointer-events-auto absolute overflow-hidden ${media && !landscapeFull && !effectiveWebFullscreen ? "rounded-[14px] max-sm:rounded-none [@media(max-height:499px)]:rounded-none" : ""}`}
+            className={`pointer-events-auto absolute overflow-hidden ${media && !landscapeFull && !effectiveWebFullscreen && !osFullscreen ? "rounded-[14px] max-sm:rounded-none [@media(max-height:499px)]:rounded-none" : ""}`}
             style={{ x, y, scale: combinedScale, touchAction: "none" }}
             animate={landscapeFull
               ? { left: (vw - vh) / 2, top: (vh - vw) / 2, width: vh, height: vw, rotate: 90 }
@@ -763,6 +779,23 @@ function ViewerBody({ session }: { session: ViewerSession }) {
               onToggleWebFullscreen={toggleWebFullscreen}
               defaultLandscape={wantPhoneLandscape}
               onManualPortraitChange={setManualPortrait}
+              fullscreenContainerRef={fullscreenContainerRef}
+              onMinimize={!isSensitiveMedia && formFactor === "desktop" ? state => {
+                useAudio.getState().stop();
+                useMiniVideo.getState().start({
+                  dir,
+                  name: obj.name,
+                  path,
+                  title: obj.name.replace(/\.[^.]+$/, ""),
+                  src,
+                  fallback,
+                  thumb: obj.thumb,
+                  password: passwordFor(dir),
+                  cloudCapable,
+                  ...state,
+                });
+                closeViewer();
+              } : undefined}
               onClose={close}
               onUserActivity={() => bumpChrome(true)}
               playlist={videoFiles.length > 1 ? {
@@ -945,9 +978,20 @@ function ViewerBody({ session }: { session: ViewerSession }) {
 export function Viewer() {
   const viewer = useUi(state => state.viewer);
   const generation = useRef({ viewer, number: 0 });
+  const fullscreenShellRef = useRef<HTMLDivElement>(null);
   if (generation.current.viewer !== viewer) generation.current = { viewer, number: generation.current.number + 1 };
+  useEffect(() => {
+    if (viewer) return;
+    const shell = fullscreenShellRef.current;
+    const fs = document.fullscreenElement;
+    if (fs && shell && (fs === shell || shell.contains(fs))) {
+      void document.exitFullscreen().catch(() => undefined);
+    }
+  }, [viewer]);
   return createPortal(
-    <AnimatePresence>{viewer && <ViewerBody key={generation.current.number} session={viewer} />}</AnimatePresence>,
+    <div ref={fullscreenShellRef} className="pointer-events-none fixed inset-0 z-60">
+      <AnimatePresence>{viewer && <ViewerBody key={generation.current.number} session={viewer} fullscreenContainerRef={fullscreenShellRef} />}</AnimatePresence>
+    </div>,
     document.body,
   );
 }

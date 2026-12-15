@@ -737,13 +737,17 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
   }, [resumed]);
 
   useEffect(() => {
-    const onChange = (): void => {
-      setFullscreen(document.fullscreenElement === root.current);
-      if (!document.fullscreenElement) try { screen.orientation?.unlock?.(); } catch { /* not locked */ }
+    const check = (): void => {
+      const fs = document.fullscreenElement;
+      const container = props.fullscreenContainerRef?.current ?? root.current;
+      const active = !!fs && (fs === container || fs === root.current || (!!root.current && fs.contains(root.current)));
+      setFullscreen(active);
+      if (!fs) try { screen.orientation?.unlock?.(); } catch { /* not locked */ }
     };
-    document.addEventListener("fullscreenchange", onChange);
-    return () => document.removeEventListener("fullscreenchange", onChange);
-  }, []);
+    check();
+    document.addEventListener("fullscreenchange", check);
+    return () => document.removeEventListener("fullscreenchange", check);
+  }, [props.fullscreenContainerRef]);
 
   // Storyboard preview frames
   const [previewFrames, setPreviewFrames] = useState<PreviewFrame[]>([]);
@@ -905,7 +909,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
     }
   }, [audioTracks]);
 
-  const captureScreenshot = useCallback(() => {
+  const captureScreenshot = useCallback((mode: "download" | "clipboard" = "download") => {
     const v = ref.current;
     if (!v || !v.videoWidth || !v.videoHeight) { setNotice("画面尚未加载完成"); return; }
     try {
@@ -919,14 +923,28 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter) {
         ctx.scale(-1, 1);
       }
       ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL("image/png");
-      const rawName = (meta?.title || path.split("/").pop() || "screenshot").replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]+/g, "_");
-      const stamp = formatClock(v.currentTime).replace(/:/g, "-");
-      const a = document.createElement("a");
-      a.href = dataUrl;
-      a.download = `${rawName}-${stamp}.png`;
-      a.click();
-      setNotice(`已保存截图 ${formatClock(v.currentTime)}`);
+      const capturedClock = formatClock(v.currentTime);
+      const downloadFromCanvas = () => {
+        const dataUrl = canvas.toDataURL("image/png");
+        const rawName = (meta?.title || path.split("/").pop() || "screenshot").replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]+/g, "_");
+        const stamp = capturedClock.replace(/:/g, "-");
+        const a = document.createElement("a");
+        a.href = dataUrl;
+        a.download = `${rawName}-${stamp}.png`;
+        a.click();
+        setNotice(`已保存截图 ${capturedClock}`);
+      };
+      if (mode === "clipboard" && typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+        canvas.toBlob(blob => {
+          if (!blob) { downloadFromCanvas(); return; }
+          void navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]).then(
+            () => setNotice(`已复制当前画面 ${capturedClock}`),
+            () => downloadFromCanvas(),
+          );
+        }, "image/png");
+        return;
+      }
+      downloadFromCanvas();
     } catch {
       setNotice("当前视频源受跨域限制，切换转码或同源播放后可截图");
     }

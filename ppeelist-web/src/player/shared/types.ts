@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import type { AdultBookmark } from "../../api/adult";
 import type { CloudQuality, CloudVideo } from "../../api/fs";
 import type { DanmakuAnime, DanmakuComment, DanmakuMatch } from "../../api/danmaku";
@@ -52,6 +52,17 @@ export type VideoPlayerProps = {
   danmakuContext?: { password?: string; sidecarXmlUrl?: string };
   onDownload: () => void;
   onCopy: () => void;
+  /** Stable non-remounting container for OS fullscreen carry-over across episode switches. */
+  fullscreenContainerRef?: RefObject<HTMLElement | null>;
+  /** Minimize current PC playback into the floating in-page mini-player. */
+  onMinimize?: (state: {
+    startTime: number;
+    activeUrl: string;
+    isHls: boolean;
+    volume: number;
+    muted: boolean;
+    speed: number;
+  }) => void;
 };
 
 export type Phase = "loading" | "ready" | "blocked" | "failed";

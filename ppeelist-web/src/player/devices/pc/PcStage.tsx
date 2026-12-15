@@ -3,8 +3,9 @@ import type { Phase } from "../../shared/types";
 
 /**
  * PC mouse-only interactive stage:
- * - Single click toggles play/pause (or closes open popovers/drawers)
+ * - Single click toggles play/pause (or closes open popovers/drawers/context menu)
  * - Double click toggles fullscreen
+ * - Right click opens custom frosted context menu
  * - Zero touch swipe or gesture-brightness logic
  */
 export function PcStage({
@@ -12,8 +13,11 @@ export function PcStage({
   phase,
   episodeDrawerOpen,
   anyMenuOpen,
+  contextMenuOpen = false,
   onCloseEpisodeDrawer,
   closeAllMenus,
+  onCloseContextMenu,
+  onOpenContextMenu,
   onTogglePlay,
   onToggleFullscreen,
 }: {
@@ -21,8 +25,11 @@ export function PcStage({
   phase: Phase;
   episodeDrawerOpen: boolean;
   anyMenuOpen: boolean;
+  contextMenuOpen?: boolean;
   onCloseEpisodeDrawer: () => void;
   closeAllMenus: () => void;
+  onCloseContextMenu?: () => void;
+  onOpenContextMenu?: (pos: { x: number; y: number }) => void;
   onTogglePlay: () => void;
   onToggleFullscreen: () => void;
 }) {
@@ -31,6 +38,10 @@ export function PcStage({
   const onClick = (event: MouseEvent<HTMLDivElement>): void => {
     if (locked) return;
     if (phase !== "ready" && phase !== "loading") return;
+    if (contextMenuOpen) {
+      onCloseContextMenu?.();
+      return;
+    }
     if (episodeDrawerOpen) {
       onCloseEpisodeDrawer();
       return;
@@ -49,8 +60,19 @@ export function PcStage({
 
   return (
     <div
+      data-testid="pc-stage"
       className="absolute inset-0"
       onClick={onClick}
+      onContextMenu={event => {
+        if (locked || !onOpenContextMenu) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const rect = event.currentTarget.getBoundingClientRect();
+        onOpenContextMenu({
+          x: event.clientX - rect.left,
+          y: event.clientY - rect.top,
+        });
+      }}
       onDoubleClick={event => {
         if (locked) return;
         event.preventDefault();

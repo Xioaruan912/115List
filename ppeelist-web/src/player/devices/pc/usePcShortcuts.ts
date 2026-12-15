@@ -19,6 +19,13 @@ export function useKeyboardShortcuts(
     toggleFullscreen: () => void;
     onToggleWebFullscreen?: () => void;
     onResetHoverTimers?: () => void;
+    shortcutsOpen?: boolean;
+    onToggleShortcuts?: () => void;
+    contextMenuOpen?: boolean;
+    onCloseContextMenu?: () => void;
+    onStepFrame?: (dir: -1 | 1) => void;
+    onVolumeStep?: (delta: number) => void;
+    onToggleMute?: () => void;
   },
 ): void {
   const arrowHoldRef = useRef<{ timer: number; active: boolean; prevSpeed: number }>({ timer: 0, active: false, prevSpeed: 1 });
@@ -63,6 +70,18 @@ export function useKeyboardShortcuts(
       if (!v) return;
       const key = event.key.toLowerCase();
       const handled = () => { event.preventDefault(); event.stopImmediatePropagation(); };
+      if (opts.shortcutsOpen) {
+        if (key === "escape" || event.key === "?" || (key === "/" && event.shiftKey)) {
+          handled();
+          opts.onToggleShortcuts?.();
+        }
+        return;
+      }
+      if (opts.contextMenuOpen && key === "escape") {
+        handled();
+        opts.onCloseContextMenu?.();
+        return;
+      }
       if (c.locked) {
         handled();
         if (key === "escape") { c.setLocked(false); c.setLockHint(false); c.setNotice("已解锁屏幕"); }
@@ -106,7 +125,8 @@ export function useKeyboardShortcuts(
         c.seekBy(10);
       } else if (key === "m") {
         handled();
-        c.setVolume({ muted: !v.muted });
+        if (opts.onToggleMute) opts.onToggleMute();
+        else c.setVolume({ muted: !v.muted });
       } else if (key === "f") {
         handled();
         opts.toggleFullscreen();
@@ -130,9 +150,18 @@ export function useKeyboardShortcuts(
       } else if (key === "n" && event.shiftKey) {
         handled();
         c.playNext();
+      } else if (key === "s" && event.shiftKey) {
+        handled();
+        c.captureScreenshot("clipboard");
       } else if (key === "s" && !event.shiftKey) {
         handled();
-        c.captureScreenshot();
+        c.captureScreenshot("download");
+      } else if ((event.key === "," || event.key === ".") && !event.shiftKey && opts.onStepFrame) {
+        handled();
+        opts.onStepFrame(event.key === "." ? 1 : -1);
+      } else if ((event.key === "?" || (key === "/" && event.shiftKey)) && opts.onToggleShortcuts) {
+        handled();
+        opts.onToggleShortcuts();
       } else if (key === "c" && c.tracks.length) {
         handled();
         c.setTrackName(name => {
@@ -145,10 +174,12 @@ export function useKeyboardShortcuts(
         s.onToggleDanmakuKey();
       } else if (key === "arrowup") {
         handled();
-        c.setVolume({ volume: Math.min(1, v.volume + 0.1), muted: false });
+        if (opts.onVolumeStep) opts.onVolumeStep(0.1);
+        else c.setVolume({ volume: Math.min(1, v.volume + 0.1), muted: false });
       } else if (key === "arrowdown") {
         handled();
-        c.setVolume({ volume: Math.max(0, v.volume - 0.1) });
+        if (opts.onVolumeStep) opts.onVolumeStep(-0.1);
+        else c.setVolume({ volume: Math.max(0, v.volume - 0.1) });
       }
     };
 
