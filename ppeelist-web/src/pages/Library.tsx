@@ -28,6 +28,7 @@ import { Dialogs } from "../components/Dialogs";
 import { cnNumeral, Strip } from "../components/SeriesPanel";
 import { Sheet } from "../components/Sheet";
 import { useLibraryScope } from "../hooks/useLibraryScope";
+import { passwordFor } from "../hooks/useDir";
 import { useResourceRoot } from "../hooks/useResourceRoot";
 import { useStealthTrigger } from "../hooks/useStealthTrigger";
 import { formatBytes } from "../lib/format";
@@ -79,10 +80,11 @@ function useProgressTick(): number {
 let tick = 0;
 subscribeProgress(() => { tick++; });
 
-const Card = memo(function Card({ item, index, watchInfo, onOpen, onContextMenu }: {
+const Card = memo(function Card({ item, index, watchInfo, onPrewarm, onOpen, onContextMenu }: {
   item: LibraryItem;
   index: number;
   watchInfo?: { status: WatchStatus; ratio: number };
+  onPrewarm?: (item: LibraryItem) => void;
   onOpen: (item: LibraryItem, element: HTMLElement) => void;
   onContextMenu?: (item: LibraryItem, event: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
@@ -90,7 +92,7 @@ const Card = memo(function Card({ item, index, watchInfo, onOpen, onContextMenu 
   const seen = watchInfo ? watchInfo.ratio : (item.file ? watched(item.path) : 0);
   const done = watchInfo ? watchInfo.status === "done" : seen >= 1;
   return (
-    <motion.button type="button" className="tile group/card text-left" onClick={event => onOpen(item, event.currentTarget)}
+    <motion.button type="button" className="tile group/card text-left" onPointerDown={() => onPrewarm?.(item)} onClick={event => onOpen(item, event.currentTarget)}
       onContextMenu={event => {
         if (!onContextMenu) return;
         event.preventDefault();
@@ -395,7 +397,7 @@ function ContinueRow({ items, scopePaths, onPlay }: { items: LibraryItem[]; scop
 }
 
 /** 刚入库: horizontal shelf of the 14 most recently added films & series. */
-function RecentRow({ items, onOpen, onCollapse }: { items: LibraryItem[]; onOpen: (item: LibraryItem) => void; onCollapse: () => void }) {
+function RecentRow({ items, onPrewarm, onOpen, onCollapse }: { items: LibraryItem[]; onPrewarm?: (item: LibraryItem) => void; onOpen: (item: LibraryItem) => void; onCollapse: () => void }) {
   const newest = useMemo(() => [...items].sort((a, b) => b.at - a.at).slice(0, 14), [items]);
   if (!newest.length) return null;
   const weekAgo = Math.floor(Date.now() / 1000) - 7 * 86400;
@@ -412,7 +414,7 @@ function RecentRow({ items, onOpen, onCollapse }: { items: LibraryItem[]; onOpen
       </div>
       <Strip className="-mx-3 flex snap-x scroll-px-3 gap-3 overflow-x-auto px-3 pb-2 [scrollbar-width:none] sm:-mx-8 sm:scroll-px-8 sm:px-8">
         {newest.map((item, index) => (
-          <motion.button key={item.path} type="button" onClick={() => onOpen(item)}
+          <motion.button key={item.path} type="button" onPointerDown={() => onPrewarm?.(item)} onClick={() => onOpen(item)}
             className="tile group/rec w-[132px] shrink-0 snap-start text-left sm:w-[144px]"
             initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.soft, delay: Math.min(index, 8) * 0.03 }}>
             <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] group-hover/rec:-translate-y-1"
@@ -1186,6 +1188,14 @@ function LibraryContent() {
     if (scrollAt.current > 0) window.scrollTo(0, scrollAt.current);
   }, [query.data]);
 
+  const prewarmItem = (item: LibraryItem): void => {
+    if (item.file || !item.path) return;
+    void client.prefetchQuery({
+      queryKey: ["cinema-detail-list", item.path],
+      queryFn: ({ signal }) => fs.listDir(item.path, passwordFor(item.path), false, signal),
+      staleTime: 30_000,
+    });
+  };
   const open = (item: LibraryItem): void => {
     if (item.file) {
       useUi.getState().openViewer(parent(item.path), basename(item.path), null);
@@ -1294,7 +1304,7 @@ function LibraryContent() {
           {section==="继续观看" && query.data && !hasActiveFilter && <ContinueRow items={all} scopePaths={scope.paths} onPlay={path => {
           useUi.getState().openViewer(parent(path), basename(path), null);
         }} />}
-          {section==="最近入库" && query.data && !hasActiveFilter && shelves.recent && <RecentRow items={all} onOpen={open} onCollapse={() => toggleShelf("recent")} />}
+          {section==="最近入库" && query.data && !hasActiveFilter && shelves.recent && <RecentRow items={all} onPrewarm={prewarmItem} onOpen={open} onCollapse={() => toggleShelf("recent")} />}
           {section==="追剧" && query.data && !hasActiveFilter && shelves.news && <NewsRow items={newsItems} onDismiss={dismissNews} onOpen={dir => navigate(encodePath(dir))} onCollapse={() => toggleShelf("news")} />}
           {section==="想看" && query.data && !hasActiveFilter && <WatchlistRow onOpenDir={dir => navigate(encodePath(dir))} />}
         </div>)}
@@ -1609,7 +1619,7 @@ function LibraryContent() {
           <div className="mt-5 sm:mt-8">
             <PosterGrid items={view} size={density} render={(entry,index)=>"members" in entry
               ? <ShelfCard key={entry.key} shelf={entry} index={index} onOpen={openShelf} />
-              : <Card key={entry.path} item={entry} index={index} watchInfo={watchMap.get(entry.path)} onOpen={open}
+              : <Card key={entry.path} item={entry} index={index} watchInfo={watchMap.get(entry.path)} onPrewarm={prewarmItem} onOpen={open}
                   onContextMenu={(item,event)=>setCardMenu({x:event.clientX,y:event.clientY,item})} />} />
           </div>
         )}

@@ -129,6 +129,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
 
   const siteTitle = useSession(state => state.settings.site_title) || "ppeelist";
   const [selection, setSelection] = useState("");
+  const [queuedPlay, setQueuedPlay] = useState(false);
   const [externalError, setExternalError] = useState("");
   const requestId = useRef(0);
   const [moreMenu, setMoreMenu] = useState<{ open: boolean; x: number; y: number } | null>(null);
@@ -306,7 +307,20 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   useEffect(() => {
     setMoreMenu(null);
     setSelection("");
+    setQueuedPlay(false);
   }, [identity]);
+  useEffect(() => {
+    setQueuedPlay(false);
+  }, [target, seriesDir]);
+  useEffect(() => {
+    if (!queuedPlay) return;
+    if (primaryVideoName) {
+      setQueuedPlay(false);
+      openViewerAt(seriesDir, primaryVideoName);
+    } else if (!pending) {
+      setQueuedPlay(false);
+    }
+  }, [queuedPlay, primaryVideoName, pending, seriesDir]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const meta = metaQuery.data;
   const peopleList = useMemo(() => {
@@ -563,7 +577,14 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const playbackTitle = episodeLabel ? `${displayTitle} ${episodeLabel}` : displayTitle;
 
   const runtime = isTV ? selectedEpisode?.runtime : meta?.runtime;
-  const mainSeen = playbackPath ? watched(playbackPath) : 0;
+  const fallbackRecent = !playbackPath && currentItem
+    ? recent.find(entry => entry.path === currentItem.path || (activeDir && entry.path.startsWith(activeDir + "/")))
+    : undefined;
+  const mainSeen = playbackPath
+    ? watched(playbackPath)
+    : fallbackRecent && fallbackRecent.progress.duration > 0
+      ? Math.min(0.99, fallbackRecent.progress.time / fallbackRecent.progress.duration)
+      : 0;
 
   const openExternalMenu = async (e: React.MouseEvent<HTMLButtonElement>): Promise<void> => {
     if (extBusy || !playbackPath) return;
@@ -699,12 +720,23 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-2.5">
-              {primaryVideoName ? (
+              {(primaryVideoName || pending) ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  <button type="button" className="btn btn-primary relative h-11 overflow-hidden rounded-[12px] px-5 text-[14.5px] font-semibold shadow-[0_10px_26px_-8px_rgb(196_236_92/0.42)]"
-                    onClick={() => openViewerAt(seriesDir, primaryVideoName)}>
-                    <PlayIcon size={16} weight="fill" />
-                    <span>{playLabel}</span>
+                  <button
+                    type="button"
+                    aria-busy={pending && queuedPlay ? true : undefined}
+                    className="btn btn-primary relative h-11 overflow-hidden rounded-[12px] px-5 text-[14.5px] font-semibold shadow-[0_10px_26px_-8px_rgb(196_236_92/0.42)]"
+                    onClick={() => {
+                      if (primaryVideoName) openViewerAt(seriesDir, primaryVideoName);
+                      else if (pending) setQueuedPlay(true);
+                    }}
+                  >
+                    {pending && queuedPlay ? (
+                      <span aria-hidden className="spin size-3.5 rounded-full border-2 border-current/30 border-t-current" />
+                    ) : (
+                      <PlayIcon size={16} weight="fill" />
+                    )}
+                    <span>{pending && queuedPlay ? "正在打开…" : playLabel}</span>
                     {mainSeen > 0 && mainSeen < 1 && (
                       <span className="ml-0.5 rounded-full bg-black/15 px-1.5 py-px font-mono text-[11px] font-semibold tabular">
                         {Math.round(mainSeen * 100)}%
@@ -717,7 +749,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                       </span>
                     )}
                   </button>
-                  {!isGuest(me) && (
+                  {primaryVideoName && !isGuest(me) && (
                     <button type="button" disabled={extBusy} aria-haspopup="menu" aria-expanded={!!extMenu?.open}
                       className="inline-flex h-11 items-center gap-1.5 rounded-[12px] bg-white/[0.12] px-4 text-[13.5px] font-medium text-white ring-1 ring-inset ring-white/14 backdrop-blur-md transition-colors hover:bg-white/[0.18] disabled:opacity-50"
                       onClick={e => void openExternalMenu(e)}>
@@ -727,8 +759,6 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                     </button>
                   )}
                 </div>
-              ) : pending ? (
-                <div className="skeleton h-11 w-48 rounded-[12px]" role="status" aria-label="正在读取视频" />
               ) : (
                 <div className="flex flex-wrap items-center gap-3 text-sm text-white/80" role="status">
                   <span>{dirQuery.isError ? explain(dirQuery.error).title : "没有可播放的视频"}</span>

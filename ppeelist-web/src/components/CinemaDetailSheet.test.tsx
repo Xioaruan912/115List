@@ -239,3 +239,30 @@ it("passes the selected movie version to subtitles and both playback actions", a
   viewer.mockRestore();
   dialog.mockRestore();
 });
+
+it("shows play CTA without a white skeleton while listing is pending and opens viewer once resolved", async () => {
+  const { series } = await import("../api/series");
+  const { listDir } = await import("../api/fs");
+  const { useUi } = await import("../stores/ui");
+  const viewer = vi.spyOn(useUi.getState(), "openViewer").mockImplementation(() => {});
+  let resolveDir!: (val: { content: { name: string; is_dir: boolean; size: number }[] }) => void;
+  vi.mocked(series).mockResolvedValue({ series: null });
+  vi.mocked(listDir).mockImplementationOnce(() => new Promise(res => { resolveDir = res as typeof resolveDir; }) as never);
+
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { container } = render(
+    <QueryClientProvider client={client}>
+      <CinemaDetailSheet target={{ kind: "item", item: baseItem }} allItems={[baseItem]} onClose={vi.fn()} onOpenDir={vi.fn()} />
+    </QueryClientProvider>,
+  );
+
+  expect(container.querySelector(".detail-hero .skeleton")).toBeNull();
+  const playBtn = screen.getByRole("button", { name: /立即播放/ });
+  fireEvent.click(playBtn);
+  expect(screen.getByRole("button", { name: /正在打开/ }).getAttribute("aria-busy")).toBe("true");
+  expect(viewer).not.toHaveBeenCalled();
+
+  resolveDir({ content: [{ name: "Spider-Man.2019.mkv", is_dir: false, size: 4096 }] });
+  await waitFor(() => expect(viewer).toHaveBeenCalledWith(baseItem.path, "Spider-Man.2019.mkv", null));
+  viewer.mockRestore();
+});

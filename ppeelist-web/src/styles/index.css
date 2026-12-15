@@ -169,6 +169,12 @@
     transform: translateX(-100%);
     animation: shimmer 1.4s var(--ease-swift) infinite;
   }
+  .detail-hero .skeleton, .bg-stage .skeleton, .bg-stage-deep .skeleton {
+    background: rgb(255 255 255 / 0.08);
+  }
+  .detail-hero .skeleton::after, .bg-stage .skeleton::after, .bg-stage-deep .skeleton::after {
+    background: linear-gradient(100deg, transparent 20%, rgb(255 255 255 / 0.08) 50%, transparent 80%);
+  }
 
   .prose-ink { line-height: 1.7; max-width: 72ch; }
   .prose-ink h1, .prose-ink h2, .prose-ink h3 { font-weight: 600; letter-spacing: -0.015em; margin: 1.4em 0 0.5em; line-height: 1.25; }
