@@ -363,6 +363,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   const [playing, setPlaying] = useState(false);
   const [waiting, setWaiting] = useState(true);
   const [seeking, setSeeking] = useState(false);
+  const seekStartedAtRef = useRef(0);
   const [remaining, setRemaining] = useState(false);
   const [keyFocus, setKeyFocus] = useState(false);
   const [time, setTime] = useState(0);
@@ -976,6 +977,37 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
     }, 1000);
     return () => clearInterval(timer);
   }, [waiting, duration, phase, source, reloadCloud]);
+
+  // Clear stuck seeking/waiting flags on iOS/iPadOS WebKit HLS when playback is visibly advancing
+  // or when the media element is ready without firing a trailing seeked/playing event.
+  useEffect(() => {
+    if (!seeking && !waiting) return;
+    let lastPos = ref.current?.currentTime ?? null;
+    const timer = window.setInterval(() => {
+      const v = ref.current;
+      const r = recovery.current;
+      if (!v || r.request || r.queued || r.restoring) return;
+      const nowPos = v.currentTime;
+      const delta = lastPos !== null ? nowPos - lastPos : 0;
+      lastPos = nowPos;
+      if (!v.paused && delta > 0.03 && delta < 1.5) {
+        setSeeking(false);
+        setWaiting(false);
+        if (v.videoWidth > 0) setPhase(p => (p === "loading" ? "ready" : p));
+        return;
+      }
+      const age = performance.now() - seekStartedAtRef.current;
+      if (seeking && age > 350 && !v.seeking && v.readyState >= 3) {
+        setSeeking(false);
+      } else if (seeking && v.paused && age > 800 && !v.seeking && v.readyState >= 2) {
+        setSeeking(false);
+      }
+      if (waiting && !v.seeking && v.readyState >= 3 && (!v.paused || !shouldPlay.current)) {
+        setWaiting(false);
+      }
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [seeking, waiting]);
 
   useEffect(() => {
     if (!privateSession) return;
@@ -1719,7 +1751,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   } | null>(null);
   const swipeCommitAt = useRef(0);
   const [swipeHud, setSwipeHud] = useState<{ target: number; delta: number } | null>(null);
-  const seekStep = duration >= 2700 ? 30 : 10;
+  const seekStep = 5;
 
   const startHold2x = (): void => {
     if (locked || phase !== "ready" || !playing) return;
@@ -2010,7 +2042,11 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
             } catch { /* ignore cross-origin canvas */ }
           }
         }}
-        onSeeking={() => setSeeking(true)}
+        onSeeking={() => {
+          seekStartedAtRef.current = performance.now();
+          mediaClock.current = null;
+          setSeeking(true);
+        }}
         onSeeked={event => {
           setSeeking(false);
           if (!recovery.current.queued && !recovery.current.restoring) lastPosition.current = event.currentTarget.currentTime;
@@ -2043,6 +2079,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
         }}
         onWaiting={() => setWaiting(true)}
         onCanPlay={() => { setWaiting(false); setSeeking(false); }}
+        onCanPlayThrough={() => { setWaiting(false); setSeeking(false); }}
         onProgress={event => {
           const ranges = event.currentTarget.buffered;
           setBuffered(Array.from({ length: ranges.length }, (_, i) => [ranges.start(i), ranges.end(i)] as [number, number]));
@@ -2069,9 +2106,18 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
             return;
           }
           setTime(v.currentTime);
-          if (!v.paused && !v.seeking && v.currentTime !== mediaClock.current) {
-            mediaClock.current = v.currentTime;
-            progressAt.current = performance.now();
+          if (!v.paused) {
+            const prevClock = mediaClock.current;
+            const delta = prevClock !== null ? v.currentTime - prevClock : 0;
+            if (!r.request && prevClock !== null && delta > 0.03 && delta < 1.5) {
+              if (seeking) setSeeking(false);
+              if (waiting) setWaiting(false);
+              if (phase === "loading" && v.videoWidth > 0) setPhase("ready");
+            }
+            if (!v.seeking && v.currentTime !== mediaClock.current) {
+              mediaClock.current = v.currentTime;
+              progressAt.current = performance.now();
+            }
           }
           if (
             outroSecs > 0
@@ -2250,7 +2296,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
         {phase !== "failed" && !stuck && phase !== "blocked" && !activePreview && brightnessHud === null && (waiting || seeking || (phase === "loading" && shouldPlay.current)) && (
           <motion.div key="wait" data-testid="buffering-loader" className="pointer-events-none absolute inset-0 z-[4] grid place-items-center"
             initial={{ opacity: 0 }}
-            animate={{ opacity: 1, transition: { delay: (phase === "loading" || seeking) ? 0 : 0.14 } }}
+            animate={{ opacity: 1, transition: { delay: phase === "loading" ? 0 : 0.16 } }}
             exit={{ opacity: 0 }}>
             <div className="flex flex-col items-center gap-2.5 rounded-[16px] bg-black/72 px-5 py-3.5 text-white backdrop-blur-xl"
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 16px 36px -12px rgb(0 0 0 / 0.7)" }}>

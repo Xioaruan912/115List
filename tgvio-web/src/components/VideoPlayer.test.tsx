@@ -533,3 +533,59 @@ it("supports left-side vertical brightness swipe in ordinary player without righ
   fireEvent.pointerUp(stage, { pointerId: 12, pointerType: "touch", clientX: 900, clientY: 160 });
   expect(video().volume).toBe(1);
 });
+
+it("clears seeking/buffering overlay as soon as playback clock advances even if WebKit omits seeked", async () => {
+  render(player(undefined, "/115/剧集/嗜血法医/S02E04.mkv"));
+  await waitFor(() => expect(video().src).toContain(playable));
+  fireEvent.loadedMetadata(video());
+  paused = false;
+  fireEvent.playing(video());
+  await waitFor(() => {
+    const el = screen.queryByTestId("buffering-loader");
+    expect(!el || el.style.opacity === "0").toBe(true);
+  });
+
+  // Simulate iOS WebKit HLS firing seeking without a trailing seeked/playing event
+  fireEvent.seeking(video());
+  expect(screen.getByTestId("buffering-loader")).toBeDefined();
+
+  video().currentTime = 100.0;
+  fireEvent.timeUpdate(video());
+  video().currentTime = 100.25;
+  fireEvent.timeUpdate(video());
+
+  await waitFor(() => {
+    const el = screen.queryByTestId("buffering-loader");
+    expect(!el || el.style.opacity === "0").toBe(true);
+  });
+});
+
+it("seeks by 5s on left/right touch double-tap regardless of video length", async () => {
+  vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(3600);
+  render(player(undefined, "/115/剧集/嗜血法医/S02E04.mkv"));
+  await waitFor(() => expect(video().src).toContain(playable));
+  fireEvent.loadedMetadata(video());
+  paused = false;
+  fireEvent.playing(video());
+
+  const stage = document.querySelector(".video-player .touch-none") as HTMLDivElement;
+  Object.defineProperty(stage, "getBoundingClientRect", {
+    configurable: true,
+    value: () => ({ left: 0, top: 0, width: 1000, height: 600, right: 1000, bottom: 600 }),
+  });
+
+  video().currentTime = 120;
+  // Double tap right side -> +5s
+  fireEvent.pointerDown(stage, { pointerId: 21, pointerType: "touch", clientX: 850, clientY: 300 });
+  fireEvent.click(stage, { clientX: 850, clientY: 300 });
+  fireEvent.pointerDown(stage, { pointerId: 22, pointerType: "touch", clientX: 850, clientY: 300 });
+  fireEvent.click(stage, { clientX: 850, clientY: 300 });
+  expect(video().currentTime).toBe(125);
+
+  // Double tap left side -> -5s
+  fireEvent.pointerDown(stage, { pointerId: 23, pointerType: "touch", clientX: 150, clientY: 300 });
+  fireEvent.click(stage, { clientX: 150, clientY: 300 });
+  fireEvent.pointerDown(stage, { pointerId: 24, pointerType: "touch", clientX: 150, clientY: 300 });
+  fireEvent.click(stage, { clientX: 150, clientY: 300 });
+  expect(video().currentTime).toBe(120);
+});
