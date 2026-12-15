@@ -76,10 +76,8 @@ export default function Follow() {
       <section className="panel p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h2 className="text-[15px] font-semibold">追番</h2>
-            <p className="mt-1 max-w-[70ch] text-[13px] leading-relaxed text-muted">
-              在剧集页点「追番」加入这里。服务端每 6 小时自动执行多源巡检，优先 115 秒存直达季目录，无秒存时自动走 Mikan / 动漫花园 / Knaben / Nyaa 磁力离线并整理命名。
-            </p>
+            <h2 className="text-xl font-semibold">追番</h2>
+            <p className="mt-1 text-sm text-muted">每 6 小时检查新集</p>
           </div>
           <button className="btn btn-line h-10 px-3" disabled={!!busy || items.length === 0} onClick={check}>
             <ArrowsClockwiseIcon size={15} className={busy === "check" ? "animate-spin" : ""} />立即检查

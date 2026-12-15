@@ -1,8 +1,10 @@
-import { ArrowClockwiseIcon, BroomIcon, CheckCircleIcon, CheckIcon, CloudArrowDownIcon, HardDrivesIcon, RecycleIcon, TrashIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import { Panel } from "./Sections";
+import { settingsPath } from "./Directory";
+import { ArrowClockwiseIcon, ArrowUpRightIcon, ChartBarIcon, FilmSlateIcon, LockKeyIcon, SubtitlesIcon, MagnifyingGlassIcon, BroomIcon, CheckCircleIcon, CheckIcon, CloudArrowDownIcon, HardDrivesIcon, RecycleIcon, TrashIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion, useAnimate } from "motion/react";
 import { useMemo, useState } from "react";
-import { useLocation } from "wouter";
+import { Link,useLocation } from "wouter";
 import { storages, tasks, tgvio, type CacheStatus } from "../../api/admin";
 import { NumberRoll } from "../../components/NumberRoll";
 import { Sheet } from "../../components/Sheet";
@@ -14,29 +16,32 @@ import { PageHeader } from "./Form";
 import { ErrorState } from "../../components/ErrorState";
 import { rawMessage, reason } from "../../lib/errors";
 
-function Quota({ used, total }: { used: number; total: number }) {
-  const fraction = total ? used / total : 0;
-  const size = 168;
-  const stroke = 12;
-  const r = (size - stroke) / 2;
-  return (
-    <div className="relative grid place-items-center" style={{ width: size, height: size }}>
-      <svg width={size} height={size} className="-rotate-90">
-        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--line-strong)" strokeWidth={stroke} />
-        <motion.circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="var(--accent)" strokeWidth={stroke} strokeLinecap="round"
-          initial={{ pathLength: 0 }} animate={{ pathLength: fraction }} transition={{ type: "spring", stiffness: 40, damping: 16, delay: 0.2 }} />
-      </svg>
-      <div className="absolute text-center">
-        <p className="text-[30px] font-semibold tracking-[-0.03em]"><NumberRoll value={fraction * 100} format={n => n.toFixed(1)} />%</p>
-        <p className="text-[12px] text-muted">已用</p>
-      </div>
+const shortcuts=[
+  ["library","影视库",FilmSlateIcon],["private","扩展库",LockKeyIcon],
+  ["playback","字幕与弹幕",SubtitlesIcon],["resources","资源搜索",MagnifyingGlassIcon],
+] as const;
+
+function Quota({used,total,free}:{used:number;total:number;free:number}){
+  const percent=Math.min(100,Math.max(0,used/total*100));
+  return <div className="manage-quota">
+    <div className="flex items-center justify-between gap-3">
+      <h3 className="flex items-center gap-2 font-semibold"><HardDrivesIcon size={20}/>115 网盘</h3>
+      <span className="text-sm text-muted">剩余 {formatBytes(free)}</span>
     </div>
-  );
+    <div className="mt-4 flex flex-wrap items-baseline gap-2 tabular">
+      <strong className="text-[30px] font-semibold leading-none tracking-tight">{formatBytes(used)}</strong>
+      <span className="text-muted">/ {formatBytes(total)}</span>
+      <span className="ml-auto font-medium">{percent.toFixed(1)}%</span>
+    </div>
+    <div className="mt-4 h-2 overflow-hidden rounded-full bg-[var(--line-strong)]" role="meter" aria-label="网盘已用" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(percent)}>
+      <div className="h-full rounded-full bg-accent motion-safe:transition-[width]" style={{width:percent+"%"}}/>
+    </div>
+  </div>;
 }
 
 function Stat({ label, value, index }: { label: string; value: React.ReactNode; index: number }) {
   return (
-    <motion.div className="border-t border-line pt-3" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0, transition: { ...spring.snappy, delay: 0.1 + index * 0.04 } }}>
+    <motion.div className="min-w-0 break-words pt-4" initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0, transition: { ...spring.snappy, delay: 0.1 + index * 0.04 } }}>
       <p className="text-[12.5px] text-muted">{label}</p>
       <p className="mt-0.5 text-[20px] font-semibold tracking-tight tabular">{value}</p>
     </motion.div>
@@ -55,10 +60,11 @@ function Recycle() {
   const toggle = (item: RecycleItem): void => setSelected(state => { const next = new Set(state); if (next.has(item.id)) next.delete(item.id); else next.add(item.id); return next; });
   if (query.isError) return <ErrorState compact error={query.error} title="回收站暂时打不开" onRetry={() => query.refetch()} />;
   return (
-    <section>
+    <Panel title="115 回收站" icon={RecycleIcon} fold summary={query.isError?"读取失败":query.data?items.length+" 项"+(query.data.has_more?"以上":""):"读取中"}>
+      <div className="py-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="flex items-center gap-2 text-[17px] font-semibold tracking-tight"><RecycleIcon size={18} />115 回收站</h3>
+
           <p className="text-[12.5px] text-muted">{query.data ? `本页 ${items.length} 项，${formatBytes(query.data.page_bytes)}${query.data.has_more ? "，还有更多" : ""}` : "读取中"}</p>
         </div>
         <div className="flex gap-2">
@@ -82,7 +88,7 @@ function Recycle() {
                   style={{ "--i": index } as React.CSSProperties} onClick={() => toggle(item)}>
                   <span className={`grid size-5 shrink-0 place-items-center rounded-md transition-colors ${on ? "bg-accent text-accent-ink" : "hairline"}`}>{on && <CheckIcon size={12} weight="bold" />}</span>
                   <span className="min-w-0 flex-1 truncate text-[13.5px]">{item.name}</span>
-                  <span className="shrink-0 text-[12px] text-muted tabular">{formatBytes(item.size)}</span>
+                  <span className="shrink-0 text-sm text-muted tabular">{formatBytes(item.size)}</span>
                   <span className="hidden w-28 shrink-0 text-right text-[12px] text-faint tabular sm:block">{formatDate(item.deleted_at * 1000)}</span>
                 </button>
               </motion.li>
@@ -108,7 +114,7 @@ function Recycle() {
             }} />
         )}
       </AnimatePresence>
-    </section>
+    </div></Panel>
   );
 }
 
@@ -169,7 +175,7 @@ function LocalCacheCard() {
   const [busy, setBusy] = useState("");
   const [confirmBucket, setConfirmBucket] = useState("");
 
-  if (query.isError) return null;
+  if (query.isError) return <Panel title="本地缓存" icon={HardDrivesIcon} fold summary="读取失败"><ErrorState compact error={query.error} onRetry={()=>query.refetch()}/></Panel>;
   const data: CacheStatus | undefined = query.data;
   const maxBytes = (data?.policy.max_cache_mb ?? 2048) * 1024 * 1024;
   const overCap = !!data && maxBytes > 0 && data.total_bytes > maxBytes;
@@ -198,12 +204,10 @@ function LocalCacheCard() {
   };
 
   return (
-    <section>
+    <Panel title="本地缓存" icon={HardDrivesIcon} fold summary={data?(overCap?"超过上限 · ":"")+formatBytes(data.total_bytes):"读取中"}>
+      <div className="py-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="flex items-center gap-2 text-[17px] font-semibold tracking-tight">
-            <HardDrivesIcon size={18} />VPS 本地缓存治理
-          </h3>
           <p className="text-[12.5px] text-muted tabular">
             {data
               ? `缓存共 ${formatBytes(data.total_bytes)}（${data.total_files.toLocaleString()} 个文件）${disk ? ` · VPS 剩余 ${formatBytes(disk.free_bytes)} / ${formatBytes(disk.total_bytes)}` : ""}`
@@ -236,7 +240,7 @@ function LocalCacheCard() {
 
       {disk && disk.total_bytes > 0 && (
         <div className="mb-3 flex items-center gap-3 rounded-[12px] bg-surface px-3.5 py-2.5 hairline">
-          <span className="shrink-0 text-[12px] text-muted">宿主机磁盘</span>
+          <span className="shrink-0 text-sm text-muted">宿主机磁盘</span>
           <div className="h-2 flex-1 overflow-hidden rounded-full bg-[var(--hover)]">
             <div className={`h-full rounded-full transition-all ${diskRatio > 0.88 ? "bg-danger" : "bg-accent"}`} style={{ width: `${Math.round(diskRatio * 100)}%` }} />
           </div>
@@ -271,7 +275,7 @@ function LocalCacheCard() {
                         <button type="button" className="btn btn-ghost h-8 px-2 text-[12px]" onClick={() => setConfirmBucket("")}>取消</button>
                       </div>
                     ) : (
-                      <button type="button" disabled={!!busy} className="btn btn-ghost h-8 px-2.5 text-[12px] text-muted hover:text-danger" onClick={() => setConfirmBucket(b.id)}>
+                      <button type="button" disabled={!!busy} className="btn btn-ghost h-8 px-2.5 text-sm text-muted hover:text-danger" onClick={() => setConfirmBucket(b.id)}>
                         <TrashIcon size={14} />清空
                       </button>
                     )
@@ -290,7 +294,7 @@ function LocalCacheCard() {
           {data.policy.last_pruned_files ? ` · 删除 ${data.policy.last_pruned_files} 项，释放 ${formatBytes(data.policy.last_pruned_bytes ?? 0)}` : " · 无残留文件"}
         </p>
       ) : null}
-    </section>
+    </div></Panel>
   );
 }
 
@@ -318,9 +322,10 @@ export default function Overview() {
   const counters = Object.entries(stats.data?.counters ?? {}).sort(([a], [b]) => a.localeCompare(b));
   const state = Object.entries(stats.data?.state ?? {});
   return (
-    <div className="flex flex-col gap-10">
+    <div className="manage-overview">
       <PageHeader title="概览" detail={stats.data ? `运行 ${formatDuration(stats.data.uptime_seconds)}` : " "}>
         <button className="btn btn-line" onClick={() => {
+          void client.invalidateQueries({ queryKey: ["recycle"] });
           void client.invalidateQueries({ queryKey: ["tgvio-stats"] });
           void client.invalidateQueries({ queryKey: ["tgvio-cache"] });
           void client.invalidateQueries({ queryKey: ["storages"] });
@@ -343,9 +348,9 @@ export default function Overview() {
             <div className="flex min-w-0 items-start gap-2.5">
               <WarningCircleIcon size={20} weight="fill" className="mt-0.5 shrink-0 text-danger" />
               <div className="min-w-0">
-                <p className="text-[13.5px] font-semibold text-danger">存储连接异常（{broken} 个）</p>
-                <div className="mt-0.5 text-[12px] text-muted"><ReadNote query={mounts} /></div>
-                <p className="mt-0.5 truncate text-[12px] text-muted">
+                <p className="text-[15px] font-semibold text-danger">存储连接异常（{broken} 个）</p>
+                <div className="mt-0.5 text-sm text-muted"><ReadNote query={mounts} /></div>
+                <p className="mt-0.5 truncate text-sm text-muted">
                   {brokenMounts.map(m => `${m.mount_path}: ${m.status}`).join("；")}
                 </p>
               </div>
@@ -363,14 +368,14 @@ export default function Overview() {
                   ? <CheckCircleIcon size={20} weight="fill" className="mt-0.5 shrink-0 text-accent-text" />
                   : <HardDrivesIcon size={20} className="mt-0.5 shrink-0 text-muted" />}
               <div className="min-w-0">
-                <div className="text-[12px] text-muted"><ReadNote query={mounts} /></div>
-                <p className="text-[13.5px] font-semibold text-ink">
+                <div className="text-sm text-muted"><ReadNote query={mounts} /></div>
+                <p className="text-[15px] font-semibold text-ink">
                   {enabledMounts.length ? "已启用挂载均在线" : "未配置已启用的存储"}
                 </p>
-                <p className="mt-0.5 truncate text-[12px] text-muted">
+                <p className="mt-0.5 truncate text-sm text-muted">
                   {lowSpace
                     ? `网盘剩余空间偏低，仅剩 ${formatBytes(space?.free_bytes ?? 0)}，可检查回收站`
-                    : enabledMounts.length ? `${enabledMounts.length} 个挂载 · 不代表已重新验证 Cookie` : "可前往存储管理启用或添加挂载"}
+                    : enabledMounts.length ? `${enabledMounts.length} 个在线 · 共 ${list.length} 个挂载` : "请添加或启用存储"}
                 </p>
               </div>
             </div>
@@ -381,17 +386,17 @@ export default function Overview() {
           <div className="flex min-w-0 items-start gap-2.5">
             <CloudArrowDownIcon size={20} className={`mt-0.5 shrink-0 ${runningOffline > 0 ? "text-accent-text" : "text-muted"}`} />
             <div className="min-w-0">
-              <p className="text-[13.5px] font-semibold text-ink tabular">
+              <p className="text-[15px] font-semibold text-ink tabular">
                 {offlineUndone.dataUpdatedAt
                   ? (runningOffline > 0 ? `离线下载队列待处理 ${runningOffline} 项` : "离线下载队列空闲")
                   : (offlineUndone.isError ? "离线下载队列暂不可用" : "正在读取离线下载队列")}
               </p>
-              <div className="mt-0.5 text-[12px] text-muted"><ReadNote query={offlineUndone} /></div>
-              <div className="mt-0.5 text-[12px] text-muted">
+              <div className="mt-0.5 text-sm text-muted"><ReadNote query={offlineUndone} /></div>
+              <div className="mt-0.5 text-sm text-muted">
                 <ReadNote query={offlineDone} />
                 <p className="truncate">
                   {offlineDone.dataUpdatedAt
-                    ? (recentDoneOffline.length ? `最近结束：${recentDoneOffline[0].name}` : "暂无近期离线完成记录")
+                    ? (recentDoneOffline.length ? `最近结束：${recentDoneOffline[0].name}` : "暂无完成记录")
                     : (offlineDone.isError ? "近期离线完成记录暂不可用" : "正在读取近期离线完成记录")}
                 </p>
               </div>
@@ -403,28 +408,27 @@ export default function Overview() {
         </div>
       </section>
 
-      <section className="grid items-center gap-8 md:grid-cols-[auto_minmax(0,1fr)]">
-        {space?.total_bytes ? <Quota used={space.used_bytes ?? 0} total={space.total_bytes} /> : (
-          <div className="grid size-[168px] place-items-center rounded-full text-center text-[12.5px] text-muted hairline">{space?.error ?? (stats.isError ? "统计接口不可用" : "读取中")}</div>
-        )}
-        <div className="grid grid-cols-2 gap-x-8 gap-y-5 lg:grid-cols-4">
-          <Stat index={0} label="网盘总量" value={space?.total_bytes ? formatBytes(space.total_bytes) : "-"} />
-          <Stat index={1} label="已用" value={space?.used_bytes ? formatBytes(space.used_bytes) : "-"} />
-          <Stat index={2} label="剩余" value={space?.free_bytes ? formatBytes(space.free_bytes) : "-"} />
-          <Stat index={3} label="存储挂载" value={<>{mounts.data ? list.length : "-"}{broken ? <span className="ml-2 text-[13px] font-medium text-danger">{broken} 异常</span> : null}</>} />
+      <div className="manage-primary">
+        {space?.total_bytes ? <Quota total={space.total_bytes} used={space.used_bytes??0} free={space.free_bytes??Math.max(0,space.total_bytes-(space.used_bytes??0))}/> :
+          <div className="manage-quota"><h3 className="flex items-center gap-2 font-semibold"><HardDrivesIcon size={20}/>115 网盘</h3>
+            <p className="mt-4 text-muted">{space?.error || (stats.isPending?"读取中…":"容量暂不可用")}</p>
+          </div>}
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {shortcuts.map(([path,name,Glyph])=><Link key={path} href={settingsPath(path)} className="manage-quick">
+            <Glyph size={22} weight="duotone"/><span>{name}</span><ArrowUpRightIcon className="ml-auto" size={15}/>
+          </Link>)}
         </div>
-      </section>
-
+      </div>
+      <h3 className="mt-3 text-lg font-semibold">统计与维护</h3>
       {(counters.length > 0 || state.length > 0) && (
-        <section>
-          <h3 className="mb-3 text-[17px] font-semibold tracking-tight">115 访问统计</h3>
-          <div className="grid grid-cols-2 gap-x-8 gap-y-5 sm:grid-cols-3 lg:grid-cols-4">
+        <Panel title="115 访问统计" icon={ChartBarIcon} fold summary={counters.length+state.length+" 项"}>
+          <div className="grid grid-cols-2 gap-x-8 gap-y-5 pb-5 sm:grid-cols-3 lg:grid-cols-4">
             {counters.map(([key, value], index) => <Stat key={key} index={index} label={key} value={<NumberRoll value={value} format={n => Math.round(n).toLocaleString()} />} />)}
             {state.map(([key, value], index) => (
               <Stat key={key} index={counters.length + index} label={key} value={<span className="text-[14px] font-medium">{typeof value === "object" ? JSON.stringify(value) : String(value)}</span>} />
             ))}
           </div>
-        </section>
+        </Panel>
       )}
 
       <LocalCacheCard />

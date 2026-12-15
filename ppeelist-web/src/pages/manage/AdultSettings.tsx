@@ -1,28 +1,16 @@
 import {
-  BroomIcon, FolderPlusIcon, FolderSimpleIcon, KeyIcon, LockKeyIcon, XIcon,
+  BroomIcon, FolderPlusIcon, FolderSimpleIcon, KeyIcon, LockKeyIcon, SlidersHorizontalIcon, DatabaseIcon, WrenchIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { adultAdmin, type AdultAdminConfig } from "../../api/adult";
 import { shortsAdmin } from "../../api/shorts";
 import { FolderPicker } from "../../components/Dialogs";
 import { ErrorState } from "../../components/ErrorState";
-import { NumberRoll } from "../../components/NumberRoll";
 import { Sheet } from "../../components/Sheet";
 import { toast } from "../../stores/toast";
 
-function Row({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-3 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
-      <div className="min-w-0">
-        <p className="text-[14px] font-medium">{title}</p>
-        {hint && <p className="mt-0.5 max-w-[54ch] text-[12.5px] leading-relaxed text-muted">{hint}</p>}
-      </div>
-      <div className="shrink-0">{children}</div>
-    </div>
-  );
-}
-
+import { LibraryHeading,Metric,Panel,Row,Help } from "./Sections";
 export default function AdultSettings() {
   const client = useQueryClient();
   const query = useQuery({
@@ -49,7 +37,7 @@ export default function AdultSettings() {
     try { return localStorage.getItem("ppeelist:adult-continue-watching") === "1"; } catch { return false; }
   });
 
-  if (query.isError) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
+  if (query.isError) return <ErrorState className="overflow-x-clip" error={query.error} onRetry={() => query.refetch()} />;
   if (!query.data) return <div className="skeleton h-48 rounded-[var(--radius-sheet)]" />;
 
   const { config, stats } = query.data;
@@ -101,41 +89,17 @@ export default function AdultSettings() {
   };
 
   return (
-    <div>
-      {/* Header & master switch */}
-      <div className="flex items-start gap-4">
-        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-surface text-accent-text hairline">
-          <LockKeyIcon size={20} weight="fill" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="text-[16px] font-semibold">扩展媒体库</h2>
-          <p className="mt-0.5 max-w-[60ch] text-[12.5px] leading-relaxed text-muted">
-            与普通影视库完全隔离的独立媒体空间：独立目录、自动番号刮削、访问口令与进度隔离，不会出现在普通片库、继续观看、全局搜索或外链分享中。
-          </p>
-        </div>
-        <button type="button" role="switch" aria-checked={config.enabled} aria-label="启用私密片库" className="switch mt-1 shrink-0"
-          onClick={() => void save({ enabled: !config.enabled }, config.enabled ? "已关闭私密片库" : "已开启私密片库")} />
-      </div>
 
-      {/* Stats */}
-      <div className="mt-6 grid grid-cols-3 gap-3">
-        <div className="rounded-[var(--radius-tile)] bg-accent-soft px-4 py-3.5">
-          <p className="text-[12px] text-muted">已收录影片</p>
-          <p className="mt-1 text-[22px] font-semibold tabular"><NumberRoll value={stats.total} /></p>
-        </div>
-        <div className="rounded-[var(--radius-tile)] bg-surface px-4 py-3.5 hairline">
-          <p className="text-[12px] text-muted">已自动刮削</p>
-          <p className="mt-1 text-[22px] font-semibold tabular"><NumberRoll value={stats.scraped} /></p>
-        </div>
-        <div className="rounded-[var(--radius-tile)] bg-surface px-4 py-3.5 hairline">
-          <p className="text-[12px] text-muted">已索引演员</p>
-          <p className="mt-1 text-[22px] font-semibold tabular"><NumberRoll value={stats.actors} /></p>
-        </div>
-      </div>
-
-      <div className="mt-4 divide-y divide-line">
-        {/* Paths */}
-        <Row title="独立生效目录（长视频）" hint="只扫描和展示这些路径下的长视频，普通影视库和 TMDB 会自动跳过这些目录。添加目录后会在后台全自动扫描并刮削。">
+    <div className="manage-stack">
+      <LibraryHeading label="启用扩展库" enabled={config.enabled} help="独立管理目录、访问密码和进度。普通影视库、搜索和分享不会显示这些内容。"
+        toggle={()=>void save({enabled:!config.enabled},config.enabled?"已关闭私密片库":"已开启私密片库")}>
+        <Metric label="收录影片">{stats.total}</Metric>
+        <Metric label="已刮削">{stats.scraped}</Metric>
+        <Metric label="已索引演员">{stats.actors}</Metric>
+      </LibraryHeading>
+      <Panel title="媒体目录" icon={FolderSimpleIcon}>
+        <div className="manage-root">
+        <Row title="长视频" hint="添加后自动扫描并刮削，普通影视库会跳过这些目录。">
           <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setTarget("/"); setPicking("long"); }}>
             <FolderPlusIcon size={15} />添加目录
           </button>
@@ -143,7 +107,7 @@ export default function AdultSettings() {
         {paths.length > 0 && (
           <div className="flex flex-wrap gap-2 py-3">
             {paths.map(p => (
-              <span key={p} className="inline-flex items-center gap-1.5 rounded-[10px] bg-surface px-3 py-1.5 text-[13px] hairline">
+              <span key={p} className="manage-path inline-flex items-center gap-1.5 rounded-[10px] bg-surface px-3 py-1.5 text-[13px] hairline">
                 <FolderSimpleIcon size={15} weight="duotone" className="text-accent-text" />
                 <span className="font-mono text-[12.5px]">{p}</span>
                 <button className="ml-1 text-faint hover:text-danger" aria-label={`移除 ${p}`} onClick={() => removePath(p)}>
@@ -154,16 +118,18 @@ export default function AdultSettings() {
           </div>
         )}
 
-        {/* Shorts roots */}
-        <Row title="短视频生效目录" hint="供私密片库「短视频」分区限速索引（自动解析 TGVIO manifest.json 与合集，默认 /115/Yello/短视频）。">
-          <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setTarget("/"); setPicking("shorts"); }}>
+        {!paths.length && <p className="text-sm text-muted">未添加目录</p>}
+        </div>
+        <div className="manage-root">
+        <Row title="短视频" hint="单独建立短视频索引，支持识别合集。">
+          <button disabled={!shortsQuery.data || shortsQuery.isError} className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setTarget("/"); setPicking("shorts"); }}>
             <FolderPlusIcon size={15} />添加目录
           </button>
         </Row>
         {shortsPaths.length > 0 && (
           <div className="flex flex-wrap gap-2 py-3">
             {shortsPaths.map(p => (
-              <span key={p} className="inline-flex items-center gap-1.5 rounded-[10px] bg-surface px-3 py-1.5 text-[13px] hairline">
+              <span key={p} className="manage-path inline-flex items-center gap-1.5 rounded-[10px] bg-surface px-3 py-1.5 text-[13px] hairline">
                 <FolderSimpleIcon size={15} weight="duotone" className="text-accent-text" />
                 <span className="font-mono text-[12.5px]">{p}</span>
                 <button className="ml-1 text-faint hover:text-danger" aria-label={`移除 ${p}`} onClick={() => void removeShortsPath(p)}>
@@ -174,8 +140,12 @@ export default function AdultSettings() {
           </div>
         )}
 
-        {/* Independent Vault Password */}
-        <Row title="独立访问密码" hint={config.password_enabled
+        {shortsQuery.isError ? <ErrorState compact error={shortsQuery.error} onRetry={()=>shortsQuery.refetch()}/> :
+          !shortsPaths.length && <p className="text-sm text-muted">{shortsQuery.isPending?"读取中…":"未添加目录"}</p>}
+        </div>
+      </Panel>
+      <Panel title="访问保护" icon={LockKeyIcon}>
+        <Row title="独立访问密码" status={config.password_enabled?"已开启":config.password_set?"已暂停":"未设置"} hint={config.password_enabled
           ? "已开启密码保护。每次关闭或离开私密片库，重新打开时都需要输入密码。"
           : config.password_set
             ? "已暂停密码保护（已保存的密码仍保留，随时可重新开启）。"
@@ -215,7 +185,15 @@ export default function AdultSettings() {
             <button type="submit" className="btn btn-primary h-10 shrink-0 px-4" disabled={!pwdDraft.trim()}>保存并开启</button>
           </form>
         )}
+        {/* Stealth mode */}
+        <Row title="隐身入口模式" hint={<>默认开启：隐藏顶栏、手机底栏与搜索面板中的显式入口。日常可通过【长按「影院 / 片库」图标 5 秒】、【长按 5 秒或连点 3 次「片库」标题 / 左上角图标】或在搜索框输入 <span className="font-mono">//</span> 回车直接进入（直达路径 <span className="font-mono">/@space</span>）。</>}>
+          <button type="button" role="switch" aria-checked={config.hide_nav} aria-label="隐身入口模式" className="switch"
+            onClick={() => void save({ hide_nav: !config.hide_nav }, config.hide_nav ? "已显示顶栏扩展入口" : "已启用无痕隐身入口")} />
+        </Row>
 
+
+      </Panel>
+      <Panel title="显示与自动整理" icon={SlidersHorizontalIcon} fold>
         {/* Continue Watching toggle (default OFF) */}
         <Row title="显示继续观看" hint="在私密片库顶部显示紧凑版继续观看条（默认关闭，也可在私密片库顶栏随时开关与清空）。">
           <button type="button" role="switch"
@@ -227,12 +205,6 @@ export default function AdultSettings() {
               try { localStorage.setItem("ppeelist:adult-continue-watching", next ? "1" : "0"); } catch { /* ignore */ }
               toast.info(next ? "已显示继续观看" : "已隐藏继续观看");
             }} />
-        </Row>
-
-        {/* Stealth mode */}
-        <Row title="隐身入口模式" hint={<>默认开启：隐藏顶栏、手机底栏与搜索面板中的显式入口。日常可通过【长按「影院 / 片库」图标 5 秒】、【长按 5 秒或连点 3 次「片库」标题 / 左上角图标】或在搜索框输入 <span className="font-mono">//</span> 回车直接进入（直达路径 <span className="font-mono">/@space</span>）。</>}>
-          <button type="button" role="switch" aria-checked={config.hide_nav} aria-label="隐身入口模式" className="switch"
-            onClick={() => void save({ hide_nav: !config.hide_nav }, config.hide_nav ? "已显示顶栏扩展入口" : "已启用无痕隐身入口")} />
         </Row>
 
         {/* Aspect ratio */}
@@ -254,19 +226,19 @@ export default function AdultSettings() {
         </Row>
 
         {/* Auto rename */}
-        <Row title="自动整理与命名" hint="有新增或刮削完成后，自动清理广告垃圾文件并将主视频与目录标准化命名为「[演员] 番号 [标签]」。">
+        <Row title="自动整理与命名" status="会删除广告文件并重命名视频和目录" hint="有新增或刮削完成后，自动清理广告垃圾文件并将主视频与目录标准化命名为「[演员] 番号 [标签]」。">
           <button type="button" role="switch" aria-checked={config.auto_rename} aria-label="自动整理与命名" className="switch"
             onClick={() => void save({ auto_rename: !config.auto_rename }, config.auto_rename ? "已关闭自动整理命名" : "已开启自动整理命名")} />
         </Row>
 
+      </Panel>
+      <Panel title="刮削服务与账号" icon={DatabaseIcon} fold>
         {/* Optional JavDB Host Selector & Account Pool */}
         <div className="py-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <p className="text-[14px] font-medium">JavDB 镜像选线与账号池（可选增强）</p>
-              <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">
-                当前节点：<span className="font-mono">{config.javdb_host || "https://jdforrepam.com（默认镜像）"}</span>；添加免费账号后可解锁纯 JSON 磁力、官方预告片与 TOP250 榜单。
-              </p>
+              <p className="text-[14px] font-medium">JavDB 镜像与账号</p>
+              <p className="mt-1 break-all text-sm text-muted">{config.javdb_host || "使用默认镜像"}</p>
             </div>
             <button type="button" className="btn btn-line h-8 shrink-0 px-3 text-[12.5px]" disabled={probingHost}
               onClick={() => {
@@ -327,8 +299,7 @@ export default function AdultSettings() {
 
         {/* Optional Scrape Proxy for MGS */}
         <div className="py-5">
-          <p className="text-[14px] font-medium">可选刮削代理（补全 MGS 素人番号）</p>
-          <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">SIRO / 374IMGN / 420HOI 等 MGS 番号在非日本 IP 会被 403 拦截；填入日本 HTTP/SOCKS5 代理即可补齐官方封面与演员。</p>
+          <p className="font-medium">刮削代理<Help label="刮削代理">用于补全 MGS 封面与演员，支持 HTTP 和 SOCKS5。</Help></p>
           <div className="mt-3 flex gap-2">
             <input className="field h-9 font-mono text-[12.5px]" value={proxyDraft ?? config.scrape_proxy ?? ""}
               onChange={e => setProxyDraft(e.target.value)} placeholder="http://127.0.0.1:7890 或 socks5://..." />
@@ -341,8 +312,7 @@ export default function AdultSettings() {
 
         {/* Optional MetaTube */}
         <div className="py-5">
-          <p className="text-[14px] font-medium">可选外部 MetaTube 接口</p>
-          <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">留空则直接使用内置自动刮削器；如果你自建了 MetaTube 服务，可填在这里优先使用。</p>
+          <p className="font-medium">MetaTube 接口<Help label="MetaTube 接口">留空时使用内置刮削器。</Help></p>
           <div className="mt-3 grid gap-2 sm:grid-cols-2">
             <input className="field h-9 font-mono text-[12.5px]" value={mtUrl ?? config.metatube_url}
               onChange={e => setMtUrl(e.target.value)} placeholder="http://127.0.0.1:8080" />
@@ -357,9 +327,11 @@ export default function AdultSettings() {
           </div>
         </div>
 
-        {/* Reset cache */}
+      </Panel>
+      <Panel title="缓存维护" icon={WrenchIcon} fold>
         <Row title="清空私密刮削缓存" hint="清空本地私密元数据和封面缓存，不影响网盘里的任何真实视频文件。">
           <button className="btn btn-line h-9 px-3.5 text-[13px] text-danger" onClick={async () => {
+            if(!window.confirm("清空扩展库的刮削资料与封面缓存？网盘文件将保留。"))return;
             try {
               const r = await adultAdmin.reset();
               void client.invalidateQueries({ queryKey: ["adult-admin"] });
@@ -370,7 +342,7 @@ export default function AdultSettings() {
             <BroomIcon size={15} />清空缓存
           </button>
         </Row>
-      </div>
+      </Panel>
 
       <Sheet open={picking !== null} onClose={() => setPicking(null)} width={520} title={picking === "shorts" ? "选择短视频目录" : "选择私密片库目录"}
         footer={<><button className="btn btn-ghost" onClick={() => setPicking(null)}>取消</button>

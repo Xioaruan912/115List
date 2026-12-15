@@ -1,5 +1,5 @@
 import {
-  ArrowsClockwiseIcon, BellSimpleIcon, BroomIcon, CheckIcon, FilmSlateIcon, FolderPlusIcon, FolderSimpleIcon, ImageIcon, KeyIcon, MagnifyingGlassIcon, PaperPlaneTiltIcon, PlugsConnectedIcon, TextAlignLeftIcon, XIcon,
+  ArrowsClockwiseIcon, BellSimpleIcon, BroomIcon, CheckIcon, FilmSlateIcon, WrenchIcon, FolderPlusIcon, FolderSimpleIcon, ImageIcon, KeyIcon, MagnifyingGlassIcon, PaperPlaneTiltIcon, PlugsConnectedIcon, TextAlignLeftIcon, XIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
@@ -10,10 +10,9 @@ import { posterAdmin, posters, type PosterLanguage, type PosterSettings as Setti
 import { subtitleAdmin } from "../../api/subtitles";
 import { FolderPicker } from "../../components/Dialogs";
 import { LibraryStrmSheet } from "../../components/LibraryStrmSheet";
-import { ResourceSettings } from "./ResourceSettings";
+import { Help, LibraryHeading, Metric, Panel, Row } from "./Sections";
 import { ErrorState } from "../../components/ErrorState";
 import { Sheet } from "../../components/Sheet";
-import { NumberRoll } from "../../components/NumberRoll";
 import { reason } from "../../lib/errors";
 import { formatBytes } from "../../lib/format";
 import { spring } from "../../lib/motion";
@@ -28,18 +27,6 @@ import { useUi } from "../../stores/ui";
  */
 
 const LANGUAGES: [PosterLanguage, string][] = [["zh-CN", "简体中文"], ["zh-TW", "繁體中文"], ["en-US", "English"], ["ja-JP", "日本語"]];
-
-function Row({ title, hint, children }: { title: string; hint?: ReactNode; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-3 py-5 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
-      <div className="min-w-0">
-        <p className="text-[14px] font-medium">{title}</p>
-        {hint && <p className="mt-0.5 max-w-[52ch] text-[12.5px] leading-relaxed text-muted">{hint}</p>}
-      </div>
-      <div className="shrink-0">{children}</div>
-    </div>
-  );
-}
 
 /**
  * 射手网 (assrt.net) token for the player's 在线搜索字幕: write-only like the
@@ -56,10 +43,12 @@ function SubtitleTokenRow() {
     try { const { quota } = await subtitleAdmin.test(); setState({ kind: "ok", text: `连接正常，本分钟还能查 ${quota} 次` }); }
     catch (error) { setState({ kind: "bad", text: reason(error) }); }
   };
+  if (query.isError) return <ErrorState compact error={query.error} onRetry={()=>query.refetch()}/>;
+  if (query.isPending) return <div role="status" aria-label="读取中" className="skeleton my-3 h-16 rounded-xl"/>;
   const data = query.data;
   return (
     <>
-      <Row title="射手网字幕令牌" hint={data?.token_set
+      <Row title="射手网字幕令牌" status={data?.token_set?"已配置":"未配置"} hint={data?.token_set
         ? <>已设置，末尾 <span className="font-mono">{data.token_hint}</span>。播放器的字幕菜单里会出现「在线搜索字幕」。</>
         : <>在 <a className="underline" href="https://assrt.net/usercp.php" target="_blank" rel="noreferrer">assrt.net 用户面板</a> 免费注册后复制令牌。每分钟最多查 20 次。</>}>
         <div className="flex flex-wrap items-center gap-2">
@@ -133,10 +122,12 @@ function DanmakuSettingsSection() {
     }
   };
 
+  if (query.isError) return <ErrorState compact error={query.error} onRetry={()=>query.refetch()}/>;
+  if (query.isPending) return <div role="status" aria-label="读取中" className="skeleton my-3 h-16 rounded-xl"/>;
   return (
     <>
       <Row
-        title="内置弹幕服务"
+        title="内置弹幕服务" status={st?.custom_api_url?"自定义源":st?.bilibili_enabled?"已接入哔哩哔哩":undefined}
         hint={st
           ? [
               st.custom_api_url ? "已接自定义聚合源" : "",
@@ -287,10 +278,12 @@ function AutoSubtitleAndNotifySection() {
     st?.webhook_set ? `Webhook (${st.webhook_hint})` : "",
   ].filter(Boolean).join(" · ");
 
+  if (query.isError) return <ErrorState compact error={query.error} onRetry={()=>query.refetch()}/>;
+  if (query.isPending) return <div role="status" aria-label="读取中" className="skeleton my-3 h-16 rounded-xl"/>;
   return (
     <>
       <Row
-        title="入库自动配齐中文字幕"
+        title="自动匹配中文字幕" status={subQuery.data && !subQuery.data.token_set?"请先配置射手网令牌":undefined}
         hint={subQuery.data?.token_set
           ? "追番或自动整理完成新影片后，若同目录缺少中文字幕，后台低频自动匹配并保存最优双语/简中字幕。"
           : "需先在上方填写射手网字幕令牌后生效。"}
@@ -307,7 +300,7 @@ function AutoSubtitleAndNotifySection() {
       </Row>
 
       <Row
-        title="消息推送与状态提醒"
+        title="消息推送" status={channelSummary || "未配置渠道"}
         hint={channelSummary
           ? `已配置：${channelSummary}。在追剧新集就绪、想看蹲守命中或 115 状态异常时推送手机通知。`
           : "支持 iOS Bark、Telegram Bot 与飞书/钉钉/通用 Webhook，仅在关键入库或网盘异常时提醒。"}
@@ -449,14 +442,13 @@ function AutoSubtitleAndNotifySection() {
   );
 }
 
-function Stat({ label, value, index, accent = false }: { label: string; value: ReactNode; index: number; accent?: boolean }) {
-  return (
-    <motion.div className={`rounded-[var(--radius-tile)] px-4 py-3.5 ${accent ? "bg-accent-soft" : "bg-surface hairline"}`}
-      initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.soft, delay: 0.08 + index * 0.05 }}>
-      <p className="text-[12.5px] text-muted">{label}</p>
-      <p className="mt-1 text-[26px] font-semibold leading-none tracking-[-0.03em] tabular">{value}</p>
-    </motion.div>
-  );
+
+export function PlaybackSettings(){
+  return <section className="manage-panel manage-services">
+    <SubtitleTokenRow />
+    <DanmakuSettingsSection />
+    <AutoSubtitleAndNotifySection />
+  </section>
 }
 
 /** A button that asks once more before doing something it cannot undo. */
@@ -490,13 +482,12 @@ function PathsEditor({ paths, onSave }: { paths: string[]; onSave: (paths: strin
   const [target, setTarget] = useState("/");
   return (
     <div className="py-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-8">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <p className="text-[14px] font-medium">生效目录</p>
-          <p className="mt-0.5 max-w-[52ch] text-[12.5px] leading-relaxed text-muted">影视库只在这些文件夹（含子文件夹）里生效：海报、剧集详情、整理、片库、片名搜索、视频缩略图。别的地方保持普通网盘的样子。可以加多个。</p>
+          <p className="font-medium">生效目录<Help label="生效目录">包含子目录。未选中的文件夹仅显示普通文件。</Help></p>
         </div>
         <div className="flex shrink-0 gap-2">
-          <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setTarget("/"); setPicking(true); }}><FolderPlusIcon size={15} />增加目录</button>
+          <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => { setTarget("/"); setPicking(true); }}><FolderPlusIcon size={15} />添加目录</button>
           <button className="btn btn-ghost h-9 px-3 text-[13px]" onClick={() => setLines(lines === null ? paths.join("\n") : null)}><TextAlignLeftIcon size={15} />{lines === null ? "按行编辑" : "收起"}</button>
         </div>
       </div>
@@ -506,7 +497,7 @@ function PathsEditor({ paths, onSave }: { paths: string[]; onSave: (paths: strin
             <AnimatePresence initial={false}>
               {paths.map(path => (
                 <motion.li key={path} layout initial={{ opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.6, transition: { duration: 0.16 } }} transition={spring.pop}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft py-1.5 pl-3 pr-1.5 text-[13px] font-medium">
+                  className="manage-path inline-flex items-center gap-1.5 rounded-xl bg-accent-soft py-1.5 pl-3 pr-1.5 text-[13px] font-medium">
                   <FolderSimpleIcon size={14} weight="fill" className="text-accent-text" />
                   <span className="font-mono text-[12.5px]">{path === "/" ? "/（全部）" : path}</span>
                   <button className="grid size-6 place-items-center rounded-full text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink" aria-label={`移除 ${path}`}
@@ -567,37 +558,21 @@ export default function PosterSettings() {
   };
 
   if (query.isPending) return <div className="space-y-3">{[0, 1, 2, 3].map(i => <div key={i} className="skeleton h-20 rounded-xl" />)}</div>;
-  if (query.isError) return <ErrorState error={query.error} onRetry={() => query.refetch()} />;
+  if (query.isError) return <ErrorState className="overflow-x-clip" error={query.error} onRetry={() => query.refetch()} />;
   const data = query.data;
   const { config, stats } = data;
   const unmatched = stats.unmatched ?? [];
 
   return (
-    <div>
-      {/* Header: what this is, whether it is on, whether TMDB answers. */}
-      <motion.section className="relative overflow-hidden rounded-[var(--radius-sheet)] bg-surface px-5 py-5 hairline sm:px-6"
-        initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={spring.soft}>
-        <div className="pointer-events-none absolute -right-10 -top-16 size-56 rounded-full bg-[radial-gradient(closest-side,var(--accent-soft),transparent)]" />
-        <div className="relative flex items-start gap-4">
-          <motion.span className="grid size-12 shrink-0 place-items-center rounded-2xl bg-accent text-accent-ink"
-            initial={{ rotate: -20, scale: 0.6 }} animate={{ rotate: 0, scale: 1 }} transition={{ ...spring.pop, delay: 0.1 }}>
-            <FilmSlateIcon size={24} weight="fill" />
-          </motion.span>
-          <div className="min-w-0 flex-1">
-            <h2 className="text-[18px] font-semibold tracking-tight">影视库</h2>
-            <p className="mt-0.5 max-w-[56ch] text-[13px] leading-relaxed text-muted">按文件夹和视频的名字到 TMDB 认出电影和剧集：海报、剧照、简介、剧集详情、片库、整理命名都靠它。只在下面的生效目录里起作用，只请求 TMDB，不碰 115。</p>
-          </div>
-          <button type="button" role="switch" aria-checked={config.enabled} aria-label="启用影视库" className="switch mt-1 shrink-0"
-            onClick={() => void save({ config: { ...config, enabled: !config.enabled } }, config.enabled ? "已关闭影视库" : "已打开影视库")} />
-        </div>
-      </motion.section>
 
-      <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <Stat index={0} accent label="已配上" value={<NumberRoll value={stats.matched} />} />
-        <Stat index={1} label="手动指定" value={<NumberRoll value={stats.manual} />} />
-        <Stat index={2} label="没配上" value={<NumberRoll value={stats.none} />} />
-        <Stat index={3} label="图片缓存" value={<><NumberRoll value={stats.images} /><span className="ml-1.5 text-[13px] font-normal text-muted">{formatBytes(stats.image_bytes)}</span></>} />
-      </div>
+    <div className="manage-stack">
+      <LibraryHeading label="启用影视库" help="按文件名和目录名从 TMDB 匹配电影和剧集，仅对下方目录生效。" enabled={config.enabled}
+        toggle={()=>void save({config:{...config,enabled:!config.enabled}},config.enabled?"已关闭影视库":"已打开影视库")}>
+        <Metric label="已匹配">{stats.matched}</Metric>
+        <Metric label="手动指定">{stats.manual}</Metric>
+        <Metric label="未匹配">{stats.none}</Metric>
+        <Metric label="图片缓存">{stats.images} <span className="ml-2 text-sm font-normal text-muted">{formatBytes(stats.image_bytes)}</span></Metric>
+      </LibraryHeading>
       <AnimatePresence>
         {stats.pending > 0 && (
           <motion.p className="mt-3 flex items-center gap-2 text-[12.5px] text-muted" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}>
@@ -606,9 +581,9 @@ export default function PosterSettings() {
         )}
       </AnimatePresence>
 
-      <div className="mt-2 divide-y divide-[var(--line)]">
+      <Panel title="目录与识别" icon={FilmSlateIcon}>
         <PathsEditor paths={config.paths ?? ["/"]} onSave={paths => save({ config: { ...config, paths } }, "已保存生效目录")} />
-        <Row title="TMDB 令牌" hint={data.token_set ? <>已设置，末尾 <span className="font-mono">{data.token_hint}</span>。只存在服务器上，不会再显示。</> : "在 themoviedb.org 的 设置 › API 里申请，填「API 读取访问令牌」或 API 密钥都行。"}>
+        <Row title="TMDB 令牌" status={data.token_set?"已配置"+(data.token_hint?" · "+data.token_hint:""):"未配置"} hint={data.token_set ? <>已设置，末尾 <span className="font-mono">{data.token_hint}</span>。只存在服务器上，不会再显示。</> : "在 themoviedb.org 的 设置 › API 里申请，填「API 读取访问令牌」或 API 密钥都行。"}>
           <div className="flex flex-wrap items-center gap-2">
             <button className="btn btn-line h-9 px-3.5 text-[13px]" disabled={!data.token_set || test.state === "busy"} onClick={() => void runTest()}>
               <AnimatePresence mode="popLayout" initial={false}>
@@ -640,13 +615,8 @@ export default function PosterSettings() {
             </motion.form>
           )}
         </AnimatePresence>
-
-        <SubtitleTokenRow />
-        <DanmakuSettingsSection />
-        <AutoSubtitleAndNotifySection />
-
-        <Row title="语言" hint="片名和简介用哪种语言。换了以后会重新匹配（手动选的保留）。">
-          <div className="grid grid-cols-4 rounded-[12px] bg-surface p-1 hairline" role="radiogroup">
+        <Row title="资料语言" hint="片名和简介用哪种语言。换了以后会重新匹配（手动选的保留）。">
+          <div className="grid grid-cols-4 rounded-[12px] bg-surface p-1 hairline" role="radiogroup" aria-label="资料语言">
             {LANGUAGES.map(([value, label]) => {
               const active = config.language === value;
               return (
@@ -661,43 +631,19 @@ export default function PosterSettings() {
           </div>
         </Row>
 
-        <Row title="海报也跟着封面模糊" hint="打开「模糊封面」时，海报和剧照也先模糊，悬停或长按才清楚。海报是公开图片，默认不模糊。">
+        <Row title="同步模糊海报" hint="打开「模糊封面」时，海报和剧照也先模糊，悬停或长按才清楚。海报是公开图片，默认不模糊。">
           <button type="button" role="switch" aria-checked={config.blur} aria-label="海报也跟着封面模糊" className="switch"
             onClick={() => void save({ config: { ...config, blur: !config.blur } }, config.blur ? "海报不再模糊" : "海报会跟着封面模糊")} />
         </Row>
-
-        <Row title="重新匹配" hint="改过文件夹名，或者 TMDB 新上了资料时用。手动选的海报不受影响。">
-          <div className="flex flex-wrap gap-2">
-            <SureButton label={`没配上的 ${stats.none} 个`} sure="确定重找" icon={<MagnifyingGlassIcon size={15} />} disabled={!stats.none}
-              onRun={async () => { const r = await posterAdmin.reset("none"); apply(r.settings); toast.success("会重新查找", `${r.cleared} 个名字`); }} />
-            <SureButton label="全部重新匹配" sure="确定全部重来" icon={<ArrowsClockwiseIcon size={15} />}
-              onRun={async () => { const r = await posterAdmin.reset("auto"); apply(r.settings); toast.success("已清空自动匹配", `${r.cleared} 个，打开文件夹时重新匹配`); }} />
-          </div>
-        </Row>
-
-        <Row title="图片缓存" hint="下载过的海报和剧照存在服务器上，之后不再请求 TMDB。清掉后会按需重新下载。">
-          <SureButton label={`清空 ${formatBytes(stats.image_bytes)}`} sure="确定清空" icon={<BroomIcon size={15} />} disabled={!stats.images}
-            onRun={async () => { const r = await posterAdmin.reset("images"); apply(r.settings); toast.success("已清空图片缓存", `${r.cleared} 张`); }} />
-        </Row>
-
-        <Row title="STRM 媒体库导出" hint="零网盘请求导出 .strm 与 .nfo 目录树，供 Infuse、VidHub、Emby / Jellyfin 直接挂载。">
-          <button type="button" className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => setStrmOpen(true)}>
-            打开导出面板
-          </button>
-        </Row>
-      </div>
-      <LibraryStrmSheet open={strmOpen} onClose={() => setStrmOpen(false)} />
-
-      {/* Names with no poster, each one click away from choosing one by hand. */}
-      <section className="mt-6">
-        <h3 className="text-[14px] font-medium">没配上的名字</h3>
-        <p className="mt-0.5 text-[12.5px] text-muted">{unmatched.length ? "点名字自己挑海报；不是影视的（比如「备份」）点 × 就不再出现。" : "全都配上了。"}</p>
-        <motion.ul className="mt-3 flex flex-wrap gap-2" initial="hidden" animate="shown" variants={{ shown: { transition: { staggerChildren: 0.02 } } }}>
+      </Panel>
+      <Panel title="未匹配影片" icon={ImageIcon} fold summary={stats.none+" 项"}>
+        {unmatched.length===0?<p className="py-4 text-muted">暂无待处理的影片</p>:
+        <motion.ul className="py-4 flex flex-wrap gap-2" initial="hidden" animate="shown" variants={{ shown: { transition: { staggerChildren: 0.02 } } }}>
           <AnimatePresence initial={false}>
             {unmatched.map(name => (
               <motion.li key={name} layout variants={{ hidden: { opacity: 0, scale: 0.8, y: 8 }, shown: { opacity: 1, scale: 1, y: 0, transition: spring.pop } }}
                 exit={{ opacity: 0, scale: 0.6, transition: { duration: 0.18 } }}
-                className="group inline-flex max-w-[22rem] items-center rounded-full bg-surface text-[13px] hairline transition-colors hover:bg-accent-soft">
+                className="group inline-flex max-w-full sm:max-w-[22rem] items-center rounded-full bg-surface text-[13px] hairline transition-colors hover:bg-accent-soft">
                 <button className="inline-flex min-w-0 items-center gap-1.5 py-1.5 pl-3 pr-1" onClick={() => useUi.getState().openDialog({ kind: "poster", name })} title={`给「${name}」挑海报`}>
                   <span className="truncate">{name}</span>
                   <ImageIcon size={14} className="shrink-0 text-faint transition-colors group-hover:text-accent-text" />
@@ -716,9 +662,30 @@ export default function PosterSettings() {
             ))}
           </AnimatePresence>
         </motion.ul>
-      </section>
+        }
+      </Panel>
+      <Panel title="重新匹配、缓存与导出" icon={WrenchIcon} fold>
+        <Row title="重新匹配" hint="改过文件夹名，或者 TMDB 新上了资料时用。手动选的海报不受影响。">
+          <div className="flex flex-wrap gap-2">
+            <SureButton label={`仅未匹配 ${stats.none} 个`} sure="确定重找" icon={<MagnifyingGlassIcon size={15} />} disabled={!stats.none}
+              onRun={async () => { const r = await posterAdmin.reset("none"); apply(r.settings); toast.success("会重新查找", `${r.cleared} 个名字`); }} />
+            <SureButton label="全部重新匹配" sure="确定全部重来" icon={<ArrowsClockwiseIcon size={15} />}
+              onRun={async () => { const r = await posterAdmin.reset("auto"); apply(r.settings); toast.success("已清空自动匹配", `${r.cleared} 个，打开文件夹时重新匹配`); }} />
+          </div>
+        </Row>
 
-      <ResourceSettings />
+        <Row title="图片缓存" hint="下载过的海报和剧照存在服务器上，之后不再请求 TMDB。清掉后会按需重新下载。">
+          <SureButton label={`清空 ${formatBytes(stats.image_bytes)}`} sure="确定清空" icon={<BroomIcon size={15} />} disabled={!stats.images}
+            onRun={async () => { const r = await posterAdmin.reset("images"); apply(r.settings); toast.success("已清空图片缓存", `${r.cleared} 张`); }} />
+        </Row>
+
+        <Row title="STRM 媒体库导出" hint="零网盘请求导出 .strm 与 .nfo 目录树，供 Infuse、VidHub、Emby / Jellyfin 直接挂载。">
+          <button type="button" className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => setStrmOpen(true)}>
+            打开导出面板
+          </button>
+        </Row>
+      </Panel>
+      <LibraryStrmSheet open={strmOpen} onClose={() => setStrmOpen(false)} />
     </div>
   );
 }

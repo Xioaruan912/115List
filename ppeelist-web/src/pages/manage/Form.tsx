@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Help } from "./Sections";
 import { Select } from "../../components/Select";
 
 export interface FieldSpec {
@@ -31,7 +32,7 @@ export function labelFor(name: string): string {
   return LABELS[name] ?? name.replace(/_/g, " ").replace(/^\w/, c => c.toUpperCase());
 }
 
-export function Field({ spec, value, onChange, adornment }: { spec: FieldSpec; value: unknown; onChange: (value: unknown) => void; adornment?: ReactNode }) {
+export function Field({ spec, value, onChange, adornment, compact }: { compact?:boolean;spec: FieldSpec; value: unknown; onChange: (value: unknown) => void; adornment?: ReactNode }) {
   const id = `f-${spec.name}`;
   const label = spec.label ?? labelFor(spec.name);
   let control: ReactNode;
@@ -40,8 +41,8 @@ export function Field({ spec, value, onChange, adornment }: { spec: FieldSpec; v
     return (
       <div className="flex items-start justify-between gap-4 py-1">
         <div>
-          <label htmlFor={id} className="text-[13.5px] font-medium">{label}{spec.required && <span className="text-danger"> *</span>}</label>
-          {spec.help && <p className="mt-0.5 max-w-[60ch] text-[12.5px] text-faint">{spec.help}</p>}
+          <label htmlFor={id} className={compact?"font-medium":"text-[13.5px] font-medium"}>{label}{spec.required && <span className="text-danger"> *</span>}</label>
+          {compact?<Help label={label}>{spec.help}</Help>:spec.help && <p className="mt-0.5 max-w-[60ch] text-[12.5px] text-faint">{spec.help}</p>}
         </div>
         <button id={id} type="button" role="switch" aria-checked={on} className="switch mt-0.5" disabled={spec.readOnly}
           onClick={() => onChange(typeof value === "string" ? String(!on) : !on)} />
@@ -51,7 +52,7 @@ export function Field({ spec, value, onChange, adornment }: { spec: FieldSpec; v
   if (spec.type === "select") {
     const options = (spec.options ?? "").split(",").map(option => option.trim()).filter(Boolean);
     control = (
-      <Select label={spec.name} value={String(value ?? "")} disabled={spec.readOnly} onChange={next => onChange(next)}
+      <Select label={compact?label:spec.name} value={String(value ?? "")} disabled={spec.readOnly} onChange={next => onChange(next)}
         options={[...(spec.required ? [] : [["", "（默认）"] as const]), ...options.map(option => [option, OPTION_LABELS[option] ?? option] as const)]} />
     );
   } else if (spec.type === "text") {
@@ -66,9 +67,10 @@ export function Field({ spec, value, onChange, adornment }: { spec: FieldSpec; v
   }
   return (
     <div>
-      <label className="label" htmlFor={id}>{label}{spec.required && <span className="text-danger"> *</span>}</label>
+      <label className={compact?"mr-1 inline-block pb-2 font-medium":"label"} htmlFor={id}>{label}{spec.required && <span className="text-danger"> *</span>}</label>
+      {compact && <Help label={label}>{spec.help}</Help>}
       {adornment ? <div className="flex gap-2"><div className="min-w-0 flex-1">{control}</div>{adornment}</div> : control}
-      {spec.help && <p className="mt-1.5 max-w-[70ch] text-[12.5px] text-faint">{spec.help}</p>}
+      {!compact && spec.help && <p className="mt-1.5 max-w-[70ch] text-[12.5px] text-faint">{spec.help}</p>}
     </div>
   );
 }

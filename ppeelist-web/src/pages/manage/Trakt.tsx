@@ -91,11 +91,8 @@ export default function Trakt() {
   return (
     <div className="space-y-4">
       <section className="panel p-5">
-        <h2 className="text-[15px] font-semibold">Trakt</h2>
-        <p className="mt-1 max-w-[70ch] text-[13px] leading-relaxed text-muted">
-          在 Trakt 上建一个 <b>公开应用（PKCE）</b>，把 Client ID 填在这里。Trakt 不给这类应用 Client Secret，
-          登录走浏览器授权：点「连接 Trakt」，在 Trakt 页面确认后会自动回到这里。
-        </p>
+        <h2 className="text-xl font-semibold">Trakt</h2>
+        <p className="mt-1 text-sm text-muted">使用公开应用（PKCE）的 Client ID 连接。</p>
         <div className="mt-4 flex flex-wrap items-end gap-2">
           <label className="min-w-[260px] flex-1">
             <span className="mb-1 block text-[12px] text-muted">Client ID</span>
@@ -123,7 +120,7 @@ export default function Trakt() {
             : <button className="btn btn-primary h-10 px-4" disabled={busy || !status?.client_id} onClick={connect}><LinkSimpleIcon size={15} />连接 Trakt</button>}
         </div>
         <p className="mt-3 max-w-[70ch] text-[12.5px] leading-relaxed text-faint">
-          连接后，播放会同步到 Trakt：开始播放时记一次「开始观看」，看完或播放到 80% 时记为已看。
+          连接后同步播放记录，播放到 80% 时标为已看。
         </p>
       </section>
 
@@ -132,7 +129,7 @@ export default function Trakt() {
           <div className="min-w-0">
             <h2 className="text-[15px] font-semibold">观看记录同步</h2>
             <p className="mt-1 max-w-[70ch] text-[13px] leading-relaxed text-muted">
-              开启自动同步后，后台每 10 分钟检查一次 Trakt 动态，你在 VidHub、SenPlayer、Infuse 等播放器里看完或看到一半的进度会自动同步回本库。
+              每 10 分钟从 Trakt 同步进度。
             </p>
           </div>
           <label className="flex shrink-0 cursor-pointer items-center gap-2 pt-0.5 text-[13px] text-muted">
@@ -148,9 +145,6 @@ export default function Trakt() {
             />
           </label>
         </div>
-        <p className="mt-3 max-w-[70ch] text-[12.5px] leading-relaxed text-faint">
-          手动操作：推送把本库「已看完」的电影和剧集写入 Trakt；拉取立即同步 Trakt 的已看记录和播放中进度。
-        </p>
         <div className="mt-4 flex flex-wrap gap-2">
           <button className="btn btn-line h-10 px-3" disabled={!connected || syncing} onClick={() => sync("push")}>推送已看到 Trakt</button>
           <button className="btn btn-line h-10 px-3" disabled={!connected || syncing} onClick={() => sync("pull")}>立即从 Trakt 拉取</button>

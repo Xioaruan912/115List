@@ -7,6 +7,7 @@ import { ErrorState } from "../../components/ErrorState";
 import { Sheet } from "../../components/Sheet";
 import { useLibraryScope } from "../../hooks/useLibraryScope";
 import { toast } from "../../stores/toast";
+import { Help } from "./Sections";
 import { Select } from "../../components/Select";
 
 /**
@@ -33,8 +34,11 @@ export function ResourceSettings() {
 
   const save = async (config: ResourceConfig, done: string): Promise<boolean> => {
     try {
-      const saved = await resourceAdmin.save(config);
-      setDraft(saved.config);
+      const saved = await resourceAdmin.save({...config,pansou_channels:config.pansou_channels?.flatMap(value=>value.split(/\s+/)).filter(Boolean)});
+      // Instant switches and folder selection must not discard unsaved site edits.
+      setDraft(previous => previous && config !== draft && previous !== query.data?.config ? {
+        ...previous, enabled:saved.config.enabled,manual_organize:saved.config.manual_organize,folder:saved.config.folder
+      } : saved.config);
       client.setQueryData(["resource-admin"], saved);
       void client.invalidateQueries({ queryKey: ["resources"] });
       toast.success(done);
@@ -53,20 +57,15 @@ export function ResourceSettings() {
   const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
   const pansouOn = draft.builtin_pansou !== false;
   const btOn = draft.builtin_bt !== false;
-  const channelsText = (draft.pansou_channels ?? []).join(", ");
+  const channelsText = (draft.pansou_channels ?? []).join(",");
   const edit = (index: number, change: Partial<ResourceSite>): void =>
     setDraft({ ...draft, sites: draft.sites.map((site, i) => i === index ? { ...site, ...change } : site) });
 
   return (
-    <section className="mt-10">
-      <div className="flex items-start gap-4">
-        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-surface text-accent-text hairline"><MagnetIcon size={20} weight="fill" /></span>
-        <div className="min-w-0 flex-1">
-          <h3 className="text-[15px] font-semibold">资源搜索</h3>
-          <p className="mt-0.5 max-w-[60ch] text-[12.5px] leading-relaxed text-muted">
-            影视库根目录里的「找资源」：搜片名，带中文字幕的排前面，勾选后用 115 离线下载。
-          </p>
-        </div>
+    <section>
+      <div className="flex items-center gap-3">
+        <MagnetIcon size={21} weight="duotone" className="text-accent-text"/>
+        <h3 className="flex-1 font-semibold">启用资源搜索</h3>
         <button type="button" role="switch" aria-checked={draft.enabled} aria-label="启用资源搜索" className="switch mt-1 shrink-0"
           onClick={() => void save({ ...saved, enabled: !draft.enabled }, draft.enabled ? "已关闭资源搜索" : "已打开资源搜索")} />
       </div>
@@ -74,12 +73,10 @@ export function ResourceSettings() {
       {/* Where downloads go: each title gets a folder of its own name inside. */}
       <div className="mt-4 flex flex-col gap-3 rounded-[14px] p-3.5 hairline sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
-          <p className="text-[13.5px] font-medium">默认保存位置</p>
-          <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">
-            下载时在这里新建「片名 (年份)」文件夹，内容放在里面。</p>
+          <p className="font-medium">默认保存位置<Help label="默认保存位置">按片名和年份创建子目录。</Help></p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <span className="inline-flex max-w-[16rem] items-center gap-1.5 truncate text-[13px]" title={saved.folder}>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="inline-flex min-w-0 max-w-[16rem] items-center gap-1.5 truncate text-[13px]" title={saved.folder}>
             <FolderSimpleIcon size={16} weight="duotone" className="shrink-0 text-accent-text" />
             {saved.folder || <span className="text-faint">{library.paths[0] ? `影视库第一个目录（${library.paths[0]}）` : "未设置"}</span>}
           </span>
@@ -89,8 +86,8 @@ export function ResourceSettings() {
       {/* Downloads 找资源 sent: organized by the server once done, unless turned off. */}
       <div className="mt-2 flex items-center justify-between gap-4 rounded-[14px] p-3.5 hairline">
         <div className="min-w-0">
-          <p className="text-[13.5px] font-medium">新片自动整理</p>
-          <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">找资源下载的片，和新放进影视库文件夹的片，会自动改成规范的名字，删掉广告文件，拆掉多余的一层文件夹。已有的内容不动，拿不准的留给你在整理模式里看。</p>
+          <p className="font-medium">新片自动整理</p>
+          <p className="mt-1 text-sm text-muted">会重命名新片、删除广告文件并精简目录。</p>
         </div>
         <button type="button" role="switch" aria-checked={!saved.manual_organize} aria-label="新片自动整理" className="switch shrink-0"
           onClick={() => void save({ ...saved, manual_organize: !saved.manual_organize }, saved.manual_organize ? "新片会自动整理" : "新片不再自动整理")} />
@@ -99,15 +96,14 @@ export function ResourceSettings() {
         footer={<><button className="btn btn-ghost" onClick={() => setPicking(false)}>取消</button>
           <button className="btn btn-primary" onClick={async () => { if (await save({ ...saved, folder: target }, "已保存默认保存位置")) setPicking(false); }}>保存到这里</button></>}>
         <FolderPicker start={saved.folder || library.paths[0] || "/"} value={target} onChange={setTarget} />
-        <p className="mt-2 text-[12px] text-faint">{target}</p>
+        <p className="mt-2 text-sm text-muted">{target}</p>
       </Sheet>
 
       {/* Built-in direct search engines: minimized PanSou + Cloudflare-free BT indexers */}
       <div className="mt-4 space-y-2 rounded-[14px] p-3.5 hairline">
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <p className="text-[13.5px] font-medium">内置极简盘搜（115 秒存 + 磁力）</p>
-            <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">直接内置在服务端，并发检索公开 115 影视频道，搜到 115 分享链接可一键秒存。</p>
+            <p className="font-medium">内置盘搜</p>
           </div>
           <button type="button" role="switch" aria-checked={pansouOn} aria-label="启用内置盘搜" className="switch shrink-0"
             onClick={() => setDraft({ ...draft, builtin_pansou: !pansouOn })} />
@@ -115,13 +111,13 @@ export function ResourceSettings() {
         {pansouOn && (
           <div className="grid gap-2 pt-1 sm:grid-cols-2">
             <label className="block">
-              <span className="mb-1 block text-[12px] text-faint">TG 频道列表（逗号分隔，留空用默认频道）</span>
+              <span className="mb-1 block text-sm text-muted">TG 频道（逗号分隔，留空使用默认值）</span>
               <input className="field h-9 font-mono text-[12px]" value={channelsText}
                 placeholder="Lsp115, QukanMovie, vip115hot, Channel_Shares_115, gimy100"
-                onChange={event => setDraft({ ...draft, pansou_channels: event.target.value.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean) })} />
+                onChange={event => setDraft({ ...draft, pansou_channels: event.target.value.split(/[,，]/) })} />
             </label>
             <label className="block">
-              <span className="mb-1 block text-[12px] text-faint">外部 PanSou API 地址（可选，如 http://127.0.0.1:8888）</span>
+              <span className="mb-1 block text-sm text-muted">PanSou API 地址（可选）</span>
               <input className="field h-9 font-mono text-[12px]" value={draft.pansou_url ?? ""}
                 placeholder="留空则只用内置引擎"
                 onChange={event => setDraft({ ...draft, pansou_url: event.target.value })} />
@@ -130,15 +126,15 @@ export function ResourceSettings() {
         )}
         <div className="flex items-center justify-between gap-4 border-t border-line pt-2.5">
           <div className="min-w-0">
-            <p className="text-[13.5px] font-medium">内置免验证磁力直搜</p>
-            <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted">直接聚合 Mikan 蜜柑、动漫花园、Nyaa、BitSearch、Knaben 与 ApiBay，免人机验证，页内搜完一键离线。</p>
+            <p className="font-medium">内置免验证磁力直搜</p>
           </div>
           <button type="button" role="switch" aria-checked={btOn} aria-label="启用内置磁力直搜" className="switch shrink-0"
             onClick={() => setDraft({ ...draft, builtin_bt: !btOn })} />
         </div>
       </div>
 
-      <ul className="mt-4 space-y-2">
+      <h3 className="mt-6 font-semibold">搜索网站<Help label="搜索网站">搜索地址中的 {"{q}"} 会替换为片名，也可填写 Prowlarr 或 Jackett 的 Torznab 地址。</Help></h3>
+      <ul className="mt-2 space-y-2">
         {draft.sites.map((site, index) => {
           const result = probe.results.find(item => item.id === site.id);
           const state = result ? STATE[result.state] : null;
@@ -156,7 +152,7 @@ export function ResourceSettings() {
                 <button className="icon-btn size-9 hover:text-danger" aria-label={`删除 ${site.name}`} onClick={() => setDraft({ ...draft, sites: draft.sites.filter((_, i) => i !== index) })}><TrashIcon size={16} /></button>
               </div>
               {state && result && (
-                <p className="mt-2 flex items-center gap-2 text-[12px] text-muted" title={result.message}>
+                <p className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted" title={result.message}>
                   <span className={`size-1.5 rounded-full ${state.dot}`} aria-hidden />
                   <span className="text-ink">{state.label}</span>{state.hint}{result.ms ? <span className="text-faint tabular">· {result.ms} ms</span> : null}
                   {result.message && result.state === "down" && <span className="text-faint">· {result.message}</span>}
@@ -166,7 +162,6 @@ export function ResourceSettings() {
           );
         })}
       </ul>
-      <p className="mt-2 text-[12px] leading-relaxed text-faint">地址里的 <span className="font-mono">{"{q}"}</span> 会换成片名。支持填入 Prowlarr / Jackett 的 Torznab 地址实现直搜。</p>
 
       <div className="mt-3 flex flex-wrap gap-2">
         <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => setDraft({ ...draft, sites: [...draft.sites, { id: "", name: "", search: "https://", enabled: true }] })}><PlusIcon size={15} />添加网站</button>
