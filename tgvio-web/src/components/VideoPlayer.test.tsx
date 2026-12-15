@@ -59,6 +59,29 @@ function player(cloud?: (signal?: AbortSignal) => Promise<CloudVideo>, path = pl
 function video() { return document.querySelector("video")!; }
 function ticketAt(ticket: string) { return waitFor(() => expect(video().src).toContain(`/tgvio/hls/${ticket}/HD/index.m3u8`)); }
 
+it("keeps floating controls above the scrubber when only the bottom safe area changes", () => {
+  let resize!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private notify: () => void) {}
+    observe(target: Element, options?: ResizeObserverOptions) {
+      if (target.matches(".transport-dock") && options?.box === "border-box") resize = this.notify;
+    }
+    disconnect() {}
+    unobserve() {}
+  });
+  const { container } = render(player());
+  const root = container.querySelector<HTMLElement>(".video-player")!;
+  const bar = root.querySelector<HTMLElement>(".transport-dock")!;
+  let height = 126;
+  Object.defineProperty(bar, "offsetHeight", { get: () => height });
+  Object.defineProperty(bar.firstElementChild!, "offsetTop", { value: 40 });
+  resize();
+  expect(root.style.getPropertyValue("--transport-height")).toBe("94px");
+  height += 26;
+  resize();
+  expect(root.style.getPropertyValue("--transport-height")).toBe("120px");
+});
+
 it("reacquires a new entry for native HLS, then seeks before resuming playback", async () => {
   const cloud = vi.fn().mockResolvedValueOnce(entry("old")).mockResolvedValueOnce(entry("new"));
   render(player(cloud));

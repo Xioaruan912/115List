@@ -28,6 +28,13 @@
 @media(prefers-reduced-motion:no-preference) {
   html:not([data-motion=lite]) .player-head { transition:scale .22s var(--ease-expo); }
 }
+/* Leave the corner to episode actions. The ring extends 4px beyond the button. */
+@media (min-width:640px) {
+  .video-player:not(:has(.transport-skip, .transport-next-up)) .transport-orbit {
+    inset:auto max(24px,env(safe-area-inset-right)) calc(var(--transport-height, 100px) + 12px) auto;
+    margin:0;
+  }
+}
 .video-player .transport-next-up { bottom:max(92px,var(--transport-height,0px)); z-index:4; }
 .video-player .transport-skip { bottom:max(64px,var(--transport-height,0px)); }
 .video-player .transport-floating { max-width:94%; white-space:normal; text-align:center; }

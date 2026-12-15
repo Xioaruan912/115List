@@ -1597,14 +1597,17 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   const visible = !locked && (keyFocus || (chrome ?? active) || !playing || scrubbing || speedMenu || qualityMenu || subMenu || danmakuMenu || toolsMenu || volumeMenu || episodeDrawerOpen);
   useEffect(() => { onControlsChange?.(visible); }, [visible, onControlsChange]);
   // Actual controls change height with the safe area, device rotation and available playback tools.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const container = root.current;
     const bar = dock.current;
     if (!container || !bar || !visible || typeof ResizeObserver === "undefined") return;
-    const measure = () => container.style.setProperty("--transport-height", Math.max(0, bar.offsetHeight - 32) + "px");
+    // Exclude the gradient above the controls, keeping the safe area and any extra rows.
+    const controls = bar.firstElementChild as HTMLElement | null;
+    if (!controls) return;
+    const measure = () => container.style.setProperty("--transport-height", (bar.offsetHeight - controls.offsetTop + 8) + "px");
     measure();
     const observer = new ResizeObserver(measure);
-    observer.observe(bar);
+    observer.observe(bar, { box: "border-box" });
     return () => {
       observer.disconnect();
       container.style.removeProperty("--transport-height");
@@ -2013,7 +2016,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
       <AnimatePresence>
         {!playing && phase === "ready" && !flash && !scrubbing && !locked && !activePreview && (
           <motion.button key="paused" type="button" aria-label="播放" onClick={toggle}
-            className="transport-orbit absolute left-1/2 top-1/2 -ml-9 -mt-9 grid size-18 place-items-center rounded-full bg-black/55 text-white backdrop-blur-xl transition-colors hover:bg-accent hover:text-accent-ink sm:left-auto sm:top-auto sm:right-6 sm:bottom-20 sm:ml-0 sm:mt-0 sm:size-14"
+            className="transport-orbit absolute left-1/2 top-1/2 -ml-9 -mt-9 grid size-18 place-items-center rounded-full bg-black/55 text-white backdrop-blur-xl transition-colors hover:bg-accent hover:text-accent-ink sm:size-14 sm:-ml-7 sm:-mt-7"
             style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.18), 0 20px 50px -20px rgb(0 0 0 / 0.7)" }}
             initial={{ opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 1.15 }} transition={spring.pop}>
             {duration > 0 && <svg viewBox="0 0 80 80" className="pointer-events-none absolute -inset-1 size-[calc(100%+8px)] -rotate-90" aria-hidden>
@@ -2154,13 +2157,13 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
       )}
 
       {!locked && next && !!suggestion?.outro && !outroSecs && time>duration-suggestion.outro && duration>600 &&
-        <button className="absolute bottom-24 right-4 z-[3] h-11 rounded-full bg-black/80 px-4 text-sm text-white" onClick={playNext}>跳过片尾 · 下一集</button>}
+        <button className="transport-skip absolute right-4 z-[3] h-11 rounded-full bg-black/80 px-4 text-sm text-white" onClick={playNext}>跳过片尾 · 下一集</button>}
       {/* Skip Intro pill for series / long videos during first 3.5 minutes */}
       <AnimatePresence>
         {!locked && !introSkipped && phase === "ready" && duration > 600 && time >= 2 && time < 210 && (
           <motion.button type="button" onClick={skipIntroNow}
             initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring.snappy}
-            className="transport-skip absolute bottom-20 right-3 z-[3] inline-flex items-center gap-1.5 rounded-full bg-black/70 px-3.5 py-1.5 text-[12.5px] font-medium text-white backdrop-blur-md hover:bg-black/85 sm:bottom-24 sm:right-5"
+            className="transport-skip absolute right-3 z-[3] inline-flex items-center gap-1.5 rounded-full bg-black/70 px-3.5 py-1.5 text-[12.5px] font-medium text-white backdrop-blur-md hover:bg-black/85 sm:right-5"
             style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.16)" }}>
             <FastForwardIcon size={14} weight="fill" className="text-accent" />{suggestion?.intro && time<suggestion.intro?"跳到 "+formatClock(suggestion.intro):"跳过片头 +"+introSecs+"s"}
           </motion.button>
