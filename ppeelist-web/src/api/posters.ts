@@ -264,12 +264,77 @@ export function posterSrc(path: string | undefined, size?: "w185" | "w342" | "w5
 
 export type PosterLanguage = "zh-CN" | "zh-TW" | "zh-HK" | "en-US" | "ja-JP" | "ko-KR";
 
+export type ReviewCategory =
+  | "unmatched_work"
+  | "suspect_match"
+  | "season_conflict"
+  | "unrecognized_episode"
+  | "collection_group"
+  | "ignored";
+
+export interface ReviewTarget {
+  dir: string;
+  name: string;
+}
+
+export interface ReviewItem extends ReviewTarget {
+  kind?: "movie" | "tv";
+  id?: number;
+  season?: number;
+  reason?: string;
+}
+
+export interface ReviewGroup {
+  id: string;
+  category: ReviewCategory;
+  title: string;
+  subtitle: string;
+  dir: string;
+  name: string;
+  count: number;
+  items: ReviewItem[];
+}
+
+export interface ReviewSummary {
+  counts: {
+    unmatched_work: number;
+    suspect_match: number;
+    season_conflict: number;
+    unrecognized_episode: number;
+    collection_group: number;
+    ignored: number;
+    actionable: number;
+  };
+  groups: ReviewGroup[];
+}
+
+export interface ReconcileReport {
+  at: number;
+  dry_run: boolean;
+  total: number;
+  touched: number;
+  purged_aux: number;
+  repaired_dir: number;
+  cleared_inheritance: number;
+  reclassified_collection: number;
+  untouched_manual: number;
+}
+
 export interface PosterSettings {
   config: { enabled: boolean; language: PosterLanguage; blur: boolean; paths: string[] };
   token_set: boolean;
   /** The last characters of the token; the token itself never comes back. */
   token_hint: string;
-  stats: { matched: number; none: number; manual: number; pending: number; images: number; image_bytes: number; unmatched: string[] | null };
+  stats: {
+    matched: number;
+    none: number;
+    manual: number;
+    pending: number;
+    images: number;
+    image_bytes: number;
+    unmatched: string[] | null;
+    review?: ReviewSummary;
+  };
 }
 
 export const posterAdmin = {
@@ -277,4 +342,13 @@ export const posterAdmin = {
   save: (change: { config?: PosterSettings["config"]; token?: string }) => post<PosterSettings>("/admin/ppeelist/posters", change),
   test: () => post<{ ok: boolean }>("/admin/ppeelist/posters/test"),
   reset: (scope: "none" | "auto" | "images") => post<{ cleared: number; settings: PosterSettings }>("/admin/ppeelist/posters/reset", { scope }),
+  resolve: (req: {
+    targets: ReviewTarget[];
+    action: "assign" | "set_role" | "ignore" | "unignore" | "retry";
+    kind?: string;
+    id?: number;
+    season?: number;
+    role?: "collection_dir" | "category_dir" | "aux_dir";
+  }) => post<{ updated: number; settings: PosterSettings }>("/admin/ppeelist/posters/resolve", req),
+  reconcile: (dry_run = false) => post<{ report: ReconcileReport; settings: PosterSettings }>("/admin/ppeelist/posters/reconcile", { dry_run }),
 };

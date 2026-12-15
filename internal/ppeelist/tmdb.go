@@ -319,6 +319,7 @@ type TMDB struct {
 	limiter *rate.Limiter
 
 	mu      sync.Mutex
+	baseDir string
 	entries map[string]*Poster
 	byPath  map[string]*Poster // path-scoped Poster cache keyed by core.InstanceKey
 	index   *repository.Index
@@ -350,6 +351,7 @@ func Posters(dataDir string) *TMDB {
 		}
 		t := &TMDB{
 			dir:      dir,
+			baseDir:  dataDir,
 			token:    token,
 			http:     &http.Client{Timeout: 20 * time.Second},
 			limiter:  rate.NewLimiter(4, 4),
@@ -417,6 +419,9 @@ func Posters(dataDir string) *TMDB {
 		}
 		go t.work()
 		go t.enrichWork()
+		if _, err := os.Stat(filepath.Join(dir, "reconcile_report.json")); os.IsNotExist(err) {
+			_, _ = t.Reconcile(false)
+		}
 		if t.Enabled() {
 			go func() {
 				time.Sleep(1 * time.Second)
@@ -1584,8 +1589,8 @@ func (t *TMDB) LookupWithOptions(dir string, entries []PosterEntryInput, opts Lo
 
 	// Enrich missing IsDir/Size from passive Names index if available (zero drive request).
 	var nameIndexByKey map[string]NameEntry
-	if t.dir != "" {
-		if cached := Names(t.dir).Entries(dir); len(cached) > 0 {
+	if t.baseDir != "" {
+		if cached := Names(t.baseDir).Entries(dir); len(cached) > 0 {
 			nameIndexByKey = make(map[string]NameEntry, len(cached))
 			for _, ce := range cached {
 				nameIndexByKey[Key(ce.Name)] = ce
@@ -2384,13 +2389,14 @@ func (t *TMDB) Test(ctx context.Context) error {
 }
 
 type PosterStats struct {
-	Matched    int      `json:"matched"`
-	None       int      `json:"none"`
-	Manual     int      `json:"manual"`
-	Pending    int      `json:"pending"`
-	Images     int      `json:"images"`
-	ImageBytes int64    `json:"image_bytes"`
-	Unmatched  []string `json:"unmatched"`
+	Matched    int           `json:"matched"`
+	None       int           `json:"none"`
+	Manual     int           `json:"manual"`
+	Pending    int           `json:"pending"`
+	Images     int           `json:"images"`
+	ImageBytes int64         `json:"image_bytes"`
+	Unmatched  []string      `json:"unmatched"`
+	Review     ReviewSummary `json:"review"`
 }
 
 func (t *TMDB) Stats() PosterStats {
@@ -2459,6 +2465,7 @@ func (t *TMDB) Stats() PosterStats {
 		}
 	}
 	st.Pending = len(t.queued)
+	st.Review = t.buildReviewLocked()
 	t.mu.Unlock()
 	sort.Strings(st.Unmatched)
 	_ = filepath.Walk(filepath.Join(t.dir, "posters"), func(_ string, info os.FileInfo, err error) error {

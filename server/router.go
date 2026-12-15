@@ -317,6 +317,8 @@ func admin(g *gin.RouterGroup) {
 		ppeelistAdmin.Any("/posters", handles.PpeelistPosterSettings)
 		ppeelistAdmin.POST("/posters/test", handles.PpeelistPosterTest)
 		ppeelistAdmin.POST("/posters/reset", handles.PpeelistPosterReset)
+		ppeelistAdmin.POST("/posters/resolve", handles.PpeelistPosterResolve)
+		ppeelistAdmin.POST("/posters/reconcile", handles.PpeelistPosterReconcile)
 		ppeelistAdmin.POST("/library/strm/rotate", handles.PpeelistLibraryStrmRotate)
 		ppeelistAdmin.Any("/adult", handles.PpeelistAdultAdmin)
 		ppeelistAdmin.Any("/shorts", handles.PpeelistShortsAdmin)

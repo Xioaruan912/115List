@@ -282,9 +282,33 @@ func PpeelistPosterImage(c *gin.Context) {
 
 // ---------------------------------------------------------------- admin settings
 
-func posterSettings() gin.H {
+func posterSettingsFor(user *model.User) gin.H {
 	p := posters()
-	return gin.H{"config": p.Config(), "token_set": p.Enabled(), "token_hint": p.TokenHint(), "stats": p.Stats()}
+	st := p.Stats()
+	if user != nil {
+		for gi := range st.Review.Groups {
+			if shown, ok := user.ShowPath(st.Review.Groups[gi].Dir); ok {
+				st.Review.Groups[gi].Dir = shown
+			}
+			for ii := range st.Review.Groups[gi].Items {
+				if shown, ok := user.ShowPath(st.Review.Groups[gi].Items[ii].Dir); ok {
+					st.Review.Groups[gi].Items[ii].Dir = shown
+				}
+			}
+		}
+	}
+	return gin.H{"config": p.Config(), "token_set": p.Enabled(), "token_hint": p.TokenHint(), "stats": st}
+}
+
+func posterSettings() gin.H {
+	return posterSettingsFor(nil)
+}
+
+func currentUser(c *gin.Context) *model.User {
+	if v, ok := c.Request.Context().Value(conf.UserKey).(*model.User); ok {
+		return v
+	}
+	return nil
 }
 
 type posterSettingsReq struct {
@@ -314,7 +338,7 @@ func PpeelistPosterSettings(c *gin.Context) {
 			}
 		}
 	}
-	common.SuccessResp(c, posterSettings())
+	common.SuccessResp(c, posterSettingsFor(currentUser(c)))
 }
 
 // PpeelistPosterTest: POST /api/admin/tgvio/posters/test
@@ -338,5 +362,47 @@ func PpeelistPosterReset(c *gin.Context) {
 		return
 	}
 	n := posters().Reset(req.Scope)
-	common.SuccessResp(c, gin.H{"cleared": n, "settings": posterSettings()})
+	common.SuccessResp(c, gin.H{"cleared": n, "settings": posterSettingsFor(currentUser(c))})
+}
+
+// PpeelistPosterResolve: POST /api/admin/ppeelist/posters/resolve
+func PpeelistPosterResolve(c *gin.Context) {
+	var req ppeelist.ResolveRequest
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.Targets) == 0 {
+		common.ErrorStrResp(c, "targets and action are required", 400)
+		return
+	}
+	user := currentUser(c)
+	if user != nil {
+		for i := range req.Targets {
+			if real, err := user.JoinPath(req.Targets[i].Dir); err == nil {
+				req.Targets[i].Dir = real
+			}
+		}
+	}
+	updated, err := posters().ResolveReview(c.Request.Context(), req)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	common.SuccessResp(c, gin.H{"updated": updated, "settings": posterSettingsFor(user)})
+}
+
+type posterReconcileReq struct {
+	DryRun bool `json:"dry_run"`
+}
+
+// PpeelistPosterReconcile: POST /api/admin/ppeelist/posters/reconcile
+func PpeelistPosterReconcile(c *gin.Context) {
+	var req posterReconcileReq
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	rep, err := posters().Reconcile(req.DryRun)
+	if err != nil {
+		common.ErrorResp(c, err, 500)
+		return
+	}
+	common.SuccessResp(c, gin.H{"report": rep, "settings": posterSettingsFor(currentUser(c))})
 }

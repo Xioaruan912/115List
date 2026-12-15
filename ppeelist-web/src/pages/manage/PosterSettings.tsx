@@ -6,7 +6,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useState, type ReactNode } from "react";
 import { danmakuAdmin, type DanmakuPatch } from "../../api/danmaku";
 import { notifyAdmin, type NotifyPatch, type NotifyStatus } from "../../api/notify";
-import { posterAdmin, posters, type PosterLanguage, type PosterSettings as Settings } from "../../api/posters";
+import { posterAdmin, posters, type PosterLanguage, type PosterSettings as Settings, type ReviewCategory, type ReviewGroup } from "../../api/posters";
 import { subtitleAdmin } from "../../api/subtitles";
 import { FolderPicker } from "../../components/Dialogs";
 import { LibraryStrmSheet } from "../../components/LibraryStrmSheet";
@@ -538,6 +538,9 @@ export default function PosterSettings() {
   const [editingToken, setEditingToken] = useState(false);
   const [token, setToken] = useState("");
   const [strmOpen, setStrmOpen] = useState(false);
+  const [reviewTab, setReviewTab] = useState<"all" | ReviewCategory>("all");
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [reconciling, setReconciling] = useState(false);
   const [test, setTest] = useState<{ state: "idle" | "busy" | "ok" | "bad"; message?: string }>({ state: "idle" });
 
   const apply = (next: Settings): void => {
@@ -562,6 +565,39 @@ export default function PosterSettings() {
   const data = query.data;
   const { config, stats } = data;
   const unmatched = stats.unmatched ?? [];
+  const review = stats.review;
+  const reviewGroups = review?.groups ?? [];
+  const actionableCount = review ? review.counts.actionable : stats.none;
+  const visibleGroups = reviewGroups.filter(g => (reviewTab === "all" ? g.category !== "ignored" : g.category === reviewTab));
+
+  const REVIEW_TABS: { key: "all" | ReviewCategory; label: string; count: number }[] = review ? [
+    { key: "all", label: "全部待处理", count: review.counts.actionable },
+    { key: "unmatched_work", label: "未匹配作品", count: review.counts.unmatched_work },
+    { key: "suspect_match", label: "疑似错误匹配", count: review.counts.suspect_match },
+    { key: "season_conflict", label: "季度归属异常", count: review.counts.season_conflict },
+    { key: "unrecognized_episode", label: "无法识别的单集", count: review.counts.unrecognized_episode },
+    { key: "collection_group", label: "分组与合集目录", count: review.counts.collection_group },
+    { key: "ignored", label: "已忽略项目", count: review.counts.ignored },
+  ] : [];
+
+  const resolveGroup = async (group: ReviewGroup, action: "ignore" | "unignore" | "set_role" | "retry", role?: "collection_dir" | "aux_dir") => {
+    try {
+      const res = await posterAdmin.resolve({
+        targets: group.items.map(i => ({ dir: i.dir, name: i.name })),
+        action,
+        role,
+      });
+      apply(res.settings);
+      toast.success(
+        action === "ignore" ? "已移入忽略列表"
+          : action === "unignore" ? "已恢复待处理"
+          : action === "set_role" ? "已更新目录类型"
+          : "已重新加入匹配队列",
+      );
+    } catch (error) {
+      toast.error("操作失败", error);
+    }
+  };
 
   return (
 
@@ -570,7 +606,7 @@ export default function PosterSettings() {
         toggle={()=>void save({config:{...config,enabled:!config.enabled}},config.enabled?"已关闭影视库":"已打开影视库")}>
         <Metric label="已匹配">{stats.matched}</Metric>
         <Metric label="手动指定">{stats.manual}</Metric>
-        <Metric label="未匹配">{stats.none}</Metric>
+        <Metric label="待处理">{actionableCount}</Metric>
         <Metric label="图片缓存">{stats.images} <span className="ml-2 text-sm font-normal text-muted">{formatBytes(stats.image_bytes)}</span></Metric>
       </LibraryHeading>
       <AnimatePresence>
@@ -636,8 +672,99 @@ export default function PosterSettings() {
             onClick={() => void save({ config: { ...config, blur: !config.blur } }, config.blur ? "海报不再模糊" : "海报会跟着封面模糊")} />
         </Row>
       </Panel>
-      <Panel title="未匹配影片" icon={ImageIcon} fold summary={stats.none+" 项"}>
-        {unmatched.length===0?<p className="py-4 text-muted">暂无待处理的影片</p>:
+      <Panel title="识别待处理" icon={ImageIcon} fold summary={`${actionableCount} 项`}>
+        {review ? (
+          <div className="space-y-4 py-4">
+            <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="待处理分类">
+              {REVIEW_TABS.map(tab => {
+                const active = reviewTab === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setReviewTab(tab.key)}
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] tabular transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                      active ? "bg-accent text-accent-ink font-medium" : "bg-surface text-muted hairline hover:text-ink"
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    <span className={active ? "opacity-80" : "text-faint"}>{tab.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {visibleGroups.length === 0 ? (
+              <p className="py-3 text-[13.5px] text-muted">
+                {reviewTab === "ignored" ? "暂无已忽略项目" : "暂无待处理条目"}
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {visibleGroups.map(group => {
+                  const expanded = !!expandedGroups[group.id];
+                  return (
+                    <div key={group.id} className="rounded-[14px] bg-surface p-3.5 hairline">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[14px] font-medium text-ink">{group.title}</p>
+                          <p className="mt-0.5 truncate text-[12.5px] text-muted tabular">{group.subtitle}</p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {group.items.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setExpandedGroups(prev => ({ ...prev, [group.id]: !prev[group.id] }))}
+                              className="btn btn-ghost h-8 px-2.5 text-[12.5px]"
+                            >
+                              {expanded ? "收起详情" : "查看详情"}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => useUi.getState().openDialog({ kind: "poster", name: group.name, dir: group.dir })}
+                            className="btn btn-line h-8 px-3 text-[12.5px]"
+                          >
+                            修正归属
+                          </button>
+                          {group.category !== "ignored" && group.category !== "collection_group" && (
+                            <button
+                              type="button"
+                              onClick={() => void resolveGroup(group, "set_role", "collection_dir")}
+                              className="btn btn-ghost h-8 px-2.5 text-[12.5px]"
+                            >
+                              设为合集
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => void resolveGroup(group, group.category === "ignored" ? "unignore" : "ignore")}
+                            className="btn btn-ghost h-8 px-2.5 text-[12.5px] text-muted hover:text-ink"
+                          >
+                            {group.category === "ignored" ? "恢复" : "忽略"}
+                          </button>
+                        </div>
+                      </div>
+                      {expanded && (
+                        <ul className="mt-3 space-y-1.5 border-t border-[var(--line)] pt-2.5 text-[12px] text-muted">
+                          {group.items.map(item => (
+                            <li key={`${item.dir}/${item.name}`} className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="min-w-0 truncate font-mono text-[11.5px] text-ink">
+                                {item.dir}/{item.name}
+                              </span>
+                              {item.reason && <span className="shrink-0 text-[11.5px] text-faint">{item.reason}</span>}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : unmatched.length===0?<p className="py-4 text-muted">暂无待处理的影片</p>:
         <motion.ul className="py-4 flex flex-wrap gap-2" initial="hidden" animate="shown" variants={{ shown: { transition: { staggerChildren: 0.02 } } }}>
           <AnimatePresence initial={false}>
             {unmatched.map(name => (
@@ -665,6 +792,27 @@ export default function PosterSettings() {
         }
       </Panel>
       <Panel title="重新匹配、缓存与导出" icon={WrenchIcon} fold>
+        <Row title="历史缓存审计与修复" hint="自动清理附属字幕目录、修正衍生剧误继承与合集误配，不影响手动指定结果。">
+          <button
+            type="button"
+            disabled={reconciling}
+            className="btn btn-line h-9 px-3.5 text-[13px]"
+            onClick={async () => {
+              setReconciling(true);
+              try {
+                const res = await posterAdmin.reconcile(false);
+                apply(res.settings);
+                toast.success(`已审计 ${res.report.total} 条，修复 ${res.report.touched} 条异常记录`);
+              } catch (error) {
+                toast.error("审计失败", error);
+              } finally {
+                setReconciling(false);
+              }
+            }}
+          >
+            {reconciling ? "审计中…" : "审计并修复异常记录"}
+          </button>
+        </Row>
         <Row title="重新匹配" hint="改过文件夹名，或者 TMDB 新上了资料时用。手动选的海报不受影响。">
           <div className="flex flex-wrap gap-2">
             <SureButton label={`仅未匹配 ${stats.none} 个`} sure="确定重找" icon={<MagnifyingGlassIcon size={15} />} disabled={!stats.none}
