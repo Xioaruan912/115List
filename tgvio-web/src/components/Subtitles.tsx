@@ -114,13 +114,14 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onFailed 
     <>
       <div
         ref={box}
+        data-backing={style.bg || undefined}
         className={`subtitle-ass pointer-events-none absolute inset-0 overflow-hidden transition-transform duration-300 ease-[var(--ease-expo)] ${previewTime !== null ? "invisible" : ""}`}
         style={{ transform: lifted ? "translateY(calc(-1 * max(74px, calc(var(--transport-height, 0px) + 12px))))" : "translateY(0)" }}
       />
       {previewTime !== null && previewLines.length > 0 && (
         <div className={`pointer-events-none absolute inset-x-0 flex flex-col items-center gap-1 px-[6%] text-center ${pos}`}>
           {previewLines.map((line, index) => (
-            <p key={index} className={`subtitle-cue whitespace-pre-line font-medium leading-snug text-white ${SIZE_CLASS[style.size]}`}>
+            <p key={index} className={cueClass(style)}>
               {line}
             </p>
           ))}
@@ -135,6 +136,10 @@ const SIZE_CLASS: Record<SubtitleSize, string> = {
   md: "text-[clamp(16px,2.5vw,34px)]",
   lg: "text-[clamp(19px,3.2vw,42px)]",
 };
+
+function cueClass(style: SubtitleStyle) {
+  return `subtitle-cue whitespace-pre-line font-medium leading-snug text-white ${SIZE_CLASS[style.size]} ${style.bg ? "rounded-[8px] bg-black/65 px-3 py-0.5" : ""}`;
+}
 
 const BOTTOM_CLASS: Record<SubtitleBottom, { rest: string; lifted: string }> = {
   low: { rest: "bottom-[3.5%]", lifted: "bottom-[max(90px,calc(var(--transport-height,0px)+14px))]" },
@@ -181,8 +186,7 @@ function CueLayer({ video, content, delay, lifted, previewTime, style }: {
   return (
     <div className={`pointer-events-none absolute inset-x-0 flex flex-col items-center gap-1 px-[6%] text-center transition-[bottom] duration-300 ease-[var(--ease-expo)] ${pos}`}>
       {lines.map((line, index) => (
-        <p key={index}
-          className={`subtitle-cue whitespace-pre-line font-medium leading-snug text-white ${SIZE_CLASS[style.size]} ${style.bg ? "rounded-[8px] bg-black/62 px-3 py-0.5 backdrop-blur-sm" : ""}`}>
+        <p key={index} className={cueClass(style)}>
           {line}
         </p>
       ))}
@@ -344,14 +348,16 @@ export function SubtitleMenu({
                   ))}
                 </div>
               </div>
-              <div className="flex items-center justify-between gap-2">
-                <span>半透明底衬</span>
-                <button type="button" onClick={() => onStyle({ ...style, bg: !style.bg })}
-                  className={`rounded-full px-3 py-0.5 text-[11.5px] transition-colors ${style.bg ? "bg-accent text-accent-ink font-medium" : "bg-white/10 text-white/75 hover:text-white"}`}>
-                  {style.bg ? "开启" : "关闭"}
-                </button>
-              </div>
             </div>
+          )}
+          {onStyle && (
+            <button type="button" role="switch" aria-checked={style.bg} aria-label="半透明底衬"
+              className={row} onClick={() => onStyle({ ...style, bg: !style.bg })}>
+              <span>半透明底衬</span>
+              <span aria-hidden className={`rounded-full px-3 py-1 text-[12px] ${style.bg ? "bg-accent text-accent-ink font-medium" : "bg-white/10 text-white/75"}`}>
+                {style.bg ? "开启" : "关闭"}
+              </span>
+            </button>
           )}
         </>
       )}

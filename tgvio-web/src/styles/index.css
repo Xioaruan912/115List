@@ -362,10 +362,30 @@ button, a, [role="button"] { touch-action: manipulation; }
 @media (hover: hover) { .cover-blur [data-poster-blur] .tile:hover .poster-cover img, .cover-blur [data-poster-blur] .poster-cell:hover [data-thumb] img { filter: none; } }
 .cover-blur [data-poster-blur] .tile.reveal .poster-cover img { filter: none; }
 
-/* Plain (SRT / WebVTT) subtitles: white with a soft dark outline, readable over any frame. */
-.subtitle-cue {
-  text-shadow: 0 0 2px rgb(0 0 0 / 0.95), 0 0 6px rgb(0 0 0 / 0.75), 0 2px 3px rgb(0 0 0 / 0.9);
-  overflow-wrap: anywhere;
+/* ASS.js omits data-stroke for bare text and marks shadow-only runs data-no-border.
+   Keep authored outlines, opaque boxes, SVG effects and drawings intact. */
+.subtitle-cue { overflow-wrap: anywhere; }
+.subtitle-cue, .subtitle-ass { --cue-edge: #080808; }
+.subtitle-cue,
+.subtitle-ass .ASS-dialogue [data-text]:not([data-stroke]),
+.subtitle-ass .ASS-dialogue [data-text][data-no-border]:not([data-stroke="svg"]) {
+  --cue-width: clamp(1px, .055em, 2.5px);
+  text-shadow:
+    var(--cue-width) 0 var(--cue-edge), calc(-1 * var(--cue-width)) 0 var(--cue-edge),
+    0 var(--cue-width) var(--cue-edge), 0 calc(-1 * var(--cue-width)) var(--cue-edge),
+    0 .045em .1em var(--cue-edge);
+}
+@supports (color: rgb(from currentColor 0 0 0)) {
+  .subtitle-ass .ASS-dialogue [data-text] {
+    /* Follow the fill alpha so transparent ASS text stays invisible. */
+    --cue-edge: rgb(from currentColor 8 8 8);
+  }
+}
+.subtitle-ass[data-backing] .ASS-dialogue:has([data-text]) {
+  border-radius: 8px;
+  background: rgb(0 0 0 / .65);
+  /* Give descenders room without changing ASS.js collision or positioning metrics. */
+  box-shadow: 0 0 0 4px rgb(0 0 0 / .65);
 }
 
 /* 精简动效 (lib/lite.ts): the GPU-heavy show goes, everything else stays.
