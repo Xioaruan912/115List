@@ -5,7 +5,7 @@ import { animate, motion, useIsPresent, useMotionValue, useScroll, useTransform 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type MouseEvent, type PointerEvent } from "react";
 import { useLocation } from "wouter";
 import { dirKey, needsPassword, prefetchDir, rememberPassword, useDir } from "../hooks/useDir";
-import { usePosters } from "../hooks/usePosters";
+import { useMediaPosters } from "../media/hooks/useMediaPosters";
 import { useResourceRoot } from "../hooks/useResourceRoot";
 import { useLibraryScope } from "../hooks/useLibraryScope";
 import { organize } from "../api/organize";
@@ -167,7 +167,7 @@ export function DirectoryView({ path }: { path: string }) {
   // The folder as a title (a film, a series): the cinema view leaves out its billboard then.
   const titled = hasTitlePanel(useTitlePanel(path, listed).data);
   const writable = can(me, Perm.Write, query.data?.write);
-  const { items: posterMap, blur: posterBlur } = usePosters(path, listed);
+  const { items: posterMap, blur: posterBlur } = useMediaPosters(path, listed);
   const sorted = useMemo(() => sortKey === "rating" || sortKey === "year" ? sortByPoster(listed, sortKey, sortDesc, posterMap) : listed,
     [listed, sortKey, sortDesc, posterMap]);
   const counts = useMemo(() => categoryCounts(listed.map(item => item.name), posterMap), [listed, posterMap]);

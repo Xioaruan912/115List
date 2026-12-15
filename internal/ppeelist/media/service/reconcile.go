@@ -24,14 +24,20 @@ type ReconcileAction struct {
 	AfterDir  string `json:"after_dir,omitempty"`
 }
 
+// ReconcileVersion increments whenever new repair rules are added so startup
+// reconciliation re-runs once automatically after upgrade.
+const ReconcileVersion = 2
+
 // ReconcileReport summarizes the selective historical cache audit & repair.
 type ReconcileReport struct {
+	Version                int               `json:"version"`
 	At                     int64             `json:"at"`
 	DryRun                 bool              `json:"dry_run"`
 	Total                  int               `json:"total"`
 	Touched                int               `json:"touched"`
 	PurgedAux              int               `json:"purged_aux"`
 	RepairedDir            int               `json:"repaired_dir"`
+	RepairedRole           int               `json:"repaired_role"`
 	ClearedInheritance     int               `json:"cleared_inheritance"`
 	ReclassifiedCollection int               `json:"reclassified_collection"`
 	UntouchedManual        int               `json:"untouched_manual"`
@@ -49,6 +55,7 @@ func ReconcileIndex(
 ) *ReconcileReport {
 	all := idx.All()
 	rep := &ReconcileReport{
+		Version: ReconcileVersion,
 		At:      time.Now().Unix(),
 		DryRun:  dryRun,
 		Total:   len(all),
@@ -81,6 +88,15 @@ func ReconcileIndex(
 					})
 					if !dryRun {
 						idx.Rename(rec.Space, rec.Dir, rec.Name, realDir, rec.Name)
+						if moved := idx.Get(rec.Space, realDir, rec.Name); moved != nil {
+							cls := classifier.Classify(core.ClassifyContext{
+								Space:         rec.Space,
+								Dir:           realDir,
+								IsLibraryRoot: isRoot != nil && isRoot(realDir),
+							}, core.EntryInput{Name: rec.Name})
+							moved.Role = cls.Role
+							idx.ForcePut(moved)
+						}
 					}
 					continue
 				}
@@ -181,6 +197,32 @@ func ReconcileIndex(
 					}
 					continue
 				}
+			}
+		}
+
+		// 5. Heal records in valid directories that previously carried a stale RoleAuxDir/RoleAuxFile.
+		if rec.Role == core.RoleAuxDir || rec.Role == core.RoleAuxFile {
+			cls := classifier.Classify(core.ClassifyContext{
+				Space:         rec.Space,
+				Dir:           rec.Dir,
+				IsLibraryRoot: rootFlag,
+			}, core.EntryInput{Name: rec.Name})
+			if cls.Role != core.RoleAuxDir && cls.Role != core.RoleAuxFile {
+				rep.RepairedRole++
+				rep.Touched++
+				rep.Actions = append(rep.Actions, ReconcileAction{
+					Key:    rec.Key,
+					Dir:    rec.Dir,
+					Name:   rec.Name,
+					Action: "repair_role",
+					Reason: "restored-role-from-stale-aux",
+				})
+				if !dryRun {
+					cp := *rec
+					cp.Role = cls.Role
+					idx.ForcePut(&cp)
+				}
+				continue
 			}
 		}
 	}

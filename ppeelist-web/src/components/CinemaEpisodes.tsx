@@ -1,6 +1,8 @@
 import { CheckIcon, MagnifyingGlassIcon, PlayIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import type { SeriesEpisode } from "../api/series";
+import type { MediaKind } from "../media/core/types";
+import { resolveArtwork } from "../media/hooks/useMediaArtwork";
 import { watched } from "../lib/progress";
 import { join } from "../lib/path";
 import { Select } from "./Select";
@@ -8,11 +10,13 @@ import { Select } from "./Select";
 const pageSize = 12;
 const filters = ["全部", "未看完", "缺集"] as const;
 
-export function CinemaEpisodes({ episodes, dir, current, canFind, onFind, onPlay }: {
+export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, mediaKind = "series", onFind, onPlay }: {
   episodes: SeriesEpisode[];
   dir: string;
   current?: string;
   canFind: boolean;
+  backdrop?: string;
+  mediaKind?: MediaKind;
   onFind: (number: number) => void;
   onPlay: (file: string) => void;
 }) {
@@ -37,7 +41,7 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, onFind, onPlay
     <section aria-label="剧集列表" className="space-y-3">
       <div className="episode-tools flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5">
-          <h3>选集</h3>
+          <h3>{mediaKind === "variety" ? "选期" : "选集"}</h3>
           {pages > 1 && (
             <Select
               variant="pill"
@@ -70,6 +74,15 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, onFind, onPlay
         {results.slice(index * pageSize, (index + 1) * pageSize).map(({ ep, seen, upcoming }, i) => {
           const search = !ep.file && !upcoming && canFind;
           const active = !!ep.file && ep.file === current;
+          const art = resolveArtwork({
+            mediaKind,
+            role: mediaKind === "variety" ? "issue" : "episode",
+            episodeStill: ep.still,
+            issueStill: ep.still,
+            seriesBackdrop: backdrop,
+            showBackdrop: backdrop,
+          });
+          const thumbSrc = art.src;
           return (
             <button key={ep.episode} type="button" disabled={!ep.file && !search}
               style={{ animationDelay: i * 24 + "ms" }} aria-current={active || undefined}
@@ -77,8 +90,8 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, onFind, onPlay
               onClick={() => ep.file ? onPlay(ep.file) : search && onFind(ep.episode)}>
               <span className="relative grid aspect-video w-24 shrink-0 place-items-center overflow-hidden rounded-[9px] bg-stage text-base font-semibold text-white tabular sm:w-26">
                 {String(ep.episode).padStart(2, "0")}
-                {ep.still && <img className="absolute inset-0 size-full object-cover transition-transform duration-300 group-hover:scale-105" src={ep.still} alt="" loading="lazy" onError={e => { e.currentTarget.hidden = true; }} />}
-                {ep.still && (
+                {thumbSrc && <img className={`absolute inset-0 size-full object-cover transition-transform duration-300 group-hover:scale-105 ${art.kind === "backdrop" ? "opacity-55" : ""}`} src={thumbSrc} alt="" loading="lazy" onError={e => { e.currentTarget.hidden = true; }} />}
+                {thumbSrc && (
                   <span className="absolute bottom-1 left-1 rounded-[5px] bg-black/68 px-1.5 py-px font-mono text-[10.5px] font-semibold text-white backdrop-blur-sm tabular">
                     {String(ep.episode).padStart(2, "0")}
                   </span>

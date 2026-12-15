@@ -218,6 +218,42 @@ func (t *TMDB) Reconcile(dryRun bool) (*service.ReconcileReport, error) {
 		}
 	}
 
+	// Sync any manual entries from t.entries missing from t.index (e.g. Dir == "").
+	if !dryRun {
+		for _, entry := range t.entries {
+			if entry == nil || !entry.Manual || entry.Name == "" {
+				continue
+			}
+			dir := entry.Dir
+			if dir == "" && nameIdx != nil {
+				found := ""
+				multi := false
+				nameIdx.Walk(func(d string, entries []NameEntry) {
+					if multi || classifier.HasAuxAncestor(d) {
+						return
+					}
+					for _, ne := range entries {
+						if ne.Name == entry.Name {
+							if found == "" {
+								found = d
+							} else if found != d {
+								multi = true
+								return
+							}
+						}
+					}
+				})
+				if !multi && found != "" {
+					dir = found
+					entry.Dir = dir
+				}
+			}
+			if t.index.Get(core.SpaceOrdinary, dir, entry.Name) == nil {
+				t.storeEntryLocked(dir, entry.Name, entry, "", "", core.SourceManual, 100, "manual-sync")
+			}
+		}
+	}
+
 	rep := service.ReconcileIndex(
 		t.index,
 		dryRun,

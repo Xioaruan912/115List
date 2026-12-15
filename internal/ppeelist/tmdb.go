@@ -23,9 +23,11 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/artwork"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/classifier"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/core"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/repository"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/service"
 )
 
 // Posters from TMDB for folders and videos named after films and series.
@@ -419,7 +421,7 @@ func Posters(dataDir string) *TMDB {
 		}
 		go t.work()
 		go t.enrichWork()
-		if _, err := os.Stat(filepath.Join(dir, "reconcile_report.json")); os.IsNotExist(err) {
+		if needsStartupReconcile(filepath.Join(dir, "reconcile_report.json")) {
 			_, _ = t.Reconcile(false)
 		}
 		if t.Enabled() {
@@ -1435,6 +1437,25 @@ func (t *TMDB) ensureIndexLocked() {
 	}
 }
 
+func needsStartupReconcile(reportPath string) bool {
+	raw, err := os.ReadFile(reportPath)
+	if err != nil {
+		return true
+	}
+	var hdr struct {
+		Version int `json:"version"`
+	}
+	if json.Unmarshal(raw, &hdr) != nil {
+		return true
+	}
+	return hdr.Version < service.ReconcileVersion
+}
+
+// ResolveNodeArtwork delegates cover priority decisions to media/artwork.
+func ResolveNodeArtwork(mediaType core.MediaType, role core.NodeRole, c artwork.Candidates) artwork.Decision {
+	return artwork.Resolve(mediaType, role, c)
+}
+
 func (t *TMDB) entryAtLocked(dir, name string) *Poster {
 	t.ensureIndexLocked()
 	cleanDir := core.CleanRealPath(dir)
@@ -1652,7 +1673,8 @@ func (t *TMDB) LookupWithOptions(dir string, entries []PosterEntryInput, opts Lo
 	present := make(map[string]bool, len(siblings))
 
 	for _, s := range siblings {
-		cls := classifier.Classify(parentCtx, s)
+		plan := service.PlanRecognition(parentCtx, s)
+		cls := plan.Classification
 		if cls.Role == core.RoleAuxDir || cls.Role == core.RoleAuxFile {
 			continue
 		}
@@ -1679,7 +1701,7 @@ func (t *TMDB) LookupWithOptions(dir string, entries []PosterEntryInput, opts Lo
 			present[Key(s.Name)] = true
 			continue
 		}
-		policy := core.PolicyFor(cls.Role, cls.Confidence)
+		policy := plan.Policy
 		if !policy.AllowWorkPosterLookup {
 			// Still surface manual override if user explicitly set one.
 			t.mu.Lock()

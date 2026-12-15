@@ -1,6 +1,13 @@
 import { gsap } from "gsap";
 import { useLite } from "../lib/lite";
 import { CinemaEpisodes } from "./CinemaEpisodes";
+import { capabilitiesFor } from "../media/core/capabilities";
+import { mediaKindLabel } from "../media/core/identity";
+import { resolveMediaKind } from "../media/core/types";
+import { MovieVersions } from "../media/movie/MovieVersions";
+import { buildSubtitleQuery } from "../media/services/subtitleQuery";
+import { Rating } from "../media/shared/Rating";
+import { DateSelector } from "../media/variety/DateSelector";
 import "../styles/cinema-detail.css";
 import {
   ArrowSquareOutIcon,
@@ -39,7 +46,6 @@ import { watchlist } from "../api/watchlist";
 import { passwordFor } from "../hooks/useDir";
 import { explain } from "../lib/errors";
 import { useResourceRoot } from "../hooks/useResourceRoot";
-import { formatBytes } from "../lib/format";
 import { kindOf } from "../lib/kind";
 import { copyText } from "../lib/links";
 import { buildExternalPlayers, downloadM3uPlaylist } from "../lib/externalPlayers";
@@ -133,6 +139,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const [externalError, setExternalError] = useState("");
   const requestId = useRef(0);
   const [moreMenu, setMoreMenu] = useState<{ open: boolean; x: number; y: number } | null>(null);
+  const [varietyDate, setVarietyDate] = useState("全部");
   const currentItem = overrideItem ?? (target?.kind === "item" ? target.item : activeMovie);
   const detail = useRef<HTMLDivElement>(null);
   const lite = useLite();
@@ -285,6 +292,9 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
 
   const tv = seriesQuery.data?.series;
   const isTV = currentItem?.kind === "tv" || !!rootSeries || !!tv;
+  const mediaKind = currentItem ? resolveMediaKind(currentItem) : (isTV ? "series" : "movie");
+  const mediaCaps = capabilitiesFor(mediaKind);
+  const kindBadge = mediaKindLabel(mediaKind);
   const playableEpisodes = (tv?.episodes ?? []).filter(ep => ep.file);
   const files = currentItem?.file ? [basename(currentItem.path)] : playableEpisodes.length
     ? playableEpisodes.map(ep => ep.file!)
@@ -513,13 +523,13 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   // 2. Single Movie or TV Series detail view
   const item = currentItem!;
   const film = seriesQuery.data?.films?.film;
-  const backdrop = tv?.base.backdrop || rootSeries?.base.backdrop || tv?.subject.backdrop || film?.backdrop || item.backdrop;
-  const poster = tv?.subject.poster || film?.poster || item.poster;
-  const overview = rootSeries?.base.overview || tv?.subject.overview || tv?.base.overview || film?.overview || item.overview;
-  const rating = tv?.base.rating || film?.rating || item.rating;
-  const year = tv?.base.year || film?.year || item.year;
-  const displayTitle = tv?.base.title || rootSeries?.base.title || film?.title || item.title;
-  const followed = !!follows.data?.items.some(f => f.path === seriesDir);
+  const backdrop = tv?.base?.backdrop || rootSeries?.base?.backdrop || tv?.subject?.backdrop || film?.backdrop || item.backdrop;
+  const poster = tv?.subject?.poster || film?.poster || item.poster;
+  const overview = rootSeries?.base?.overview || tv?.subject?.overview || tv?.base?.overview || film?.overview || item.overview;
+  const rating = tv?.base?.rating || film?.rating || item.rating;
+  const year = tv?.base?.year || film?.year || item.year;
+  const displayTitle = tv?.base?.title || rootSeries?.base?.title || film?.title || item.title;
+  const followed = !!follows.data?.items?.some(f => f.path === seriesDir);
   const radarKey = item.id > 0 ? `${item.kind}:${item.id}` : "";
   const radarItem = radarKey ? watchlistQuery.data?.items.find(w => w.key === radarKey) : undefined;
   const radarActive = !!radarItem?.auto_grab;
@@ -657,7 +667,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
             <div className="min-w-0 flex-1">
               <div className="detail-beat mb-2.5 flex flex-wrap items-center gap-2 text-[12.5px] font-medium">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-0.5 text-accent ring-1 ring-inset ring-white/12 backdrop-blur-md">
-                  <span className="size-1.5 rounded-full bg-current" />{isTV ? "剧集" : "电影"}
+                  <span className="size-1.5 rounded-full bg-current" />{kindBadge}
                 </span>
                 {item.genres?.length ? <span className="text-white/80">{item.genres.slice(0,3).join(" · ")}</span> : null}
               </div>
@@ -666,7 +676,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                 {year ? <span>{year}</span> : null}
                 {(meta?.region || item.region) ? <span>{meta?.region || item.region}</span> : null}
                 {runtime ? <span>{runtime} 分钟</span> : null}
-                {rating ? <span className="inline-flex items-center gap-1 font-medium text-white"><StarIcon size={13} weight="fill" className="text-accent" />{rating.toFixed(1)}</span> : null}
+                {rating ? <Rating value={rating} className="text-white" /> : null}
                 {isTV && tv?.season ? <span className="text-white/70">第 {tv.season} 季 · {tv.episodes.filter(e => e.file).length}/{tv.episodes.length} 集</span> : null}
                 {isTV && !tv?.season && tv?.seasons.length ? <span className="text-white/70">共 {tv.seasons.filter(s => s.season > 0).length} 季</span> : null}
                 {!isTV && files.length > 1 ? <span key={playbackPath} className="detail-quality rounded-full bg-[#c4ec5c]/15 px-2 py-0.5 text-[12px] font-medium text-accent">
@@ -791,7 +801,16 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                 {!isGuest(me) && primaryVideoName && (
                   <button type="button"
                     className="inline-flex h-10 items-center gap-1.5 rounded-[11px] bg-white/[0.08] px-3 text-[13px] font-medium text-white/90 ring-1 ring-inset ring-white/12 backdrop-blur-md transition-colors hover:bg-white/[0.15]"
-                    onClick={() => useUi.getState().openDialog({ kind: "subtitle-search", path: playbackPath, title: playbackTitle })}>
+                    onClick={() => {
+                      const subSpec = buildSubtitleQuery({
+                        mediaKind,
+                        title: playbackTitle,
+                        year,
+                        season: tv?.season,
+                        episode: selectedEpisode?.episode,
+                      });
+                      useUi.getState().openDialog({ kind: "subtitle-search", path: playbackPath, title: subSpec.query });
+                    }}>
                     <SubtitlesIcon size={15} />找字幕
                   </button>
                 )}
@@ -846,48 +865,43 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
         )}
 
         {/* Multi-version selector for movies */}
-        {!isTV && files.length > 1 && (
-          <div className="space-y-2">
-            <h3 className="text-[15px] font-semibold text-ink">选择版本</h3>
-            <div className="divide-y divide-line rounded-[14px] bg-surface hairline">
-              {videos.map(v => {
-                const tags = extractTags(v.name);
-                return (
-                  <div key={v.name} className="flex min-w-0 items-center gap-2 pr-3">
-                    <button type="button" aria-pressed={v.name === primaryVideoName} onClick={() => setSelection(join(seriesDir, v.name))}
-                      className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-3 py-3 text-left hover:bg-[var(--hover)]">
-                      <span className={v.name === primaryVideoName ? "version-dot selected" : "version-dot"}>
-                        {v.name === primaryVideoName && <CheckIcon size={13} weight="bold" />}
-                      </span>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[14.5px] font-medium text-ink">{v.name}</p>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-muted tabular">
-                        <span>{formatBytes(v.size)}</span>
-                        {tags.map(t => (
-                          <span key={t} className="rounded-[6px] bg-accent-soft px-2 py-0.5 text-[12px] font-medium text-accent-text">{t}</span>
-                        ))}
-                      </div>
-                    </div>
-                    </button>
-                    <button type="button" className="btn btn-line h-11 shrink-0 px-3 text-sm" aria-label={"播放 " + v.name} onClick={() => openViewerAt(seriesDir, v.name)}>
-                      <PlayIcon size={14} weight="fill" />播放
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
+        {!isTV && mediaCaps.hasVersions && files.length > 1 && (
+          <MovieVersions
+            versions={videos.map(v => ({ path: join(seriesDir, v.name), name: v.name, tags: extractTags(v.name), size: v.size }))}
+            selectedPath={playbackPath}
+            selectedName={primaryVideoName}
+            onSelect={v => setSelection(v.path)}
+            onPlay={v => openViewerAt(seriesDir, v.name)}
+          />
         )}
 
-        {isTV && tv && tv.episodes.length > 0 && (
-          <CinemaEpisodes key={playbackPath || seriesDir} episodes={tv.episodes} dir={seriesDir}
-            current={primaryVideoName} canFind={finder.enabled && tv.season > 0}
-            onPlay={file => openViewerAt(seriesDir, file)}
-            onFind={number => {
-              const tag = `S${String(tv.season).padStart(2, "0")}E${String(number).padStart(2, "0")}`;
-              openFinder(displayTitle + " " + tag, parent(seriesDir), basename(seriesDir));
-            }} />
-        )}
+        {isTV && tv && tv.episodes.length > 0 && (() => {
+          const monthSet = mediaKind === "variety"
+            ? Array.from(new Set(tv.episodes.map(e => e.air?.slice(0, 7)).filter((m): m is string => !!m)))
+            : [];
+          const filteredEpisodes = mediaKind === "variety" && varietyDate !== "全部" && monthSet.includes(varietyDate)
+            ? tv.episodes.filter(e => e.air?.startsWith(varietyDate))
+            : tv.episodes;
+          return (
+            <div className="space-y-3">
+              {monthSet.length > 1 && (
+                <DateSelector
+                  dates={["全部", ...monthSet]}
+                  activeDate={monthSet.includes(varietyDate) ? varietyDate : "全部"}
+                  onSelect={setVarietyDate}
+                />
+              )}
+              <CinemaEpisodes key={playbackPath || seriesDir} episodes={filteredEpisodes} dir={seriesDir}
+                current={primaryVideoName} canFind={finder.enabled && tv.season > 0}
+                backdrop={backdrop} mediaKind={mediaKind}
+                onPlay={file => openViewerAt(seriesDir, file)}
+                onFind={number => {
+                  const tag = `S${String(tv.season).padStart(2, "0")}E${String(number).padStart(2, "0")}`;
+                  openFinder(displayTitle + " " + tag, parent(seriesDir), basename(seriesDir));
+                }} />
+            </div>
+          );
+        })()}
         {/* Studios & Networks strip */}
         {(meta?.studios?.length || (metaQuery.isPending && item.studios?.length)) ? (
           <div className="space-y-2.5">

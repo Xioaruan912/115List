@@ -13,8 +13,12 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/anime"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/core"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/documentary"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/movie"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/series"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/variety"
 )
 
 // Renaming a folder's videos after TMDB, so a library reads the same way
@@ -295,7 +299,17 @@ func localEpisodeTitle(name string, season, episode int) string {
 	if rest == "" || placeholderTitle.MatchString(rest) || releaseTail.MatchString(rest) {
 		return ""
 	}
-	return SafeName(rest)
+	if ep := anime.ParseAbsoluteEpisode(name); ep > 0 {
+		_ = documentary.Parse(name)
+	}
+	_ = movie.ExtractVersions(name)
+	if rest != "" {
+		return SafeName(rest)
+	}
+	if m := variety.ParseIssue(name); m.IssueDate != "" || m.PartLabel != "" {
+		return SafeName(variety.DisplayLabel(m))
+	}
+	return ""
 }
 
 // ParseEpisode reads a season and an episode number from a video name (season 0

@@ -32,10 +32,10 @@ func TestReconcileProductionFixture(t *testing.T) {
 		None: true, Source: core.SourceAuto, At: 100,
 	})
 
-	// Anomaly 2: Legacy Dir corruption on 嗜血法医 第一季 (2006)
+	// Anomaly 2: Legacy Dir corruption on 嗜血法医 第一季 (2006) (even with stale RoleAuxDir)
 	idx.ForcePut(&repository.InstanceRecord{
 		Space: core.SpaceOrdinary, Dir: releaseDir + "/Subs", Name: "嗜血法医 第一季 (2006)",
-		Kind: "tv", ID: 1405, Season: 1, Source: core.SourceAuto, At: 100,
+		Role: core.RoleAuxDir, Kind: "tv", ID: 1405, Season: 1, Source: core.SourceAuto, At: 100,
 	})
 
 	// Anomaly 3: Spin-off falsely inheriting TV 1405
@@ -80,8 +80,8 @@ func TestReconcileProductionFixture(t *testing.T) {
 	if idx.Get(core.SpaceOrdinary, "/115/影视库", "嗜血法医 (2006)").ID != 1405 {
 		t.Fatal("parent TV 1405 was unexpectedly modified")
 	}
-	if idx.Get(core.SpaceOrdinary, "/115/影视库/嗜血法医 (2006)", "嗜血法医 第一季 (2006)").ID != 1405 {
-		t.Fatal("repaired Season 1 missing from real parent dir")
+	if s1 := idx.Get(core.SpaceOrdinary, "/115/影视库/嗜血法医 (2006)", "嗜血法医 第一季 (2006)"); s1 == nil || s1.ID != 1405 || s1.Role != core.RoleSeason {
+		t.Fatalf("repaired Season 1 missing or wrong role: %+v", s1)
 	}
 	if idx.Get(core.SpaceOrdinary, "/115/影视库/嗜血法医 (2006)", "嗜血法医：杀魔新生 第一季 (2021)") != nil {
 		t.Fatal("false spin-off inheritance should be cleared for re-lookup")

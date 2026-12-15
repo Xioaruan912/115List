@@ -14,6 +14,9 @@ import { adult, isAdultPath } from "../api/adult";
 import * as fs from "../api/fs";
 import { libraryExtra, type LibraryList } from "../api/libraryExtra";
 import { categoryCounts, categoryOf, genreCounts, libraryNews, posterSrc, studioCounts, type Category, type LibraryItem, type NewsItem } from "../api/posters";
+import { resolveMediaKind } from "../media/core/types";
+import { resolveArtwork } from "../media/hooks/useMediaArtwork";
+import { Artwork } from "../media/shared/Artwork";
 import { libraryDuplicates, relocateLibraryItem, consolidateLibrary, watchlist, type ConsolidateItem, type LibraryDupCopy, type LibraryDupGroup, type MisplacedItem, type MissingEpisodeGap, type RadarSpec, type WatchlistItem } from "../api/watchlist";
 import { CategoryFilter } from "../components/CategoryFilter";
 import { CinemaDetailSheet, type CinemaTarget } from "../components/CinemaDetailSheet";
@@ -104,9 +107,19 @@ const Card = memo(function Card({ item, index, watchInfo, onPrewarm, onOpen, onC
       transition={{ ...spring.snappy, delay: Math.min(index, 10) * 0.016, layout: spring.snappy }}>
       <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] group-hover/card:-translate-y-1"
         style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}>
-        {item.poster
-          ? <img src={posterSrc(item.poster, "w342")} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
-          : <span className="absolute inset-0 grid place-items-center text-faint"><FilmSlateIcon size={32} /></span>}
+        {(() => {
+          const mediaKind = resolveMediaKind(item);
+          const art = resolveArtwork({
+            mediaKind,
+            role: "work",
+            manualPoster: item.manual ? item.poster : undefined,
+            moviePoster: mediaKind === "movie" || mediaKind === "documentary" ? item.poster : undefined,
+            seriesPoster: mediaKind !== "movie" ? item.poster : undefined,
+          });
+          return art.src
+            ? <Artwork decision={art} className="thumb absolute inset-0 size-full" />
+            : <span className="absolute inset-0 grid place-items-center text-faint"><FilmSlateIcon size={32} /></span>;
+        })()}
         {done && (
           <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-full bg-black/75 py-0.5 pl-2 pr-2.5 text-[12px] font-medium text-white backdrop-blur-md">
             <CheckIcon size={12} weight="bold" className="text-accent" /><span className="max-sm:sr-only">已看完</span>
