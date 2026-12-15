@@ -1,0 +1,39 @@
+package movie
+
+import (
+	"regexp"
+	"strings"
+)
+
+var versionPatterns = []struct {
+	tag string
+	re  *regexp.Regexp
+}{
+	{"4K", regexp.MustCompile(`(?i)\b(2160p|4k|uhd)\b`)},
+	{"1080P", regexp.MustCompile(`(?i)\b1080[pi]\b`)},
+	{"杜比视界", regexp.MustCompile(`(?i)(杜比视界|\bdv\b|dovi|dolby\.?\s*vision)`)},
+	{"HDR", regexp.MustCompile(`(?i)\bhdr(10\+?)?\b`)},
+	{"REMUX", regexp.MustCompile(`(?i)\bremux\b`)},
+	{"导演剪辑版", regexp.MustCompile(`(?i)(导演剪辑|director'?s\.?\s*cut)`)},
+	{"加长版", regexp.MustCompile(`(?i)(加长版|extended)`)},
+	{"ISO", regexp.MustCompile(`(?i)\.iso$`)},
+}
+
+// ExtractVersions returns normalized quality/edition tags for multi-version movie files.
+func ExtractVersions(name string) []string {
+	var tags []string
+	for _, vp := range versionPatterns {
+		if vp.re.MatchString(name) {
+			tags = append(tags, vp.tag)
+		}
+	}
+	return tags
+}
+
+// FormatEditionSuffix formats canonical edition tags for organized movie filenames.
+func FormatEditionSuffix(tags []string) string {
+	if len(tags) == 0 {
+		return ""
+	}
+	return "[" + strings.Join(tags, " ") + "]"
+}
