@@ -160,8 +160,8 @@ Docker 用户可使用 [115List 镜像示例](docker-compose.ppee.yml)，固定�
 
 在开始任何代码、部署或文档操作前，请先完整阅读仓库根目录的 [AGENTS.md](AGENTS.md)：
 
-1. **参与开发时**：严格遵循 `AGENTS.md` 中定义的前端设计工作流、苹果工作流、真实浏览器验收标准，以及 115List 既有视觉与工程契约。
-2. **修改 `AGENTS.md` 时**：遵循 **只允许续写、禁止覆盖** 原则，仅在文末「交接与续写日志（Append-Only）」区域向下追加，不要覆盖或重写既有规范。
+1. **参与开发时**：遵循项目的工程与验收规范。涉及界面或动效时，先读[前端规范](docs/frontend-workflow.md)。
+2. **交接时**：在[交接目录](docs/handover/)下的当月文件末尾追加记录。未经维护者明确要求，不改写既有规范。
 3. **协助普通用户部署时**：先查阅 [tgvio/README.md](tgvio/README.md) 与 `Dockerfile` / `docker-compose.yml`，检测宿主机环境后选择最稳妥的方案（二进制 + `systemd` 或 Docker），按需安装 `ffmpeg` 并配置反代与 HTTPS；部署过程中保护用户凭据与令牌不落入仓库，完成后用通俗语言引导用户在网页端完成 115 挂载与 TMDB 令牌配置。
 
 </details>
