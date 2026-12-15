@@ -8,7 +8,7 @@ import (
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
-	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
@@ -16,8 +16,8 @@ import (
 
 func Favicon(c *gin.Context) {
 	favicon := setting.GetStr(conf.Favicon)
-	if tgvio.IsStockLogo(favicon) {
-		favicon = common.GetApiUrlFromRequest(c.Request) + tgvio.MarkPath
+	if ppeelist.IsStockLogo(favicon) {
+		favicon = common.GetApiUrlFromRequest(c.Request) + ppeelist.MarkPath
 	}
 	c.Redirect(302, favicon)
 }

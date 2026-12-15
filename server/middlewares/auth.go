@@ -9,11 +9,26 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
-	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
 	log "github.com/sirupsen/logrus"
 )
+
+func canonicalizeApiRoute(route string) string {
+	switch {
+	case strings.HasPrefix(route, "/api/tgvio/"):
+		return "/api/ppeelist/" + strings.TrimPrefix(route, "/api/tgvio/")
+	case route == "/api/tgvio":
+		return "/api/ppeelist"
+	case strings.HasPrefix(route, "/api/admin/tgvio/"):
+		return "/api/admin/ppeelist/" + strings.TrimPrefix(route, "/api/admin/tgvio/")
+	case route == "/api/admin/tgvio":
+		return "/api/admin/ppeelist"
+	default:
+		return route
+	}
+}
 
 // Use the registered path, relative to the configured site mount.
 func profileRoute(c *gin.Context) string {
@@ -24,12 +39,13 @@ func profileRoute(c *gin.Context) string {
 	if conf.URL != nil {
 		route = strings.TrimPrefix(route, strings.TrimRight(conf.URL.Path, "/"))
 	}
-	return route
+	return canonicalizeApiRoute(route)
 }
 
 func isProfileBootstrap(path string) bool {
+	path = canonicalizeApiRoute(path)
 	switch path {
-	case "/api/me", "/api/auth/logout", "/api/tgvio/profiles", "/api/tgvio/profiles/unlock":
+	case "/api/me", "/api/auth/logout", "/api/ppeelist/profiles", "/api/ppeelist/profiles/unlock":
 		return true
 	}
 	return false
@@ -42,8 +58,9 @@ func isAccountManagementRoute(path string) bool {
 // The owner management endpoints authenticate the owner token themselves. Do
 // not classify arbitrary future routes as exempt from profile proof.
 func isProfileExemptPath(reqPath string) bool {
+	reqPath = canonicalizeApiRoute(reqPath)
 	switch reqPath {
-	case "/api/tgvio/profiles/owner", "/api/tgvio/profiles/save", "/api/tgvio/profiles/delete", "/api/tgvio/profiles/dirs":
+	case "/api/ppeelist/profiles/owner", "/api/ppeelist/profiles/save", "/api/ppeelist/profiles/delete", "/api/ppeelist/profiles/dirs":
 		return true
 	}
 	return isProfileBootstrap(reqPath)
@@ -52,10 +69,11 @@ func isProfileExemptPath(reqPath string) bool {
 // Do not silently change the authentication contract of ordinary native
 // OpenList or 115 integration clients. Scope proof to family media/security.
 func familyProofRoute(path string) bool {
-	if isAccountManagementRoute(path) || path == "/api/admin/tgvio/inbox" {
+	path = canonicalizeApiRoute(path)
+	if isAccountManagementRoute(path) || path == "/api/admin/ppeelist/inbox" {
 		return true
 	}
-	for _, root := range []string{"/api/tgvio/profiles", "/api/tgvio/progress", "/api/tgvio/watchlist", "/api/tgvio/library", "/api/tgvio/adult", "/api/tgvio/shorts", "/api/tgvio/rename/recovery"} {
+	for _, root := range []string{"/api/ppeelist/profiles", "/api/ppeelist/progress", "/api/ppeelist/watchlist", "/api/ppeelist/library", "/api/ppeelist/adult", "/api/ppeelist/shorts", "/api/ppeelist/rename/recovery"} {
 		if path == root || strings.HasPrefix(path, root+"/") {
 			return true
 		}
@@ -67,21 +85,22 @@ func familyProofRoute(path string) bool {
 // that manage account-wide jobs, shares, integrations or upload sessions do not
 // acquire member isolation simply because both profiles share one user ID.
 func memberRouteAllowed(route string, writable bool) bool {
+	route = canonicalizeApiRoute(route)
 	if isProfileExemptPath(route) {
 		return true
 	}
-	if strings.HasPrefix(route, "/api/tgvio/share/") {
+	if strings.HasPrefix(route, "/api/ppeelist/share/") {
 		return true
 	} // independent share capability
 	switch route {
 	case "/api/fs/list", "/api/fs/get", "/api/fs/dirs",
-		"/api/tgvio/library", "/api/tgvio/library/scope", "/api/tgvio/library/news",
-		"/api/tgvio/video", "/api/tgvio/series", "/api/tgvio/search", "/api/tgvio/posters",
-		"/api/tgvio/posters/seasons", "/api/tgvio/thumbs", "/api/tgvio/subtitles/status",
-		"/api/tgvio/subtitles/search", "/api/tgvio/subtitles/files",
-		"/api/tgvio/danmaku/status", "/api/tgvio/danmaku/match",
-		"/api/tgvio/danmaku/search", "/api/tgvio/danmaku/comments", "/api/tgvio/danmaku/send",
-		"/api/tgvio/progress", "/api/tgvio/watchlist":
+		"/api/ppeelist/library", "/api/ppeelist/library/scope", "/api/ppeelist/library/news",
+		"/api/ppeelist/video", "/api/ppeelist/series", "/api/ppeelist/search", "/api/ppeelist/posters",
+		"/api/ppeelist/posters/seasons", "/api/ppeelist/thumbs", "/api/ppeelist/subtitles/status",
+		"/api/ppeelist/subtitles/search", "/api/ppeelist/subtitles/files",
+		"/api/ppeelist/danmaku/status", "/api/ppeelist/danmaku/match",
+		"/api/ppeelist/danmaku/search", "/api/ppeelist/danmaku/comments", "/api/ppeelist/danmaku/send",
+		"/api/ppeelist/progress", "/api/ppeelist/watchlist":
 		return true
 	case "/api/fs/mkdir", "/api/fs/rename", "/api/fs/move", "/api/fs/copy", "/api/fs/remove",
 		"/api/fs/form", "/api/fs/put":
@@ -161,7 +180,7 @@ func Auth(allowDisabledGuest bool) func(c *gin.Context) {
 		profileID := strings.TrimSpace(c.GetHeader("X-Profile-Id"))
 		profTok := strings.TrimSpace(c.GetHeader("X-Profile-Token"))
 		isWebClient := c.GetHeader("X-Profile-Client") == "1"
-		pStore := tgvio.Profiles(flags.DataDir)
+		pStore := ppeelist.Profiles(flags.DataDir)
 		// Native account clients keep their existing policy for ordinary OpenList
 		// APIs. Family media and account-security APIs enforce primary proof
 		// independently of a caller declaring itself to be the web frontend.
@@ -188,7 +207,7 @@ func Auth(allowDisabledGuest bool) func(c *gin.Context) {
 				}
 				// Bootstrap may show the selector, never promote a retired member
 				// to primary or pass their account roots to content handlers.
-				prof = tgvio.Profile{ID: profileID}
+				prof = ppeelist.Profile{ID: profileID}
 			} else {
 				unlocked := !prof.HasPin() || pStore.VerifyToken(user.ID, prof.ID, profTok)
 				if !exempt && !unlocked {

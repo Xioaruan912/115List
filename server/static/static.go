@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"io"
 	"io/fs"
 	"net/http"
@@ -106,8 +106,9 @@ func initIndex(siteConfig SiteConfig) {
 		"cdn: undefined":        fmt.Sprintf("cdn: '%s'", siteConfig.Cdn),
 		"base_path: undefined":  fmt.Sprintf("base_path: '%s'", siteConfig.BasePath),
 		`href="/manifest.json"`: fmt.Sprintf(`href="%s"`, manifestPath),
-		// tgvio-web's home-screen icon, under the base path like the manifest.
-		`href="/tgvio/icon/apple-touch-icon.png"`: fmt.Sprintf(`href="%s"`, strings.TrimSuffix(manifestPath, "/manifest.json")+tgvio.IconPath+"apple-touch-icon.png"),
+		// ppeelist-web's home-screen icon, under the base path like the manifest.
+		`href="/ppeelist/icon/apple-touch-icon.png"`: fmt.Sprintf(`href="%s"`, strings.TrimSuffix(manifestPath, "/manifest.json")+ppeelist.IconPath+"apple-touch-icon.png"),
+		`href="/tgvio/icon/apple-touch-icon.png"`:    fmt.Sprintf(`href="%s"`, strings.TrimSuffix(manifestPath, "/manifest.json")+ppeelist.IconPath+"apple-touch-icon.png"),
 	}
 	conf.RawIndexHtml = replaceStrings(conf.RawIndexHtml, replaceMap)
 	UpdateIndex()
@@ -117,7 +118,7 @@ func UpdateIndex() {
 	utils.Log.Debug("Updating index.html with settings...")
 	favicon := setting.GetStr(conf.Favicon)
 	logo := strings.Split(setting.GetStr(conf.Logo), "\n")[0]
-	favicon, logo = tgvioBrand(favicon, logo)
+	favicon, logo = ppeelistBrand(favicon, logo)
 	title := setting.GetStr(conf.SiteTitle)
 	customizeHead := setting.GetStr(conf.CustomizeHead)
 	customizeBody := setting.GetStr(conf.CustomizeBody)
@@ -150,7 +151,7 @@ func ManifestJSON(c *gin.Context) {
 	logoSetting := setting.GetStr(conf.Logo)
 	logoUrl := strings.Split(logoSetting, "\n")[0]
 	icons := []ManifestIcon{{Src: logoUrl, Sizes: "512x512", Type: "image/png"}}
-	if tgvio.IsStockLogo(logoUrl) {
+	if ppeelist.IsStockLogo(logoUrl) {
 		// The site mark, as PNG too: home screens (Android installs, iOS) want raster icons.
 		icon := iconURL()
 		icons = []ManifestIcon{
@@ -226,8 +227,10 @@ func Static(r *gin.RouterGroup, noRoute func(handlers ...gin.HandlerFunc)) {
 		}
 	}
 
-	r.GET(tgvio.MarkPath, Mark)
-	r.GET(tgvio.IconPath+":file", MarkIcon)
+	r.GET(ppeelist.MarkPath, Mark)
+	r.GET(ppeelist.LegacyMarkPath, Mark)
+	r.GET(ppeelist.IconPath+":file", MarkIcon)
+	r.GET(ppeelist.LegacyIconPath+":file", MarkIcon)
 
 	utils.Log.Debug("Setting up catch-all route...")
 	noRoute(func(c *gin.Context) {

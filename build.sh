@@ -4,11 +4,11 @@ builtAt="$(date +'%F %T %z')"
 gitAuthor="The OpenList Projects Contributors <noreply@oplist.org>"
 gitCommit=$(git log --pretty=format:"%h" -1)
 
-# PPEE artifacts use this checkout's frontend unless explicitly overridden.
-ui="${OPENLIST_UI:-${TGVIO_UI:-tgvio}}"
+# ppeelist artifacts use this checkout's frontend unless explicitly overridden.
+ui="${OPENLIST_UI:-${PPEELIST_UI:-${TGVIO_UI:-ppeelist}}}"
 case "$ui" in
-  tgvio|official) ;;
-  *) echo "OPENLIST_UI must be tgvio or official" >&2; exit 2 ;;
+  ppeelist|tgvio|official) ;;
+  *) echo "OPENLIST_UI must be ppeelist or official" >&2; exit 2 ;;
 esac
 frontendRepo="${FRONTEND_REPO:-OpenListTeam/OpenList-Frontend}"
 
@@ -37,14 +37,14 @@ else
     webVersion=$(eval "curl -fsSL --max-time 2 $githubAuthArgs \"https://api.github.com/repos/$frontendRepo/releases/latest\"" | grep "tag_name" | head -n 1 | awk -F ":" '{print $2}' | sed 's/\"//g;s/,//g;s/ //g')
   fi
 fi
-if [ "$ui" = "tgvio" ]; then
-  webVersion="ppee-web-$gitCommit"
+if [ "$ui" = "ppeelist" ] || [ "$ui" = "tgvio" ]; then
+  webVersion="ppeelist-$gitCommit"
 fi
 
 echo "backend version: $version"
 echo "frontend version: $webVersion"
-if [ "$ui" = "tgvio" ]; then
-  echo "using PPEE frontend (standard and lite artifact names share this UI)"
+if [ "$ui" = "ppeelist" ] || [ "$ui" = "tgvio" ]; then
+  echo "using ppeelist frontend (standard and lite artifact names share this UI)"
 elif [ "$useLite" = true ]; then
   echo "using lite frontend"
 else
@@ -138,8 +138,8 @@ FetchWebRelease() {
 }
 
 PrepareWeb() {
-  if [ "$ui" = "tgvio" ]; then
-    bash tgvio/prepare-web.sh
+  if [ "$ui" = "ppeelist" ] || [ "$ui" = "tgvio" ]; then
+    bash ppeelist/prepare-web.sh
   elif [ "$buildType" = "release" ]; then
     FetchWebRelease
   else

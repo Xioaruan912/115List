@@ -1,0 +1,328 @@
+package handles
+
+import (
+	"strconv"
+
+	"errors"
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"io"
+	"net/http"
+	stdpath "path"
+	"strings"
+
+	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
+	"github.com/OpenListTeam/OpenList/v4/server/common"
+	"github.com/gin-gonic/gin"
+)
+
+// Posters for films and series, from TMDB (see internal/tgvio/tmdb.go).
+
+type posterOut struct {
+	Kind           string  `json:"kind"`
+	ID             int     `json:"id"`
+	Title          string  `json:"title"`
+	Original       string  `json:"original,omitempty"`
+	Year           int     `json:"year,omitempty"`
+	Poster         string  `json:"poster,omitempty"`
+	Backdrop       string  `json:"backdrop,omitempty"`
+	Overview       string  `json:"overview,omitempty"`
+	Rating         float64 `json:"rating,omitempty"`
+	Manual         bool    `json:"manual,omitempty"`
+	Season         int      `json:"season,omitempty"`
+	Cat            string   `json:"cat,omitempty"`
+	Genres         []string `json:"genres,omitempty"`
+	Region         string   `json:"region,omitempty"`
+	Studios        []string `json:"studios,omitempty"`
+	Collection     int      `json:"collection,omitempty"`
+	CollectionName string   `json:"collection_name,omitempty"`
+}
+
+func posterURL(size, file string) string {
+	if file == "" {
+		return ""
+	}
+	return "/ppeelist/poster/" + size + "/" + strings.TrimPrefix(file, "/")
+}
+
+func toPosterOut(p *ppeelist.Poster) *posterOut {
+	if p == nil || p.None {
+		return nil
+	}
+	col, colName := p.Collection, p.CollectionName
+	if col == 0 && p.Kind == "movie" {
+		col, colName = posters().CachedFilmCollection(p.ID)
+	}
+	return &posterOut{Kind: p.Kind, ID: p.ID, Title: p.Title, Original: p.Original, Year: p.Year,
+		Poster: posterURL("w342", p.Poster), Backdrop: posterURL("w1280", p.Backdrop), Overview: p.Overview, Rating: p.Rating, Manual: p.Manual, Season: p.Season, Cat: p.Cat, Genres: p.Genres, Region: p.Region,
+		Studios: p.Studios, Collection: col, CollectionName: colName}
+}
+
+func posters() *ppeelist.TMDB { return ppeelist.Posters(flags.DataDir) }
+
+type postersReq struct {
+	Dir   string   `json:"dir"` // the folder the names are in, as the user sees it
+	Names []string `json:"names"`
+}
+
+// PpeelistPosters: POST /api/tgvio/posters {names}
+// Known names answer at once; unknown ones are looked up in the background and
+// counted in "pending", so the page asks again a little later.
+func PpeelistPosters(c *gin.Context) {
+	var req postersReq
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.Names) > 2000 {
+		common.ErrorStrResp(c, "give up to 2000 names", 400)
+		return
+	}
+	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	dir, err := user.JoinPath(req.Dir)
+	if err != nil {
+		common.ErrorResp(c, err, 403)
+		return
+	}
+	if adultStore().Covers(dir) {
+		items := map[string]*posterOut{}
+		pending := 0
+		if adultStore().IsUnlocked(int64(user.ID), adultTokenFrom(c)) {
+			all := adultStore().Library()
+			cleanDir := stdpath.Clean(dir)
+			byName := make(map[string]ppeelist.AdultItem, len(all))
+			for _, it := range all {
+				if stdpath.Clean(it.Dir) == cleanDir {
+					byName[it.Name] = it
+				}
+			}
+			thumbCache := map[string][]model.Obj{}
+			ctx := c.Request.Context()
+			for _, name := range req.Names {
+				var matched *ppeelist.AdultItem
+				if it, ok := byName[name]; ok {
+					cp := it
+					matched = &cp
+				} else {
+					subPrefix := stdpath.Join(cleanDir, name)
+					for _, it := range all {
+						itDir := stdpath.Clean(it.Dir)
+						if (itDir == subPrefix || strings.HasPrefix(itDir, subPrefix+"/")) && (it.CoverFile != "" || it.ThumbFile != "") {
+							cp := it
+							matched = &cp
+							break
+						}
+					}
+				}
+				if matched != nil {
+					poster := ""
+					if matched.CoverFile != "" {
+						poster = "/api/ppeelist/adult/image/" + matched.CoverFile
+					} else if matched.ThumbFile != "" {
+						poster = "/api/ppeelist/adult/image/" + matched.ThumbFile
+					} else {
+						thumbURL, waiting := adultFallbackThumb(ctx, *matched, thumbCache)
+						if thumbURL != "" {
+							poster = thumbURL
+						} else if waiting {
+							pending++
+						}
+					}
+					if poster != "" {
+						title := matched.Code
+						if title == "" {
+							title = matched.Name
+						}
+						items[name] = &posterOut{
+							Kind:   "movie",
+							Title:  title,
+							Year:   matched.Year,
+							Poster: poster,
+						}
+					}
+				}
+			}
+		}
+		common.SuccessResp(c, gin.H{"items": items, "pending": pending, "enabled": len(items) > 0, "blur": false})
+		return
+	}
+	found, pending := posters().Lookup(dir, req.Names)
+	items := make(map[string]*posterOut, len(found))
+	for name, p := range found {
+		if out := toPosterOut(p); out != nil {
+			items[name] = out
+		}
+	}
+	cfg := posters().Config()
+	common.SuccessResp(c, gin.H{"items": items, "pending": pending, "enabled": posters().Enabled() && cfg.Enabled, "blur": cfg.Blur})
+}
+
+type posterSearchReq struct {
+	Query string `json:"query"`
+	Year  int    `json:"year"`
+}
+
+// PpeelistPosterSearch: POST /api/tgvio/posters/search {query, year}
+func PpeelistPosterSearch(c *gin.Context) {
+	var req posterSearchReq
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Query) == "" {
+		common.ErrorStrResp(c, "query is required", 400)
+		return
+	}
+	query, year, _, _ := ppeelist.CleanName(req.Query)
+	if query == "" {
+		query = strings.TrimSpace(req.Query)
+	}
+	if req.Year > 0 {
+		year = req.Year
+	}
+	results, err := posters().Search(c.Request.Context(), query, year)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	out := []*posterOut{}
+	for _, p := range results {
+		if o := toPosterOut(p); o != nil && o.Poster != "" {
+			out = append(out, o)
+		}
+		if len(out) == 18 {
+			break
+		}
+	}
+	common.SuccessResp(c, gin.H{"query": query, "results": out})
+}
+
+type posterSetReq struct {
+	Name   string `json:"name"`
+	Kind   string `json:"kind"`
+	ID     int    `json:"id"`
+	Season int    `json:"season"`
+	None   bool   `json:"none"`
+	Dir    string `json:"dir"` // the folder the object is in (shown path), optional
+}
+
+// PpeelistPosterSet: POST /api/tgvio/posters/set {name, kind, id} or {name, none: true}
+func PpeelistPosterSet(c *gin.Context) {
+	var req posterSetReq
+	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+		common.ErrorStrResp(c, "name is required", 400)
+		return
+	}
+	// The folder it is in, as the user sees it: recorded with the choice (片库 lists it by it).
+	dir := ""
+	if req.Dir != "" {
+		user := c.Request.Context().Value(conf.UserKey).(*model.User)
+		if real, err := user.JoinPath(req.Dir); err == nil {
+			dir = real
+		}
+	}
+	if req.None {
+		posters().Set(req.Name, dir, &ppeelist.Poster{None: true})
+		common.SuccessResp(c, gin.H{"item": nil})
+		return
+	}
+	if req.Kind != "movie" && req.Kind != "tv" || req.ID <= 0 {
+		common.ErrorStrResp(c, "kind must be movie or tv, with an id", 400)
+		return
+	}
+	p, err := posters().Details(c.Request.Context(), req.Kind, req.ID)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	if req.Kind == "tv" && req.Season > 0 {
+		posters().ApplySeason(c.Request.Context(), p, req.Season)
+	}
+	posters().Set(req.Name, dir, p)
+	common.SuccessResp(c, gin.H{"item": toPosterOut(p)})
+}
+
+// PpeelistPosterSeasons: GET /api/tgvio/posters/seasons?id= (a TMDB series id)
+func PpeelistPosterSeasons(c *gin.Context) {
+	id, err := strconv.Atoi(c.Query("id"))
+	if err != nil || id <= 0 {
+		common.ErrorStrResp(c, "id is required", 400)
+		return
+	}
+	seasons, err := posters().Seasons(c.Request.Context(), id)
+	if err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	for i := range seasons {
+		seasons[i].Poster = posterURL("w342", seasons[i].Poster)
+	}
+	common.SuccessResp(c, seasons)
+}
+
+// PpeelistPosterImage: GET /tgvio/poster/:size/:file
+// Images never change for a file name, so caches may keep them for a year.
+func PpeelistPosterImage(c *gin.Context) {
+	path, err := posters().Image(c.Request.Context(), c.Param("size"), c.Param("file"))
+	if err != nil {
+		c.Header("Cache-Control", "no-store")
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.Header("Cache-Control", "public, max-age=31536000, immutable")
+	c.File(path)
+}
+
+// ---------------------------------------------------------------- admin settings
+
+func posterSettings() gin.H {
+	p := posters()
+	return gin.H{"config": p.Config(), "token_set": p.Enabled(), "token_hint": p.TokenHint(), "stats": p.Stats()}
+}
+
+type posterSettingsReq struct {
+	Config *ppeelist.PosterConfig `json:"config"`
+	Token  *string             `json:"token"`
+}
+
+// PpeelistPosterSettings: GET/POST /api/admin/tgvio/posters
+// The token is write-only: it is never sent back, only its last four characters.
+func PpeelistPosterSettings(c *gin.Context) {
+	if c.Request.Method == http.MethodPost {
+		var req posterSettingsReq
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			common.ErrorResp(c, err, 400)
+			return
+		}
+		if req.Token != nil {
+			if err := posters().SetToken(*req.Token); err != nil {
+				common.ErrorResp(c, err, 500)
+				return
+			}
+		}
+		if req.Config != nil {
+			if err := posters().SetConfig(*req.Config); err != nil {
+				common.ErrorResp(c, err, 400)
+				return
+			}
+		}
+	}
+	common.SuccessResp(c, posterSettings())
+}
+
+// PpeelistPosterTest: POST /api/admin/tgvio/posters/test
+func PpeelistPosterTest(c *gin.Context) {
+	if err := posters().Test(c.Request.Context()); err != nil {
+		common.ErrorResp(c, err, 502)
+		return
+	}
+	common.SuccessResp(c, gin.H{"ok": true})
+}
+
+type posterResetReq struct {
+	Scope string `json:"scope"`
+}
+
+// PpeelistPosterReset: POST /api/admin/tgvio/posters/reset {scope: none|auto|images}
+func PpeelistPosterReset(c *gin.Context) {
+	var req posterResetReq
+	if err := c.ShouldBindJSON(&req); err != nil || (req.Scope != "none" && req.Scope != "auto" && req.Scope != "images") {
+		common.ErrorStrResp(c, "scope must be none, auto or images", 400)
+		return
+	}
+	n := posters().Reset(req.Scope)
+	common.SuccessResp(c, gin.H{"cleared": n, "settings": posterSettings()})
+}

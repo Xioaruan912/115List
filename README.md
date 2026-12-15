@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/media/hero-banner.svg" alt="115List · 把 115 网盘变成你的私人影院" width="100%" />
+  <img src="docs/media/hero-banner.svg" alt="ppeelist · 把 115 网盘变成你的私人影院" width="100%" />
 </p>
 
 <p align="center">
@@ -11,7 +11,7 @@
 
 <br />
 
-**115List** 帮你把 115 网盘里的电影、剧集和文件，变成一座清爽好用的私人影院。
+**ppeelist** 帮你把 115 网盘里的电影、剧集和文件，变成一座清爽好用的私人影院。
 
 不需要懂复杂配置，也不用忍受满屏文件名。电影和剧集会自动配好海报、评分与分集简介，点开网页就能看，手机、iPad、电脑和电视之间还能自动记住播放进度。
 
@@ -111,8 +111,8 @@
 如果你不想手动研究服务器命令，可以把下面这段话直接发给你的 AI 助手（如 Antigravity、Claude Code、Codex、Cursor 等），让它全程帮你装好：
 
 ```text
-请帮我在服务器上部署 GitHub 仓库 Xioaruan912/115List：
-1. 先阅读仓库的 README.md 和 tgvio/README.md，了解安装、构建和运行方式。
+请帮我在服务器上部署 GitHub 仓库 Xioaruan912/ppeelist：
+1. 先阅读仓库的 README.md 和 ppeelist/README.md，了解安装、构建和运行方式。
 2. 检查我当前服务器环境（Linux / Docker / 架构），推荐最稳妥的方式完成部署（优先保留已有服务，不覆盖无关配置）。
 3. 帮我配置好后台自启（systemd 或 Docker）和 ffmpeg（用于视频缩略图）；如果我提供了域名，再帮我配好反代和 HTTPS。
 4. 部署完成后确认服务正常启动，并一步步引导我登录网页、添加 115 网盘和填写免费的 TMDB 令牌。
@@ -130,7 +130,7 @@
 
 浏览器打开 `http://你的服务器地址:5244`，用管理员账号登录后，在 **管理 › 存储** 里添加你的 115 网盘即可开始浏览文件。
 
-Docker 用户可使用 [115List 镜像示例](docker-compose.ppee.yml)，固定已核对的项目镜像摘要。已有服务须先核对数据挂载与备份，见[发布前核对清单](docs/ppee-release-checklist.md)。
+Docker 用户可使用 [ppeelist 镜像示例](docker-compose.ppeelist.yml)，固定已核对的项目镜像摘要。已有服务须先核对数据挂载与备份，见[发布前核对清单](docs/ppeelist-release-checklist.md)。
 
 #### 2. 开启海报与片库
 
@@ -152,7 +152,7 @@ Docker 用户可使用 [115List 镜像示例](docker-compose.ppee.yml)，固定�
 
 - 本项目基于 [OpenList](https://github.com/OpenListTeam/OpenList) 二次开发，遵循 [AGPL-3.0](LICENSE) 开源协议，与 OpenList 官方团队无隶属关系。
 - 「找资源」仅协助打开第三方网站或整理你自行复制的链接，本项目不提供也不存储任何影视资源，请遵守当地法律法规并支持正版。
-- 如果你是开发者，想了解源码构建、接口说明或运维细节，请查看 [技术与部署说明](tgvio/README.md)。
+- 如果你是开发者，想了解源码构建、接口说明或运维细节，请查看 [技术与部署说明](ppeelist/README.md)。
 
 <details>
 <summary>致接手本项目的 AI 助手 / Note for AI Agents</summary>
@@ -162,6 +162,6 @@ Docker 用户可使用 [115List 镜像示例](docker-compose.ppee.yml)，固定�
 
 1. **参与开发时**：遵循项目的工程与验收规范。涉及界面或动效时，先读[前端规范](docs/frontend-workflow.md)。
 2. **交接时**：在[交接目录](docs/handover/)下的当月文件末尾追加记录。未经维护者明确要求，不改写既有规范。
-3. **协助普通用户部署时**：先查阅 [tgvio/README.md](tgvio/README.md) 与 `Dockerfile` / `docker-compose.yml`，检测宿主机环境后选择最稳妥的方案（二进制 + `systemd` 或 Docker），按需安装 `ffmpeg` 并配置反代与 HTTPS；部署过程中保护用户凭据与令牌不落入仓库，完成后用通俗语言引导用户在网页端完成 115 挂载与 TMDB 令牌配置。
+3. **协助普通用户部署时**：先查阅 [ppeelist/README.md](ppeelist/README.md) 与 `Dockerfile` / `docker-compose.yml`，检测宿主机环境后选择最稳妥的方案（二进制 + `systemd` 或 Docker），按需安装 `ffmpeg` 并配置反代与 HTTPS；部署过程中保护用户凭据与令牌不落入仓库，完成后用通俗语言引导用户在网页端完成 115 挂载与 TMDB 令牌配置。
 
 </details>

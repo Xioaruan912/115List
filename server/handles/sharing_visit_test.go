@@ -167,8 +167,8 @@ func TestLimitedShareContinuesForCookieHolderOnly(t *testing.T) {
 	if w.Code != 403 || !strings.Contains(w.Body.String(), errs.WrongShareCode.Error()) {
 		t.Fatalf("download accepted an incorrect code with a cookie: %d %s", w.Code, w.Body.String())
 	}
-	w = shareVisitRequest(user, http.MethodPost, "/fixture/api/tgvio/video", "192.0.2.1",
-		[]byte(`{"share":"`+sid+`","share_pwd":"demo&code","path":"/sample.mp4"}`), jar.Cookies(api), TgvioVideo)
+	w = shareVisitRequest(user, http.MethodPost, "/fixture/api/ppeelist/video", "192.0.2.1",
+		[]byte(`{"share":"`+sid+`","share_pwd":"demo&code","path":"/sample.mp4"}`), jar.Cookies(api), PpeelistVideo)
 	shareVisitEnvelope(t, w, 200, "")
 	s, err := op.GetSharingById(sid)
 	if err != nil || s.Accessed != 1 {

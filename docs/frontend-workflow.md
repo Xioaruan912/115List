@@ -1,6 +1,6 @@
 # 115List 前端与展示页规范
 
-[返回项目规范](../AGENTS.md) · [前端代码地图](../tgvio-web/README.md) · [构建与部署](../tgvio/README.md)
+[返回项目规范](../AGENTS.md) · [前端 AGENTS.md](../ppeelist-web/AGENTS.md) · [前端代码地图](../ppeelist-web/README.md) · [构建与部署](../ppeelist/README.md)
 
 ## 工作流
 
@@ -36,7 +36,7 @@
 
 ## 产品与视觉契约
 
-本仓库嵌入自研前端 `tgvio-web/`（React + Vite + Tailwind v4 + Motion），不依赖官方 OpenList-Frontend。
+本仓库嵌入自研前端 `ppeelist-web/`（React + Vite + Tailwind v4 + Motion），不依赖官方 OpenList-Frontend。
 
 ### 定位与视觉系统
 
@@ -52,11 +52,11 @@
 - 动效表达空间关系（推进/拉远 `Stage`、原位放大 `Viewer`、重排 `lib/flip.ts`、Dock 变形），优先弹簧（`lib/motion.ts`），仅动画 `transform` 和 `opacity`。
 - 大列表使用虚拟滚动（`@tanstack/react-virtual`，`useFlushSync: false`），连续手势值用 motion value，不进 React state，不监听 `window.scroll`。
 - `prefers-reduced-motion` 下所有动效平稳降级，功能不受影响。
-- 错误统一经 `tgvio-web/src/lib/errors.ts` 翻译为自然中文原因 + 下一步建议，不直接把原始英文/路径暴露给普通用户（仅保留「复制详情」）。
+- 错误统一经 `ppeelist-web/src/lib/errors.ts` 翻译为自然中文原因 + 下一步建议，不直接把原始英文/路径暴露给普通用户（仅保留「复制详情」）。
 - 操作采用乐观更新：先更新本地缓存让界面即时响应，再后台向服务器校准，失败时回滚并提示。
 
 ### 播放器回归检查
 
 - 触屏默认全屏仅用于普通影视库的非竖屏视频。手机竖持时检查横屏舞台、手势方向与字幕避让，iPad 检查底栏和弹层。
-- 左侧竖滑调亮度，右侧竖滑不调音量。短视频上下滑动切片，连续滑动后画面、声音和进度应指向同一条。长视频左右双击快退或快进 5 秒。
+- 播放器按 `ppeelist-web/src/player/{shared,devices,spaces}` 工作区隔离（见 [播放器 AGENTS.md](../ppeelist-web/src/player/AGENTS.md)）。左侧竖滑调亮度仅限 iPad 与手机工作区，右侧竖滑不调音量；PC 工作区严禁亮度状态、滤镜、触控亮度手势与菜单亮度项。短视频上下滑动切片，连续滑动后画面、声音和进度应指向同一条。长视频左右双击快退或快进 5 秒。
 - 用合成媒体检查私密模式、无痕进度与锁屏脱敏。模拟触控和真机结果分开报告。

@@ -3,7 +3,7 @@ package middlewares
 import "testing"
 
 func TestFamilyViewingPolicy(t *testing.T) {
-	for _, route := range []string{"/api/fs/list", "/api/fs/dirs", "/api/tgvio/video", "/api/tgvio/progress", "/api/tgvio/watchlist", "/api/tgvio/profiles/unlock"} {
+	for _, route := range []string{"/api/fs/list", "/api/fs/dirs", "/api/ppeelist/video", "/api/ppeelist/progress", "/api/ppeelist/watchlist", "/api/ppeelist/profiles/unlock"} {
 		if !memberRouteAllowed(route, false) {
 			t.Errorf("read-only view should support %s", route)
 		}
@@ -13,7 +13,7 @@ func TestFamilyViewingPolicy(t *testing.T) {
 			t.Errorf("write permission required for %s", route)
 		}
 	}
-	for _, route := range []string{"/api/me/update", "/api/auth/2fa/verify", "/api/authn/getcredentials", "/api/tgvio/organize", "/api/fs/staged/list"} {
+	for _, route := range []string{"/api/me/update", "/api/auth/2fa/verify", "/api/authn/getcredentials", "/api/ppeelist/organize", "/api/fs/staged/list"} {
 		if memberRouteAllowed(route, true) {
 			t.Errorf("account-wide operation %s must stay on primary", route)
 		}
@@ -21,8 +21,18 @@ func TestFamilyViewingPolicy(t *testing.T) {
 }
 
 func TestInboxRequiresPrimaryProfileProof(t *testing.T) {
-	const route = "/api/admin/tgvio/inbox"
-	if !familyProofRoute(route) || isProfileExemptPath(route) || memberRouteAllowed(route, true) {
-		t.Fatal("the admin inbox must require primary-profile proof")
+	for _, route := range []string{"/api/admin/ppeelist/inbox", "/api/admin/tgvio/inbox"} {
+		if !familyProofRoute(route) || isProfileExemptPath(route) || memberRouteAllowed(route, true) {
+			t.Fatalf("the admin inbox must require primary-profile proof: %s", route)
+		}
+	}
+}
+
+func TestLegacyTgvioRoutesMatchPpeelistPolicy(t *testing.T) {
+	if !memberRouteAllowed("/api/tgvio/video", false) {
+		t.Fatal("legacy /api/tgvio/video should be allowed for members")
+	}
+	if memberRouteAllowed("/api/tgvio/organize", true) {
+		t.Fatal("legacy /api/tgvio/organize must stay on primary")
 	}
 }

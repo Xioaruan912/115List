@@ -135,7 +135,7 @@
     <polygon points="18,14 31,22 18,30" fill="#11140b"/>
 
     <!-- Wordmark -->
-    <text x="60" y="38" class="wordmark">115List</text>
+    <text x="60" y="38" class="wordmark">ppeelist</text>
 
     <!-- Main Tagline -->
     <text x="2" y="96" class="tagline">把 115 网盘，变成你的私人影院</text>

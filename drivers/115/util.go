@@ -20,7 +20,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	netutil "github.com/OpenListTeam/OpenList/v4/internal/net"
-	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/OpenListTeam/OpenList/v4/pkg/http_range"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	cipher "github.com/SheltonZhu/115driver/pkg/crypto/ec115"
@@ -364,7 +364,7 @@ func (d *Pan115) uploadMultipart(ctx context.Context, params *driver115.UploadOS
 			params, imur, resumed = &session.params, session.imur, true
 			done, remaining = splitDone(chunks, held)
 			countResume("started")
-			tgvio.Add("115_upload_resume_parts_skipped", int64(len(done)))
+			ppeelist.Add("115_upload_resume_parts_skipped", int64(len(done)))
 		} else {
 			dropUploadSession(key)
 			countResume("lost")
@@ -447,7 +447,7 @@ func (d *Pan115) uploadMultipart(ctx context.Context, params *driver115.UploadOS
 				var err error
 				for retry := 0; retry < 5; retry++ {
 					if retry > 0 {
-						tgvio.Inc("115_upload_part_retries")
+						ppeelist.Inc("115_upload_part_retries")
 						if !partRetryWait(uploadCtx, retry) {
 							err = uploadCtx.Err()
 							break

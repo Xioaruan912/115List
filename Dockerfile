@@ -4,7 +4,7 @@ ARG BASE_IMAGE_TAG=base
 FROM node:24.21.0-alpine AS builder
 LABEL stage=go-builder
 WORKDIR /app/
-ARG OPENLIST_UI=tgvio
+ARG OPENLIST_UI=ppeelist
 ENV OPENLIST_UI=${OPENLIST_UI}
 RUN apk add --no-cache bash curl jq gcc git go musl-dev
 COPY go.mod go.sum ./

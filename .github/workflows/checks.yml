@@ -1,4 +1,4 @@
-name: PPEE Checks
+name: ppeelist Checks
 
 on:
   push:
@@ -26,27 +26,27 @@ jobs:
         with:
           node-version: '24.21.0'
           cache: npm
-          cache-dependency-path: tgvio-web/package-lock.json
+          cache-dependency-path: ppeelist-web/package-lock.json
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
           go-version: '1.27.1'
 
-      - name: Check and stage PPEE frontend (npm ci and npm run check)
-        run: bash tgvio/prepare-web.sh
+      - name: Check and stage ppeelist frontend (npm ci and npm run check)
+        run: bash ppeelist/prepare-web.sh
 
       - name: Test frontend build selection offline
-        run: bash tgvio/build_test.sh
+        run: bash ppeelist/build_test.sh
 
       - name: Go tests
         run: go test ./...
 
-      - name: Build and smoke-test PPEE in isolated SQLite
+      - name: Build and smoke-test ppeelist in isolated SQLite
         shell: bash
         run: |
-          binary="$RUNNER_TEMP/openlist-ppee-smoke"
+          binary="$RUNNER_TEMP/openlist-ppeelist-smoke"
           commit="$(git rev-parse --short HEAD)"
           pkg=github.com/OpenListTeam/OpenList/v4/internal/conf
-          go build -tags=jsoniter -ldflags="-X $pkg.GitCommit=$commit -X $pkg.WebVersion=ppee-web-$commit" -o "$binary" .
-          python3 tgvio/smoke_candidate.py "$binary" "$commit"
+          go build -tags=jsoniter -ldflags="-X $pkg.GitCommit=$commit -X $pkg.WebVersion=ppeelist-$commit" -o "$binary" .
+          python3 ppeelist/smoke_candidate.py "$binary" "$commit"

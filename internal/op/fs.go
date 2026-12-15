@@ -12,7 +12,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/stream"
-	"github.com/OpenListTeam/OpenList/v4/internal/tgvio"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/OpenListTeam/OpenList/v4/pkg/singleflight"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/bmatcuk/doublestar/v4"
@@ -247,11 +247,11 @@ func Link(ctx context.Context, storage driver.Driver, path string, args model.Li
 	key := Key(storage, path)
 	if ol, exists := Cache.linkCache.GetType(key, typeKey); exists {
 		if ol.acquire() {
-			tgvio.Inc("link_cache_hits")
+			ppeelist.Inc("link_cache_hits")
 			return ol.link, ol.obj, nil
 		}
 	}
-	tgvio.Inc("link_cache_misses")
+	ppeelist.Inc("link_cache_misses")
 
 	fn := func() (*objWithLink, error) {
 		file, err := GetUnwrap(ctx, storage, path)
@@ -420,7 +420,7 @@ func Move(ctx context.Context, storage driver.Driver, srcPath, dstDirPath string
 	}
 	// TGVIO: what is remembered about it follows (posters, 整理 marks, 继续观看).
 	mount := storage.GetStorage().MountPath
-	tgvio.PathMoved(stdpath.Join(mount, srcPath), stdpath.Join(mount, dstDirPath, srcRawObj.GetName()))
+	ppeelist.PathMoved(stdpath.Join(mount, srcPath), stdpath.Join(mount, dstDirPath, srcRawObj.GetName()))
 
 	srcKey := Key(storage, srcDirPath)
 	dstKey := Key(storage, dstDirPath)
@@ -488,7 +488,7 @@ func Rename(ctx context.Context, storage driver.Driver, srcPath, dstName string)
 	}
 	// TGVIO: what is remembered about it follows (posters, 整理 marks, 继续观看).
 	mount := storage.GetStorage().MountPath
-	tgvio.PathMoved(stdpath.Join(mount, srcPath), stdpath.Join(mount, stdpath.Dir(srcPath), dstName))
+	ppeelist.PathMoved(stdpath.Join(mount, srcPath), stdpath.Join(mount, stdpath.Dir(srcPath), dstName))
 
 	dirKey := Key(storage, stdpath.Dir(srcPath))
 	if !srcRawObj.IsDir() {
@@ -613,7 +613,7 @@ func Remove(ctx context.Context, storage driver.Driver, path string) error {
 		if err == nil {
 			Cache.removeDirectoryObject(storage, dirPath, rawObj)
 			// TGVIO: the library forgets it, so nothing links to it.
-			tgvio.PathRemoved(stdpath.Join(storage.GetStorage().MountPath, path))
+			ppeelist.PathRemoved(stdpath.Join(storage.GetStorage().MountPath, path))
 		}
 	default:
 		return errs.NotImplement
