@@ -15,6 +15,8 @@ export const SUB_STYLE_KEY = "tgvio-web:sub-style";
 export const EXT_PLAYER_KEY = "tgvio-web:ext-player";
 export const SHORTS_LOOP_KEY = "tgvio-web:shorts-loop";
 export const SHORTS_CARD_ASPECT_KEY = "tgvio-web:shorts-card-aspect";
+export const SIDE_GESTURES_KEY = "tgvio-web:side-gestures";
+export const BRIGHTNESS_SESSION_KEY = "tgvio-web:brightness";
 
 export type VideoFit = "contain" | "cover";
 export type ShortsCardAspect = "portrait" | "landscape";
@@ -211,6 +213,29 @@ export function savePreferredExternal(label: string): void {
   try { localStorage.setItem(EXT_PLAYER_KEY, label); } catch { /* ignore */ }
 }
 
+export function loadSideGestures(): boolean {
+  try { return localStorage.getItem(SIDE_GESTURES_KEY) !== "0"; } catch { return true; }
+}
+
+export function saveSideGestures(enabled: boolean): void {
+  try { localStorage.setItem(SIDE_GESTURES_KEY, enabled ? "1" : "0"); } catch { /* ignore */ }
+}
+
+export function loadSessionBrightness(): number {
+  try {
+    const v = Number(sessionStorage.getItem(BRIGHTNESS_SESSION_KEY));
+    return Number.isFinite(v) ? Math.min(1, Math.max(0.2, v)) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+export function saveSessionBrightness(level: number): number {
+  const clamped = Math.min(1, Math.max(0.2, Math.round(level * 100) / 100));
+  try { sessionStorage.setItem(BRIGHTNESS_SESSION_KEY, String(clamped)); } catch { /* ignore */ }
+  return clamped;
+}
+
 export function sortExternalPlayers<T extends { label: string }>(list: T[], preferred: string): T[] {
   if (!preferred) return list;
   const idx = list.findIndex(p => p.label === preferred);
@@ -218,9 +243,19 @@ export function sortExternalPlayers<T extends { label: string }>(list: T[], pref
   return [list[idx], ...list.slice(0, idx), ...list.slice(idx + 1)];
 }
 
+export interface PreviewSpriteSlice {
+  cols: number;
+  rows: number;
+  col: number;
+  row: number;
+  tileW: number;
+  tileH: number;
+}
+
 export interface PreviewFrame {
   at: number;
   url: string;
+  sprite?: PreviewSpriteSlice;
 }
 
 /** Returns the cached preview frame whose timestamp is closest to targetSec. */

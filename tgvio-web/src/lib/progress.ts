@@ -369,6 +369,68 @@ export function recentProgress(limit = 16): { path: string; progress: Progress }
     .map(([path, progress]) => ({ path, progress }));
 }
 
+const SEASON_FOLDER_RE = /^(?:season\s*\d+|s\d{1,2}|specials?|第\s*[0-9一二三四五六七八九十百]+\s*季)$/i;
+
+/** Extracts a concise episode badge (e.g. "S02E04", "第12集", "E08") from a video file name. */
+export function extractEpisodeLabel(filename: string): string {
+  const sxe = /S(\d{1,2})\s*[._-]*E(\d{1,4})(?!\d)/i.exec(filename);
+  if (sxe) return `S${sxe[1].padStart(2, "0")}E${sxe[2].padStart(2, "0")}`;
+  const cn = /第\s*(\d{1,4})\s*([集话話期])/.exec(filename);
+  if (cn) return `第${cn[1]}${cn[2] === "話" ? "话" : cn[2]}`;
+  const ep = /(?:^|[ ._(-])ep?(\d{1,4})(?!\d)/i.exec(filename);
+  if (ep) return `E${ep[1].padStart(2, "0")}`;
+  return "";
+}
+
+/**
+ * Computes the deduplication key for 继续观看 cards so multiple unfinished
+ * episodes of the same TV series merge into one card while distinct movies
+ * in a franchise remain separate.
+ */
+export function continueGroupKey(path: string, owner?: Pick<LibraryItem, "kind" | "id" | "path">): string {
+  if (owner) {
+    if (owner.kind === "tv") {
+      return owner.id > 0 ? `tv:${owner.id}` : `tv-path:${owner.path}`;
+    }
+    return owner.id > 0 ? `movie:${owner.id}` : `path:${path}`;
+  }
+  const slash = path.lastIndexOf("/");
+  const file = slash >= 0 ? path.slice(slash + 1) : path;
+  const dir = slash > 0 ? path.slice(0, slash) : "/";
+  const epMatch = /(?:S\d{1,2}\s*[._-]*E\d{1,4}|第\s*\d{1,4}\s*[集话話期]|(?:^|[ ._(-])EP?\d{1,4}(?!\d))/i.exec(file);
+  if (!epMatch) return `path:${path}`;
+
+  const dirName = dir.slice(dir.lastIndexOf("/") + 1);
+  const seriesDir = SEASON_FOLDER_RE.test(dirName) && dir.lastIndexOf("/") > 0
+    ? dir.slice(0, dir.lastIndexOf("/"))
+    : dir;
+  const rawPrefix = file.slice(0, epMatch.index)
+    .replace(/[\s._\-–—【】\[\]()（）]+$/g, "")
+    .replace(/^(?:\[[^\]]+\]\s*)+/, "")
+    .trim()
+    .toLowerCase();
+  if (rawPrefix) return `unmatched:${seriesDir}::${rawPrefix}`;
+  if (SEASON_FOLDER_RE.test(dirName)) return `unmatched-dir:${seriesDir}`;
+  return `unmatched-dir:${dir}`;
+}
+
+/** Merges entries sharing the same groupKey, keeping the first (most recent) entry and collecting allPaths. */
+export function dedupeContinueEntries<T extends { path: string; groupKey: string }>(entries: T[]): Array<T & { allPaths: string[] }> {
+  const out: Array<T & { allPaths: string[] }> = [];
+  const byKey = new Map<string, T & { allPaths: string[] }>();
+  for (const entry of entries) {
+    const existing = byKey.get(entry.groupKey);
+    if (existing) {
+      existing.allPaths.push(entry.path);
+      continue;
+    }
+    const merged = { ...entry, allPaths: [entry.path] };
+    byKey.set(entry.groupKey, merged);
+    out.push(merged);
+  }
+  return out;
+}
+
 export type WatchStatus = "unwatched" | "watching" | "done";
 
 type WatchTarget = Pick<LibraryItem, "path" | "places" | "episode_counts" | "seasons"> & { kind?: LibraryItem["kind"] };

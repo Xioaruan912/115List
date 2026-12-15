@@ -7,7 +7,7 @@ import { formatBytes, formatDate } from "../lib/format";
 import { kindOf } from "../lib/kind";
 import { spring } from "../lib/motion";
 import { extname, join } from "../lib/path";
-import { clearProgress, formatClock, getProgress, inProgress, subscribeProgress, watched } from "../lib/progress";
+import { clearProgress, continueGroupKey, dedupeContinueEntries, formatClock, getProgress, inProgress, subscribeProgress, watched } from "../lib/progress";
 import { useToasts } from "../stores/toast";
 import type { Obj } from "../lib/types";
 import { useUi } from "../stores/ui";
@@ -240,14 +240,20 @@ function Billboard({ dir, obj, art, handlers, onShuffle, onHold }: {
 function ContinueRow({ dir, items, handlers }: { dir: string; items: Obj[]; handlers: TileHandlers }) {
   useProgressVersion();
   const byName = useMemo(() => new Map(items.map(item => [item.name, item])), [items]);
-  const rows = inProgress(dir).map(entry => ({ obj: byName.get(entry.name), progress: entry.progress })).filter(entry => entry.obj) as { obj: Obj; progress: { time: number; duration: number } }[];
+  const rawRows = inProgress(dir).map(entry => {
+    const obj = byName.get(entry.name);
+    if (!obj) return null;
+    const p = join(dir, obj.name);
+    return { obj, path: p, progress: entry.progress, groupKey: continueGroupKey(p) };
+  }).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+  const rows = dedupeContinueEntries(rawRows);
   if (!rows.length) return null;
   return (
     <section className="mb-9">
       <div className="mb-3 flex items-center justify-between">
         <h3 className="text-[17px] font-semibold tracking-tight">继续观看</h3>
         <button className="rounded-lg px-2.5 py-1 text-[13px] text-muted hover:bg-[var(--hover)] hover:text-ink" onClick={() => {
-          const undo = clearProgress(rows.map(row => join(dir, row.obj.name)));
+          const undo = clearProgress(rows.flatMap(row => row.allPaths));
           useToasts.getState().push({ tone: "info", title: "已清空继续观看", action: { label: "撤销", run: undo } }, 6000);
         }}>清空</button>
       </div>

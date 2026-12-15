@@ -90,6 +90,7 @@ var cacheBucketSpecs = []cacheBucketSpec{
 	{ID: "shorts_thumbs", Label: "短视频封面", Subdir: "shorts_thumbs", Rebuildable: true},
 	{ID: "adult_posters", Label: "扩展元数据图", Subdir: "adult_posters", Rebuildable: false},
 	{ID: "adult_storyboards", Label: "视频预览分镜", Subdir: "adult_storyboards", Rebuildable: true},
+	{ID: "video_storyboards", Label: "进度预览缩略图", Subdir: "video_storyboards", Rebuildable: true},
 	{ID: "staged", Label: "大文件续传暂存", Subdir: "staged", Rebuildable: false},
 }
 
@@ -283,22 +284,24 @@ func pruneCacheOrphans(dataDir string, now time.Time) cachePruneResult {
 		return nil
 	})
 
-	// 5. adult_storyboards/: remove expired .none markers and collapse empty folders.
-	sbDir := filepath.Join(root, "adult_storyboards")
-	_ = filepath.WalkDir(sbDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	// 5. adult_storyboards/ & video_storyboards/: remove expired .none markers and collapse empty folders.
+	for _, sub := range []string{"adult_storyboards", "video_storyboards"} {
+		sbDir := filepath.Join(root, sub)
+		_ = filepath.WalkDir(sbDir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			info, ierr := d.Info()
+			if ierr != nil {
+				return nil
+			}
+			if d.Name() == ".none" && now.Sub(info.ModTime()) > 24*time.Hour {
+				removeFileCounting(p, info.Size(), &res)
+			}
 			return nil
-		}
-		info, ierr := d.Info()
-		if ierr != nil {
-			return nil
-		}
-		if d.Name() == ".none" && now.Sub(info.ModTime()) > 24*time.Hour {
-			removeFileCounting(p, info.Size(), &res)
-		}
-		return nil
-	})
-	removeEmptySubdirs(sbDir)
+		})
+		removeEmptySubdirs(sbDir)
+	}
 
 	// Only the staged-session manager knows whether an upload is still running.
 	// Its own GC handles expiry; single-file mtimes are not session lifetimes.
@@ -329,7 +332,7 @@ func pruneCacheLRU(dataDir string, maxBytes int64) cachePruneResult {
 	}
 	root := filepath.Join(dataDir, "tgvio")
 	var files []lruFile
-	for _, sub := range []string{"adult_storyboards", "thumbs", "shorts_thumbs", "posters"} {
+	for _, sub := range []string{"adult_storyboards", "video_storyboards", "thumbs", "shorts_thumbs", "posters"} {
 		dir := filepath.Join(root, sub)
 		_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
@@ -354,6 +357,7 @@ func pruneCacheLRU(dataDir string, maxBytes int64) cachePruneResult {
 		}
 	}
 	removeEmptySubdirs(filepath.Join(root, "adult_storyboards"))
+	removeEmptySubdirs(filepath.Join(root, "video_storyboards"))
 	removeEmptySubdirs(filepath.Join(root, "posters"))
 	return res
 }

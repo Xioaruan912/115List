@@ -300,3 +300,46 @@ describe("library watch status", () => {
     expect(map.get("/film")).toEqual({ status: "done", ratio: 1 });
   });
 });
+
+describe("continue watching series merge", () => {
+  it("merges unfinished episodes of the same TV series into one card and keeps distinct movies separate", () => {
+    const dexter = { id: 1405, kind: "tv" as const, path: "/115/剧集/嗜血法医" };
+    const dune1 = { id: 438631, kind: "movie" as const, path: "/115/电影/沙丘" };
+    const dune2 = { id: 693134, kind: "movie" as const, path: "/115/电影/沙丘2" };
+
+    const entries = [
+      { path: "/115/剧集/嗜血法医/Season 2/嗜血法医 - S02E04 - 洞悉.mkv", groupKey: progress.continueGroupKey("/115/剧集/嗜血法医/Season 2/嗜血法医 - S02E04 - 洞悉.mkv", dexter), ep: "S02E04" },
+      { path: "/115/剧集/嗜血法医/Season 2/嗜血法医 - S02E03 - 谎言.mkv", groupKey: progress.continueGroupKey("/115/剧集/嗜血法医/Season 2/嗜血法医 - S02E03 - 谎言.mkv", dexter), ep: "S02E03" },
+      { path: "/115/剧集/嗜血法医/Season 1/嗜血法医 - S01E01 - 试播集.mkv", groupKey: progress.continueGroupKey("/115/剧集/嗜血法医/Season 1/嗜血法医 - S01E01 - 试播集.mkv", dexter), ep: "S01E01" },
+      { path: "/115/电影/沙丘2/Dune.Part.Two.2024.mkv", groupKey: progress.continueGroupKey("/115/电影/沙丘2/Dune.Part.Two.2024.mkv", dune2), ep: "" },
+      { path: "/115/电影/沙丘/Dune.2021.mkv", groupKey: progress.continueGroupKey("/115/电影/沙丘/Dune.2021.mkv", dune1), ep: "" },
+    ];
+    const merged = progress.dedupeContinueEntries(entries);
+    expect(merged).toHaveLength(3);
+    expect(merged[0].ep).toBe("S02E04");
+    expect(merged[0].allPaths).toEqual([
+      "/115/剧集/嗜血法医/Season 2/嗜血法医 - S02E04 - 洞悉.mkv",
+      "/115/剧集/嗜血法医/Season 2/嗜血法医 - S02E03 - 谎言.mkv",
+      "/115/剧集/嗜血法医/Season 1/嗜血法医 - S01E01 - 试播集.mkv",
+    ]);
+    expect(merged[1].path).toContain("沙丘2");
+    expect(merged[2].path).toContain("沙丘/");
+  });
+
+  it("merges unmatched episodes across season folders by show directory and title prefix", () => {
+    const p1 = "/115/剧集/嗜血法医/Season 2/嗜血法医 - S02E04.mkv";
+    const p2 = "/115/剧集/嗜血法医/Season 1/嗜血法医 - S01E02.mkv";
+    expect(progress.continueGroupKey(p1)).toBe(progress.continueGroupKey(p2));
+    expect(progress.extractEpisodeLabel("嗜血法医 - S02E04.mkv")).toBe("S02E04");
+    expect(progress.extractEpisodeLabel("某剧 第12集.mp4")).toBe("第12集");
+  });
+
+  it("clears and undoes all merged episode paths together", () => {
+    progress.saveProgress("/show/S02E04.mkv", 120, 3000);
+    progress.saveProgress("/show/S02E03.mkv", 240, 3000);
+    const undo = progress.clearProgress(["/show/S02E04.mkv", "/show/S02E03.mkv"]);
+    expect(progress.recentProgress()).toEqual([]);
+    undo();
+    expect(progress.recentProgress()).toHaveLength(2);
+  });
+});

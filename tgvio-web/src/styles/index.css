@@ -334,7 +334,7 @@ button, a, [role="button"] { touch-action: manipulation; }
 .volume-range::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; border-radius: 99px; background: #fff; }
 .volume-range::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 99px; background: #fff; }
 .video-player:fullscreen { background: #000; }
-@media (prefers-reduced-motion: reduce) { .loader-bars i, .scrub-wait { animation-duration: 3s; } }
+@media (prefers-reduced-motion: reduce) { .loader-bars i { animation-duration: 1.3s; } .scrub-wait { animation-duration: 3s; } }
 
 /* Error state: a strip of film, dark in both themes, with punched sprocket holes. */
 .reel { border-radius: 7px; background: #17171a; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.06), 0 18px 40px -18px rgb(0 0 0 / 0.55); }

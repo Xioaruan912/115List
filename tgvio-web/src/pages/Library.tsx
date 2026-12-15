@@ -30,7 +30,7 @@ import { formatBytes } from "../lib/format";
 import { can, hasBit, isAdmin, isGuest, Perm } from "../lib/perm";
 import { spring } from "../lib/motion";
 import { basename, encodePath, parent } from "../lib/path";
-import { clearProgress, formatClock, recentProgress, subscribeProgress, watched, watchStatusMap, type WatchStatus } from "../lib/progress";
+import { clearProgress, continueGroupKey, dedupeContinueEntries, extractEpisodeLabel, formatClock, recentProgress, subscribeProgress, watched, watchStatusMap, type WatchStatus } from "../lib/progress";
 import { toast, useToasts } from "../stores/toast";
 import { usePrefs } from "../stores/prefs";
 import { activeProfileOf, useProfiles } from "../stores/profiles";
@@ -328,15 +328,13 @@ function savedView(key: string): Partial<LibraryView> {
 // A video opened from the library plays over it (the page stays as it was).
 const Viewer = lazy(() => import("../components/Viewer").then(m => ({ default: m.Viewer })));
 
-const EPISODE = /S(\d{1,2})\s*E(\d{1,4})/i;
-
 /**
  * 继续观看 across every folder: the videos started and not finished (on any
  * device, the progress is synced), each under its film's or series' art.
  */
 function ContinueRow({ items, scopePaths, onPlay }: { items: LibraryItem[]; scopePaths: string[]; onPlay: (path: string) => void }) {
   useProgressTick();
-  const rows = recentProgress(24).flatMap(({ path, progress }) => {
+  const rawRows = recentProgress(200).flatMap(({ path, progress }) => {
     if (isAdultPath(path)) return [];
     // The film itself, or the series whose folder holds the episode.
     let owner: LibraryItem | undefined;
@@ -348,9 +346,10 @@ function ContinueRow({ items, scopePaths, onPlay }: { items: LibraryItem[]; scop
     }
     const inScope = scopePaths.length > 0 && scopePaths.some(r => path === r || path.startsWith(r === "/" ? "/" : r + "/"));
     if (!owner && !inScope) return [];
-    const match = EPISODE.exec(basename(path));
-    return [{ path, progress, owner, episode: match ? `S${match[1].padStart(2, "0")}E${match[2].padStart(2, "0")}` : "" }];
-  }).slice(0, 16);
+    const episode = extractEpisodeLabel(basename(path));
+    return [{ path, progress, owner, episode, groupKey: continueGroupKey(path, owner) }];
+  });
+  const rows = dedupeContinueEntries(rawRows).slice(0, 16);
   if (!rows.length) return null;
   const clear = (paths: string[], title: string): void => {
     const undo = clearProgress(paths);
@@ -360,10 +359,10 @@ function ContinueRow({ items, scopePaths, onPlay }: { items: LibraryItem[]; scop
     <section className="mt-8">
       <div className="mb-3 flex items-center justify-between px-2 sm:px-0">
         <h2 className="text-[17px] font-semibold tracking-tight">继续观看</h2>
-        <button className="rounded-lg px-2.5 py-1 text-[13px] text-muted hover:bg-[var(--hover)] hover:text-ink" onClick={() => clear(rows.map(row => row.path), "已清空继续观看")}>清空</button>
+        <button className="rounded-lg px-2.5 py-1 text-[13px] text-muted hover:bg-[var(--hover)] hover:text-ink" onClick={() => clear(rows.flatMap(row => row.allPaths), "已清空继续观看")}>清空</button>
       </div>
       <Strip className="-mx-3 flex snap-x gap-3 overflow-x-auto px-3 pb-2 [scrollbar-width:none] sm:-mx-8 sm:px-8">
-        {rows.map(({ path, progress, owner, episode }, index) => {
+        {rows.map(({ path, allPaths, progress, owner, episode }, index) => {
           const art = owner?.backdrop || owner?.poster;
           return (
             <motion.div key={path} role="button" tabIndex={0} className="tile group/cont relative w-[min(72vw,300px)] shrink-0 cursor-pointer snap-start text-left" onClick={() => onPlay(path)}
@@ -371,7 +370,7 @@ function ContinueRow({ items, scopePaths, onPlay }: { items: LibraryItem[]; scop
               initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.soft, delay: index * 0.04 }}>
               <button aria-label="从继续观看里移除" title="移除"
                 className="absolute right-2 top-2 z-[1] grid size-7 place-items-center rounded-full bg-black/55 text-white opacity-0 backdrop-blur-md transition-opacity hover:bg-black/75 group-hover/cont:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-                onClick={event => { event.stopPropagation(); clear([path], `已移除「${owner?.title ?? basename(path)}」`); }}>
+                onClick={event => { event.stopPropagation(); clear(allPaths, `已移除「${owner?.title ?? basename(path)}」`); }}>
                 <XIcon size={13} weight="bold" />
               </button>
               <div className="relative aspect-video overflow-hidden rounded-[12px] bg-surface" style={{ boxShadow: "inset 0 0 0 1px var(--line)" }}>

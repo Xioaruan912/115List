@@ -9,13 +9,13 @@ import { ListBulletsIcon, XIcon } from "@phosphor-icons/react";
 import { privatePlaybackItem, savePrivatePosition, updatePrivateItem } from "../lib/privatePlayback";
 import "../styles/playback.css";
 import {
-  ArrowCounterClockwiseIcon, ArrowClockwiseIcon, BookmarkSimpleIcon, CameraIcon, CaretLeftIcon, CheckIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, FlipHorizontalIcon, FrameCornersIcon, LockOpenIcon, LockSimpleIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, RepeatIcon, ScreencastIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
+  ArrowCounterClockwiseIcon, ArrowClockwiseIcon, BookmarkSimpleIcon, CameraIcon, CaretLeftIcon, CheckIcon, CornersInIcon, CornersOutIcon, FastForwardIcon, FlipHorizontalIcon, FrameCornersIcon, LockOpenIcon, LockSimpleIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, RepeatIcon, ScreencastIcon, SkipForwardIcon, SlidersHorizontalIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon, SunDimIcon, SunIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { adult, adultImageSrc, getAdultToken, privateProgressSignal, consumeSeekTarget, isAdultPath, type AdultBookmark } from "../api/adult";
-import { videoStreams, type CloudQuality, type CloudVideo, type EmbeddedSubStream } from "../api/fs";
+import { videoStoryboard, videoStreams, type CloudQuality, type CloudVideo, type EmbeddedSubStream, type VideoStoryboard } from "../api/fs";
 import { hasExplicitPassword } from "../hooks/useDir";
 import { useCanHover, useIsCoarsePointer, useIsMobile } from "../hooks/useMedia";
 import { useCast, useMediaSession, type SessionMeta } from "../hooks/useMediaSession";
@@ -26,7 +26,7 @@ import { buildExternalPlayers } from "../lib/externalPlayers";
 import { absolute } from "../lib/links";
 import { spring } from "../lib/motion";
 import {
-  LONG_SPEEDS, QUALITY_KEY, clearVideoSubDelay, loadDanmakuDelay, loadDanmakuPrefs, loadFit, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, nearestPreviewFrame, saveDanmakuDelay, saveDanmakuPrefs, saveFit, saveSkipIntro, saveSkipOutro, saveSound, saveSpeed, saveSubDelay, saveSubStyle, swipeSeekSeconds, type DanmakuPrefs, type PreviewFrame, type SubtitleStyle, type VideoFit,
+  LONG_SPEEDS, QUALITY_KEY, clearVideoSubDelay, loadDanmakuDelay, loadDanmakuPrefs, loadFit, loadSessionBrightness, loadSideGestures, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, mapRotatedDelta, nearestPreviewFrame, saveDanmakuDelay, saveDanmakuPrefs, saveFit, saveSessionBrightness, saveSideGestures, saveSkipIntro, saveSkipOutro, saveSound, saveSpeed, saveSubDelay, saveSubStyle, swipeSeekSeconds, type DanmakuPrefs, type PreviewFrame, type SubtitleStyle, type VideoFit,
 } from "../lib/playerPrefs";
 import { formatClock, resumeAt, saveProgress, watched } from "../lib/progress";
 import { decodeSubtitle, rememberSubtitleTrack, rememberedSubtitleTrack, setSubtitlesOff, shiftSubtitleContent, subtitlesOff, takePreferred, type SubtitleTrack } from "../lib/subtitles";
@@ -94,6 +94,30 @@ function IconButton({ label, onClick, children, active = false }: { label: strin
   );
 }
 
+/** Renders a pre-decoded storyboard thumbnail (either a sprite tile slice or a single frame image). */
+function PreviewThumb({ frame, className }: { frame: PreviewFrame; className: string }) {
+  if (frame.sprite) {
+    const { cols, rows, col, row } = frame.sprite;
+    const posX = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+    const posY = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+    return (
+      <div
+        role="img"
+        aria-label="预览缩略图"
+        data-testid="scrub-preview-thumb"
+        className={`bg-black/50 ${className}`}
+        style={{
+          backgroundImage: `url("${frame.url}")`,
+          backgroundSize: `${cols * 100}% ${rows * 100}%`,
+          backgroundPosition: `${posX}% ${posY}%`,
+          backgroundRepeat: "no-repeat",
+        }}
+      />
+    );
+  }
+  return <img src={frame.url} alt="" data-testid="scrub-preview-thumb" className={className} />;
+}
+
 /** A big icon that pops in the centre and fades, like a tap acknowledgement. */
 function Flash({ flash }: { flash: { id: number; kind: "play" | "pause" } | null }) {
   return (
@@ -150,7 +174,7 @@ function Scrubber({ video, time, duration, buffered, bookmarks, previewFrames = 
       aria-valuetext={formatClock(time) + " / " + formatClock(duration)}
       onPointerDown={event => {
         if (!duration) return;
-        event.currentTarget.setPointerCapture(event.pointerId);
+        try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch { /* ignore */ }
         const v = at(event);
         setDrag(v);
         onScrub(true);
@@ -158,13 +182,14 @@ function Scrubber({ video, time, duration, buffered, bookmarks, previewFrames = 
       }}
       onPointerMove={event => {
         const value = at(event);
-        setHover(value);
+        if (event.pointerType === "mouse") setHover(value);
         if (drag !== null) {
           setDrag(value);
           onPreview(value * duration);
         }
       }}
       onPointerUp={event => {
+        if (event.pointerType !== "mouse") setHover(null);
         if (drag !== null) {
           onSeek(at(event) * duration);
           setDrag(null);
@@ -172,7 +197,7 @@ function Scrubber({ video, time, duration, buffered, bookmarks, previewFrames = 
           onPreview(null);
         }
       }}
-      onPointerCancel={() => { setDrag(null); onScrub(false); onPreview(null); }}
+      onPointerCancel={() => { setHover(null); setDrag(null); onScrub(false); onPreview(null); }}
       onPointerLeave={() => setHover(null)}
     >
       {heatmap && tip !== null && (
@@ -239,8 +264,11 @@ function Scrubber({ video, time, duration, buffered, bookmarks, previewFrames = 
               }}
               initial={{ opacity: 0, y: 6, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}
             >
-              <img src={hoverFrame.url} alt="" className="h-[88px] w-[148px] rounded-[7px] object-cover" />
-              <span className="mt-1 block font-mono text-[11px] font-medium text-white tabular">{formatClock(hoverTarget)}</span>
+              <PreviewThumb frame={hoverFrame} className="h-[90px] w-[160px] rounded-[7px] object-cover" />
+              <div className="mt-1 flex items-center justify-center gap-1.5">
+                <span className="font-mono text-[11px] font-medium text-white tabular">{formatClock(hoverTarget)}</span>
+                {peakAtHover && <span className="rounded bg-accent px-1 py-px text-[9.5px] font-semibold text-accent-ink">高能</span>}
+              </div>
             </motion.div>
           ) : (
             <motion.span className="pointer-events-none absolute bottom-7 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-md bg-black/75 px-2 py-1 font-mono text-[11.5px] text-white backdrop-blur-md tabular"
@@ -317,8 +345,10 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   const writeSignal = useMemo(() => privateProgressSignal(), [path, incognito]);
   const next = cinema ? cinema.next : directoryNext;
   const [queueOpen,setQueueOpen] = useState(false);
-  const [brightness,setBrightness] = useState(1);
-  const [sideGestures,setSideGestures] = useState(true);
+  const [brightness, setBrightness] = useState(loadSessionBrightness);
+  const [sideGestures, setSideGestures] = useState(loadSideGestures);
+  const [brightnessHud, setBrightnessHud] = useState<number | null>(null);
+  const brightnessHudTimerRef = useRef(0);
   const privacyPause = useRef(privateSession && document.hidden);
   const [hidden,setHidden] = useState(privacyPause.current);
   const root = useRef<HTMLDivElement>(null);
@@ -332,6 +362,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   const [phase, setPhase] = useState<Phase>("loading");
   const [playing, setPlaying] = useState(false);
   const [waiting, setWaiting] = useState(true);
+  const [seeking, setSeeking] = useState(false);
   const [remaining, setRemaining] = useState(false);
   const [keyFocus, setKeyFocus] = useState(false);
   const [time, setTime] = useState(0);
@@ -694,6 +725,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
     recovery.current.restoring = false;
     setPhase("failed");
     setWaiting(false);
+    setSeeking(false);
     setStuck(false);
   }, []);
 
@@ -806,6 +838,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
     if (!v || !source) return;
     hlsRef.current?.destroy();
     hlsRef.current = null;
+    setSeeking(false);
     let cancelled = false;
     let retryTimer = 0;
     const r = recovery.current;
@@ -1155,13 +1188,69 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   const hoverTimersRef = useRef<{ quality: number; speed: number; volume: number }>({ quality: 0, speed: 0, volume: 0 });
   const [bookmarks, setBookmarks] = useState<AdultBookmark[]>([]);
   const [previewFrames, setPreviewFrames] = useState<PreviewFrame[]>([]);
+  const [activeSpriteUrl, setActiveSpriteUrl] = useState<string>("");
+  const pinnedImagesRef = useRef<HTMLImageElement[]>([]);
+  const liveSnapAttemptedRef = useRef(false);
   const adultBookmarksRef = useRef<AdultBookmark[] | null>(null);
 
-  // Load saved adult bookmarks & cached storyboard preview frames for the scrubber.
+  const preloadAndPinSprite = useCallback((spriteUrl: string, signal?: AbortSignal): Promise<void> => {
+    if (!spriteUrl) return Promise.resolve();
+    return new Promise<void>(resolve => {
+      if (signal?.aborted) { resolve(); return; }
+      const img = new Image();
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        pinnedImagesRef.current = [img, ...pinnedImagesRef.current.slice(0, 1)];
+        resolve();
+      };
+      img.onload = () => {
+        if (typeof img.decode === "function") void img.decode().then(done, done);
+        else done();
+      };
+      img.onerror = done;
+      img.src = spriteUrl;
+      if (img.complete && img.naturalWidth > 0) {
+        if (typeof img.decode === "function") void img.decode().then(done, done);
+        else done();
+      }
+      signal?.addEventListener("abort", done, { once: true });
+    });
+  }, []);
+
+  const applyVideoStoryboard = useCallback(async (sb: VideoStoryboard, signal: AbortSignal): Promise<boolean> => {
+    if (!sb.ready || !sb.sprite_url || !sb.frames?.length) return false;
+    const cols = Math.max(1, sb.cols || 6);
+    const rows = Math.max(1, sb.rows || 1);
+    const tileW = sb.tile_w || 240;
+    const tileH = sb.tile_h || 135;
+    const fullUrl = sb.sprite_url.startsWith("http") || sb.sprite_url.startsWith("blob:") || sb.sprite_url.startsWith("data:")
+      ? sb.sprite_url
+      : `${apiBase}${sb.sprite_url.startsWith("/") ? "" : "/"}${sb.sprite_url}`;
+    await preloadAndPinSprite(fullUrl, signal);
+    if (signal.aborted) return false;
+    setActiveSpriteUrl(fullUrl);
+    setPreviewFrames(sb.frames.map(f => ({
+      at: f.at,
+      url: fullUrl,
+      sprite: { cols, rows, col: f.col, row: f.row, tileW, tileH },
+    })));
+    return true;
+  }, [preloadAndPinSprite]);
+
+  // Reset per-video preview state when switching videos.
   useEffect(() => {
     setBookmarks([]);
     setPreviewFrames([]);
+    setActiveSpriteUrl("");
+    pinnedImagesRef.current = [];
+    liveSnapAttemptedRef.current = false;
     adultBookmarksRef.current = null;
+  }, [path]);
+
+  // Load saved adult bookmarks & cached adult storyboard preview frames (fallback if cloud sprite not ready).
+  useEffect(() => {
     if (!adultVideo) return;
     let alive = true;
     privatePlaybackItem(path).then(match => {
@@ -1172,14 +1261,150 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
         setBookmarks(list);
       }
       if (match?.key) {
-        void adult.storyboard(match.key).then(sb => {
+        void adult.storyboard(match.key).then(async sb => {
           if (!alive || !sb.ready || !sb.frames?.length) return;
-          setPreviewFrames(sb.frames.map(f => ({ at: f.at, url: adultImageSrc(f.url) })));
+          const urls = sb.frames.map(f => ({ at: f.at, url: adultImageSrc(f.url) }));
+          await Promise.all(urls.map(u => {
+            const img = new Image();
+            img.src = u.url;
+            return typeof img.decode === "function" ? img.decode().catch(() => undefined) : Promise.resolve();
+          }));
+          if (!alive) return;
+          setPreviewFrames(prev => prev.length >= urls.length ? prev : urls);
         }).catch(() => undefined);
       }
     }).catch(() => undefined);
     return () => { alive = false; };
   }, [adultVideo, path]);
+
+  // Cloud HLS storyboard loader: immediately consume from cloudInfo or poll with fast backoff
+  // so Stage 1 (12 anchors) and Stage 2 (36 frames) are pre-decoded before the user scrubs.
+  useEffect(() => {
+    if (!cloudInfo?.ticket || incognito) return;
+    const ctrl = new AbortController();
+    const run = async () => {
+      let currentPartial = false;
+      if (cloudInfo.storyboard?.ready) {
+        await applyVideoStoryboard(cloudInfo.storyboard, ctrl.signal);
+        currentPartial = !!cloudInfo.storyboard.partial;
+        if (!cloudInfo.storyboard.pending && !currentPartial) return;
+      }
+      const delays = [450, 800, 1200, 1800, 2600, 3500, 4500, 5000, 6000, 7000];
+      for (const waitMs of delays) {
+        if (ctrl.signal.aborted) return;
+        await new Promise<void>(r => {
+          const t = window.setTimeout(r, waitMs);
+          ctrl.signal.addEventListener("abort", () => { clearTimeout(t); r(); }, { once: true });
+        });
+        if (ctrl.signal.aborted) return;
+        try {
+          const sb = await videoStoryboard(cloudInfo.ticket!, ctrl.signal);
+          if (ctrl.signal.aborted) return;
+          if (sb.ready) {
+            await applyVideoStoryboard(sb, ctrl.signal);
+            currentPartial = !!sb.partial;
+            if (!sb.pending && !currentPartial) return;
+          } else if (!sb.pending) {
+            return;
+          }
+        } catch {
+          if (ctrl.signal.aborted) return;
+        }
+      }
+    };
+    void run();
+    return () => ctrl.abort();
+  }, [cloudInfo, incognito, applyVideoStoryboard]);
+
+  // Direct/origin video offscreen sprite pre-generator (when no cloud HLS storyboard exists).
+  useEffect(() => {
+    if (cloudInfo !== null || incognito || !url || !Number.isFinite(duration) || duration <= 1) return;
+    if (typeof document === "undefined") return;
+    let cancelled = false;
+    let objectUrl = "";
+    const sampler = document.createElement("video");
+    sampler.muted = true;
+    sampler.playsInline = true;
+    sampler.preload = "auto";
+    sampler.crossOrigin = "anonymous";
+
+    const cleanupSampler = () => {
+      sampler.removeAttribute("src");
+      try { sampler.load(); } catch { /* ignore */ }
+    };
+
+    const generate = async () => {
+      const count = Math.min(16, Math.max(6, Math.ceil(duration)));
+      const cols = Math.min(4, count);
+      const rows = Math.ceil(count / cols);
+      const tileW = 240;
+      const tileH = 135;
+      const canvas = document.createElement("canvas");
+      canvas.width = cols * tileW;
+      canvas.height = rows * tileH;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      await new Promise<void>(resolve => {
+        const done = () => resolve();
+        sampler.addEventListener("loadeddata", done, { once: true });
+        sampler.addEventListener("error", done, { once: true });
+        window.setTimeout(done, 4000);
+        sampler.src = url;
+        try { sampler.load(); } catch { resolve(); }
+      });
+      if (cancelled || !sampler.videoWidth || !sampler.videoHeight) { cleanupSampler(); return; }
+
+      const tiles: PreviewFrame[] = [];
+      for (let i = 0; i < count; i++) {
+        if (cancelled) { cleanupSampler(); return; }
+        const frac = count === 1 ? 0.2 : 0.04 + (0.91 * i) / (count - 1);
+        const at = Math.max(0.05, Math.min(duration - 0.1, duration * frac));
+        await new Promise<void>(resolve => {
+          const timer = window.setTimeout(resolve, 1200);
+          const onSeeked = () => { clearTimeout(timer); resolve(); };
+          sampler.addEventListener("seeked", onSeeked, { once: true });
+          try { sampler.currentTime = at; } catch { clearTimeout(timer); resolve(); }
+        });
+        if (cancelled) { cleanupSampler(); return; }
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        try {
+          ctx.drawImage(sampler, col * tileW, row * tileH, tileW, tileH);
+          tiles.push({ at, url: "", sprite: { cols, rows, col, row, tileW, tileH } });
+        } catch {
+          cleanupSampler();
+          return;
+        }
+      }
+      cleanupSampler();
+      if (cancelled || !tiles.length) return;
+
+      let spriteUrl = "";
+      try {
+        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", 0.76));
+        if (blob && typeof URL.createObjectURL === "function") {
+          objectUrl = URL.createObjectURL(blob);
+          spriteUrl = objectUrl;
+        } else {
+          spriteUrl = canvas.toDataURL("image/jpeg", 0.76);
+        }
+      } catch {
+        return;
+      }
+      if (cancelled || !spriteUrl) return;
+      await preloadAndPinSprite(spriteUrl);
+      if (cancelled) return;
+      setActiveSpriteUrl(spriteUrl);
+      setPreviewFrames(tiles.map(t => ({ ...t, url: spriteUrl })));
+    };
+    void generate();
+    return () => {
+      cancelled = true;
+      cleanupSampler();
+      if (objectUrl && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(objectUrl);
+    };
+  }, [cloudInfo, incognito, url, duration, preloadAndPinSprite]);
 
   const persistProgress = useCallback((pos: number, dur: number) => {
     if (incognito) return;
@@ -1481,7 +1706,17 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   // - Long-press (350ms) engages temporary 2x playback speed until released
   // - Double tap on left/right seeks seekStep; single tap toggles controls
   const taps = useRef({ at: 0, x: 0, timer: 0, touch: false, shown: true });
-  const swipeRef = useRef<{ pointerId: number; x: number; y: number; startTime: number; active: boolean; adjust?: "light"; level?: number; side: number } | null>(null);
+  const swipeRef = useRef<{
+    pointerId: number;
+    x: number;
+    y: number;
+    startTime: number;
+    target: number | null;
+    active: boolean;
+    adjust?: "light";
+    level?: number;
+    side: number;
+  } | null>(null);
   const swipeCommitAt = useRef(0);
   const [swipeHud, setSwipeHud] = useState<{ target: number; delta: number } | null>(null);
   const seekStep = duration >= 2700 ? 30 : 10;
@@ -1513,8 +1748,20 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
     const isTouch = event.pointerType !== "mouse";
     taps.current.touch = isTouch;
     taps.current.shown = visibleRef.current;
-    if (isTouch && duration > 0 && phase === "ready") {
-      swipeRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, startTime: ref.current?.currentTime ?? time, active: false, side: cssLandscape ? (event.clientY - event.currentTarget.getBoundingClientRect().top) / event.currentTarget.getBoundingClientRect().height : (event.clientX - event.currentTarget.getBoundingClientRect().left) / event.currentTarget.getBoundingClientRect().width };
+    if (isTouch) {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const side = cssLandscape
+        ? (rect.height > 0 ? (event.clientY - rect.top) / rect.height : 0.5)
+        : (rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0.5);
+      swipeRef.current = {
+        pointerId: event.pointerId,
+        x: event.clientX,
+        y: event.clientY,
+        startTime: ref.current?.currentTime ?? time,
+        target: null,
+        active: false,
+        side,
+      };
     } else {
       swipeRef.current = null;
     }
@@ -1526,26 +1773,29 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
     if (!st || st.pointerId !== event.pointerId || holdRef.current.active) return;
     const dx = event.clientX - st.x;
     const dy = event.clientY - st.y;
-    const primary = cssLandscape ? dy : dx;
-    const cross = cssLandscape ? dx : dy;
-    if (privateSession && sideGestures && !st.active && !st.adjust && Math.abs(cross) > 18 && Math.abs(cross) > Math.abs(primary) && st.side < .23) {
+    const { x: localX, y: localY } = mapRotatedDelta(dx, dy, cssLandscape);
+    if (sideGestures && !st.active && !st.adjust && Math.abs(localY) > 14 && Math.abs(localY) > Math.abs(localX) * 1.15 && st.side < 0.28) {
       clearTimeout(holdRef.current.timer);
       st.adjust = "light";
       st.level = brightness;
       try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* pointer released */ }
     }
-    if (st.adjust) {
-      const level = Math.max(.2, Math.min(1, (st.level ?? 1) - (cssLandscape ? -cross : cross) / Math.max(160,event.currentTarget.clientHeight * .6)));
+    if (st.adjust === "light") {
+      clearTimeout(brightnessHudTimerRef.current);
+      const stageH = Math.max(160, event.currentTarget.clientHeight * 0.65);
+      const level = saveSessionBrightness((st.level ?? 1) - localY / stageH);
       setBrightness(level);
-      setNotice(`画面亮度 ${Math.round(level*100)}%`);
+      setBrightnessHud(level);
       return;
     }
+    const dur = duration || ref.current?.duration || 0;
     if (!st.active) {
-      if (Math.abs(primary) > 16 && Math.abs(primary) > Math.abs(cross) * 1.25) {
+      if (dur > 0 && Math.abs(localX) > 14 && Math.abs(localX) > Math.abs(localY) * 1.2) {
         clearTimeout(holdRef.current.timer);
         st.active = true;
         try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
-      } else if (Math.abs(cross) > 18) {
+      } else if (Math.abs(localY) > 18 && Math.abs(localY) > Math.abs(localX)) {
+        // Right-side / center vertical swipe does nothing (explicitly no right-side volume gesture).
         clearTimeout(holdRef.current.timer);
         swipeRef.current = null;
         return;
@@ -1553,8 +1803,10 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
         return;
       }
     }
-    const delta = swipeSeekSeconds(dx, dy, cssLandscape, duration);
-    const target = Math.min(Math.max(0, duration - 0.5), Math.max(0, st.startTime + delta));
+    if (dur <= 0) return;
+    const delta = swipeSeekSeconds(dx, dy, cssLandscape, dur);
+    const target = Math.min(Math.max(0, dur - 0.5), Math.max(0, st.startTime + delta));
+    st.target = target;
     setSwipeHud({ target, delta: Math.round(target - st.startTime) });
   };
 
@@ -1562,12 +1814,17 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
     endHold2x();
     const st = swipeRef.current;
     swipeRef.current = null;
-    if (st?.adjust) swipeCommitAt.current = Date.now();
+    if (st?.adjust === "light") {
+      swipeCommitAt.current = Date.now();
+      clearTimeout(brightnessHudTimerRef.current);
+      brightnessHudTimerRef.current = window.setTimeout(() => setBrightnessHud(null), 550);
+    }
     if (st?.active) {
-      if (commit && swipeHud) {
+      const target = st.target ?? swipeHud?.target ?? null;
+      if (commit && target !== null) {
         const v = ref.current;
-        if (v) v.currentTime = swipeHud.target;
-        setTime(swipeHud.target);
+        if (v) v.currentTime = target;
+        setTime(target);
       }
       swipeCommitAt.current = Date.now();
       setSwipeHud(null);
@@ -1736,7 +1993,26 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
           progressAt.current = performance.now();
         }}
         onDurationChange={event => setDuration(event.currentTarget.duration || 0)}
+        onLoadedData={event => {
+          const v = event.currentTarget;
+          if (!liveSnapAttemptedRef.current && previewFrames.length === 0 && !incognito && v.videoWidth > 0 && v.videoHeight > 0) {
+            liveSnapAttemptedRef.current = true;
+            try {
+              const c = document.createElement("canvas");
+              c.width = 240;
+              c.height = 135;
+              const ctx = c.getContext("2d");
+              if (ctx) {
+                ctx.drawImage(v, 0, 0, 240, 135);
+                const snap = c.toDataURL("image/jpeg", 0.72);
+                if (snap) setPreviewFrames(prev => prev.length ? prev : [{ at: v.currentTime || 0, url: snap }]);
+              }
+            } catch { /* ignore cross-origin canvas */ }
+          }
+        }}
+        onSeeking={() => setSeeking(true)}
         onSeeked={event => {
+          setSeeking(false);
           if (!recovery.current.queued && !recovery.current.restoring) lastPosition.current = event.currentTarget.currentTime;
           if (recovery.current.attempted) recoveryBaseline.current = event.currentTarget.currentTime;
         }}
@@ -1758,7 +2034,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
           persistProgress(event.currentTarget.currentTime, event.currentTarget.duration);
         }}
         onPlaying={event => {
-          setWaiting(false); setStuck(false);
+          setWaiting(false); setSeeking(false); setStuck(false);
           if (event.currentTarget.videoWidth === 0) {
             if (source?.kind === "origin") originFailed(); else showFailure();
             event.currentTarget.pause();
@@ -1766,7 +2042,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
           else setPhase("ready");
         }}
         onWaiting={() => setWaiting(true)}
-        onCanPlay={() => setWaiting(false)}
+        onCanPlay={() => { setWaiting(false); setSeeking(false); }}
         onProgress={event => {
           const ranges = event.currentTarget.buffered;
           setBuffered(Array.from({ length: ranges.length }, (_, i) => [ranges.start(i), ranges.end(i)] as [number, number]));
@@ -1819,6 +2095,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
         onRateChange={event => { if (!holdRef.current.active) setSpeed(event.currentTarget.playbackRate); }}
         onEnded={event => {
           setPlaying(false);
+          setSeeking(false);
+          setWaiting(false);
           persistProgress(event.currentTarget.duration, event.currentTarget.duration);
           if (sleepMode === "episode") {
             setSleepMode("off");
@@ -1895,7 +2173,12 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
         onDoubleClick={event => { if (!taps.current.touch && !locked) { event.preventDefault(); clearTimeout(clickTimerRef.current); toggleFullscreen(); } }}
       />
 
-      {/* Centered swipe-to-seek / scrubber-drag HUD (with storyboard frame preview when cached) */}
+      {/* Keep decoded storyboard sprite sheet warm in browser compositor memory while player is open */}
+      {activeSpriteUrl && (
+        <img src={activeSpriteUrl} alt="" aria-hidden decoding="sync" className="pointer-events-none absolute left-0 top-0 size-px opacity-0" />
+      )}
+
+      {/* Centered swipe-to-seek / scrubber-drag HUD (with pre-decoded storyboard frame preview) */}
       <AnimatePresence>
         {activePreview && duration > 0 && (() => {
           const frame = nearestPreviewFrame(previewFrames, activePreview.target);
@@ -1903,14 +2186,14 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
             <motion.div key="seek-hud"
               initial={{ opacity: 0, scale: 0.92, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.94 }}
               transition={{ duration: 0.14 }}
-              className={`pointer-events-none absolute left-1/2 top-1/2 z-[5] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[14px] bg-black/78 text-center text-white backdrop-blur-xl ${frame ? "w-52 p-2" : "w-48 px-4 py-3"}`}
-              style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.14)" }}>
+              className={`pointer-events-none absolute left-1/2 top-1/2 z-[5] -translate-x-1/2 -translate-y-1/2 overflow-hidden rounded-[14px] bg-[#141518]/86 text-center text-white backdrop-blur-xl ${frame ? "w-56 p-2" : "w-48 px-4 py-3"}`}
+              style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 16px 36px -12px rgb(0 0 0 / 0.72)" }}>
               {!frame && cinema && !incognito && source && !hidden && !(navigator as Navigator & {connection?: {saveData?: boolean}}).connection?.saveData && (
                 <ShortPreview inline time={activePreview.target} hls={source.kind !== "origin"}
                   src={source.kind === "origin" ? url : cloudInfo?.ticket ? `${apiBase}/tgvio/hls/${cloudInfo.ticket}/${source.kind === "abr" ? "auto" : encodeURIComponent(source.quality.id)}/index.m3u8` : ""} />
               )}
               {frame && (
-                <img src={frame.url} alt="" className="mb-2 aspect-[16/10] w-full rounded-[9px] object-cover" />
+                <PreviewThumb frame={frame} className="mb-2 aspect-video w-full rounded-[9px] object-cover" />
               )}
               <div className="font-mono text-[16px] font-semibold tabular">
                 {formatClock(activePreview.target)}
@@ -1929,6 +2212,31 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
         })()}
       </AnimatePresence>
 
+      {/* Centered left-edge brightness gesture HUD */}
+      <AnimatePresence>
+        {brightnessHud !== null && (
+          <motion.div key="brightness-hud"
+            data-testid="brightness-hud"
+            initial={{ opacity: 0, scale: 0.92, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.94 }}
+            transition={{ duration: 0.14 }}
+            className="pointer-events-none absolute left-1/2 top-1/2 z-[5] w-44 -translate-x-1/2 -translate-y-1/2 rounded-[14px] bg-[#141518]/86 px-4 py-3 text-white backdrop-blur-xl"
+            style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 16px 36px -12px rgb(0 0 0 / 0.72)" }}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-white/90">
+                {brightnessHud >= 0.55
+                  ? <SunIcon size={16} weight="fill" className="text-accent" />
+                  : <SunDimIcon size={16} weight="fill" className="text-accent" />}
+                画面亮度
+              </span>
+              <span className="font-mono text-[13px] font-semibold text-white tabular">{Math.round(brightnessHud * 100)}%</span>
+            </div>
+            <div className="mt-2.5 h-[3px] w-full overflow-hidden rounded-full bg-white/20">
+              <div className="h-full origin-left bg-accent" style={{ transform: `scaleX(${Math.min(1, Math.max(0.2, brightnessHud))})` }} />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       <AnimatePresence>
         {(hold2x || holdArrow3x) && (
           <motion.div key="hold2x" className="pointer-events-none absolute left-1/2 top-16 -translate-x-1/2 flex items-center gap-1.5 rounded-full bg-black/75 px-3.5 py-1.5 text-[12.5px] font-medium text-accent backdrop-blur-xl"
@@ -1939,16 +2247,20 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
       </AnimatePresence>
 
       <AnimatePresence>
-        {phase !== "failed" && waiting && !stuck && phase !== "blocked" && !activePreview && (
-          <motion.div key="wait" className="pointer-events-none absolute inset-0 grid place-items-center"
-            initial={{ opacity: 0 }} animate={{ opacity: 1, transition: { delay: phase === "ready" ? 0.38 : 0.25 } }} exit={{ opacity: 0 }}>
-            <div className="flex flex-col items-center gap-3 text-white">
+        {phase !== "failed" && !stuck && phase !== "blocked" && !activePreview && brightnessHud === null && (waiting || seeking || (phase === "loading" && shouldPlay.current)) && (
+          <motion.div key="wait" data-testid="buffering-loader" className="pointer-events-none absolute inset-0 z-[4] grid place-items-center"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1, transition: { delay: (phase === "loading" || seeking) ? 0 : 0.14 } }}
+            exit={{ opacity: 0 }}>
+            <div className="flex flex-col items-center gap-2.5 rounded-[16px] bg-black/72 px-5 py-3.5 text-white backdrop-blur-xl"
+              style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 16px 36px -12px rgb(0 0 0 / 0.7)" }}>
               <span className="loader-bars" aria-hidden><i /><i /><i /><i /></span>
-              <p role="status" className="text-[12.5px] text-white/60">
-                {!source ? "正在查找可用的播放线路"
-                  : phase === "ready" ? "视频缓冲中"
-                    : source.kind !== "origin" ? "正在连接云端播放"
-                      : url === fallback ? "正在通过代理读取原画" : "正在加载原画"}
+              <p role="status" className="text-[12.5px] font-medium text-white/85">
+                {seeking ? "正在跳转缓冲"
+                  : !source ? "正在查找可用的播放线路"
+                    : phase === "ready" ? "视频缓冲中"
+                      : source.kind !== "origin" ? "正在连接云端播放"
+                        : url === fallback ? "正在通过代理读取原画" : "正在加载原画"}
               </p>
             </div>
           </motion.div>
@@ -2071,7 +2383,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
             <button type="button" autoFocus aria-label="关闭队列" className="grid size-11 place-items-center" onClick={() => setQueueOpen(false)}><XIcon size={20}/></button>
           </div>
           <MovieQueue playing />
-          <label className="flex min-h-11 items-center justify-between text-sm">左侧竖滑调节亮度<input className="size-5" type="checkbox" checked={sideGestures} onChange={e => setSideGestures(e.target.checked)} /></label>
+          <label className="flex min-h-11 items-center justify-between text-sm">左侧竖滑调节亮度<input className="size-5" type="checkbox" checked={sideGestures} onChange={e => { setSideGestures(e.target.checked); saveSideGestures(e.target.checked); }} /></label>
           <button type="button" className="mt-2 h-11 w-full rounded-xl bg-white/10" onClick={cinema.lock}><LockSimpleIcon className="mr-2 inline" />立即上锁</button>
         </div>
       </div>}
@@ -2211,12 +2523,12 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
           ref={dock}
           data-landscape={cssLandscape || undefined}
           data-visible={visible}
-          className={`transport-dock absolute inset-x-0 bottom-0 z-[2] bg-gradient-to-t from-black/92 via-black/55 to-transparent pt-10 ${cssLandscape ? "pb-3 pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))]" : "px-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4"}`}
+          className={`transport-dock pointer-events-none absolute inset-x-0 bottom-0 z-[2] bg-gradient-to-t from-black/92 via-black/55 to-transparent pt-10 ${cssLandscape ? "pb-3 pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))]" : "px-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4"}`}
           initial={false}
           animate={{ opacity: visible ? 1 : 0, y: visible ? 0 : 12 }}
           transition={spring.snappy}
-          style={{ pointerEvents: visible ? "auto" : "none" }}
         >
+          <div style={{ pointerEvents: visible ? "auto" : "none" }}>
           {cinema && <div className="flex justify-end gap-2">
             <button type="button" className="flex min-h-10 items-center gap-1.5 rounded-full bg-black/70 px-3 text-sm text-white ring-1 ring-white/25 hover:bg-white/20" aria-label="播放队列"
               onClick={() => { closeAllMenus(); ref.current?.pause(); setQueueOpen(true); }}>
@@ -2494,7 +2806,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
               </IconButton>
             )}
             <div className="relative">
-              <IconButton label="画面与播放选项" active={toolsMenu || fitMode === "cover" || mirrored || sleepMode !== "off" || loopRange.a !== null || outroSecs > 0 || audioTracks.some((t, i) => i > 0 && t.active)}
+              <IconButton label="画面与播放选项" active={toolsMenu || fitMode === "cover" || mirrored || brightness < 0.99 || sleepMode !== "off" || loopRange.a !== null || outroSecs > 0 || audioTracks.some((t, i) => i > 0 && t.active)}
                 onClick={() => { const nextOpen = !toolsMenu; closeAllMenus(); setToolsMenu(nextOpen); }}>
                 <SlidersHorizontalIcon size={18} />
               </IconButton>
@@ -2523,6 +2835,29 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
                         className={`rounded-full px-3 py-1 text-[12px] transition-colors ${mirrored ? "bg-accent text-accent-ink font-medium" : "bg-white/10 text-white/75 hover:text-white"}`}>
                         {mirrored ? "已开启" : "关闭"}
                       </button>
+                    </div>
+                    <div className="mt-1 border-t border-white/10 px-1 py-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-white/75"><SunIcon size={15} />画面亮度</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-[12px] text-accent tabular">{Math.round(brightness * 100)}%</span>
+                          {brightness < 0.99 && (
+                            <button type="button" onClick={() => { const v = saveSessionBrightness(1); setBrightness(v); }}
+                              className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-white/80 hover:bg-white/18">重置</button>
+                          )}
+                        </div>
+                      </div>
+                      <input type="range" min={0.2} max={1} step={0.05} value={brightness} aria-label="画面亮度"
+                        onChange={e => { const v = saveSessionBrightness(Number(e.target.value)); setBrightness(v); }}
+                        className="volume-range mt-2 block h-1.5 w-full cursor-pointer"
+                        style={{ "--v": `${((brightness - 0.2) / 0.8) * 100}%` } as React.CSSProperties} />
+                      <div className="mt-2 flex items-center justify-between gap-2">
+                        <span className="text-[12px] text-white/60">左侧竖滑调节亮度</span>
+                        <button type="button" onClick={() => { const nextVal = !sideGestures; setSideGestures(nextVal); saveSideGestures(nextVal); }}
+                          className={`rounded-full px-3 py-0.5 text-[11.5px] transition-colors ${sideGestures ? "bg-accent text-accent-ink font-medium" : "bg-white/10 text-white/75 hover:text-white"}`}>
+                          {sideGestures ? "已开启" : "关闭"}
+                        </button>
+                      </div>
                     </div>
                     {pip && isMobile && !cssLandscape && (
                       <div className="mt-1 flex items-center justify-between gap-2 px-1 py-1.5">
@@ -2703,6 +3038,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
                 </span>
               )}
               <IconButton label={(fullscreen || (coarsePointer && webFullscreen)) ? "退出全屏" : "全屏"} onClick={toggleFullscreen}>{(fullscreen || (coarsePointer && webFullscreen)) ? <CornersInIcon size={19} /> : <CornersOutIcon size={19} />}</IconButton>
+          </div>
           </div>
         </motion.div>
       )}

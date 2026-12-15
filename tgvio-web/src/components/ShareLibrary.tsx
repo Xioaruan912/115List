@@ -7,7 +7,7 @@ import { shareProgressKey } from "../api/share";
 import { CategoryFilter } from "./CategoryFilter";
 import { ErrorState } from "./ErrorState";
 import { Strip } from "./SeriesPanel";
-import { formatClock, recentProgress, subscribeProgress, watched } from "../lib/progress";
+import { continueGroupKey, dedupeContinueEntries, extractEpisodeLabel, formatClock, recentProgress, subscribeProgress, watched } from "../lib/progress";
 import { basename } from "../lib/path";
 import { spring } from "../lib/motion";
 
@@ -100,7 +100,7 @@ export function ShareLibrary({ sid, code, onOpenDir, onPlay }: Props) {
   const prefix = `share:${sid}`;
   const resumable = useMemo(() => {
     const out = recentProgress(200).filter(entry => entry.path.startsWith(prefix));
-    return out.slice(0, 12).map(({ path, progress }) => {
+    const mapped = out.map(({ path, progress }) => {
       const rel = path.slice(prefix.length);
       let owner: LibraryItem | undefined;
       let depth = -1;
@@ -109,8 +109,9 @@ export function ShareLibrary({ sid, code, onOpenDir, onPlay }: Props) {
           if ((place === rel || rel.startsWith(place + "/")) && place.length > depth) { owner = item; depth = place.length; }
         }
       }
-      return { path: rel, progress, owner };
+      return { path: rel, progress, owner, episode: extractEpisodeLabel(basename(rel)), groupKey: continueGroupKey(rel, owner) };
     });
+    return dedupeContinueEntries(mapped).slice(0, 12);
   }, [all, prefix, tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (query.isPending) {
@@ -161,7 +162,7 @@ export function ShareLibrary({ sid, code, onOpenDir, onPlay }: Props) {
         <section className="mb-7">
           <h2 className="mb-3 px-1 text-[15px] font-semibold text-ink">继续观看</h2>
           <Strip className="-mx-1 flex snap-x gap-3 overflow-x-auto px-1 pb-2 [scrollbar-width:none]">
-            {resumable.map(({ path, progress, owner }) => (
+            {resumable.map(({ path, progress, owner, episode }) => (
               <button key={path} onClick={() => onPlay(path)}
                 className="hairline group/row flex w-[min(78vw,300px)] shrink-0 snap-start items-center gap-3 rounded-[14px] bg-[var(--hover)] p-2 text-left">
                 <span className="relative aspect-[2/3] w-[54px] shrink-0 overflow-hidden rounded-[9px] bg-[var(--hover)]">
@@ -173,7 +174,7 @@ export function ShareLibrary({ sid, code, onOpenDir, onPlay }: Props) {
                   </span>
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-[13px] font-medium text-ink">{owner?.title ?? basename(path)}</span>
+                  <span className="block truncate text-[13px] font-medium text-ink">{owner?.title ?? basename(path)}{episode && <span className="ml-1.5 font-mono text-[12px] text-muted">{episode}</span>}</span>
                   <span className="block truncate text-[12px] text-muted tabular">看到 {formatClock(progress.time)}</span>
                 </span>
               </button>

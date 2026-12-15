@@ -50,6 +50,7 @@ const ticketTTL = 12 * time.Hour
 
 type videoTicket struct {
 	path      string
+	sbKey     string
 	expires   time.Time
 	storage   driver.Driver
 	obj       model.Obj
@@ -212,14 +213,23 @@ func TgvioVideo(c *gin.Context) {
 		return
 	}
 	ticket := issueTicket(real)
+	sbKey := tgvio.ThumbKey(storage.GetStorage().ID, utils.FixAndCleanPath(actual), obj.GetSize(), obj.ModTime())
 	videoTickets.Lock()
-	videoTickets.m[ticket].storage, videoTickets.m[ticket].obj, videoTickets.m[ticket].qualities, videoTickets.m[ticket].cloudSubs = storage, obj, qualities, cloudSubs
+	videoTickets.m[ticket].storage, videoTickets.m[ticket].obj, videoTickets.m[ticket].qualities, videoTickets.m[ticket].cloudSubs, videoTickets.m[ticket].sbKey = storage, obj, qualities, cloudSubs, sbKey
 	videoTickets.Unlock()
 	if req.Prewarm && req.Quality != "origin" {
 		ns := hlsSegmentNamespace(hlsObjectRevision(storage.GetStorage().ID, real, obj), ticket)
 		go prewarmCloudVideo(ns, cloud, obj, qualities, req.Quality, 1, nil)
 	}
-	common.SuccessResp(c, gin.H{"qualities": qualities, "ticket": ticket, "private": priv, "subtitles": cloudSubs})
+	sbStore := tgvio.VideoStoryboards(flags.DataDir)
+	sbStore.Trigger(sbKey, cloud, obj, !req.Prewarm)
+	reply := gin.H{"qualities": qualities, "ticket": ticket, "private": priv, "subtitles": cloudSubs}
+	if !req.Prewarm {
+		if sbMeta, sbPending := sbStore.Want(sbKey, cloud, obj); sbMeta != nil {
+			reply["storyboard"] = buildStoryboardPayload(ticket, sbMeta, sbPending)
+		}
+	}
+	common.SuccessResp(c, reply)
 }
 
 func qualityShortSide(q tgvio.CloudQuality) int {
@@ -924,4 +934,66 @@ func TgvioVideoEmbeddedSub(c *gin.Context) {
 	_ = os.WriteFile(cacheFile, []byte(norm), 0o600)
 	c.Header("Cache-Control", "private, max-age=3600")
 	c.String(http.StatusOK, norm)
+}
+
+func buildStoryboardPayload(ticketID string, meta *tgvio.StoryboardSpriteMeta, pending bool) gin.H {
+	if meta == nil {
+		return gin.H{
+			"ready":   false,
+			"partial": false,
+			"pending": pending,
+			"frames":  []any{},
+		}
+	}
+	return gin.H{
+		"ready":      true,
+		"partial":    meta.Partial,
+		"pending":    pending,
+		"dur":        meta.Dur,
+		"cols":       meta.Cols,
+		"rows":       meta.Rows,
+		"tile_w":     meta.TileW,
+		"tile_h":     meta.TileH,
+		"sprite_url": "/tgvio/hls/" + url.PathEscape(ticketID) + "/storyboard/" + meta.SpriteFile + "?n=" + strconv.Itoa(len(meta.Frames)),
+		"frames":     meta.Frames,
+	}
+}
+
+// TgvioVideoStoryboard: GET /api/tgvio/video/storyboard?ticket=<ticket>
+func TgvioVideoStoryboard(c *gin.Context) {
+	ticketID := strings.TrimSpace(c.Query("ticket"))
+	ticket, ok := lookupTicket(ticketID)
+	if !ok {
+		common.ErrorStrResp(c, "playback ticket expired", 410)
+		return
+	}
+	videoTickets.Lock()
+	storage, obj, sbKey := ticket.storage, ticket.obj, ticket.sbKey
+	videoTickets.Unlock()
+	cloud, isCloud := storage.(tgvio.CloudVideo)
+	if !isCloud || obj == nil || sbKey == "" {
+		common.SuccessResp(c, buildStoryboardPayload(ticketID, nil, false))
+		return
+	}
+	meta, pending := tgvio.VideoStoryboards(flags.DataDir).Want(sbKey, cloud, obj)
+	common.SuccessResp(c, buildStoryboardPayload(ticketID, meta, pending))
+}
+
+// TgvioVideoStoryboardImage: GET /tgvio/hls/:ticket/storyboard/:file
+func TgvioVideoStoryboardImage(c *gin.Context) {
+	ticket, ok := lookupTicket(c.Param("ticket"))
+	if !ok {
+		c.String(http.StatusGone, "playback ticket expired")
+		return
+	}
+	videoTickets.Lock()
+	sbKey := ticket.sbKey
+	videoTickets.Unlock()
+	p, ok := tgvio.VideoStoryboards(flags.DataDir).SpritePath(sbKey, c.Param("file"))
+	if !ok {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	c.Header("Cache-Control", "private, max-age=86400")
+	c.File(p)
 }

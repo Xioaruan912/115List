@@ -99,6 +99,26 @@ export interface EmbeddedSubStream {
   extractable: boolean;
 }
 
+export interface VideoStoryboardTile {
+  idx: number;
+  at: number;
+  col: number;
+  row: number;
+}
+
+export interface VideoStoryboard {
+  ready: boolean;
+  partial?: boolean;
+  pending: boolean;
+  dur?: number;
+  cols?: number;
+  rows?: number;
+  tile_w?: number;
+  tile_h?: number;
+  sprite_url?: string;
+  frames: VideoStoryboardTile[];
+}
+
 /** The drive's transcodes of a video, and a ticket for /tgvio/hls. Empty when there are none. */
 export interface CloudVideo {
   qualities: CloudQuality[];
@@ -106,6 +126,7 @@ export interface CloudVideo {
   reason?: string;
   private?: boolean;
   subtitles?: CloudSubtitle[];
+  storyboard?: VideoStoryboard;
 }
 
 export function cloudVideo(path: string, password: string, prewarm?: boolean, quality?: string, signal?: AbortSignal): Promise<CloudVideo> {
@@ -118,4 +139,8 @@ export function cloudVideoInShare(share: string, sharePwd: string, path: string,
 
 export function videoStreams(ticket: string, signal?: AbortSignal): Promise<{ streams: EmbeddedSubStream[] }> {
   return get<{ streams: EmbeddedSubStream[] }>("/tgvio/video/streams", { ticket }, signal);
+}
+
+export function videoStoryboard(ticket: string, signal?: AbortSignal): Promise<VideoStoryboard> {
+  return get<VideoStoryboard>("/tgvio/video/storyboard", { ticket }, signal);
 }

@@ -134,7 +134,9 @@ func Init(e *gin.Engine) {
 	g.GET("/tgvio/hls/:ticket/:quality/:file", handles.TgvioHLS)
 	g.GET("/tgvio/hls/:ticket/sub/:id", handles.TgvioCloudSub)
 	g.GET("/tgvio/hls/:ticket/embed-sub/:index", handles.TgvioVideoEmbeddedSub)
+	g.GET("/tgvio/hls/:ticket/storyboard/:file", handles.TgvioVideoStoryboardImage)
 	api.GET("/tgvio/video/streams", middlewares.Auth(true), handles.TgvioVideoStreams)
+	api.GET("/tgvio/video/storyboard", middlewares.Auth(true), handles.TgvioVideoStoryboard)
 	// TGVIO posters from TMDB: lookups for signed-in users, images for anyone (they are public art).
 	auth.POST("/tgvio/posters", middlewares.AuthNotGuest, handles.TgvioPosters)
 	auth.POST("/tgvio/posters/search", middlewares.AuthNotGuest, handles.TgvioPosterSearch)

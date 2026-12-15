@@ -429,3 +429,107 @@ it("does not persist the selected subtitle path while waiting for private cloud 
   await ticketAt("private-sub");
   expect(rememberedSubtitleTrack(path)).toBeNull();
 });
+
+it("pre-decodes cloud storyboard sprite and renders thumbnail immediately on scrubber drag and touch swipe", async () => {
+  const decodeSpy = vi.fn().mockResolvedValue(undefined);
+  const OrigImage = globalThis.Image;
+  class MockImage {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    complete = true;
+    naturalWidth = 480;
+    private _src = "";
+    get src() { return this._src; }
+    set src(v: string) {
+      this._src = v;
+      queueMicrotask(() => this.onload?.());
+    }
+    decode = decodeSpy;
+  }
+  vi.stubGlobal("Image", MockImage);
+  try {
+    const cloud = vi.fn().mockResolvedValue({
+      ...entry("sb-ticket"),
+      storyboard: {
+        ready: true,
+        partial: false,
+        pending: false,
+        dur: 1800,
+        cols: 4,
+        rows: 3,
+        tile_w: 240,
+        tile_h: 135,
+        sprite_url: "/tgvio/hls/sb-ticket/storyboard/sprite.jpg?n=2",
+        frames: [
+          { idx: 0, at: 100, col: 0, row: 0 },
+          { idx: 1, at: 900, col: 1, row: 0 },
+        ],
+      },
+    });
+    render(player(cloud, "/115/剧集/嗜血法医/S02E04.mkv"));
+    await ticketAt("sb-ticket");
+    fireEvent.loadedMetadata(video());
+    fireEvent.playing(video());
+    await waitFor(() => expect(decodeSpy).toHaveBeenCalled());
+
+    const slider = screen.getByRole("slider", { name: "进度" });
+    Object.defineProperty(slider, "getBoundingClientRect", {
+      configurable: true,
+      value: () => ({ left: 0, top: 0, width: 400, height: 28, right: 400, bottom: 28 }),
+    });
+    fireEvent.pointerDown(slider, { pointerId: 1, pointerType: "touch", clientX: 200, clientY: 14 });
+    const thumb = await screen.findByTestId("scrub-preview-thumb");
+    expect(thumb.getAttribute("style")).toContain("/tgvio/hls/sb-ticket/storyboard/sprite.jpg");
+    fireEvent.pointerUp(slider, { pointerId: 1, pointerType: "touch", clientX: 200, clientY: 14 });
+  } finally {
+    vi.stubGlobal("Image", OrigImage);
+  }
+});
+
+it("supports left-side vertical brightness swipe in ordinary player without right-side volume swipe, and shows buffering loader on seek", async () => {
+  sessionStorage.clear();
+  render(player(undefined, "/115/剧集/嗜血法医/S02E04.mkv"));
+  await waitFor(() => expect(video().src).toContain(playable));
+  // Initially loading -> buffering loader visible immediately
+  expect(screen.getByTestId("buffering-loader")).toBeDefined();
+
+  fireEvent.loadedMetadata(video());
+  paused = false;
+  fireEvent.playing(video());
+  await waitFor(() => {
+    const el = screen.queryByTestId("buffering-loader");
+    expect(!el || el.style.opacity === "0").toBe(true);
+  });
+
+  // Seeking -> buffering loader visible; Seeked -> hidden
+  fireEvent.seeking(video());
+  expect(screen.getByTestId("buffering-loader")).toBeDefined();
+  fireEvent.seeked(video());
+  await waitFor(() => {
+    const el = screen.queryByTestId("buffering-loader");
+    expect(!el || el.style.opacity === "0").toBe(true);
+  });
+
+  // Touch stage gestures
+  const stage = document.querySelector(".video-player .touch-none") as HTMLDivElement;
+  Object.defineProperty(stage, "clientHeight", { configurable: true, value: 600 });
+  Object.defineProperty(stage, "getBoundingClientRect", {
+    configurable: true,
+    value: () => ({ left: 0, top: 0, width: 1000, height: 600, right: 1000, bottom: 600 }),
+  });
+
+  // Left-side vertical swipe down -> lowers brightness & shows Brightness HUD
+  fireEvent.pointerDown(stage, { pointerId: 11, pointerType: "touch", clientX: 80, clientY: 200 });
+  fireEvent.pointerMove(stage, { pointerId: 11, pointerType: "touch", clientX: 80, clientY: 340 });
+  const hud = await screen.findByTestId("brightness-hud");
+  expect(hud.textContent).toContain("画面亮度");
+  expect(video().style.filter).toContain("brightness(");
+  fireEvent.pointerUp(stage, { pointerId: 11, pointerType: "touch", clientX: 80, clientY: 340 });
+
+  // Right-side vertical swipe -> must NOT change volume (stays 1)
+  video().volume = 1;
+  fireEvent.pointerDown(stage, { pointerId: 12, pointerType: "touch", clientX: 900, clientY: 300 });
+  fireEvent.pointerMove(stage, { pointerId: 12, pointerType: "touch", clientX: 900, clientY: 160 });
+  fireEvent.pointerUp(stage, { pointerId: 12, pointerType: "touch", clientX: 900, clientY: 160 });
+  expect(video().volume).toBe(1);
+});
