@@ -532,6 +532,20 @@ function PathsEditor({ paths, onSave }: { paths: string[]; onSave: (paths: strin
   );
 }
 
+const REASON_LABEL: Record<string, string> = {
+  "subtitle-or-title-mismatch": "副标题与父剧不一致",
+  "season1-year-conflict": "第一季年份与父剧冲突",
+  "collection-marker": "合集目录",
+  "known-category-shelf": "分类书架目录",
+  "single-episode-tag": "单集条目",
+  "work-default": "未在 TMDB 匹配到作品",
+};
+
+function formatReviewReason(reason?: string): string {
+  if (!reason) return "";
+  return REASON_LABEL[reason] ?? reason;
+}
+
 export default function PosterSettings() {
   const client = useQueryClient();
   const query = useQuery({ queryKey: ["poster-settings"], queryFn: posterAdmin.get, refetchInterval: q => (q.state.data?.stats.pending ? 2500 : false) });
@@ -706,7 +720,7 @@ export default function PosterSettings() {
                   const expanded = !!expandedGroups[group.id];
                   return (
                     <div key={group.id} className="rounded-[14px] bg-surface p-3.5 hairline">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-[14px] font-medium text-ink">{group.title}</p>
                           <p className="mt-0.5 truncate text-[12.5px] text-muted tabular">{group.subtitle}</p>
@@ -753,7 +767,7 @@ export default function PosterSettings() {
                               <span className="min-w-0 truncate font-mono text-[11.5px] text-ink">
                                 {item.dir}/{item.name}
                               </span>
-                              {item.reason && <span className="shrink-0 text-[11.5px] text-faint">{item.reason}</span>}
+                              {item.reason && <span className="shrink-0 text-[11.5px] text-faint">{formatReviewReason(item.reason)}</span>}
                             </li>
                           ))}
                         </ul>
