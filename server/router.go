@@ -114,13 +114,13 @@ func Init(e *gin.Engine) {
 	_task(auth.Group("/task", middlewares.AuthNotGuest))
 	_sharing(auth.Group("/share", middlewares.AuthNotGuest))
 	admin(auth.Group("/admin", middlewares.AuthAdmin))
+	// ppeelist: the caller's signed-in devices.
+	auth.GET("/me/devices", middlewares.AuthNotGuest, handles.PpeelistMyDevices)
+	auth.POST("/me/devices/revoke", middlewares.AuthNotGuest, handles.PpeelistMyDeviceRevoke)
 	for _, prefix := range []string{"/ppeelist", "/tgvio"} {
-		// TGVIO: process counters and drive quota for monitoring; recycle bin for admins.
+		// ppeelist: process counters and drive quota for monitoring; recycle bin for admins.
 		auth.GET(prefix+"/stats", middlewares.AuthNotGuest, handles.PpeelistStats)
-		// TGVIO: the caller's signed-in devices.
-		auth.GET("/me/devices", middlewares.AuthNotGuest, handles.PpeelistMyDevices)
-		auth.POST("/me/devices/revoke", middlewares.AuthNotGuest, handles.PpeelistMyDeviceRevoke)
-		// TGVIO cloud playback: the drive's own transcodes. Share visitors use it too,
+		// ppeelist cloud playback: the drive's own transcodes. Share visitors use it too,
 		// so it lives beside /fs with disabled guests allowed; the handler checks access.
 		api.POST(prefix+"/video", middlewares.Auth(true), handles.PpeelistVideo)
 		// A share's 片库, for visitors without an account: the same handlers as the
