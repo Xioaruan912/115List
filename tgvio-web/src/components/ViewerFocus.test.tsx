@@ -10,7 +10,7 @@ vi.mock("motion/react", async original => ({ ...(await original<typeof import("m
 vi.mock("../hooks/useDir", () => {
   const make = (name: string) => ({ name, type: 0, size: 60, is_dir: false, modified: "", created: "", sign: "", thumb: "", hashinfo: "" }) satisfies Obj;
   const data: FsList = { content: [make("fixture-a.bin"), make("fixture-b.bin")], total: 2, write: false, provider: "Local", readme: "", header: "" };
-  return { useDir: () => ({ data }), passwordFor: () => "" };
+  return { useDir: () => ({ data }), passwordFor: () => "", hasExplicitPassword: () => false };
 });
 vi.mock("../hooks/useResourceRoot", () => ({ useResourceRoot: () => ({ enabled: false }) }));
 

@@ -112,7 +112,11 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onFailed 
   const pos = lifted ? BOTTOM_CLASS[style.bottom].lifted : BOTTOM_CLASS[style.bottom].rest;
   return (
     <>
-      <div ref={box} className={`subtitle-ass pointer-events-none absolute inset-0 overflow-hidden ${previewTime !== null ? "invisible" : ""}`} />
+      <div
+        ref={box}
+        className={`subtitle-ass pointer-events-none absolute inset-0 overflow-hidden transition-transform duration-300 ease-[var(--ease-expo)] ${previewTime !== null ? "invisible" : ""}`}
+        style={{ transform: lifted ? "translateY(calc(-1 * max(74px, calc(var(--transport-height, 0px) + 12px))))" : "translateY(0)" }}
+      />
       {previewTime !== null && previewLines.length > 0 && (
         <div className={`pointer-events-none absolute inset-x-0 flex flex-col items-center gap-1 px-[6%] text-center ${pos}`}>
           {previewLines.map((line, index) => (
@@ -133,9 +137,9 @@ const SIZE_CLASS: Record<SubtitleSize, string> = {
 };
 
 const BOTTOM_CLASS: Record<SubtitleBottom, { rest: string; lifted: string }> = {
-  low: { rest: "bottom-[3.5%]", lifted: "bottom-[max(82px,calc(var(--transport-height,0px)+0px))]" },
-  mid: { rest: "bottom-[6.5%]", lifted: "bottom-[max(96px,calc(var(--transport-height,0px)+14px))]" },
-  high: { rest: "bottom-[13%]", lifted: "bottom-[max(118px,calc(var(--transport-height,0px)+36px))]" },
+  low: { rest: "bottom-[3.5%]", lifted: "bottom-[max(90px,calc(var(--transport-height,0px)+14px))]" },
+  mid: { rest: "bottom-[6.5%]", lifted: "bottom-[max(104px,calc(var(--transport-height,0px)+24px))]" },
+  high: { rest: "bottom-[13%]", lifted: "bottom-[max(124px,calc(var(--transport-height,0px)+42px))]" },
 };
 
 function CueLayer({ video, content, delay, lifted, previewTime, style }: {
@@ -394,7 +398,7 @@ export function SubtitleMenu({
       ) : (
         <AnimatePresence>
           {open && (
-            <motion.div className="transport-captions absolute bottom-11 right-0 w-72 sm:touch:bottom-13 max-h-[min(70dvh,480px)] overflow-y-auto rounded-[12px] bg-black/88 p-1.5 backdrop-blur-xl"
+            <motion.div className="transport-captions absolute bottom-11 right-0 w-72 sm:touch:bottom-13 max-h-[min(70dvh,calc(100cqh-76px))] overflow-y-auto overscroll-contain rounded-[12px] bg-black/88 p-1.5 backdrop-blur-xl"
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)", transformOrigin: "100% 100%" }}
               initial={{ opacity: 0, scale: 0.85, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.9 }} transition={spring.snappy}>
               {body}

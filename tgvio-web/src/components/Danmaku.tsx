@@ -381,7 +381,7 @@ export function DanmakuSendBox({ disabled, onSend, compact = false }: {
       onSubmit={e => void submit(e)}
       onKeyDown={e => e.stopPropagation()}
       onKeyUp={e => e.stopPropagation()}
-      className={`relative flex items-center gap-1 rounded-full bg-white/10 pl-1.5 pr-1 ring-1 ring-inset ring-white/12 ${compact ? "h-10 w-full" : "hidden h-8 w-44 lg:flex xl:w-56"}`}
+      className={`relative flex items-center gap-1 rounded-full bg-white/10 pl-1.5 pr-1 ring-1 ring-inset ring-white/12 ${compact ? "h-10 w-full" : "danmaku-inline-box hidden h-8 w-44 xl:w-52"}`}
     >
       <button
         type="button"
@@ -641,8 +641,10 @@ export function DanmakuMenu({
         )}
       </div>
 
-      {mobileSheet && onSend && (
-        <DanmakuSendBox compact disabled={privateMode} onSend={onSend} />
+      {onSend && (
+        <div className={mobileSheet ? "" : "danmaku-sheet-box"}>
+          <DanmakuSendBox compact disabled={privateMode} onSend={onSend} />
+        </div>
       )}
 
       {/* Timeline calibration */}
@@ -862,7 +864,7 @@ export function DanmakuMenu({
             <motion.div
               role="region"
               aria-label="弹幕设置"
-              className="transport-danmaku absolute bottom-11 right-0 z-[6] max-h-[68dvh] w-80 overflow-y-auto rounded-[14px] bg-[#141518]/94 p-3 backdrop-blur-2xl"
+              className="transport-danmaku absolute bottom-11 right-0 z-[6] max-h-[min(68dvh,calc(100cqh-76px))] w-80 overflow-y-auto overscroll-contain rounded-[14px] bg-[#141518]/94 p-3 backdrop-blur-2xl"
               style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 0 0 1px rgb(255 255 255 / 0.1), 0 24px 54px -12px rgb(0 0 0 / 0.8)", transformOrigin: "100% 100%" }}
               initial={{ opacity: 0, scale: 0.9, y: 6 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}

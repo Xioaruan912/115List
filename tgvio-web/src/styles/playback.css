@@ -34,6 +34,15 @@
 @media(max-width:639px) and (orientation:portrait) {
   .video-player .transport-floating { top:calc(max(.6rem,env(safe-area-inset-top)) + 56px); }
 }
+@container (min-width: 1160px) {
+  .video-player .danmaku-inline-box { display: flex; }
+  .video-player .danmaku-sheet-box { display: none; }
+}
+@container (max-height: 480px) {
+  .video-player .transport-dock { padding-top: 24px; }
+  .video-player .transport-line { padding-bottom: 2px; }
+  .video-player .transport-play > button { width: 34px; height: 34px; }
+}
 @media(max-height:499px) {
   .transport-line { row-gap:0; }
   .transport-status { display:none; }

@@ -15,3 +15,18 @@ export function useMedia(query: string): boolean {
 
 export const useIsMobile = (): boolean => useMedia("(max-width: 639px)");
 export const useCanHover = (): boolean => useMedia("(hover: hover) and (pointer: fine)");
+export const useIsCoarsePointer = (): boolean => useMedia("(pointer: coarse)");
+
+export type FormFactor = "desktop" | "tablet" | "phone";
+
+/**
+ * Classifies touch vs desktop form factor without misclassifying iPadOS desktop-mode UAs
+ * or JSDOM test stubs where `(hover: hover) and (pointer: fine)` is true.
+ */
+export function touchFormFactor(vw: number, vh: number, coarsePointer: boolean): FormFactor {
+  const fineHover = typeof matchMedia === "function" && matchMedia("(hover: hover) and (pointer: fine)").matches;
+  const hasTouchPoints = typeof navigator !== "undefined" && navigator.maxTouchPoints > 0;
+  const isTouchDevice = !fineHover && (coarsePointer || hasTouchPoints);
+  if (!isTouchDevice) return "desktop";
+  return Math.min(vw, vh) < 600 ? "phone" : "tablet";
+}

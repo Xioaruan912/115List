@@ -7,9 +7,11 @@ import { useQuery } from "@tanstack/react-query";
 import { animate, AnimatePresence, motion, useIsPresent, useMotionValue, useTransform, type MotionValue, type PanInfo } from "motion/react";
 import { lazy, Suspense, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
+import { isAdultPath } from "../api/adult";
 import { cloudVideo } from "../api/fs";
-import { passwordFor, useDir } from "../hooks/useDir";
-import { useIsMobile } from "../hooks/useMedia";
+import { hasExplicitPassword, passwordFor, useDir } from "../hooks/useDir";
+import { useLibraryScope } from "../hooks/useLibraryScope";
+import { touchFormFactor, useIsCoarsePointer, useIsMobile } from "../hooks/useMedia";
 import { useResourceRoot } from "../hooks/useResourceRoot";
 import * as actions from "../lib/actions";
 import { formatBytes, formatDate } from "../lib/format";
@@ -325,8 +327,11 @@ function ViewerBody({ session }: { session: ViewerSession }) {
   });
   const openDialog = useUi(state => state.openDialog);
   const mobile = useIsMobile();
+  const coarsePointer = useIsCoarsePointer();
+  const libraryScope = useLibraryScope();
   const resourceRoot = useResourceRoot();
   const { w: vw, h: vh } = useViewport();
+  const formFactor = touchFormFactor(vw, vh, coarsePointer);
 
   const allFiles = useMemo(() => sortObjs((list.data?.content ?? []).filter(item => !item.is_dir), sortKey, sortDesc), [list.data, sortKey, sortDesc]);
   // Private playback is entered through an explicit title. Never substitute a
@@ -419,14 +424,30 @@ function ViewerBody({ session }: { session: ViewerSession }) {
   const [aspects, setAspects] = useState<Record<string, number>>({});
   const [landscapeFull, setLandscapeFull] = useState(false);
   const [webFullscreen, setWebFullscreen] = useState(false);
+  const [manualWindowed, setManualWindowed] = useState(false);
+  const [manualPortrait, setManualPortrait] = useState(false);
   const [controlsShown, setControlsShown] = useState(true);
   const [playerLocked, setPlayerLocked] = useState(false);
+  const candidatePath = obj ? join(dir, obj.name) : dir;
+  const isSensitiveMedia = privateSession || isAdultPath(candidatePath) || hasExplicitPassword(dir) || Boolean(passwordFor(dir));
+  const inOrdinaryLibrary = kind === "video" && !isSensitiveMedia && libraryScope.enabled && (libraryScope.has(candidatePath) || libraryScope.has(dir));
+  const effectiveWebFullscreen = kind === "video" && (webFullscreen || (inOrdinaryLibrary && formFactor !== "desktop" && !manualWindowed));
+  const wantPhoneLandscape = inOrdinaryLibrary && formFactor === "phone" && !manualPortrait;
+  const toggleWebFullscreen = useCallback(() => {
+    const next = !effectiveWebFullscreen;
+    setWebFullscreen(next);
+    setManualWindowed(!next);
+  }, [effectiveWebFullscreen]);
   useEffect(() => {
-    if (kind !== "video" && webFullscreen) setWebFullscreen(false);
-  }, [kind, webFullscreen]);
+    if (kind !== "video") {
+      setWebFullscreen(false);
+      setManualWindowed(false);
+      setManualPortrait(false);
+    }
+  }, [kind]);
   // Videos start 16:9 (the tile they came from may be a square icon) until the metadata says otherwise.
   const aspect = obj ? aspects[obj.name] ?? (origin && kind !== "video" ? origin.width / origin.height : 16 / 9) : 16 / 9;
-  const box = kind === "video" && (webFullscreen || (mobile && vh > vw))
+  const box = kind === "video" && (effectiveWebFullscreen || (mobile && vh > vw))
     ? { left: 0, top: 0, width: vw, height: vh }
     : media ? fit(aspect, vw, vh, mobile, strip, kind === "video") : panelBox(vw, vh, mobile);
 
@@ -452,7 +473,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
   useEffect(() => {
     if (opened.current) return;
     opened.current = true;
-    if (!origin || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (!origin || landscapeFull || (inOrdinaryLibrary && formFactor !== "desktop") || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const from = flipFrom(origin, box);
     x.set(from.x); y.set(from.y); scale.set(from.scale);
     animate(x, 0, spring.sheet);
@@ -483,7 +504,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
     setClosing(true);
     const target = obj ? tileRect(obj.name) : null;
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (!target || reduced) { closeViewer(); return; }
+    if (!target || reduced || landscapeFull || (inOrdinaryLibrary && formFactor !== "desktop")) { closeViewer(); return; }
     resetZoom();
     const to = flipFrom(target, box);
     const scaleNow = combinedScale.get();
@@ -505,7 +526,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
       if (event.defaultPrevented || ui.viewer !== session || ui.dialog || ui.palette || ui.menu || more.open || extMenu.open) return;
       if (event.key === "Escape") {
         event.preventDefault();
-        if (webFullscreen) { setWebFullscreen(false); return; }
+        if (effectiveWebFullscreen) { toggleWebFullscreen(); return; }
         close();
       }
       else if (event.key === "ArrowRight" && !(event.target instanceof HTMLMediaElement)) go(1);
@@ -717,7 +738,7 @@ function ViewerBody({ session }: { session: ViewerSession }) {
           style={{ pointerEvents: "none" }}
         >
           <motion.div
-            className={`pointer-events-auto absolute overflow-hidden ${media && !landscapeFull && !webFullscreen ? "rounded-[14px] max-sm:rounded-none [@media(max-height:499px)]:rounded-none" : ""}`}
+            className={`pointer-events-auto absolute overflow-hidden ${media && !landscapeFull && !effectiveWebFullscreen ? "rounded-[14px] max-sm:rounded-none [@media(max-height:499px)]:rounded-none" : ""}`}
             style={{ x, y, scale: combinedScale, touchAction: "none" }}
             animate={landscapeFull
               ? { left: (vw - vh) / 2, top: (vh - vw) / 2, width: vh, height: vw, rotate: 90 }
@@ -738,8 +759,12 @@ function ViewerBody({ session }: { session: ViewerSession }) {
             {kind === "image" && <ImageView key={obj.name} src={src} fallback={fallback} thumb={obj.thumb} zoom={zoom} panX={panX} panY={panY} onAspect={setAspect} />}
             {kind === "video" && <VideoPlayer key={obj.name} path={path} src={src} subtitles={subtitles}
               danmakuContext={{ password: passwordFor(dir), sidecarXmlUrl }}
-              webFullscreen={webFullscreen}
-              onToggleWebFullscreen={() => setWebFullscreen(v => !v)}
+              webFullscreen={effectiveWebFullscreen}
+              onToggleWebFullscreen={toggleWebFullscreen}
+              defaultLandscape={wantPhoneLandscape}
+              onManualPortraitChange={setManualPortrait}
+              onClose={close}
+              onUserActivity={() => bumpChrome(true)}
               playlist={videoFiles.length > 1 ? {
                 items: videoFiles.map(v => ({ name: v.name, title: v.name.replace(/\.[^.]+$/, ""), size: v.size })),
                 current: obj.name,

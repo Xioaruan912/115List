@@ -17,9 +17,33 @@ vi.mock("../hooks/useDir", () => {
   };
   return { useDir: () => ({ data }), passwordFor: () => "", hasExplicitPassword: () => false };
 });
+const scopeMock = vi.hoisted(() => ({
+  enabled: false,
+  paths: [] as string[],
+}));
+vi.mock("../hooks/useLibraryScope", () => ({
+  useLibraryScope: () => ({
+    enabled: scopeMock.enabled,
+    paths: scopeMock.paths,
+    known: true,
+    has: (path: string) => scopeMock.enabled && scopeMock.paths.some(root => root === "/" || path === root || path.startsWith(root + "/")),
+  }),
+}));
 vi.mock("../hooks/useResourceRoot", () => ({ useResourceRoot: () => ({ enabled: false }) }));
 
+function stubMediaQueries(opts: { coarse: boolean; fineHover: boolean; mobile: boolean }) {
+  vi.stubGlobal("matchMedia", (q: string) => {
+    let matches = false;
+    if (q === "(pointer: coarse)") matches = opts.coarse;
+    else if (q === "(hover: hover) and (pointer: fine)") matches = opts.fineHover;
+    else if (q === "(max-width: 639px)") matches = opts.mobile;
+    return { matches, addEventListener: vi.fn(), removeEventListener: vi.fn() };
+  });
+}
+
 beforeEach(() => {
+  scopeMock.enabled = false;
+  scopeMock.paths = [];
   vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
   vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => undefined);
@@ -57,3 +81,53 @@ it("does not close video playback when clicking the black backdrop, and exits we
   fireEvent.keyDown(window, { key: "Escape" });
   await waitFor(() => expect(useUi.getState().viewer).toBeNull());
 });
+
+it("defaults to fullscreen on iPad and rotated landscape on portrait phone only for ordinary library videos", async () => {
+  scopeMock.enabled = true;
+  scopeMock.paths = ["/影视库"];
+
+  // 1. iPad touch (1024x768, coarse pointer, no fine hover) inside /影视库 -> edge-to-edge fullscreen
+  stubMediaQueries({ coarse: true, fineHover: false, mobile: false });
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 768 });
+
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Viewer />
+    </QueryClientProvider>,
+  );
+  act(() => useUi.getState().openViewer("/影视库/嗜血法医", "ep01.mp4", null));
+  const fsBtn = await screen.findByRole("button", { name: "退出全屏" });
+  expect(fsBtn).toBeDefined();
+
+  // 2. Non-library path /软件 -> does NOT force fullscreen on iPad
+  act(() => useUi.getState().closeViewer());
+  act(() => useUi.getState().openViewer("/软件", "ep01.mp4", null));
+  expect(await screen.findByRole("button", { name: "全屏" })).toBeDefined();
+
+  // 3. Portrait phone (390x844, coarse pointer) inside /影视库 -> auto rotated landscape + 1-tap close
+  act(() => useUi.getState().closeViewer());
+  stubMediaQueries({ coarse: true, fineHover: false, mobile: true });
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
+  act(() => useUi.getState().openViewer("/影视库/嗜血法医", "ep01.mp4", null));
+  const closeLandscapeBtn = await screen.findByRole("button", { name: "关闭播放" });
+  expect(document.querySelector('[data-landscape="true"]')).not.toBeNull();
+  fireEvent.click(closeLandscapeBtn);
+  await waitFor(() => expect(useUi.getState().viewer).toBeNull());
+
+  // 4. Physical rotation to 844x390 un-rotates cssLandscape automatically
+  view.unmount();
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: 844 });
+  Object.defineProperty(window, "innerHeight", { configurable: true, value: 390 });
+  stubMediaQueries({ coarse: true, fineHover: false, mobile: false });
+  const view2 = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Viewer />
+    </QueryClientProvider>,
+  );
+  act(() => useUi.getState().openViewer("/影视库/嗜血法医", "ep01.mp4", null));
+  await screen.findByRole("button", { name: "退出全屏" });
+  expect(document.querySelector('[data-landscape="true"]')).toBeNull();
+  view2.unmount();
+}, 15000);

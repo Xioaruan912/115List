@@ -17,7 +17,7 @@ import { createPortal } from "react-dom";
 import { adult, adultImageSrc, getAdultToken, privateProgressSignal, consumeSeekTarget, isAdultPath, type AdultBookmark } from "../api/adult";
 import { videoStreams, type CloudQuality, type CloudVideo, type EmbeddedSubStream } from "../api/fs";
 import { hasExplicitPassword } from "../hooks/useDir";
-import { useIsMobile } from "../hooks/useMedia";
+import { useCanHover, useIsCoarsePointer, useIsMobile } from "../hooks/useMedia";
 import { useCast, useMediaSession, type SessionMeta } from "../hooks/useMediaSession";
 import { useWakeLock } from "../hooks/useWakeLock";
 import { apiBase } from "../lib/config";
@@ -285,6 +285,13 @@ type VideoPlayerProps = {
   /** Whether the viewer is in browser-window fullscreen (网页全屏). */
   webFullscreen?: boolean;
   onToggleWebFullscreen?: () => void;
+  /** Default to rotated landscape on portrait phones (ordinary media library only). */
+  defaultLandscape?: boolean;
+  onManualPortraitChange?: (manualPortrait: boolean) => void;
+  /** Close the outer viewer directly from rotated landscape top bar. */
+  onClose?: () => void;
+  /** Reset the outer viewer chrome idle timer on control bar interaction. */
+  onUserActivity?: () => void;
   /** Sibling video playlist for in-player 选集 drawer. */
   playlist?: {
     items: Array<{ name: string; title: string; size: number }>;
@@ -301,7 +308,7 @@ export function VideoPlayer(props: VideoPlayerProps) {
   return <VideoSession key={props.path} {...props} />;
 }
 
-function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, danmakuContext, next: directoryNext, onSearchSubtitles, onUploadSubtitle, meta, onAspect, onDownload, onCopy, onLandscapeChange, onLockedChange, onControlsChange, onToggleChrome, webFullscreen = false, onToggleWebFullscreen, playlist }: VideoPlayerProps) {
+function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, danmakuContext, next: directoryNext, onSearchSubtitles, onUploadSubtitle, meta, onAspect, onDownload, onCopy, onLandscapeChange, onLockedChange, onControlsChange, onToggleChrome, webFullscreen = false, onToggleWebFullscreen, defaultLandscape = false, onManualPortraitChange, onClose, onUserActivity, playlist }: VideoPlayerProps) {
   const cinema = useContext(PrivateCinema);
   const privateSession = !!cinema;
   const incognito = !!cinema?.incognito;
@@ -319,6 +326,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   const ref = useRef<HTMLVideoElement>(null);
   const clock = usePlaybackClock(ref, path);
   const isMobile = useIsMobile();
+  const canHover = useCanHover();
+  const coarsePointer = useIsCoarsePointer();
   const [url, setUrl] = useState(src);
   const [phase, setPhase] = useState<Phase>("loading");
   const [playing, setPlaying] = useState(false);
@@ -1018,13 +1027,40 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
     });
   }, []);
 
-  const [cssLandscape, setCssLandscape] = useState(false);
+  const [isVerticalVideo, setIsVerticalVideo] = useState(false);
+  const [cssLandscape, setCssLandscape] = useState(() => Boolean(defaultLandscape && typeof window !== "undefined" && window.innerHeight > window.innerWidth));
 
-  const setRotatedLandscape = (on: boolean): void => {
+  const setRotatedLandscape = useCallback((on: boolean): void => {
     setCssLandscape(on);
     setFullscreen(on);
     onLandscapeChange?.(on);
-  };
+  }, [onLandscapeChange]);
+
+  useLayoutEffect(() => {
+    if (cssLandscape) {
+      setFullscreen(true);
+      onLandscapeChange?.(true);
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const syncOrientation = (): void => {
+      if (!defaultLandscape || isVerticalVideo) {
+        if (isVerticalVideo && cssLandscape) setRotatedLandscape(false);
+        return;
+      }
+      const portraitNow = window.innerHeight > window.innerWidth;
+      if (portraitNow && !cssLandscape) setRotatedLandscape(true);
+      else if (!portraitNow && cssLandscape) setRotatedLandscape(false);
+    };
+    syncOrientation();
+    window.addEventListener("resize", syncOrientation);
+    window.addEventListener("orientationchange", syncOrientation);
+    return () => {
+      window.removeEventListener("resize", syncOrientation);
+      window.removeEventListener("orientationchange", syncOrientation);
+    };
+  }, [defaultLandscape, isVerticalVideo, cssLandscape, setRotatedLandscape]);
 
   useEffect(() => () => { onLandscapeChange?.(false); }, [onLandscapeChange]);
 
@@ -1038,20 +1074,46 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
 
   const toggleFullscreen = useCallback((): void => {
     const v = ref.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
-    if (cssLandscape) { setRotatedLandscape(false); return; }
+    const shortSide = typeof window !== "undefined" ? Math.min(window.innerWidth, window.innerHeight) : 1024;
+    const isPhoneTouch = (coarsePointer && shortSide < 600) || isMobile;
+    if (cssLandscape) {
+      if (isPhoneTouch) onManualPortraitChange?.(true);
+      setRotatedLandscape(false);
+      return;
+    }
     if (document.fullscreenElement) { void document.exitFullscreen(); return; }
-    const isPortraitPhone = matchMedia("(pointer: coarse)").matches && window.innerHeight > window.innerWidth;
+    const isPortraitPhone = isPhoneTouch && window.innerHeight > window.innerWidth;
+    if (isPortraitPhone) {
+      onManualPortraitChange?.(false);
+      setRotatedLandscape(true);
+      return;
+    }
+    const isStandalonePWA = typeof navigator !== "undefined" && (
+      (navigator as Navigator & { standalone?: boolean }).standalone === true
+      || (typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches)
+    );
+    if (coarsePointer && !isPhoneTouch) {
+      if (isStandalonePWA && onToggleWebFullscreen) {
+        onToggleWebFullscreen();
+        return;
+      }
+      if (!webFullscreen && onToggleWebFullscreen) {
+        onToggleWebFullscreen();
+        return;
+      }
+    }
     if (root.current?.requestFullscreen) {
       void root.current.requestFullscreen().then(landscape, () => {
         if (isPortraitPhone) setRotatedLandscape(true);
+        else if (onToggleWebFullscreen) onToggleWebFullscreen();
         else v?.webkitEnterFullscreen?.();
       });
-    } else if (isPortraitPhone) {
-      setRotatedLandscape(true);
+    } else if (onToggleWebFullscreen) {
+      onToggleWebFullscreen();
     } else {
       v?.webkitEnterFullscreen?.();
     }
-  }, [cssLandscape]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cssLandscape, coarsePointer, isMobile, webFullscreen, onToggleWebFullscreen, onManualPortraitChange, setRotatedLandscape]); // eslint-disable-line react-hooks/exhaustive-deps
 
   type WebKitPiPVideo = HTMLVideoElement & {
     webkitSupportsPresentationMode?: (mode: "picture-in-picture") => boolean;
@@ -1590,12 +1652,12 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
   };
 
   const openHoverMenu = (key: "quality" | "speed" | "volume", setter: (v: boolean) => void) => {
-    if (isMobile) return;
+    if (!canHover) return;
     clearTimeout(hoverTimersRef.current[key]);
     setter(true);
   };
   const closeHoverMenu = (key: "quality" | "speed" | "volume", setter: (v: boolean) => void) => {
-    if (isMobile) return;
+    if (!canHover) return;
     clearTimeout(hoverTimersRef.current[key]);
     hoverTimersRef.current[key] = window.setTimeout(() => setter(false), 140);
   };
@@ -1617,7 +1679,11 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
           };
           v.playbackRate = speed;
           setDuration(v.duration || 0);
-          if (v.videoWidth) { onAspect?.(v.videoWidth / v.videoHeight); setSize(`${v.videoWidth}×${v.videoHeight}`); }
+          if (v.videoWidth) {
+            onAspect?.(v.videoWidth / v.videoHeight);
+            setSize(`${v.videoWidth}×${v.videoHeight}`);
+            setIsVerticalVideo(v.videoHeight > v.videoWidth);
+          }
           if (!hlsRef.current && v.audioTracks && v.audioTracks.length > 1) {
             const list: Array<{ index: number; label: string; active: boolean; kind: "hls" | "native" }> = [];
             for (let i = 0; i < v.audioTracks.length; i++) {
@@ -2045,8 +2111,8 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
         )}
       </AnimatePresence>
 
-      {/* Rotated landscape top bar on mobile: exit fullscreen + title, clear of notch/home indicator */}
-      {cssLandscape && !locked && (
+      {/* Rotated landscape or native fullscreen top bar: 1-tap close/exit + title, clear of notch/home indicator */}
+      {(cssLandscape || fullscreen) && !locked && (
         <motion.div
           className="absolute inset-x-0 top-0 z-[2] flex items-center gap-2 bg-gradient-to-b from-black/70 via-black/30 to-transparent pb-8 pt-3 pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))] text-white"
           initial={false}
@@ -2054,8 +2120,17 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
           transition={spring.snappy}
           style={{ pointerEvents: visible ? "auto" : "none" }}
         >
-          <motion.button type="button" whileTap={{ scale: 0.88 }} onClick={() => setRotatedLandscape(false)} aria-label="退出横屏"
-            className="grid size-9 shrink-0 place-items-center rounded-full bg-white/12 text-white backdrop-blur-md hover:bg-white/20">
+          <motion.button
+            type="button"
+            whileTap={{ scale: 0.88 }}
+            onClick={() => {
+              if (cssLandscape && onClose) { onClose(); return; }
+              if (cssLandscape) setRotatedLandscape(false);
+              else if (document.fullscreenElement) void document.exitFullscreen();
+            }}
+            aria-label={cssLandscape && onClose ? "关闭播放" : "退出全屏"}
+            className="grid size-9 shrink-0 place-items-center rounded-full bg-white/12 text-white backdrop-blur-md hover:bg-white/20"
+          >
             <CaretLeftIcon size={18} weight="bold" />
           </motion.button>
           <p className="min-w-0 flex-1 truncate text-[14px] font-medium">{meta?.title || path.split("/").pop()}</p>
@@ -2086,7 +2161,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
             exit={{ opacity: 0, x: 24 }}
             transition={spring.snappy}
             onClick={e => e.stopPropagation()}
-            className="transport-episodes absolute bottom-[84px] right-3 top-14 z-[5] flex w-72 max-w-[calc(100%-1.5rem)] flex-col rounded-[16px] bg-[#121316]/92 text-white backdrop-blur-2xl sm:bottom-[92px] sm:right-4"
+            className="transport-episodes absolute bottom-[76px] right-3 top-12 z-[5] flex w-72 max-w-[calc(100%-1.5rem)] flex-col rounded-[16px] bg-[#121316]/92 text-white backdrop-blur-2xl sm:bottom-[84px] sm:right-4"
             style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 0 0 1px rgb(255 255 255 / 0.1), 0 24px 54px -12px rgb(0 0 0 / 0.78)" }}
           >
             <div className="flex items-center justify-between border-b border-white/10 px-4 py-3">
@@ -2130,6 +2205,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
       {/* Control bar: Bilibili-inspired ergonomic layout, scrubber on top. */}
       {phase !== "failed" && phase !== "blocked" && !locked && (
         <motion.div
+          onPointerDown={() => onUserActivity?.()}
           onFocus={e => setKeyFocus(e.target.matches(":focus-visible"))}
           onBlur={() => setKeyFocus(false)}
           ref={dock}
@@ -2175,7 +2251,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
                 <ArrowClockwiseIcon size={23} /><span className="absolute mt-0.5 text-[9px] font-semibold">10</span>
               </IconButton>
             </div>
-            <button type="button" className="transport-clock inline-flex h-9 shrink-0 items-center gap-1.5 px-2 font-mono text-[12.5px] text-white tabular"
+            <button type="button" className="transport-clock inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap px-2 font-mono text-[12.5px] text-white tabular"
               title={remaining ? "显示总时长" : "显示剩余时间"} aria-label={remaining ? "显示总时长" : "显示剩余时间"} onClick={() => setRemaining(v => !v)}>
               {formatClock(time)}
               <span className="text-white/45">/</span>
@@ -2235,7 +2311,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
                 onMouseEnter={() => openHoverMenu("quality", setQualityMenu)}
                 onMouseLeave={() => closeHoverMenu("quality", setQualityMenu)}>
                 <motion.button type="button" whileTap={{ scale: 0.9 }} onClick={() => { const nextOpen = !qualityMenu; closeAllMenus(); setQualityMenu(nextOpen); }} aria-label="清晰度"
-                  className="flex h-9 items-center gap-1.5 rounded-full px-2.5 sm:touch:h-11 text-[12.5px] font-medium text-white transition-colors hover:bg-white/12">
+                  className="flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 sm:touch:h-11 text-[12.5px] font-medium text-white transition-colors hover:bg-white/12">
                   {source?.kind !== "origin" && <span className="size-1.5 rounded-full bg-accent" aria-hidden />}
                   {source?.kind === "abr" ? `自动${abrHeight ? ` · ${abrHeight}P` : ""}` : source?.kind === "cloud" ? source.quality.name : "原画"}
                 </motion.button>
@@ -2291,7 +2367,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
                       {qualityMenu && (
                         <motion.div className="transport-quality absolute bottom-9 right-0 pb-2 sm:touch:bottom-11" style={{ transformOrigin: "100% 100%" }}
                           initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.94 }} transition={spring.snappy}>
-                          <div className="max-h-[65vh] w-44 overflow-y-auto rounded-[12px] bg-[#141518]/92 p-1 backdrop-blur-2xl" style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}>
+                          <div className="max-h-[min(65vh,calc(100cqh-76px))] w-44 overflow-y-auto overscroll-contain rounded-[12px] bg-[#141518]/92 p-1 backdrop-blur-2xl" style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}>
                             {body}
                           </div>
                         </motion.div>
@@ -2305,7 +2381,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
               onMouseEnter={() => openHoverMenu("speed", setSpeedMenu)}
               onMouseLeave={() => closeHoverMenu("speed", setSpeedMenu)}>
               <motion.button type="button" whileTap={{ scale: 0.9 }} onClick={() => { const nextOpen = !speedMenu; closeAllMenus(); setSpeedMenu(nextOpen); }} aria-label="播放速度"
-                className={`h-9 rounded-full px-2.5 sm:touch:h-11 text-[12.5px] font-medium transition-colors hover:bg-white/12 ${speed !== 1 ? "font-mono text-accent tabular" : "text-white"}`}>
+                className={`h-9 shrink-0 whitespace-nowrap rounded-full px-2.5 sm:touch:h-11 text-[12.5px] font-medium transition-colors hover:bg-white/12 ${speed !== 1 ? "font-mono text-accent tabular" : "text-white"}`}>
                 {speed === 1 ? "倍速" : `${speed}×`}
               </motion.button>
               {(() => {
@@ -2344,7 +2420,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
                     {speedMenu && (
                       <motion.div className="transport-rate absolute bottom-9 right-0 pb-2 sm:touch:bottom-11" style={{ transformOrigin: "100% 100%" }}
                         initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.94 }} transition={spring.snappy}>
-                        <div className="flex max-h-[65vh] flex-col overflow-y-auto rounded-[12px] bg-[#141518]/92 p-1 backdrop-blur-2xl" style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}>
+                        <div className="flex max-h-[min(65vh,calc(100cqh-76px))] flex-col overflow-y-auto overscroll-contain rounded-[12px] bg-[#141518]/92 p-1 backdrop-blur-2xl" style={{ boxShadow: "inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 0 0 1px rgb(255 255 255 / 0.1)" }}>
                           {[...LONG_SPEEDS].reverse().map(value => (
                             <button key={value} type="button" className={`flex items-center justify-between gap-4 rounded-[8px] px-3.5 py-1.5 text-left font-mono text-[12.5px] hover:bg-white/12 ${value === speed ? "text-accent font-medium" : "text-white"}`}
                               onClick={() => { applySpeed(value); setSpeedMenu(false); }}>
@@ -2374,6 +2450,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
               onSearch={onSearchSubtitles ? () => {
                 setSubMenu(false);
                 video()?.pause();
+                if (cssLandscape) setRotatedLandscape(false);
                 if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
                 onSearchSubtitles();
               } : undefined} />
@@ -2593,7 +2670,7 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
                   <AnimatePresence>
                     {toolsMenu && (
                       <motion.div
-                        className="transport-tools absolute bottom-11 right-0 sm:touch:bottom-13 w-64 overflow-y-auto max-h-[65dvh] rounded-[14px] bg-black/88 p-2.5 text-[12.5px] text-white backdrop-blur-xl"
+                        className="transport-tools absolute bottom-11 right-0 sm:touch:bottom-13 w-64 overflow-y-auto overscroll-contain max-h-[min(65dvh,calc(100cqh-76px))] rounded-[14px] bg-black/88 p-2.5 text-[12.5px] text-white backdrop-blur-xl"
                         style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)", transformOrigin: "100% 100%" }}
                         initial={{ opacity: 0, scale: 0.88, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.92 }} transition={spring.snappy}
                       >
@@ -2619,13 +2696,13 @@ function VideoSession({ path, src, fallback, thumb, chrome, cloud, subtitles, da
               <LockSimpleIcon size={18} />
             </IconButton>
               {onToggleWebFullscreen && (
-                <span className="max-sm:hidden">
+                <span className={coarsePointer ? "hidden" : "max-sm:hidden"}>
                   <IconButton label={webFullscreen ? "退出网页全屏" : "网页全屏"} active={webFullscreen} onClick={onToggleWebFullscreen}>
                     <FrameCornersIcon size={19} />
                   </IconButton>
                 </span>
               )}
-              <IconButton label={fullscreen ? "退出全屏" : "全屏"} onClick={toggleFullscreen}>{fullscreen ? <CornersInIcon size={19} /> : <CornersOutIcon size={19} />}</IconButton>
+              <IconButton label={(fullscreen || (coarsePointer && webFullscreen)) ? "退出全屏" : "全屏"} onClick={toggleFullscreen}>{(fullscreen || (coarsePointer && webFullscreen)) ? <CornersInIcon size={19} /> : <CornersOutIcon size={19} />}</IconButton>
           </div>
         </motion.div>
       )}
