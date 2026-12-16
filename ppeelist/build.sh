@@ -18,6 +18,11 @@ trap 'git -C "$repo" checkout -q -- public/dist && git -C "$repo" clean -fdq pub
 rm -rf "$repo/public/dist" && mkdir -p "$repo/public/dist"
 case "$ui" in
     ppeelist|tgvio)
+        for rule in AGENTS.md GEMINI.md CLAUDE.md .agents/rules/115list.md .cursor/rules/115list.mdc .github/copilot-instructions.md \
+            internal/ppeelist/{,media/}AGENTS.md ppeelist-web/{,src/player/,src/media/}AGENTS.md; do
+            test -s "$repo/$rule" || { echo "Missing architecture rule: $rule" >&2; exit 1; }
+        done
+        (cd "$repo" && go test -count=1 ./internal/ppeelist/media && go test -count=1 -run '^Test(LibraryAndRenameBoundaries|RenameBoundaryRuleHelper)$' ./internal/ppeelist)
         bash "$repo/ppeelist/prepare-web.sh" "$out/web/ppeelist-assets"
         label="ppeelist-$commit"
         ;;
