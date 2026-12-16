@@ -16,7 +16,8 @@
 .detail-poster { width:152px; aspect-ratio:2/3; object-fit:cover; }
 .detail-frame { object-position: center 15%; }
 .detail-console { margin-top:20px; }
-.episode-row[aria-current=true] {
+.episode-row[aria-current=true],
+.episode-row[data-active] {
   background: var(--accent-soft);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-text) 45%, transparent);
 }

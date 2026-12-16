@@ -272,7 +272,7 @@ export const posters = {
 /** Image URLs come back as server paths; the poster size can be swapped for sharper art. */
 export function posterSrc(path: string | undefined, size?: "w185" | "w342" | "w500" | "w780"): string {
   if (!path) return "";
-  return `${apiBase}${size ? path.replace(/\/tgvio\/poster\/w\d+\//, `/ppeelist/poster/${size}/`) : path}`;
+  return `${apiBase}${size ? path.replace(/\/(?:ppeelist|tgvio)\/poster\/w\d+\//, `/ppeelist/poster/${size}/`) : path}`;
 }
 
 export type PosterLanguage = "zh-CN" | "zh-TW" | "zh-HK" | "en-US" | "ja-JP" | "ko-KR";

@@ -39,6 +39,8 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
   const [filter, setFilter] = useState<typeof filters[number]>("全部");
   const [page, setPage] = useState<number | null>(null);
   const [spoilerGuard, setSpoilerGuard] = useState<boolean>(loadSpoilerGuard);
+  const [showOverview, setShowOverview] = useState(false);
+  const hasOverview = episodes.some(ep => !!ep.overview?.trim());
 
   const toggleSpoilerGuard = () => {
     setSpoilerGuard(prev => {
@@ -125,6 +127,19 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
             {spoilerGuard ? <EyeSlashIcon size={13} /> : <EyeIcon size={13} />}
             <span>防剧透</span>
           </button>
+          {hasOverview && (
+            <button
+              type="button"
+              aria-pressed={showOverview}
+              onClick={() => setShowOverview(v => !v)}
+              className={`inline-flex h-8 items-center gap-1 rounded-full px-3 text-[12.5px] transition-colors touch:h-11 ${
+                showOverview ? "bg-accent-soft font-medium text-accent-text" : "text-muted hairline hover:bg-[var(--hover)] hover:text-ink"
+              }`}
+              title="显示或收起单集剧情简介"
+            >
+              <span>简介</span>
+            </button>
+          )}
           {playableRows.length > 0 && (
             hasUnwatched ? (
               <button
@@ -187,13 +202,15 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
           const spanBadge = multiSpan
             ? `E${String(ep.start_episode ?? ep.episode).padStart(2, "0")}-E${String(ep.end_episode).padStart(2, "0")} 合集`
             : "";
-          const showFooter = (ep.versions && ep.versions.length > 1) || (!!ep.file && seen < 1 && ep.episode > 1);
+          const showFooter = Boolean(ep.versions && ep.versions.length > 1);
+          const canMarkUpTo = Boolean(ep.file && seen < 1 && ep.episode > 1);
 
           return (
             <div
               key={ep.file || [ep.episode, ep.air, ep.name].join(":")}
+              data-active={active ? "" : undefined}
               style={{ animationDelay: i * 24 + "ms" }}
-              className={`episode-row flex min-w-0 flex-col rounded-[14px] bg-surface hairline transition-colors ${
+              className={`episode-row group/ep relative flex min-w-0 flex-col rounded-[14px] bg-surface hairline transition-colors ${
                 active ? "ring-1 ring-accent/50" : ""
               }`}
             >
@@ -201,7 +218,9 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
                 type="button"
                 disabled={!ep.file && !search}
                 aria-current={active || undefined}
-                className="group flex w-full min-w-0 flex-1 items-start gap-3 rounded-[14px] p-2 text-left transition-colors hover:bg-[var(--hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-text disabled:opacity-65"
+                className={`group flex w-full min-w-0 flex-1 items-center gap-3 rounded-[14px] p-2 text-left transition-colors hover:bg-[var(--hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-text disabled:opacity-65 ${
+                  canMarkUpTo ? "pr-9" : ""
+                }`}
                 onClick={() => ep.file ? onPlay(ep.file) : search && onFind(ep.episode)}
               >
                 <span className="relative grid aspect-video w-24 shrink-0 place-items-center overflow-hidden rounded-[9px] bg-stage text-base font-semibold text-white tabular sm:w-26">
@@ -251,55 +270,54 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
                       </span>
                     ) : null}
                   </span>
-                  {ep.overview && !hideSpoiler && (
-                    <span className="mt-1 line-clamp-2 block text-[12px] leading-snug text-faint">
+                  {showOverview && ep.overview && !hideSpoiler && (
+                    <span className="mt-1 line-clamp-2 text-[12px] leading-snug text-muted">
                       {ep.overview}
                     </span>
                   )}
-                  {hideSpoiler && ep.overview && (
-                    <span className="mt-1 block text-[12px] text-faint">防剧透保护中</span>
-                  )}
                 </span>
-                <span className="mr-1 mt-1 shrink-0 text-muted group-aria-current:text-accent-text">
-                  {ep.file ? seen >= 1 ? <CheckIcon size={15} weight="bold" /> : null : search ? <MagnifyingGlassIcon size={15} /> : null}
-                </span>
+                {!canMarkUpTo && (
+                  <span className="mr-1 shrink-0 text-muted group-aria-current:text-accent-text">
+                    {ep.file ? seen >= 1 ? <CheckIcon size={15} weight="bold" /> : null : search ? <MagnifyingGlassIcon size={15} /> : null}
+                  </span>
+                )}
               </button>
 
+              {canMarkUpTo && (
+                <button
+                  type="button"
+                  aria-label={`标记看到第 ${ep.episode} ${unit}`}
+                  title={`标记看到第 ${ep.episode} ${unit}`}
+                  onClick={() => markUpToEpisode(ep.episode)}
+                  className="absolute right-2 top-2.5 grid size-7 place-items-center rounded-full text-faint opacity-0 transition-opacity hover:bg-[var(--hover)] hover:text-accent-text focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent group-hover/ep:opacity-100 [@media(hover:none)]:opacity-70"
+                >
+                  <CheckIcon size={14} weight="bold" />
+                </button>
+              )}
+
               {showFooter && (
-                <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-line px-2.5 py-1.5">
-                  <div className="flex flex-wrap items-center gap-1">
-                    {ep.versions && ep.versions.length > 1 && ep.versions.map((v, idx) => {
-                      const tags = extractTags(v.file);
-                      const label = tags.slice(0, 2).join(" ") || `版本 ${idx + 1}`;
-                      const vActive = current === v.file || (!current && idx === 0);
-                      return (
-                        <button
-                          key={v.file}
-                          type="button"
-                          onClick={() => {
-                            if (onSelectFile) onSelectFile(join(dir, v.file));
-                            onPlay(v.file);
-                          }}
-                          className={`rounded-[6px] px-2 py-0.5 text-[12px] font-medium transition-colors ${
-                            vActive ? "bg-accent-soft text-accent-text" : "bg-[var(--hover)] text-muted hover:text-ink"
-                          }`}
-                          title={v.file}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {ep.file && seen < 1 && ep.episode > 1 && (
-                    <button
-                      type="button"
-                      aria-label={`标记看到第 ${ep.episode} ${unit}`}
-                      onClick={() => markUpToEpisode(ep.episode)}
-                      className="ml-auto rounded-[6px] px-2 py-0.5 text-[12px] text-muted transition-colors hover:bg-[var(--hover)] hover:text-accent-text"
-                    >
-                      看到本集
-                    </button>
-                  )}
+                <div className="flex flex-wrap items-center gap-1 border-t border-line px-2.5 py-1.5">
+                  {ep.versions && ep.versions.length > 1 && ep.versions.map((v, idx) => {
+                    const tags = extractTags(v.file);
+                    const label = tags.slice(0, 2).join(" ") || `版本 ${idx + 1}`;
+                    const vActive = current === v.file || (!current && idx === 0);
+                    return (
+                      <button
+                        key={v.file}
+                        type="button"
+                        onClick={() => {
+                          if (onSelectFile) onSelectFile(join(dir, v.file));
+                          onPlay(v.file);
+                        }}
+                        className={`rounded-[6px] px-2 py-0.5 text-[12px] font-medium transition-colors ${
+                          vActive ? "bg-accent-soft text-accent-text" : "bg-[var(--hover)] text-muted hover:text-ink"
+                        }`}
+                        title={v.file}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
             </div>

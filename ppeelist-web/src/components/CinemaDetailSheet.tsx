@@ -9,6 +9,7 @@ import { buildEpisodeFindQuery } from "../media/services/resourceQuery";
 import { buildSubtitleQuery } from "../media/services/subtitleQuery";
 import { Rating } from "../media/shared/Rating";
 import { cnNumeral } from "./SeriesPanel";
+import { findRelatedSeries } from "../media/services/relatedSeries";
 import "../styles/cinema-detail.css";
 import {
   ArrowSquareOutIcon,
@@ -283,15 +284,23 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     return out;
   }, [meta]);
 
+  const relatedSeries = useMemo(() => {
+    if (!currentItem || currentItem.kind !== "tv") return [];
+    const title = tv?.base?.title || rootSeries?.base?.title || currentItem.title;
+    return findRelatedSeries(currentItem, title, allItems);
+  }, [allItems, currentItem, rootSeries?.base?.title, tv?.base?.title]);
+
   const similarInLibrary = useMemo(() => {
     const item = currentItem;
     if (!item) return [];
+    const relatedKeys = new Set(relatedSeries.map(r => `${r.kind}:${r.id}:${r.path}`));
     const recSet = new Set(meta?.recommendations ?? []);
     const genreSet = new Set(item.genres ?? []);
     const studioSet = new Set([...(item.studios ?? []), ...(meta?.studios?.map(s => s.name) ?? [])]);
     const scored: { it: LibraryItem; score: number }[] = [];
     for (const cand of allItems) {
       if (cand.kind === item.kind && cand.id === item.id) continue;
+      if (relatedKeys.has(`${cand.kind}:${cand.id}:${cand.path}`)) continue;
       let s = 0;
       if (recSet.has(cand.id)) s += 100;
       if (item.collection && cand.collection === item.collection) s += 60;
@@ -306,7 +315,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     }
     scored.sort((a, b) => b.score - a.score);
     return scored.slice(0, 12).map(x => x.it);
-  }, [allItems, currentItem, meta]);
+  }, [allItems, currentItem, meta, relatedSeries]);
 
   if (!target) return null;
 
@@ -700,28 +709,6 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                       }))
                   : undefined)
             : undefined;
-          const relatedSeries = isTV
-            ? (() => {
-                const recSet = new Set(meta?.recommendations ?? []);
-                const baseTitle = displayTitle.split(/[：:]/)[0].trim().toLowerCase();
-                const baseOrig = (item.original || "").split(/[：:]/)[0].trim().toLowerCase();
-                const scored: { it: LibraryItem; score: number }[] = [];
-                for (const cand of allItems) {
-                  if (cand.kind !== "tv" || cand.id === item.id) continue;
-                  const cTitle = cand.title.toLowerCase();
-                  const cOrig = (cand.original || "").toLowerCase();
-                  const familyMatch = (baseTitle.length >= 2 && (cTitle.startsWith(baseTitle) || baseTitle.startsWith(cTitle.split(/[：:]/)[0].trim())))
-                    || (baseOrig.length >= 3 && (cOrig.startsWith(baseOrig) || baseOrig.startsWith(cOrig.split(/[：:]/)[0].trim())));
-                  let sc = 0;
-                  if (familyMatch) sc += 200;
-                  if (recSet.has(cand.id)) sc += 80;
-                  if (sc > 0) scored.push({ it: cand, score: sc + (cand.rating ?? 0) });
-                }
-                scored.sort((a, b) => b.score - a.score);
-                return scored.slice(0, 10).map(x => x.it);
-              })()
-            : undefined;
-
           return (
             <MediaDetail key={playDir} kind={mediaKind} format={isTV ? "tv" : "movie"}
               dir={playDir} files={files} videos={videos} rawEntries={rawEntries} current={primaryVideoName}

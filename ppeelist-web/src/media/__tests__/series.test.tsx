@@ -1,9 +1,10 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { LibraryItem } from "../../api/posters";
+import { posterSrc, type LibraryItem } from "../../api/posters";
 import { parseSeasonFolderNumber } from "../../lib/playbackPolicy";
 import { clearProgress, countCompletedInDir, latestActivityUnder, markPathsWatched, watched } from "../../lib/progress";
 import { SeriesDetail } from "../series/SeriesDetail";
+import { findRelatedSeries, isRelatedSeriesFamily } from "../services/relatedSeries";
 
 beforeEach(() => {
   localStorage.clear();
@@ -19,7 +20,62 @@ it("parses regular and specials season folder names accurately", () => {
   expect(parseSeasonFolderNumber("Specials")).toBe(0);
 });
 
-it("renders SeasonStrip, multi-episode badge, version chips, spoiler guard, batch watched, extras, and related spin-off strip", () => {
+it("matches genuine spin-offs while rejecting empty originals and unrelated titles", () => {
+  const dexterNewBlood: LibraryItem = {
+    kind: "tv",
+    id: 131927,
+    title: "嗜血法医：杀魔新生",
+    original: "Dexter: New Blood",
+    year: 2021,
+    path: "/影视库/嗜血法医：杀魔新生 (2021)",
+    at: 1000,
+  };
+  const dexterOriginal: LibraryItem = {
+    kind: "tv",
+    id: 1405,
+    title: "嗜血法医",
+    original: "Dexter",
+    year: 2006,
+    path: "/影视库/嗜血法医 (2006)",
+    at: 900,
+  };
+  const unrelatedEmptyOriginals: LibraryItem[] = [
+    { kind: "tv", id: 2001, title: "后会友期", original: "", year: 2026, path: "/影视库/后会友期", at: 800 },
+    { kind: "tv", id: 2002, title: "低智商犯罪", original: "", year: 2026, path: "/影视库/低智商犯罪", at: 800 },
+    { kind: "tv", id: 2003, title: "危险关系", original: "", year: 2026, path: "/影视库/危险关系", at: 800 },
+    { kind: "tv", id: 2004, title: "Monsters: The Lyle and Erik Menendez Story", original: "Monsters: The Lyle and Erik Menendez Story", year: 2024, path: "/影视库/Monsters", at: 800 },
+    { kind: "tv", id: 2005, title: "爱情公寓", original: "", year: 2009, path: "/影视库/爱情公寓", at: 800 },
+    { kind: "tv", id: 2006, title: "花儿与少年", original: "", year: 2014, path: "/影视库/花儿与少年", at: 800 },
+    { kind: "tv", id: 2007, title: "爱情公寓番外：开心原力", original: "", year: 2016, path: "/影视库/爱情公寓番外：开心原力", at: 800 },
+  ];
+
+  const relatedToNewBlood = findRelatedSeries(dexterNewBlood, "嗜血法医：杀魔新生", [
+    dexterNewBlood,
+    dexterOriginal,
+    ...unrelatedEmptyOriginals,
+  ]);
+  expect(relatedToNewBlood.map(i => i.id)).toEqual([1405]);
+
+  // Chinese franchise spin-off with empty original still matches its own root
+  const ipart = unrelatedEmptyOriginals.find(i => i.id === 2005)!;
+  const ipartSpinoff = unrelatedEmptyOriginals.find(i => i.id === 2007)!;
+  expect(isRelatedSeriesFamily(ipart, ipartSpinoff)).toBe(true);
+  expect(isRelatedSeriesFamily(ipart, unrelatedEmptyOriginals.find(i => i.id === 2006)!)).toBe(false);
+
+  // Prefix boundary rejects partial Latin word overlaps
+  expect(
+    isRelatedSeriesFamily(
+      { kind: "tv", id: 3001, title: "Dark", original: "Dark", path: "/影视库/Dark" },
+      { kind: "tv", id: 3002, title: "Dark Matter", original: "Dark Matter", path: "/影视库/Dark Matter" },
+    ),
+  ).toBe(false);
+
+  // posterSrc rewrites both /ppeelist/poster/ and legacy /tgvio/poster/ sizes
+  expect(posterSrc("/ppeelist/poster/w500/abc.jpg", "w342")).toBe("/ppeelist/poster/w342/abc.jpg");
+  expect(posterSrc("/tgvio/poster/w500/abc.jpg", "w185")).toBe("/ppeelist/poster/w185/abc.jpg");
+});
+
+it("renders SeasonStrip, multi-episode badge, version chips, compact episode cards, optional synopsis, spoiler guard, batch watched, extras, and related spin-off strip", () => {
   const dir = "/影视库/嗜血法医/Season 2";
   const ep1File = "Dexter.S02E01E02.2160p.WEB-DL.mkv";
   const ep3_4k = "Dexter.S02E03.2160p.DoVi.REMUX.mkv";
@@ -115,11 +171,18 @@ it("renders SeasonStrip, multi-episode badge, version chips, spoiler guard, batc
   expect(onSelect).toHaveBeenCalledWith(`${dir}/${ep3_hd}`);
   expect(onPlay).toHaveBeenCalledWith(ep3_hd);
 
-  // Spoiler guard masks unwatched episode title & overview
+  // Compact episode cards hide synopses and permanent "看到本集" footers by default
+  expect(screen.queryByText("第三集关键反转剧透")).toBeNull();
+  expect(screen.queryByText("看到本集")).toBeNull();
+
+  // Optional "简介" toggle reveals episode synopsis; "防剧透" masks both title and synopsis
+  fireEvent.click(screen.getByRole("button", { name: "简介" }));
   expect(screen.getByText("第三集关键反转剧透")).toBeTruthy();
+  expect(screen.getByText("An Inconvenient Lie")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "防剧透" }));
   expect(screen.queryByText("第三集关键反转剧透")).toBeNull();
-  expect(screen.getAllByText("防剧透保护中").length).toBeGreaterThan(0);
+  expect(screen.queryByText("An Inconvenient Lie")).toBeNull();
+  expect(screen.queryByText("防剧透保护中")).toBeNull();
 
   // Batch mark up to episode 3 watched
   fireEvent.click(screen.getByRole("button", { name: "标记看到第 3 集" }));
