@@ -33,6 +33,11 @@ type TitleMeta struct {
 	ID              int            `json:"id"`
 	Runtime         int            `json:"runtime,omitempty"`
 	Region          string         `json:"region,omitempty"`
+	Tagline         string         `json:"tagline,omitempty"`
+	Certification   string         `json:"certification,omitempty"`
+	ReleaseDate     string         `json:"release_date,omitempty"`
+	IMDbID          string         `json:"imdb_id,omitempty"`
+	Aliases         []string       `json:"aliases,omitempty"`
 	Directors       []PersonCredit `json:"directors,omitempty"`
 	Cast            []PersonCredit `json:"cast,omitempty"`
 	Studios         []StudioCredit `json:"studios,omitempty"`
@@ -65,7 +70,7 @@ type PersonProfile struct {
 }
 
 var (
-	metaMemo   = newMemo[*TitleMeta]("meta2")
+	metaMemo   = newMemo[*TitleMeta]("meta3")
 	personMemo = newMemo[*PersonProfile]("person")
 )
 
@@ -119,17 +124,21 @@ func pickBestTrailer(videos []struct {
 	return best
 }
 
-// TitleMeta returns credits, trailer, runtime, and recommendations for a title (cached).
+// TitleMeta returns credits, trailer, runtime, certification, aliases, and recommendations for a title (cached).
 func (t *TMDB) TitleMeta(ctx context.Context, kind string, id int) (*TitleMeta, error) {
 	if !t.Enabled() || (kind != "movie" && kind != "tv") || id <= 0 {
 		return nil, errNotFound
 	}
 	lang := t.Config().Language
 	key := kind + "/" + strconv.Itoa(id) + "/" + lang
-	return metaMemo.fetch(ctx, key, func(ctx context.Context) (*TitleMeta, error) {
+	meta, err := metaMemo.fetch(ctx, key, func(ctx context.Context) (*TitleMeta, error) {
 		var raw struct {
 			Runtime             int      `json:"runtime"`
 			EpisodeRunTime      []int    `json:"episode_run_time"`
+			Tagline             string   `json:"tagline"`
+			ReleaseDate         string   `json:"release_date"`
+			FirstAirDate        string   `json:"first_air_date"`
+			IMDbID              string   `json:"imdb_id"`
 			OriginalLanguage    string   `json:"original_language"`
 			OriginCountry       []string `json:"origin_country"`
 			ProductionCountries []struct {
@@ -142,6 +151,33 @@ func (t *TMDB) TitleMeta(ctx context.Context, kind string, id int) (*TitleMeta, 
 				Name        string `json:"name"`
 				ProfilePath string `json:"profile_path"`
 			} `json:"created_by"`
+			ExternalIDs struct {
+				IMDbID string `json:"imdb_id"`
+			} `json:"external_ids"`
+			ReleaseDates struct {
+				Results []struct {
+					ISO          string `json:"iso_3166_1"`
+					ReleaseDates []struct {
+						Certification string `json:"certification"`
+					} `json:"release_dates"`
+				} `json:"results"`
+			} `json:"release_dates"`
+			ContentRatings struct {
+				Results []struct {
+					ISO    string `json:"iso_3166_1"`
+					Rating string `json:"rating"`
+				} `json:"results"`
+			} `json:"content_ratings"`
+			AlternativeTitles struct {
+				Titles []struct {
+					ISO   string `json:"iso_3166_1"`
+					Title string `json:"title"`
+				} `json:"titles"`
+				Results []struct {
+					ISO   string `json:"iso_3166_1"`
+					Title string `json:"title"`
+				} `json:"results"`
+			} `json:"alternative_titles"`
 			Credits struct {
 				Cast []struct {
 					ID          int    `json:"id"`
@@ -172,8 +208,12 @@ func (t *TMDB) TitleMeta(ctx context.Context, kind string, id int) (*TitleMeta, 
 				} `json:"results"`
 			} `json:"recommendations"`
 		}
+		appendParts := "credits,videos,recommendations,release_dates,alternative_titles,external_ids"
+		if kind == "tv" {
+			appendParts = "credits,videos,recommendations,content_ratings,alternative_titles,external_ids"
+		}
 		q := url.Values{
-			"append_to_response":     {"credits,videos,recommendations"},
+			"append_to_response":     {appendParts},
 			"include_video_language": {"zh,zh-CN,zh-TW,en,ja,ko,null"},
 		}
 		if err := t.getIn(ctx, lang, kind+"/"+strconv.Itoa(id), q, &raw); err != nil {
@@ -189,13 +229,28 @@ func (t *TMDB) TitleMeta(ctx context.Context, kind string, id int) (*TitleMeta, 
 		if runtime == 0 && len(raw.EpisodeRunTime) > 0 {
 			runtime = raw.EpisodeRunTime[0]
 		}
+		releaseDate := strings.TrimSpace(raw.ReleaseDate)
+		if releaseDate == "" {
+			releaseDate = strings.TrimSpace(raw.FirstAirDate)
+		}
+		imdbID := strings.TrimSpace(raw.IMDbID)
+		if imdbID == "" {
+			imdbID = strings.TrimSpace(raw.ExternalIDs.IMDbID)
+		}
+		cert := pickCertification(kind, raw.ReleaseDates.Results, raw.ContentRatings.Results)
+		aliases := pickAliases(raw.AlternativeTitles.Titles, raw.AlternativeTitles.Results)
 		meta := &TitleMeta{
-			Kind:    kind,
-			ID:      id,
-			Runtime: runtime,
-			Region:  RegionOf(raw.OriginalLanguage, countries),
-			Studios: ExtractStudios(kind, raw.ProductionCompanies, raw.Networks),
-			Trailer: pickBestTrailer(raw.Videos.Results, raw.OriginalLanguage),
+			Kind:          kind,
+			ID:            id,
+			Runtime:       runtime,
+			Region:        RegionOf(raw.OriginalLanguage, countries),
+			Tagline:       strings.TrimSpace(raw.Tagline),
+			Certification: cert,
+			ReleaseDate:   releaseDate,
+			IMDbID:        imdbID,
+			Aliases:       aliases,
+			Studios:       ExtractStudios(kind, raw.ProductionCompanies, raw.Networks),
+			Trailer:       pickBestTrailer(raw.Videos.Results, raw.OriginalLanguage),
 		}
 		seenDir := map[int]bool{}
 		for _, c := range raw.Credits.Crew {
@@ -243,6 +298,180 @@ func (t *TMDB) TitleMeta(ctx context.Context, kind string, id int) (*TitleMeta, 
 		}
 		return meta, nil
 	})
+	if err == nil && meta != nil {
+		t.EnrichPosterFromMeta(kind, id, meta)
+	}
+	return meta, err
+}
+
+func pickCertification(kind string, releases []struct {
+	ISO          string `json:"iso_3166_1"`
+	ReleaseDates []struct {
+		Certification string `json:"certification"`
+	} `json:"release_dates"`
+}, ratings []struct {
+	ISO    string `json:"iso_3166_1"`
+	Rating string `json:"rating"`
+}) string {
+	priority := []string{"CN", "HK", "TW", "US", "GB"}
+	if kind == "movie" {
+		byISO := map[string]string{}
+		first := ""
+		for _, r := range releases {
+			for _, rd := range r.ReleaseDates {
+				c := strings.TrimSpace(rd.Certification)
+				if c == "" {
+					continue
+				}
+				if first == "" {
+					first = c
+				}
+				if byISO[r.ISO] == "" {
+					byISO[r.ISO] = c
+				}
+			}
+		}
+		for _, iso := range priority {
+			if c := byISO[iso]; c != "" {
+				return c
+			}
+		}
+		return first
+	}
+	byISO := map[string]string{}
+	first := ""
+	for _, r := range ratings {
+		c := strings.TrimSpace(r.Rating)
+		if c == "" {
+			continue
+		}
+		if first == "" {
+			first = c
+		}
+		if byISO[r.ISO] == "" {
+			byISO[r.ISO] = c
+		}
+	}
+	for _, iso := range priority {
+		if c := byISO[iso]; c != "" {
+			return c
+		}
+	}
+	return first
+}
+
+func pickAliases(titles []struct {
+	ISO   string `json:"iso_3166_1"`
+	Title string `json:"title"`
+}, results []struct {
+	ISO   string `json:"iso_3166_1"`
+	Title string `json:"title"`
+}) []string {
+	priority := map[string]int{"CN": 1, "HK": 2, "TW": 3, "SG": 4, "US": 5, "GB": 6}
+	type cand struct {
+		rank  int
+		title string
+	}
+	var cands []cand
+	add := func(iso, title string) {
+		t := strings.TrimSpace(title)
+		if t == "" {
+			return
+		}
+		r := priority[strings.ToUpper(strings.TrimSpace(iso))]
+		if r == 0 {
+			r = 99
+		}
+		cands = append(cands, cand{rank: r, title: t})
+	}
+	for _, x := range titles {
+		add(x.ISO, x.Title)
+	}
+	for _, x := range results {
+		add(x.ISO, x.Title)
+	}
+	sort.SliceStable(cands, func(i, j int) bool { return cands[i].rank < cands[j].rank })
+	seen := map[string]bool{}
+	var out []string
+	for _, c := range cands {
+		key := strings.ToLower(c.title)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, c.title)
+		if len(out) >= 8 {
+			break
+		}
+	}
+	return out
+}
+
+// EnrichPosterFromMeta stores runtime, certification, top people, and aliases onto cached posters without extra TMDB calls.
+func (t *TMDB) EnrichPosterFromMeta(kind string, id int, meta *TitleMeta) {
+	if meta == nil || id <= 0 || (kind != "movie" && kind != "tv") {
+		return
+	}
+	var people []string
+	seen := map[string]bool{}
+	for _, d := range meta.Directors {
+		n := strings.TrimSpace(d.Name)
+		if n != "" && !seen[n] {
+			seen[n] = true
+			people = append(people, n)
+		}
+	}
+	for _, c := range meta.Cast {
+		n := strings.TrimSpace(c.Name)
+		if n != "" && !seen[n] {
+			seen[n] = true
+			people = append(people, n)
+		}
+		if len(people) >= 8 {
+			break
+		}
+	}
+
+	apply := func(entry *Poster) bool {
+		if entry == nil || entry.None || entry.Kind != kind || entry.ID != id {
+			return false
+		}
+		changed := false
+		if meta.Runtime > 0 && entry.Runtime != meta.Runtime {
+			entry.Runtime = meta.Runtime
+			changed = true
+		}
+		if meta.Certification != "" && entry.Certification != meta.Certification {
+			entry.Certification = meta.Certification
+			changed = true
+		}
+		if len(people) > 0 && len(entry.People) == 0 {
+			entry.People = append([]string(nil), people...)
+			changed = true
+		}
+		if len(meta.Aliases) > 0 && len(entry.Aliases) == 0 {
+			entry.Aliases = append([]string(nil), meta.Aliases...)
+			changed = true
+		}
+		return changed
+	}
+
+	t.mu.Lock()
+	changed := false
+	for _, e := range t.entries {
+		if apply(e) {
+			changed = true
+		}
+	}
+	for _, e := range t.byPath {
+		if apply(e) {
+			changed = true
+		}
+	}
+	t.mu.Unlock()
+	if changed {
+		t.save()
+	}
 }
 
 // Person returns a director or actor's profile and combined filmography (cached).

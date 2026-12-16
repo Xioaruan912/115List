@@ -2,6 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { consumeSeekTarget, privateProgressSignal } from "../../../api/adult";
 import type { CloudVideo } from "../../../api/fs";
 import { hasExplicitPassword } from "../../../hooks/useDir";
+import {
+  consumeOrdinarySeek,
+  consumeProportionalSeek,
+  formatBookmarkNotice,
+  listOrdinaryBookmarks,
+  subscribeOrdinaryBookmarks,
+  toggleOrdinaryBookmark,
+} from "../../../lib/ordinaryBookmarks";
 import { skipSuggestion } from "../../../lib/playbackPolicy";
 import {
   clearVideoSubDelay,
@@ -45,6 +53,29 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
     setNotice: () => {},
     getTime: () => 0,
   });
+  const durationRef = useRef(0);
+  const [bookmarks, setBookmarks] = useState<SpaceAdapter["bookmarks"]>(() =>
+    privateOrProtected ? EMPTY_BOOKMARKS : listOrdinaryBookmarks(path).map(b => ({ at: b.time, label: b.label })),
+  );
+
+  useEffect(() => {
+    durationRef.current = 0;
+    if (privateOrProtected) {
+      setBookmarks(EMPTY_BOOKMARKS);
+      return;
+    }
+    const sync = () => setBookmarks(listOrdinaryBookmarks(path).map(b => ({ at: b.time, label: b.label })));
+    sync();
+    return subscribeOrdinaryBookmarks(sync);
+  }, [path, privateOrProtected]);
+
+  const onBookmarkAction = useCallback(() => {
+    if (privateOrProtected) return;
+    const res = toggleOrdinaryBookmark(path, runtimeRef.current.getTime(), durationRef.current);
+    setBookmarks(res.list.map(b => ({ at: b.time, label: b.label })));
+    const msg = formatBookmarkNotice(res.added, res.removed);
+    if (msg) runtimeRef.current.setNotice(msg);
+  }, [path, privateOrProtected]);
 
   const onNotice = useCallback((msg: string) => {
     runtimeRef.current.setNotice(msg);
@@ -77,7 +108,8 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
       sensitiveMedia,
       allowAutoRotatePhone: true,
       next,
-      bookmarks: EMPTY_BOOKMARKS,
+      bookmarks,
+      onBookmarkAction: privateOrProtected ? undefined : onBookmarkAction,
       sessionMeta,
       danmaku,
       onToggleDanmakuKey: danmaku.toggleEnabled,
@@ -85,8 +117,12 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
         runtimeRef.current = rt;
       },
       onCloudInfoChange: setCloudInfo,
-      readResumeAt: p => consumeSeekTarget(p) ?? (privateOrProtected ? 0 : resumeAt(p)),
+      readResumeAt: (p, dur) =>
+        consumeOrdinarySeek(p)
+        ?? consumeSeekTarget(p)
+        ?? (privateOrProtected ? 0 : (resumeAt(p) || (consumeProportionalSeek(p, dur) ?? 0))),
       writeProgress: (p, pos, dur) => {
+        if (Number.isFinite(dur) && dur > 0) durationRef.current = dur;
         danmaku.updateDuration(dur);
         if (privateOrProtected) {
           if (!writeSignal.aborted && pos > 0 && dur > 0) void savePrivatePosition(p, pos, dur);
@@ -130,6 +166,8 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
       next,
       sessionMeta,
       danmaku,
+      bookmarks,
+      onBookmarkAction,
     ],
   );
 

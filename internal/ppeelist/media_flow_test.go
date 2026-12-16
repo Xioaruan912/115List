@@ -208,3 +208,37 @@ func TestShouldShowInLibraryAndDomainPredicates(t *testing.T) {
 		t.Fatal("unexpected HasExplicitYearSuffix match without year")
 	}
 }
+
+func TestEnrichPosterFromMeta(t *testing.T) {
+	dir := t.TempDir()
+	tmdb := Posters(dir)
+	tmdb.mu.Lock()
+	tmdb.entries["星际穿越 (2014)"] = &Poster{
+		Kind:  "movie",
+		ID:    157336,
+		Title: "星际穿越",
+		Dir:   "/影视库",
+		Name:  "星际穿越 (2014)",
+	}
+	tmdb.mu.Unlock()
+
+	tmdb.EnrichPosterFromMeta("movie", 157336, &TitleMeta{
+		Kind:          "movie",
+		ID:            157336,
+		Runtime:       169,
+		Certification: "PG-13",
+		Aliases:       []string{"星際效應", "Interstellar"},
+		Directors:     []PersonCredit{{ID: 525, Name: "克里斯托弗·诺兰"}},
+		Cast:          []PersonCredit{{ID: 10297, Name: "马修·麦康纳"}},
+	})
+
+	tmdb.mu.Lock()
+	got := tmdb.entries["星际穿越 (2014)"]
+	tmdb.mu.Unlock()
+	if got.Runtime != 169 || got.Certification != "PG-13" {
+		t.Fatalf("unexpected enriched fields: %+v", got)
+	}
+	if len(got.People) != 2 || got.People[0] != "克里斯托弗·诺兰" || len(got.Aliases) != 2 {
+		t.Fatalf("unexpected people/aliases: %+v", got)
+	}
+}

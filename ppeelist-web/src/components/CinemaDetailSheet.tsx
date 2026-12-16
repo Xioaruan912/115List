@@ -45,7 +45,8 @@ import { explain } from "../lib/errors";
 import { useResourceRoot } from "../hooks/useResourceRoot";
 import { copyText } from "../lib/links";
 import { buildExternalPlayers, downloadM3uPlaylist } from "../lib/externalPlayers";
-import { basename, parent } from "../lib/path";
+import { basename, join, parent } from "../lib/path";
+import { stageOrdinarySeek, stageProportionalSeek } from "../lib/ordinaryBookmarks";
 import { loadPreferredExternal, savePreferredExternal } from "../lib/playerPrefs";
 import { subscribeProgress, watched } from "../lib/progress";
 import { can, isGuest, Perm } from "../lib/perm";
@@ -156,6 +157,9 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     seasonPaths,
     recent,
     seriesDir,
+    playDir,
+    isBdmvStream,
+    rawEntries,
     seriesQuery,
     dirQuery,
     videos,
@@ -254,11 +258,11 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     if (!queuedPlay) return;
     if (primaryVideoName) {
       setQueuedPlay(false);
-      openViewerAt(seriesDir, primaryVideoName);
+      openViewerAt(playDir, primaryVideoName);
     } else if (!pending) {
       setQueuedPlay(false);
     }
-  }, [queuedPlay, primaryVideoName, pending, seriesDir]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [queuedPlay, primaryVideoName, pending, playDir]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const meta = metaQuery.data;
   const peopleList = useMemo(() => {
@@ -371,7 +375,8 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
 
   const playbackTitle = episodeLabel ? `${displayTitle} ${episodeLabel}` : displayTitle;
 
-  const runtime = isTV ? selectedEpisode?.runtime : meta?.runtime;
+  const runtime = isTV ? selectedEpisode?.runtime : (meta?.runtime || item.runtime);
+  const certification = meta?.certification || item.certification;
   const fallbackRecent = !playbackPath && currentItem
     ? recent.find(entry => entry.path === currentItem.path || (activeDir && entry.path.startsWith(activeDir + "/")))
     : undefined;
@@ -381,17 +386,22 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
       ? Math.min(0.99, fallbackRecent.progress.time / fallbackRecent.progress.duration)
       : 0;
 
-  const openExternalMenu = async (e: React.MouseEvent<HTMLButtonElement>): Promise<void> => {
+  const openExternalMenu = async (e?: React.MouseEvent<HTMLButtonElement>): Promise<void> => {
     if (extBusy || !playbackPath) return;
-    const button = e.currentTarget;
+    const button = e?.currentTarget ?? null;
     const id = ++requestId.current;
     setExtBusy(true);
     setExternalError("");
     try {
-      const links = await libraryExtra.external(playbackPath, passwordFor(seriesDir));
-      if (requestId.current !== id || !button.isConnected) return;
-      const rect = button.getBoundingClientRect();
-      setExtMenu({ open: true, x: rect.left, y: rect.bottom + 6, links });
+      const links = await libraryExtra.external(playbackPath, passwordFor(playDir));
+      if (requestId.current !== id || (button && !button.isConnected)) return;
+      const rect = button?.getBoundingClientRect();
+      setExtMenu({
+        open: true,
+        x: rect ? rect.left : Math.max(16, window.innerWidth / 2 - 120),
+        y: rect ? rect.bottom + 6 : 180,
+        links,
+      });
     } catch (err) {
       if (requestId.current === id) setExternalError(explain(err).title);
     } finally {
@@ -461,13 +471,31 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                 {year ? <span>{year}</span> : null}
                 {(meta?.region || item.region) ? <span>{meta?.region || item.region}</span> : null}
                 {runtime ? <span>{runtime} 分钟</span> : null}
+                {certification ? (
+                  <span className="rounded-[5px] border border-white/25 px-1.5 py-px text-[12px] font-medium tracking-wide text-white/85">
+                    {certification}
+                  </span>
+                ) : null}
                 {rating ? <Rating value={rating} className="text-white" /> : null}
+                {meta?.imdb_id ? (
+                  <a
+                    href={`https://www.imdb.com/title/${encodeURIComponent(meta.imdb_id)}/`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-0.5 rounded-[5px] bg-white/10 px-1.5 py-px text-[12px] font-medium text-white/85 hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    IMDb<ArrowSquareOutIcon size={10} />
+                  </a>
+                ) : null}
                 {isTV && tv?.season ? <span className="text-white/70">第 {tv.season} 季 · {tv.episodes.filter(e => e.file).length}/{tv.episodes.length} {unit}</span> : null}
                 {isTV && !tv?.season && tv?.seasons.length ? <span className="text-white/70">共 {tv.seasons.filter(s => s.season > 0).length} 季</span> : null}
                 {mediaCaps.hasVersions && files.length > 1 ? <span key={playbackPath} className="detail-quality rounded-full bg-[#c4ec5c]/15 px-2 py-0.5 text-[12px] font-medium text-accent">
                   {primaryVideoName && (extractTags(primaryVideoName).join(" · ") || "版本 " + (files.indexOf(primaryVideoName) + 1))}
                 </span> : null}
               </p>
+              {meta?.tagline && meta.tagline.trim() !== displayTitle.trim() && (
+                <p className="detail-beat mt-2 text-[13.5px] font-medium text-white/70">{meta.tagline}</p>
+              )}
               {overview && <Synopsis key={item.path} text={overview} />}
             </div>
           </div>
@@ -486,7 +514,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                     aria-busy={pending && queuedPlay ? true : undefined}
                     className="btn btn-primary relative h-11 overflow-hidden rounded-[12px] px-5 text-[14.5px] font-semibold shadow-[0_10px_26px_-8px_rgb(196_236_92/0.42)]"
                     onClick={() => {
-                      if (primaryVideoName) openViewerAt(seriesDir, primaryVideoName);
+                      if (primaryVideoName) openViewerAt(playDir, primaryVideoName);
                       else if (pending) setQueuedPlay(true);
                     }}
                   >
@@ -613,14 +641,72 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
           </div>
         )}
 
-        <MediaDetail key={seriesDir} kind={mediaKind} format={isTV ? "tv" : "movie"}
-          dir={seriesDir} files={files} videos={videos} current={primaryVideoName}
-          episodes={tv?.episodes ?? []} backdrop={backdrop}
-          onPlay={file => openViewerAt(seriesDir, file)} onSelect={setSelection}
-          canFind={finder.enabled && !!tv && tv.season > 0}
-          onFind={number => {
-            openFinder(buildEpisodeFindQuery(displayTitle, tv?.season, number), parent(seriesDir), basename(seriesDir));
-          }} />
+        {(() => {
+          const filmsParts = seriesQuery.data?.films?.parts;
+          const ownedByKey = new Map(allItems.map(x => [`${x.kind}:${x.id}`, x]));
+          const franchiseParts = !isTV
+            ? (filmsParts && filmsParts.length > 1
+                ? filmsParts.map(p => {
+                    const k = `${p.kind ?? "movie"}:${p.id}`;
+                    const owned = ownedByKey.get(k);
+                    return {
+                      id: p.id,
+                      kind: (p.kind ?? "movie") as "movie" | "tv",
+                      title: p.title,
+                      year: p.year,
+                      release: p.release,
+                      poster: p.poster || owned?.poster,
+                      rating: p.rating ?? owned?.rating,
+                      released: p.released,
+                      ownedItem: owned,
+                      current: p.id === item.id && (p.kind ?? "movie") === item.kind,
+                    };
+                  })
+                : item.collection
+                  ? allItems
+                      .filter(x => x.kind === "movie" && x.collection === item.collection)
+                      .sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999))
+                      .map(x => ({
+                        id: x.id,
+                        kind: "movie" as const,
+                        title: x.title,
+                        year: x.year,
+                        poster: x.poster,
+                        rating: x.rating,
+                        released: true,
+                        ownedItem: x,
+                        current: x.id === item.id,
+                      }))
+                  : undefined)
+            : undefined;
+          return (
+            <MediaDetail key={playDir} kind={mediaKind} format={isTV ? "tv" : "movie"}
+              dir={playDir} files={files} videos={videos} rawEntries={rawEntries} current={primaryVideoName}
+              episodes={tv?.episodes ?? []} backdrop={backdrop}
+              onPlay={file => openViewerAt(playDir, file)} onSelect={setSelection}
+              canFind={isTV ? (finder.enabled && !!tv && tv.season > 0) : finder.enabled}
+              onFind={number => {
+                openFinder(buildEpisodeFindQuery(displayTitle, tv?.season, number), parent(seriesDir), basename(seriesDir));
+              }}
+              movieContext={!isTV ? {
+                collectionName: seriesQuery.data?.films?.name || item.collection_name,
+                franchiseParts,
+                isBdmvStream,
+                onSwitchItem: switchToItem,
+                onFindTitle: q => openFinder(q, parent(seriesDir) || "/影视库"),
+                onOpenExternal: primaryVideoName && !isGuest(me) ? () => void openExternalMenu() : undefined,
+                onPlayAtTime: (file, timeSec) => {
+                  stageOrdinarySeek(join(playDir, file), timeSec);
+                  openViewerAt(playDir, file);
+                },
+                onPlayProportional: (file, ratio, fallbackTimeSec) => {
+                  stageProportionalSeek(join(playDir, file), ratio, fallbackTimeSec);
+                  openViewerAt(playDir, file);
+                },
+              } : undefined}
+            />
+          );
+        })()}
         {/* Studios & Networks strip */}
         {(meta?.studios?.length || (metaQuery.isPending && item.studios?.length)) ? (
           <div className="space-y-2.5">

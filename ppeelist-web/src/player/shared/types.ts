@@ -123,7 +123,7 @@ export interface SpaceAdapter {
     onToggleSideGestures?: (on: boolean) => void;
   }) => ReactNode;
   /** Progress persistence & resume hooks. */
-  readResumeAt: (path: string) => number;
+  readResumeAt: (path: string, duration?: number) => number;
   writeProgress: (path: string, pos: number, dur: number) => void;
   flushOnUnmount: (path: string, pos: number, dur: number) => void;
   /** Subtitle track memory & intro/outro suggestion hooks. */

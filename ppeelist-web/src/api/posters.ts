@@ -25,6 +25,11 @@ export interface Poster {
   /** TMDB collection id & name for multi-part movie series. */
   collection?: number;
   collection_name?: string;
+  /** Enriched metadata for movie runtime filtering and local search. */
+  runtime?: number;
+  certification?: string;
+  people?: string[];
+  aliases?: string[];
 }
 
 export type Category = "movie" | "tv" | "anime" | "variety" | "documentary";
@@ -115,6 +120,10 @@ export interface LibraryItem extends Poster {
   iso?: boolean;
   /** 4K / 2160p release detected from cached file or folder names. */
   uhd?: boolean;
+  /** Dolby Vision or HDR release detected from cached file or folder names. */
+  dv_hdr?: boolean;
+  /** REMUX release detected from cached file or folder names. */
+  remux?: boolean;
   /** Season folders found for a series. */
   seasons?: number;
   /** Cached TMDB episode counts, starting at season 1. */

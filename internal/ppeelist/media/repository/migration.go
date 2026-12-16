@@ -29,6 +29,10 @@ type V1Entry struct {
 	StudiosKnown   bool
 	Collection     int
 	CollectionName string
+	Runtime        int
+	Certification  string
+	People         []string
+	Aliases        []string
 	Season         int
 	Name           string
 	Dir            string
@@ -108,6 +112,10 @@ func MigrateV1Entries(idx *Index, entries map[string]V1Entry) int {
 			StudiosKnown:   e.StudiosKnown,
 			Collection:     e.Collection,
 			CollectionName: e.CollectionName,
+			Runtime:        e.Runtime,
+			Certification:  e.Certification,
+			People:         append([]string(nil), e.People...),
+			Aliases:        append([]string(nil), e.Aliases...),
 			None:           e.None,
 			Manual:         e.Manual,
 			At:             e.At,

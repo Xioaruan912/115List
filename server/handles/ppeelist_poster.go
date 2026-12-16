@@ -37,6 +37,10 @@ type posterOut struct {
 	Studios        []string `json:"studios,omitempty"`
 	Collection     int      `json:"collection,omitempty"`
 	CollectionName string   `json:"collection_name,omitempty"`
+	Runtime        int      `json:"runtime,omitempty"`
+	Certification  string   `json:"certification,omitempty"`
+	People         []string `json:"people,omitempty"`
+	Aliases        []string `json:"aliases,omitempty"`
 }
 
 func posterURL(size, file string) string {
@@ -56,7 +60,8 @@ func toPosterOut(p *ppeelist.Poster) *posterOut {
 	}
 	return &posterOut{Kind: p.Kind, ID: p.ID, Title: p.Title, Original: p.Original, Year: p.Year,
 		Poster: posterURL("w342", p.Poster), Backdrop: posterURL("w1280", p.Backdrop), Overview: p.Overview, Rating: p.Rating, Manual: p.Manual, Season: p.Season, Cat: p.Cat, Genres: p.Genres, Region: p.Region,
-		Studios: p.Studios, Collection: col, CollectionName: colName}
+		Studios: p.Studios, Collection: col, CollectionName: colName,
+		Runtime: p.Runtime, Certification: p.Certification, People: p.People, Aliases: p.Aliases}
 }
 
 func posters() *ppeelist.TMDB { return ppeelist.Posters(flags.DataDir) }

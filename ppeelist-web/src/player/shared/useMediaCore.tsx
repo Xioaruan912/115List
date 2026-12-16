@@ -1039,7 +1039,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
         const initialTarget = (): number | null => {
           if (initialResumeApplied.current) return null;
           initialResumeApplied.current = true;
-          const jumpTo = space.readResumeAt(path);
+          const jumpTo = space.readResumeAt(path, Number.isFinite(v.duration) ? v.duration : undefined);
           if (jumpTo <= 0) return null;
           setResumed(jumpTo);
           return jumpTo;

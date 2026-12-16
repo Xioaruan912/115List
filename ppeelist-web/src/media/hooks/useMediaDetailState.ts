@@ -4,7 +4,8 @@ import * as fs from "../../api/fs";
 import type { LibraryItem } from "../../api/posters";
 import { series as fetchSeries } from "../../api/series";
 import { passwordFor } from "../../hooks/useDir";
-import { kindOf } from "../../lib/kind";
+import { isFilm, kindOf } from "../../lib/kind";
+import { isExtraMediaName, parseDiscPartNumber } from "../../lib/playbackPolicy";
 import { basename, join, parent } from "../../lib/path";
 import { recentProgress } from "../../lib/progress";
 import type { CollectionTarget } from "../core/detail";
@@ -82,10 +83,31 @@ export function useMediaDetailState({
     retry: false,
   });
 
-  const videos = useMemo(() => {
-    const list = (dirQuery.data?.content ?? []).filter(o => !o.is_dir && kindOf(o) === "video");
+  const rawEntries = dirQuery.data?.content ?? [];
+  const rawVideos = useMemo(() => {
+    const list = rawEntries.filter(o => !o.is_dir && isFilm(o as never));
     return [...list].sort((a, b) => b.size - a.size);
-  }, [dirQuery.data]);
+  }, [rawEntries]);
+
+  const bdmvFolder = !currentItem?.file && rawVideos.length === 0
+    ? rawEntries.find(o => o.is_dir && /^bdmv$/i.test(o.name.trim()))?.name
+    : undefined;
+  const bdmvStreamDir = bdmvFolder ? join(seriesDir, bdmvFolder, "STREAM") : "";
+  const bdmvQuery = useQuery({
+    queryKey: ["cinema-detail-list", bdmvStreamDir],
+    queryFn: ({ signal }) => fs.listDir(bdmvStreamDir, passwordFor(bdmvStreamDir), false, signal),
+    enabled: !!bdmvStreamDir,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const bdmvVideos = useMemo(() => {
+    if (!bdmvStreamDir) return [];
+    const list = (bdmvQuery.data?.content ?? []).filter(o => !o.is_dir && kindOf(o) === "video");
+    return [...list].sort((a, b) => b.size - a.size);
+  }, [bdmvStreamDir, bdmvQuery.data]);
+  const isBdmvStream = !!bdmvStreamDir && bdmvVideos.length > 0;
+  const playDir = isBdmvStream ? bdmvStreamDir : seriesDir;
+  const videos = isBdmvStream ? bdmvVideos : rawVideos;
 
   const tv = seriesQuery.data?.series;
   const isTV = currentItem?.kind === "tv" || !!rootSeries || !!tv;
@@ -94,13 +116,28 @@ export function useMediaDetailState({
   const kindBadge = mediaKindLabel(mediaKind);
   const unit: "集" | "期" = mediaCaps.hasIssueDates ? "期" : "集";
   const playableEpisodes = (tv?.episodes ?? []).filter(ep => ep.file);
+  const movieOrderedFiles = useMemo(() => {
+    if (isTV || currentItem?.file) return [];
+    const nonExtra = videos.filter(v => !isExtraMediaName(v.name));
+    const main = nonExtra.length > 0 ? nonExtra : videos;
+    const nonIso = main.filter(v => !/\.iso$/i.test(v.name));
+    const ordered = nonIso.length > 0 ? [...nonIso, ...main.filter(v => /\.iso$/i.test(v.name))] : main;
+    const hasDisc = ordered.some(v => parseDiscPartNumber(v.name) > 0);
+    if (!hasDisc) return ordered.map(v => v.name);
+    return [...ordered].sort((a, b) => {
+      const pa = parseDiscPartNumber(a.name) || 99;
+      const pb = parseDiscPartNumber(b.name) || 99;
+      if (pa !== pb) return pa - pb;
+      return b.size - a.size;
+    }).map(v => v.name);
+  }, [isTV, currentItem?.file, videos]);
   const files = currentItem?.file ? [basename(currentItem.path)] : playableEpisodes.length
     ? playableEpisodes.map(ep => ep.file!)
     : isTV ? videos.map(v => v.name).sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }))
-    : videos.map(v => v.name);
-  const resume = recent.find(entry => parent(entry.path) === seriesDir && files.includes(basename(entry.path)));
-  const pending = !currentItem?.file && ((isTV && seriesQuery.isPending) || (!files.length && dirQuery.isPending));
-  const { primaryVideoName, playbackPath } = selectPlayback(seriesDir, files, selection, resume?.path, pending);
+    : movieOrderedFiles;
+  const resume = recent.find(entry => parent(entry.path) === playDir && files.includes(basename(entry.path)));
+  const pending = !currentItem?.file && ((isTV && seriesQuery.isPending) || (!files.length && (dirQuery.isPending || (!!bdmvStreamDir && bdmvQuery.isPending))));
+  const { primaryVideoName, playbackPath } = selectPlayback(playDir, files, selection, resume?.path, pending);
   const selectedEpisode = currentItem?.file ? undefined : playableEpisodes.find(ep => ep.file === primaryVideoName);
   const seasonNumber = tv?.season || seasons[seasonPaths.indexOf(seriesDir)]?.season;
   const episodeLabel = selectedEpisode ? `${seasonNumber ? `第 ${seasonNumber} 季 ` : ""}第 ${selectedEpisode.episode} ${unit}` : "";
@@ -113,6 +150,9 @@ export function useMediaDetailState({
     seasonPaths,
     recent,
     seriesDir,
+    playDir,
+    isBdmvStream,
+    rawEntries,
     seriesQuery,
     dirQuery,
     videos,

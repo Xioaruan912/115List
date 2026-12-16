@@ -73,7 +73,10 @@ function matches(item: LibraryItem, query: string): boolean {
     item.title.toLowerCase().includes(q) ||
     (item.original ?? "").toLowerCase().includes(q) ||
     basename(item.path).toLowerCase().includes(q) ||
-    (item.studios ?? []).some(s => s.toLowerCase().includes(q))
+    (item.collection_name ?? "").toLowerCase().includes(q) ||
+    (item.studios ?? []).some(s => s.toLowerCase().includes(q)) ||
+    (item.people ?? []).some(p => p.toLowerCase().includes(q)) ||
+    (item.aliases ?? []).some(a => a.toLowerCase().includes(q))
   );
 }
 
@@ -317,12 +320,13 @@ const GROUP_KEY = "ppeelist:library-group";
 type StatusFilter = "all" | WatchStatus;
 type RegionFilter = "all" | "华语" | "欧美" | "日韩" | "其他";
 type DecadeFilter = "all" | "2020s" | "2010s" | "2000s" | "classic";
-type SpecFilter = "all" | "4k" | "iso";
+type SpecFilter = "all" | "4k" | "dvhdr" | "remux" | "iso";
+type DurationFilter = "all" | "short" | "medium" | "epic";
 const STATUS_OPTIONS: [StatusFilter, string][] = [["all", "全部"], ["unwatched", "未看"], ["watching", "观看中"], ["done", "已看完"]];
 const REGION_OPTIONS: [RegionFilter, string][] = [["all", "全部地区"], ["华语", "华语"], ["欧美", "欧美"], ["日韩", "日韩"], ["其他", "其他"]];
 const DECADE_OPTIONS: [DecadeFilter, string][] = [["all", "全部年代"], ["2020s", "2020后"], ["2010s", "2010s"], ["2000s", "2000s"], ["classic", "2000前"]];
-const SPEC_OPTIONS: [SpecFilter, string][] = [["all", "全部规格"], ["4k", "4K"], ["iso", "原盘 ISO"]];
-
+const SPEC_OPTIONS: [SpecFilter, string][] = [["all", "全部规格"], ["4k", "4K"], ["dvhdr", "杜比视界 / HDR"], ["remux", "REMUX"], ["iso", "原盘 ISO"]];
+const DURATION_OPTIONS: [DurationFilter, string][] = [["all", "全部时长"], ["short", "100 分钟内"], ["medium", "100 至 130 分钟"], ["epic", "130 分钟以上"]];
 
 const VIEW_KEY = "ppeelist:library-view";
 interface LibraryView {
@@ -335,6 +339,7 @@ interface LibraryView {
   region: RegionFilter;
   decade: DecadeFilter;
   spec: SpecFilter;
+  duration: DurationFilter;
   listId: string;
   shelfDir: string | null;
   scroll: number;
@@ -974,6 +979,7 @@ function LibraryContent() {
   const [regionFilter, setRegionFilter] = useState<RegionFilter>(saved.region ?? "all");
   const [decadeFilter, setDecadeFilter] = useState<DecadeFilter>(saved.decade ?? "all");
   const [specFilter, setSpecFilter] = useState<SpecFilter>(saved.spec ?? "all");
+  const [durationFilter, setDurationFilter] = useState<DurationFilter>(saved.duration ?? "all");
   const [listId, setListId] = useState<string>(saved.listId ?? "");
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
   const [strmOpen, setStrmOpen] = useState(false);
@@ -1037,12 +1043,13 @@ function LibraryContent() {
       region: regionFilter,
       decade: decadeFilter,
       spec: specFilter,
+      duration: durationFilter,
       listId,
       shelfDir,
 
       scroll: scrollAt.current,
     } satisfies LibraryView));
-  }, [viewKey, search, sort, cat, genre, studioFilter, statusFilter, regionFilter, decadeFilter, specFilter, listId, shelfDir]);
+  }, [viewKey, search, sort, cat, genre, studioFilter, statusFilter, regionFilter, decadeFilter, specFilter, durationFilter, listId, shelfDir]);
   useEffect(() => {
     const onScroll = (): void => { scrollAt.current = window.scrollY; };
     const saveScroll = () => sessionStorage.setItem(viewKey, JSON.stringify({ ...savedView(viewKey), scroll: scrollAt.current }));
@@ -1074,7 +1081,7 @@ function LibraryContent() {
   const chosenGenre = genres.some(([g]) => g === genre) ? genre : "all";
   const studios = useMemo(() => studioCounts(catPool), [catPool]);
   const chosenStudio = studios.some(([s]) => s === studioFilter) ? studioFilter : "all";
-  const extraFilterCount = (statusFilter !== "all" ? 1 : 0) + (regionFilter !== "all" ? 1 : 0) + (decadeFilter !== "all" ? 1 : 0) + (specFilter !== "all" ? 1 : 0) + (chosenStudio !== "all" ? 1 : 0);
+  const extraFilterCount = (statusFilter !== "all" ? 1 : 0) + (regionFilter !== "all" ? 1 : 0) + (decadeFilter !== "all" ? 1 : 0) + (specFilter !== "all" ? 1 : 0) + (durationFilter !== "all" ? 1 : 0) + (chosenStudio !== "all" ? 1 : 0);
   const hasActiveFilter = !!deferred || !!shelfDir || chosen !== "all" || chosenGenre !== "all" || extraFilterCount > 0 || !!activeList;
   const resetFilters = (): void => {
 
@@ -1086,6 +1093,7 @@ function LibraryContent() {
     setRegionFilter("all");
     setDecadeFilter("all");
     setSpecFilter("all");
+    setDurationFilter("all");
     setListId("");
     setShelfDir(null);
   };
@@ -1107,12 +1115,21 @@ function LibraryContent() {
           if (decadeFilter === "classic" && (y === 0 || y >= 2000)) return false;
         }
         if (specFilter === "4k" && !item.uhd) return false;
+        if (specFilter === "dvhdr" && !item.dv_hdr) return false;
+        if (specFilter === "remux" && !item.remux) return false;
         if (specFilter === "iso" && !item.iso) return false;
+        if (durationFilter !== "all") {
+          const rt = item.runtime ?? 0;
+          if (item.kind !== "movie" || rt <= 0) return false;
+          if (durationFilter === "short" && rt > 100) return false;
+          if (durationFilter === "medium" && (rt <= 100 || rt > 130)) return false;
+          if (durationFilter === "epic" && rt <= 130) return false;
+        }
         return true;
       }),
       sort,
     ),
-    [catPool, chosenGenre, chosenStudio, statusFilter, regionFilter, decadeFilter, specFilter, watchMap, sort],
+    [catPool, chosenGenre, chosenStudio, statusFilter, regionFilter, decadeFilter, specFilter, durationFilter, watchMap, sort],
   );
   const individualHits = useMemo(
     () => categoryFiltered.filter(item => matches(item, deferred)),
@@ -1281,7 +1298,7 @@ function LibraryContent() {
           <button type="button" className="icon-btn shrink-0" title="随便看一部" aria-label="随便看一部"
             disabled={!items.length}
             onClick={() => {
-              const pool = items.filter(it => !(it.file && watched(it.path) >= 1));
+              const pool = items.filter(it => (watchMap.get(it.path)?.status ?? "unwatched") !== "done");
               const src = pool.length ? pool : items;
               if (!src.length) return;
               open(src[Math.floor(Math.random() * src.length)]);
@@ -1302,7 +1319,7 @@ function LibraryContent() {
                 setSearch("");
                 e.currentTarget.blur();
               }
-            }} onChange={event => { document.documentElement.scrollTop = 0; setSearch(event.target.value); }} placeholder="搜索" title="搜片名、原名、厂牌" aria-label="搜索片库"
+            }} onChange={event => { document.documentElement.scrollTop = 0; setSearch(event.target.value); }} placeholder="搜索片名、导演、演员、厂牌" title="搜片名、原名、译名、导演、演员、厂牌" aria-label="搜索片库"
               className="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink outline-none placeholder:text-faint" />
             {search && <button aria-label="清空" onClick={() => { setSearch(""); }} className="text-faint hover:text-ink"><XIcon size={14} /></button>}
           </label>
@@ -1438,13 +1455,27 @@ function LibraryContent() {
                 ))}
               </div>
             </div>
+            {(chosen === "movie" || chosen === "all") && (
+              <div className="flex items-baseline gap-2" role="group" aria-label="片长筛选">
+                <span className="w-9 shrink-0 text-[12px] text-faint">时长</span>
+                <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                  {DURATION_OPTIONS.map(([k, label]) => (
+                    <button key={k} type="button" aria-pressed={durationFilter === k}
+                      onClick={() => { setDurationFilter(k); }}
+                      className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-11 ${durationFilter === k ? (k === "all" ? "bg-raised font-medium text-ink hairline" : "bg-accent font-medium text-accent-ink") : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="flex items-baseline gap-2" role="group" aria-label="画质规格">
               <span className="w-9 shrink-0 text-[12px] text-faint">规格</span>
               <div className="flex flex-1 flex-wrap items-center gap-1.5">
                 {SPEC_OPTIONS.map(([k, label]) => (
                   <button key={k} type="button" aria-pressed={specFilter === k}
                     onClick={() => { setSpecFilter(k); }}
-                    className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-10 ${specFilter === k ? (k === "all" ? "bg-raised font-medium text-ink hairline" : "bg-accent font-medium text-accent-ink") : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
+                    className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-11 ${specFilter === k ? (k === "all" ? "bg-raised font-medium text-ink hairline" : "bg-accent font-medium text-accent-ink") : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
                     {label}
                   </button>
                 ))}
@@ -1470,6 +1501,21 @@ function LibraryContent() {
                     );
                   })}
                 </div>
+              </div>
+            )}
+            {items.length > 0 && (
+              <div className="flex items-center justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pool = items.filter(it => (watchMap.get(it.path)?.status ?? "unwatched") !== "done");
+                    const src = pool.length ? pool : items;
+                    if (src.length) open(src[Math.floor(Math.random() * src.length)]);
+                  }}
+                  className="btn btn-line h-8 px-3 text-[12.5px] text-accent-text touch:h-11"
+                >
+                  <ShuffleIcon size={13} />按当前条件随机挑一部
+                </button>
               </div>
             )}
         {!isGuest(me) && customLists.length === 0 && !creatingList && all.length > 0 && (

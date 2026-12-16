@@ -30,6 +30,8 @@ type libraryItem struct {
 	File    bool   `json:"file,omitempty"`    // a video file, not a folder
 	ISO     bool   `json:"iso,omitempty"`     // disc image (.iso)
 	UHD     bool   `json:"uhd,omitempty"`     // 4K / 2160p release detected from cached names
+	DVHDR   bool   `json:"dv_hdr,omitempty"`  // Dolby Vision or HDR release detected
+	Remux   bool   `json:"remux,omitempty"`   // REMUX release detected
 	Seasons int    `json:"seasons,omitempty"` // season folders found for a series
 	At      int64  `json:"at"`
 	// Places: every folder or file the title was found as (season folders
@@ -375,25 +377,40 @@ func PpeelistLibrary(c *gin.Context) {
 			}
 		}
 		isUHD := ppeelist.HasUHDTag(p.path)
-		if !isUHD {
-			for _, pl := range p.places {
-				if ppeelist.HasUHDTag(pl) {
-					isUHD = true
-					break
-				}
+		isDVHDR := ppeelist.HasDVHDRTag(p.path)
+		isRemux := ppeelist.HasRemuxTag(p.path)
+		for _, pl := range p.places {
+			if !isUHD && ppeelist.HasUHDTag(pl) {
+				isUHD = true
+			}
+			if !isDVHDR && ppeelist.HasDVHDRTag(pl) {
+				isDVHDR = true
+			}
+			if !isRemux && ppeelist.HasRemuxTag(pl) {
+				isRemux = true
+			}
+			if isUHD && isDVHDR && isRemux {
+				break
 			}
 		}
-		if !isUHD && share == nil && !p.file {
+		if (!isUHD || !isDVHDR || !isRemux) && share == nil && !p.file {
 			if realDir, rErr := user.JoinPath(p.path); rErr == nil {
 				for _, ne := range ppeelist.Names(flags.DataDir).Entries(realDir) {
-					if !ne.Dir && ppeelist.IsMediaFile(ne.Name) && ppeelist.HasUHDTag(ne.Name) {
-						isUHD = true
-						break
+					if !ne.Dir && ppeelist.IsMediaFile(ne.Name) {
+						if ppeelist.HasUHDTag(ne.Name) {
+							isUHD = true
+						}
+						if ppeelist.HasDVHDRTag(ne.Name) {
+							isDVHDR = true
+						}
+						if ppeelist.HasRemuxTag(ne.Name) {
+							isRemux = true
+						}
 					}
 				}
 			}
 		}
-		item := libraryItem{posterOut: toPosterOut(&entry), Path: p.path, File: p.file, ISO: isIso, UHD: isUHD, Seasons: len(p.seasons), At: p.first, Places: p.places}
+		item := libraryItem{posterOut: toPosterOut(&entry), Path: p.path, File: p.file, ISO: isIso, UHD: isUHD, DVHDR: isDVHDR, Remux: isRemux, Seasons: len(p.seasons), At: p.first, Places: p.places}
 		if share == nil && entry.Kind == "tv" {
 			item.EpisodeCounts = ppeelist.CachedEpisodeCounts(entry.ID)
 		}

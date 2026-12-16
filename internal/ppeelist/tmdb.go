@@ -76,6 +76,10 @@ type Poster struct {
 	// Collection: the film's TMDB series (from its details only; 0 in search results).
 	Collection     int    `json:"collection,omitempty"`
 	CollectionName string `json:"collection_name,omitempty"`
+	Runtime        int    `json:"runtime,omitempty"`
+	Certification  string `json:"certification,omitempty"`
+	People         []string `json:"people,omitempty"`
+	Aliases        []string `json:"aliases,omitempty"`
 	None           bool   `json:"none,omitempty"` // looked up, nothing fits (or the user said no poster)
 	At             int64  `json:"at"`
 }
@@ -359,7 +363,9 @@ func Posters(dataDir string) *TMDB {
 						Poster: e.Poster, Backdrop: e.Backdrop, Overview: e.Overview, Rating: e.Rating,
 						Rev: e.Rev, Cat: e.Cat, Genres: e.Genres, GenresKnown: e.GenresKnown,
 						Region: e.Region, RegionKnown: e.RegionKnown, Studios: e.Studios, StudiosKnown: e.StudiosKnown,
-						Collection: e.Collection, CollectionName: e.CollectionName, Season: e.Season,
+						Collection: e.Collection, CollectionName: e.CollectionName,
+						Runtime: e.Runtime, Certification: e.Certification, People: e.People, Aliases: e.Aliases,
+						Season: e.Season,
 						Name: e.Name, Dir: e.Dir, Manual: e.Manual, None: e.None, At: e.At,
 					}
 				}
@@ -1500,6 +1506,10 @@ func posterFromRecord(rec *repository.InstanceRecord) *Poster {
 		StudiosKnown:   rec.StudiosKnown,
 		Collection:     rec.Collection,
 		CollectionName: rec.CollectionName,
+		Runtime:        rec.Runtime,
+		Certification:  rec.Certification,
+		People:         append([]string(nil), rec.People...),
+		Aliases:        append([]string(nil), rec.Aliases...),
 		None:           rec.None,
 		At:             rec.At,
 	}
@@ -1569,6 +1579,10 @@ func (t *TMDB) storeEntryLocked(dir, name string, p *Poster, role core.NodeRole,
 		StudiosKnown:   p.StudiosKnown,
 		Collection:     p.Collection,
 		CollectionName: p.CollectionName,
+		Runtime:        p.Runtime,
+		Certification:  p.Certification,
+		People:         append([]string(nil), p.People...),
+		Aliases:        append([]string(nil), p.Aliases...),
 		None:           p.None,
 		Manual:         p.Manual,
 		IssueKind:      issue,

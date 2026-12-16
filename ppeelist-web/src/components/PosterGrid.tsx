@@ -37,7 +37,7 @@ export function PosterGrid<T>({
     scrollMargin: box.top,
     useFlushSync: false,
   });
-  useLayoutEffect(() => rows.measure(), [height, cols, rows]);
+  useLayoutEffect(() => rows.measure(), [height, cols, box.top, rows]);
   return (
     <div
       ref={root}
@@ -72,7 +72,7 @@ export function PosterGrid<T>({
           key={row.key}
           className="absolute inset-x-0 top-0 grid"
           style={{
-            transform: "translateY(" + (row.start - box.top) + "px)",
+            transform: "translateY(" + Math.max(0, row.start - box.top) + "px)",
             gridTemplateColumns: "repeat(" + cols + ",minmax(0,1fr))",
             columnGap: gap,
           }}

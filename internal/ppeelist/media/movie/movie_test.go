@@ -21,3 +21,18 @@ func TestMovieParseAndVersions(t *testing.T) {
 		t.Fatalf("unexpected organize target: %q / %q", folder, file)
 	}
 }
+
+func TestMovieVersionPredicates(t *testing.T) {
+	if !HasDVHDRTag("Dune.2024.2160p.DV.mkv") || !HasDVHDRTag("Movie.HDR10+.mkv") {
+		t.Fatal("expected HasDVHDRTag to match DV and HDR10+")
+	}
+	if HasDVHDRTag("Movie.1080p.x264.mkv") {
+		t.Fatal("unexpected HasDVHDRTag match on SDR 1080p")
+	}
+	if !HasRemuxTag("Blade.Runner.2049.REMUX.mkv") {
+		t.Fatal("expected HasRemuxTag to match REMUX")
+	}
+	if HasRemuxTag("Blade.Runner.2049.WEB-DL.mkv") {
+		t.Fatal("unexpected HasRemuxTag match on WEB-DL")
+	}
+}

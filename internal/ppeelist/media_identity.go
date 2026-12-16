@@ -112,6 +112,16 @@ func HasUHDTag(s string) bool {
 	return movie.HasUHDTag(s)
 }
 
+// HasDVHDRTag reports whether a path or filename carries a Dolby Vision or HDR tag.
+func HasDVHDRTag(s string) bool {
+	return movie.HasDVHDRTag(s)
+}
+
+// HasRemuxTag reports whether a path or filename carries a REMUX release tag.
+func HasRemuxTag(s string) bool {
+	return movie.HasRemuxTag(s)
+}
+
 // HasAuxPath reports whether any segment in p is an internal or auxiliary directory.
 func HasAuxPath(p string) bool {
 	return classifier.HasAuxAncestor(p)

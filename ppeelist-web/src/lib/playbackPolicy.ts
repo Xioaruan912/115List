@@ -38,3 +38,50 @@ export function skipSuggestion(key: string, kind: "intro" | "outro", episode: st
   }
   return 0;
 }
+
+const SEQUENTIAL_DISC_RE = /(?:^|[\s._\-\[(])(?:cd|disc|disk|part|pt)[ ._-]*([1-9])(?:$|[\s._\-\])])/i;
+const SEQUENTIAL_HALF_RE = /(?:[(（]([上下])[)）]|\s([上下]))(?=\.[a-z0-9]{2,4}$|$)/;
+const SEQUENTIAL_EXTRA_RE = /(?:^|[\s._\-\[(])(samples?|trailers?|teasers?|featurettes?|behind[ ._-]*the[ ._-]*scenes|deleted[ ._-]*scenes?|making[ ._-]*of|interviews?|promos?|ncop|nced|pv\d*|menus?)(?:$|[\s._\-\]])|预告片?|花絮|幕后|特典|样片/i;
+const EPISODE_OR_DATE_RE = /(?:s\d{1,2}[ ._-]?e\d{1,4}|\bep?\d{1,4}\b|第\s*\d{1,4}\s*[集话話期]|\b(?:19|20)\d{2}[-.]?(?:0[1-9]|1[0-2])[-.]?(?:0[1-9]|[12]\d|3[01])\b|^\s*\d{1,3}(?:\s|$|\.)|[\[【(（]\s*\d{1,4}(?:v\d)?\s*[\]】)）])/i;
+
+export function parseDiscPartNumber(name: string): number {
+  const stem = name.replace(/\.[^.]+$/, "");
+  const m = stem.match(SEQUENTIAL_DISC_RE);
+  if (m) return Number(m[1]);
+  const half = stem.match(SEQUENTIAL_HALF_RE);
+  if (half) return (half[1] ?? half[2]) === "上" ? 1 : 2;
+  return 0;
+}
+
+export function isExtraMediaName(name: string): boolean {
+  const stem = name.replace(/\.[^.]+$/, "");
+  return SEQUENTIAL_EXTRA_RE.test(stem);
+}
+
+/**
+ * Selects the next video for auto-advance:
+ * - Never auto-plays extras/samples/trailers.
+ * - Chains split-disc parts (CD1 -> CD2).
+ * - Chains episodic / dated series files.
+ * - Refuses to chain distinct editions of one standalone movie (e.g. 4K -> 1080P).
+ */
+export function pickNextSequentialVideo(files: readonly { name: string }[], currentName: string): string | undefined {
+  const idx = files.findIndex(f => f.name === currentName);
+  if (idx < 0) return undefined;
+  const nonExtras = files.filter(f => !isExtraMediaName(f.name));
+  const disc = parseDiscPartNumber(currentName);
+  if (disc > 0) {
+    const base = (n: string) => n.replace(/\.[^.]+$/, "").replace(SEQUENTIAL_DISC_RE, " ").replace(SEQUENTIAL_HALF_RE, " ").replace(/\s+/g, " ").trim().toLowerCase();
+    const curBase = base(currentName);
+    const sameBaseNext = nonExtras.find(f => parseDiscPartNumber(f.name) === disc + 1 && base(f.name) === curBase);
+    if (sameBaseNext) return sameBaseNext.name;
+    return nonExtras.find(f => parseDiscPartNumber(f.name) === disc + 1)?.name;
+  }
+  const stem = currentName.replace(/\.[^.]+$/, "");
+  if (EPISODE_OR_DATE_RE.test(stem)) {
+    for (let i = idx + 1; i < files.length; i++) {
+      if (!isExtraMediaName(files[i].name)) return files[i].name;
+    }
+  }
+  return undefined;
+}

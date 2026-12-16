@@ -43,6 +43,16 @@ func HasUHDTag(s string) bool {
 	return versionPatterns[0].re.MatchString(s)
 }
 
+// HasDVHDRTag reports whether a path or filename carries a Dolby Vision or HDR tag.
+func HasDVHDRTag(s string) bool {
+	return versionPatterns[2].re.MatchString(s) || versionPatterns[3].re.MatchString(s)
+}
+
+// HasRemuxTag reports whether a path or filename carries a REMUX release tag.
+func HasRemuxTag(s string) bool {
+	return versionPatterns[4].re.MatchString(s)
+}
+
 // VersionLabel only substitutes edition metadata when it distinguishes all copies.
 func VersionLabel(names []string, i int, fallback string) string {
 	if !strings.HasPrefix(fallback, "版本") {

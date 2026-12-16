@@ -17,6 +17,7 @@ import * as actions from "../lib/actions";
 import { formatBytes, formatDate } from "../lib/format";
 import { detectClientOS, downloadM3uPlaylist } from "../lib/externalPlayers";
 import { galleryKind, kindOf, type Kind } from "../lib/kind";
+import { pickNextSequentialVideo } from "../lib/playbackPolicy";
 import { downloadUrl, absolute, proxyUrl } from "../lib/links";
 import { spring } from "../lib/motion";
 import { useOverlayFocus } from "../lib/overlayFocus";
@@ -419,7 +420,8 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
   const videoFiles = useMemo(() => sortObjs(files.filter(item => kindOf(item) === "video"), "name", false), [files]);
   const nextVideo = useMemo(() => {
     if (!videoName) return undefined;
-    return videoFiles[videoFiles.findIndex(item => item.name === videoName) + 1];
+    const nextName = pickNextSequentialVideo(videoFiles, videoName);
+    return nextName ? videoFiles.find(item => item.name === nextName) : undefined;
   }, [videoName, videoFiles]);
   const strip = kind === "image" && gallery.length > 1 && gallery.some(item => item.thumb) && !mobile && vh >= 500;
   const [aspects, setAspects] = useState<Record<string, number>>({});

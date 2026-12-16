@@ -34,6 +34,10 @@ type InstanceRecord struct {
 	StudiosKnown   bool             `json:"studios_known,omitempty"`
 	Collection     int              `json:"collection,omitempty"`
 	CollectionName string           `json:"collection_name,omitempty"`
+	Runtime        int              `json:"runtime,omitempty"`
+	Certification  string           `json:"certification,omitempty"`
+	People         []string         `json:"people,omitempty"`
+	Aliases        []string         `json:"aliases,omitempty"`
 	None           bool             `json:"none,omitempty"`
 	Ignored        bool             `json:"ignored,omitempty"`
 	Manual         bool             `json:"manual,omitempty"`

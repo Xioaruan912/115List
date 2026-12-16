@@ -32,6 +32,11 @@ export interface TitleMeta {
   id: number;
   runtime?: number;
   region?: string;
+  tagline?: string;
+  certification?: string;
+  release_date?: string;
+  imdb_id?: string;
+  aliases?: string[];
   directors?: PersonCredit[];
   cast?: PersonCredit[];
   studios?: StudioCredit[];
