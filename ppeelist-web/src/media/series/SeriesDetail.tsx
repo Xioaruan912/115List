@@ -1,43 +1,6 @@
-import { Hero } from "../shared/Hero";
-import { useMediaArtwork } from "../hooks/useMediaArtwork";
-import type { LibraryItem } from "../core/types";
-import { EpisodeList, type SeriesEpisodeItem } from "./EpisodeList";
-import { SeasonSelector } from "./SeasonSelector";
+import type { DetailProps } from "../core/detail";
+import { Episodes } from "../shared/PlaybackOptions";
 
-export function SeriesDetail({
-  item,
-  seasons,
-  activeSeason,
-  onSelectSeason,
-  episodes,
-  onPlayEpisode,
-}: {
-  item: LibraryItem;
-  seasons: { season: number; name: string }[];
-  activeSeason: number;
-  onSelectSeason: (season: number) => void;
-  episodes: SeriesEpisodeItem[];
-  onPlayEpisode: (ep: SeriesEpisodeItem) => void;
-}) {
-  const artwork = useMediaArtwork({
-    mediaKind: "series",
-    role: "work",
-    manualPoster: item.manual ? item.poster : undefined,
-    seriesPoster: item.poster,
-  });
-
-  return (
-    <div className="space-y-4">
-      <Hero
-        title={item.title}
-        kindLabel="剧集"
-        metaLine={[item.year, item.region, ...(item.genres ?? []).slice(0, 3)].filter(Boolean).join(" · ")}
-        rating={item.rating}
-        overview={item.overview}
-        poster={artwork}
-      />
-      <SeasonSelector seasons={seasons} activeSeason={activeSeason} onSelect={onSelectSeason} />
-      <EpisodeList episodes={episodes} backdrop={item.backdrop} onPlayEpisode={onPlayEpisode} />
-    </div>
-  );
+export function SeriesDetail(data: DetailProps) {
+  return <Episodes data={data} kind="series" />;
 }

@@ -10,7 +10,7 @@ import (
 // AuxDirExactRe matches folder names that are auxiliary resources (subtitles, extras,
 // samples, menus, artwork, trailers, etc.), never standalone works when nested inside a
 // library or alongside media siblings.
-var AuxDirExactRe = regexp.MustCompile(`(?i)^(subs?|subtitles?|字幕|外挂字幕|中字字幕|extras?|bonus|featurettes?|behind\s*the\s*scenes|deleted\s*scenes?|samples?|screenshots?|screens?|scans?|fonts?|artwork|booklets?|menus?|covers?|proof|liner|posters?|storyboards?|ncop|nced|ncop[&+ ]?nced|pv|pvs|sp|specials?|ova|oad|trailers?|预告片?|花絮|幕后花絮|特典|菜单|音乐|原声|ost|cds?|cd\s*\d+|disc\s*\d+|bdmv|certificate|stream|playlist)$`)
+var AuxDirExactRe = regexp.MustCompile(`(?i)^(subs?|subtitles?|字幕|外挂字幕|中字字幕|extras?|bonus|featurettes?|behind\s*the\s*scenes|deleted\s*scenes?|samples?|screenshots?|screens?|scans?|fonts?|artwork|booklets?|menus?|covers?|proof|liner|posters?|storyboards?|ncop|nced|ncop[&+ ]?nced|pv|pvs|sp|specials?|ova|oad|trailers?|previews?|映像特典|音楽|预告片?|花絮|幕后花絮|特典|菜单|音乐|原声|ost|cds?|cd\s*\d+|disc\s*\d+|bdmv|certificate|stream|playlist)$`)
 
 // AdultCodeRe matches JAV / adult release codes (isolated from ordinary library).
 var AdultCodeRe = regexp.MustCompile(`(?i)^(?:[\w.]+@)?[a-z]{2,6}-?\d{3,5}(?:[^\d]|$)`)

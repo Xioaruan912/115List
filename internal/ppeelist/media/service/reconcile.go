@@ -26,7 +26,7 @@ type ReconcileAction struct {
 
 // ReconcileVersion increments whenever new repair rules are added so startup
 // reconciliation re-runs once automatically after upgrade.
-const ReconcileVersion = 2
+const ReconcileVersion = 3
 
 // ReconcileReport summarizes the selective historical cache audit & repair.
 type ReconcileReport struct {
@@ -63,6 +63,9 @@ func ReconcileIndex(
 	}
 
 	for _, rec := range all {
+		if rec.Space != core.SpaceOrdinary || rec.Ignored {
+			continue
+		}
 		if rec.Manual {
 			rep.UntouchedManual++
 			continue
@@ -72,7 +75,7 @@ func ReconcileIndex(
 		if classifier.HasAuxAncestor(rec.Dir) || classifier.IsAuxDirName(rec.Name, isRoot != nil && isRoot(rec.Dir), nil) {
 			// Check if this is a real work/season whose Dir was overwritten into .../Subs by legacy name collision.
 			if classifier.HasAuxAncestor(rec.Dir) && !classifier.IsAuxDirName(rec.Name, false, nil) && !classifier.SingleEpisodeRe.MatchString(rec.Name) && resolveUniqueDir != nil {
-				if realDir := resolveUniqueDir(rec.Name); realDir != "" && !classifier.HasAuxAncestor(realDir) {
+				if realDir := resolveUniqueDir(rec.Name); realDir != "" && !classifier.HasAuxAncestor(realDir) && idx.Get(rec.Space, realDir, rec.Name) == nil {
 					rep.RepairedDir++
 					rep.Touched++
 					rep.Actions = append(rep.Actions, ReconcileAction{
@@ -118,7 +121,8 @@ func ReconcileIndex(
 		}
 
 		// 2. Explicit single-episode entries must not sit as unmatched standalone works.
-		if classifier.SingleEpisodeRe.MatchString(rec.Name) && (rec.None || rec.Role != core.RoleEpisode) {
+		node := PlanRecognition(core.ClassifyContext{Space: rec.Space, Dir: rec.Dir}, core.EntryInput{Name: rec.Name})
+		if node.Classification.Role == core.RoleEpisode && (rec.None || rec.Role != core.RoleEpisode) {
 			rep.PurgedAux++
 			rep.Touched++
 			rep.Actions = append(rep.Actions, ReconcileAction{

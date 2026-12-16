@@ -17,7 +17,7 @@ func TestSelectedEpisodeUsesItsOwnSeriesEvenInAnotherFilmsFolder(t *testing.T) {
 	folder := "Film (2020)"
 	episode := "My Show.S02E03.mkv"
 	tm := planTMDB(t, []tmdbItem{film(1001, "Film", "2020-01-01", 0, "")}, map[string]int{folder: 1001})
-	tm.entries[Key(episode)] = &Poster{Kind: "tv", ID: 1002, Title: "My Show", Name: episode, Manual: true}
+	tm.entries[Key(episode)] = &Poster{Kind: "tv", ID: 1002, Title: "My Show", Name: episode, Dir: "/lib/" + folder, Manual: true}
 	plan, err := tm.PlanFiles(context.Background(), "/lib/"+folder, []RenameEntry{{Name: episode}, {Name: "My Show.S02E03.zh.srt"}}, []string{episode}, 0)
 	if err != nil {
 		t.Fatal(err)

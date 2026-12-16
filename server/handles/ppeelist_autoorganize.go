@@ -408,6 +408,7 @@ func findExistingSeasonTarget(ctx context.Context, root string, tvID, season int
 	exclude = stdpath.Clean(exclude)
 	prefix := root + "/"
 	var seasonMatch, seriesMatch string
+	var parent ppeelist.Poster
 	for _, entry := range posters().Library() {
 		if entry.None || entry.Kind != "tv" || entry.ID != tvID || entry.Dir == "" || entry.Name == "" || ppeelist.IsVideo(entry.Name) {
 			continue
@@ -429,6 +430,7 @@ func findExistingSeasonTarget(ctx context.Context, root string, tvID, season int
 		}
 		if st == 0 && stdpath.Dir(p) == root && seriesMatch == "" {
 			seriesMatch = p
+			parent = entry
 		}
 	}
 	if seasonMatch != "" {
@@ -441,7 +443,7 @@ func findExistingSeasonTarget(ctx context.Context, root string, tvID, season int
 			if season > 0 {
 				if kids, err := fs.List(ctx, seriesMatch, &fs.ListArgs{}); err == nil {
 					for _, k := range kids {
-						if k.IsDir() && ppeelist.SeasonOf(k.GetName()) == season {
+						if k.IsDir() && stdpath.Join(seriesMatch, k.GetName()) != exclude && posters().AcceptSeasonChild(parent, k.GetName(), season) {
 							return stdpath.Join(seriesMatch, k.GetName())
 						}
 					}
@@ -467,20 +469,23 @@ func holdLooseVideos(ctx context.Context, root string, objs []model.Obj) []strin
 		if at := obj.ModTime(); !at.IsZero() && time.Since(at) < 30*time.Minute {
 			continue
 		}
+		if !posters().CanAutoOrganize(stdpath.Join(root, obj.GetName())) {
+			continue
+		}
 		if season, ep := ppeelist.ParseEpisode(obj.GetName()); ep > 0 {
-			if found, _ := posters().Lookup(root, []string{obj.GetName()}); found != nil {
-				if p := found[obj.GetName()]; p != nil && !p.None && p.Kind == "tv" && p.ID > 0 {
-					if dst := findExistingSeasonTarget(ctx, root, p.ID, season, ""); dst != "" {
-						if existing, err := optionalOrganizeObj(ctx, stdpath.Join(dst, obj.GetName())); err == nil && existing == nil {
-							if err := moveRetrying(ctx, stdpath.Join(root, obj.GetName()), dst); err == nil {
-								posters().Moved(root, dst, obj.GetName())
-								made = append(made, dst)
-								log.Infof("tgvio auto organize: stray episode %s into %s", obj.GetName(), dst)
-								continue
-							}
+			if p := posters().EpisodeSeries(root, obj.GetName()); p != nil {
+				if dst := findExistingSeasonTarget(ctx, root, p.ID, season, ""); dst != "" {
+					if existing, err := optionalOrganizeObj(ctx, stdpath.Join(dst, obj.GetName())); err == nil && existing == nil {
+						if err := moveRetrying(ctx, stdpath.Join(root, obj.GetName()), dst); err == nil {
+							posters().Moved(root, dst, obj.GetName())
+							made = append(made, dst)
+							log.Infof("tgvio auto organize: stray episode %s into %s", obj.GetName(), dst)
+							continue
 						}
 					}
 				}
+				// Never wrap a known episode as a new movie on a conflict.
+				continue
 			}
 		}
 		name := ppeelist.SafeName(ppeelist.VideoStem(obj.GetName()))
@@ -524,7 +529,6 @@ func scanLibraryRoots(ctx context.Context) {
 		return
 	}
 	lastRootScan = time.Now()
-	anyPending := false
 	for _, root := range posters().Config().Paths {
 		if root == "/" || !posters().InLibrary(root) {
 			continue // the whole drive: no folder of its own to watch
@@ -566,23 +570,12 @@ func scanLibraryRoots(ctx context.Context) {
 			if busyUnder(busy, pPath) {
 				continue
 			}
-			if found, pending := posters().Lookup(root, []string{name}); found != nil {
-				if pending > 0 {
-					anyPending = true
-				}
-				if p := found[name]; p != nil && !p.None && p.Kind == "tv" && p.ID > 0 {
-					if findExistingSeasonTarget(ctx, root, p.ID, season, pPath) != "" {
-						_ = organizeStore().Mark(pPath, true)
-					}
-				}
-			} else if pending > 0 {
-				anyPending = true
+			if p := posters().EpisodeSeries(root, name); p != nil && findExistingSeasonTarget(ctx, root, p.ID, season, pPath) != "" {
+				_ = organizeStore().Mark(pPath, true)
 			}
 		}
 	}
-	if anyPending {
-		lastRootScan = time.Now().Add(-10*time.Minute + 20*time.Second)
-	}
+
 }
 
 // autoGiveUp: how long a folder waits for its download before the organizer
@@ -683,6 +676,9 @@ type autoFolder struct {
 type autoWhy struct{ need, folder, batch string }
 
 func autoOrganize(ctx context.Context, root string) (done bool, final string, why autoWhy, err error) {
+	if !posters().CanAutoOrganize(root) {
+		return false, root, autoWhy{need: "confirm"}, nil
+	}
 	release, ok := acquireOrganize([]string{root, stdpath.Dir(root)}, "", false)
 	if !ok {
 		return false, root, autoWhy{need: "busy"}, nil

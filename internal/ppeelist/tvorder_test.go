@@ -102,10 +102,10 @@ func TestTreeOfSeasons(t *testing.T) {
 	}
 	tm.http.Transport = rawTMDB{
 		// 怪物：梅内德斯兄弟的故事: one season.
-		"tv/2": `{"id":2,"name":"怪物：梅内德斯兄弟的故事","first_air_date":"2024-09-19","seasons":[{"season_number":1,"episode_count":9,"air_date":"2024-09-19"}]}`,
+		"tv/2":          `{"id":2,"name":"怪物：梅内德斯兄弟的故事","first_air_date":"2024-09-19","seasons":[{"season_number":1,"episode_count":9,"air_date":"2024-09-19"}]}`,
 		"tv/2/season/1": `{"episodes":[{"episode_number":1,"name":"都是下雨的错"}]}`,
 		// 葬送的芙莉莲: two seasons by its episode group.
-		"tv/1": `{"id":1,"name":"葬送的芙莉莲","first_air_date":"2023-09-29","seasons":[{"season_number":1,"episode_count":38,"air_date":"2023-09-29"}]}`,
+		"tv/1":                `{"id":1,"name":"葬送的芙莉莲","first_air_date":"2023-09-29","seasons":[{"season_number":1,"episode_count":38,"air_date":"2023-09-29"}]}`,
 		"tv/1/episode_groups": `{"results":[{"id":"g","type":6,"name":"Seasons","group_count":2}]}`,
 		"tv/episode_group/g": `{"groups":[{"name":"Season 1","order":1,"episodes":[` + strings.Join(eps, ",") + `]},
 			{"name":"Season 2","order":2,"episodes":[{"episode_number":29,"name":"那，走吧","air_date":"2026-01-16","order":0}]}]}`,
@@ -179,7 +179,7 @@ func TestSeasonFolderIsItsSeriesSeason(t *testing.T) {
 		t.Fatalf("season folder -> %+v %v", p, err)
 	}
 	// A choice made by hand stays.
-	tm.entries[Key("亢奋 第三季 (2026)")] = &Poster{Kind: "tv", ID: 999, Name: "亢奋 第三季 (2026)", Dir: "/lib/亢奋 (2019)", Manual: true}
+	tm.Set("亢奋 第三季 (2026)", "/lib/亢奋 (2019)", &Poster{Kind: "tv", ID: 999})
 	if p, _ := tm.resolve(context.Background(), "亢奋 第三季 (2026)", "/lib/亢奋 (2019)"); p.ID != 999 {
 		t.Fatalf("manual -> %+v", p)
 	}

@@ -1,3 +1,4 @@
+import { remoteDanmaku } from "../../../media/services/danmakuQuery";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { danmakuApi, type DanmakuComment, type DanmakuMatch } from "../../../api/danmaku";
 import { computeDanmakuHeatmap, parseDanmakuFile } from "../../../lib/danmaku";
@@ -34,6 +35,7 @@ export function useOrdinaryDanmaku({
   toggleEnabled: () => void;
   updateDuration: (dur: number) => void;
 } {
+  const remote = useMemo(() => remoteDanmaku(path, password ?? "", sensitiveMedia), [path, password, sensitiveMedia]);
   const [prefs, setPrefs] = useState<DanmakuPrefs>(() => loadDanmakuPrefs());
   const [comments, setComments] = useState<DanmakuComment[]>([]);
   const [matched, setMatched] = useState<DanmakuMatch | null>(null);
@@ -74,10 +76,9 @@ export function useOrdinaryDanmaku({
       return () => ctrl.abort();
     }
 
-    if (sensitiveMedia) return;
+    if (!remote) return;
     setLoading(true);
-    void danmakuApi
-      .match(path, password ?? "", ctrl.signal)
+    void remote.match(ctrl.signal)
       .then(res => {
         if (ctrl.signal.aborted || !res.enabled || res.private) return;
         setComments(res.comments ?? []);
@@ -88,7 +89,7 @@ export function useOrdinaryDanmaku({
         if (!ctrl.signal.aborted) setLoading(false);
       });
     return () => ctrl.abort();
-  }, [path, password, sidecarXmlUrl, cloudReady, sensitiveMedia, prefs.enabled, comments.length]);
+  }, [path, remote, sidecarXmlUrl, cloudReady, prefs.enabled, comments.length]);
 
   const heatmap = useMemo(
     () => (prefs.enabled ? computeDanmakuHeatmap(comments, duration) : null),
@@ -114,15 +115,16 @@ export function useOrdinaryDanmaku({
   );
 
   const onSearch = useCallback(
-    async (q: string) => (await danmakuApi.search(path, password ?? "", q)).animes,
-    [path, password],
+    async (q: string) => remote ? (await remote.search(q)).animes : [],
+    [remote],
   );
 
   const onSelectEpisode = useCallback(
     async (key: string) => {
+      if (!remote) return;
       setLoading(true);
       try {
-        const res = await danmakuApi.comments(path, password ?? "", key, true);
+        const res = await remote.bind(key);
         setComments(res.comments ?? []);
         setMatched(res.matched ?? null);
         onNotice(`已切换弹幕：${res.matched?.episode_title || res.matched?.anime || "已绑定"}`);
@@ -132,7 +134,7 @@ export function useOrdinaryDanmaku({
         setLoading(false);
       }
     },
-    [path, password, onNotice],
+    [remote, onNotice],
   );
 
   const onImportLocal = useCallback(

@@ -88,3 +88,10 @@ func TestClassifyHierarchy(t *testing.T) {
 		})
 	}
 }
+
+func TestCompleteSeriesIsNotCollection(t *testing.T) {
+	c := Classify(core.ClassifyContext{}, core.EntryInput{Name: "某剧 全集", IsDir: true, IsDirKnown: true})
+	if c.Role != core.RoleWork {
+		t.Fatalf("one completed show: %v", c)
+	}
+}

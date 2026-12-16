@@ -79,14 +79,7 @@ func MigrateV1Entries(idx *Index, entries map[string]V1Entry) int {
 		if e.Manual {
 			src = core.SourceManual
 		}
-		mType := core.TypeUnknown
-		if e.Kind == "movie" {
-			mType = core.TypeMovie
-		} else if e.Kind == "tv" {
-			mType = core.TypeSeries
-		} else if cls.MediaTypeHint != "" {
-			mType = cls.MediaTypeHint
-		}
+		mType := core.WorkType(e.Kind, e.Cat, cls.MediaTypeHint)
 		rec := &InstanceRecord{
 			Space:          core.SpaceOrdinary,
 			Dir:            e.Dir,

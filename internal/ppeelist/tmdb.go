@@ -223,52 +223,16 @@ func hasLetter(s string) bool {
 }
 
 var (
-	seasonCN    = regexp.MustCompile(`第\s*([0-9一二三四五六七八九十]{1,3})\s*[季部]`)
-	seasonEN    = regexp.MustCompile(`(?i)\bseason[ ._-]?(\d{1,2})\b`)
-	seasonShort = regexp.MustCompile(`(?i)(?:^|[\s._\-\[(])s(\d{1,2})(?:e\d{1,3})?(?:$|[\s._\-\])])`)
-	episodeTag  = regexp.MustCompile(`(?i)s\d{1,2}[ ._-]?e\d{1,3}|(?:^|[\s._\-\[(])s\d{1,2}(?:[._]|\s+-\s+)\d{1,3}(?:v\d)?(?:$|[^\da-z])|(?:^|[\s._\-\[])e[p]?\d{1,3}(?:$|[\s._\-\]])|第\s*\d{1,4}\s*[集话話]`)
-	adultCode   = regexp.MustCompile(`(?i)^(?:[\w.]+@)?[a-z]{2,6}-?\d{3,5}(?:[^\d]|$)`)
-	videoExt    = regexp.MustCompile(`(?i)\.(mp4|mkv|avi|mov|wmv|flv|ts|m2ts|rmvb|webm|m4v)$`)
-	auxExt      = regexp.MustCompile(`(?i)\.(nfo|srt|ass|ssa|vtt|sub|idx|sup|jpg|jpeg|png|webp|gif|bmp|svg|txt|url|html|htm|torrent|bdmv|mpls|clpi)$`)
-	bdMenuTag   = regexp.MustCompile(`(?i)\[menu\]\[b\d+\]`)
-	specialS0   = regexp.MustCompile(`(?i)^(?:season\s*0+|s0+|第\s*[0零]\s*季)$`)
+	episodeTag = classifier.SingleEpisodeRe
+	adultCode  = classifier.AdultCodeRe
+	videoExt   = classifier.VideoExtRe
+	auxExt     = regexp.MustCompile(`(?i)\.(nfo|srt|ass|ssa|vtt|sub|idx|sup|jpg|jpeg|png|webp|gif|bmp|svg|txt|url|html|htm|torrent|bdmv|mpls|clpi)$`)
+	bdMenuTag  = classifier.BDMenuTagRe
+	specialS0  = classifier.SpecialS0Re
 )
 
-func cnNumber(s string) int {
-	if n, err := strconv.Atoi(s); err == nil {
-		return n
-	}
-	digits := map[rune]int{'一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9}
-	n, unit := 0, 0
-	for _, r := range s {
-		if r == '十' {
-			if unit == 0 {
-				unit = 1
-			}
-			n += unit * 10
-			unit = 0
-		} else if d, ok := digits[r]; ok {
-			unit = d
-		}
-	}
-	return n + unit
-}
-
-// SeasonOf reads a season number from a name: 第二季, Season 2, S02.
-func SeasonOf(name string) int {
-	if m := seasonCN.FindStringSubmatch(name); m != nil {
-		return cnNumber(m[1])
-	}
-	if m := seasonEN.FindStringSubmatch(name); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		return n
-	}
-	if m := seasonShort.FindStringSubmatch(extension.ReplaceAllString(name, "")); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		return n
-	}
-	return 0
-}
+func cnNumber(s string) int    { return classifier.ParseCNNumber(s) }
+func SeasonOf(name string) int { return classifier.ExtractSeason(name) }
 
 // SkipDir reports directory names not worth asking a film database about or
 // organizing: adult codes, internal cache folders, extras/bonus/subtitle folders, and
@@ -277,7 +241,7 @@ func SeasonOf(name string) int {
 // the video filename, e.g. "[SubGroup] Show S02E07 [1080p].mkv/").
 func SkipDir(name string) bool {
 	trimmed := strings.TrimSpace(name)
-	if IsInternalName(trimmed) || classifier.AuxDirExactRe.MatchString(trimmed) || extrasFolder.MatchString(trimmed) || specialS0.MatchString(trimmed) || auxExt.MatchString(trimmed) {
+	if IsInternalName(trimmed) || classifier.AuxDirExactRe.MatchString(trimmed) || specialS0.MatchString(trimmed) || auxExt.MatchString(trimmed) {
 		return true
 	}
 	return adultCode.MatchString(name) || bdMenuTag.MatchString(name)
@@ -369,13 +333,15 @@ func Posters(dataDir string) *TMDB {
 		idx, idxExisted := repository.OpenIndex(dir)
 		t.index = idx
 		if raw, err := os.ReadFile(filepath.Join(dir, "posters.json")); err == nil {
-			_ = json.Unmarshal(raw, &t.entries)
+			if json.Unmarshal(raw, &t.entries) != nil || t.entries == nil {
+				t.entries = map[string]*Poster{}
+			}
 			// "Nothing found" entries from before folders were recorded can never
 			// be pruned when their folder goes away: forget them, they come back
 			// (with their folder) the next time they are seen.
 			pruned := false
 			for key, entry := range t.entries {
-				if entry.None && !entry.Manual && (entry.Dir == "" || Skip(entry.Name) || hasExtrasOrInternalDir(entry.Dir)) {
+				if entry == nil || !entry.Manual && (entry.Dir == "" || entry.None && (Skip(entry.Name) || hasExtrasOrInternalDir(entry.Dir))) {
 					delete(t.entries, key)
 					pruned = true
 				} else if !entry.None && !entry.Manual && entry.ID > 0 {
@@ -383,11 +349,6 @@ func Posters(dataDir string) *TMDB {
 						delete(t.entries, key)
 						pruned = true
 					}
-				}
-			}
-			for _, entry := range t.entries {
-				if entry.Dir != "" && entry.Name != "" {
-					t.byPath[core.InstanceKey(core.SpaceOrdinary, entry.Dir, entry.Name)] = entry
 				}
 			}
 			if !idxExisted && len(t.entries) > 0 {
@@ -410,15 +371,7 @@ func Posters(dataDir string) *TMDB {
 				defer t.save()
 			}
 		}
-		// Hydrate path-scoped posters from media_index.json (giving path-scoped records precedence).
-		for _, rec := range idx.All() {
-			if rec.Space != core.SpaceOrdinary || rec.Dir == "" || rec.Name == "" || rec.Ignored {
-				continue
-			}
-			if rec.ID > 0 || rec.None {
-				t.byPath[rec.Key] = posterFromRecord(rec)
-			}
-		}
+		t.hydratePathIndex()
 		go t.work()
 		go t.enrichWork()
 		if needsStartupReconcile(filepath.Join(dir, "reconcile_report.json")) {
@@ -491,18 +444,18 @@ func (t *TMDB) getIn(ctx context.Context, language, path string, query url.Value
 var errNotFound = errors.New("not found")
 
 type tmdbItem struct {
-	MediaType     string  `json:"media_type"`
-	ID            int     `json:"id"`
-	Title         string  `json:"title"`
-	Name          string  `json:"name"`
-	OriginalTitle string  `json:"original_title"`
-	OriginalName  string  `json:"original_name"`
-	ReleaseDate   string  `json:"release_date"`
-	FirstAirDate  string  `json:"first_air_date"`
-	PosterPath    string  `json:"poster_path"`
-	BackdropPath  string  `json:"backdrop_path"`
-	Overview      string  `json:"overview"`
-	VoteAverage   float64 `json:"vote_average"`
+	MediaType           string   `json:"media_type"`
+	ID                  int      `json:"id"`
+	Title               string   `json:"title"`
+	Name                string   `json:"name"`
+	OriginalTitle       string   `json:"original_title"`
+	OriginalName        string   `json:"original_name"`
+	ReleaseDate         string   `json:"release_date"`
+	FirstAirDate        string   `json:"first_air_date"`
+	PosterPath          string   `json:"poster_path"`
+	BackdropPath        string   `json:"backdrop_path"`
+	Overview            string   `json:"overview"`
+	VoteAverage         float64  `json:"vote_average"`
 	VoteCount           int      `json:"vote_count"`
 	Popularity          float64  `json:"popularity"`
 	OriginalLanguage    string   `json:"original_language"`
@@ -513,7 +466,7 @@ type tmdbItem struct {
 	ProductionCompanies []RawStudio `json:"production_companies"`
 	Networks            []RawStudio `json:"networks"`
 	GenreIDs            []int       `json:"genre_ids"` // in search results
-	Genres        []struct {
+	Genres              []struct {
 		ID int `json:"id"`
 	} `json:"genres"` // in details
 	// The film's series (复仇者联盟（系列）), in a film's details.
@@ -1456,20 +1409,64 @@ func ResolveNodeArtwork(mediaType core.MediaType, role core.NodeRole, c artwork.
 	return artwork.Resolve(mediaType, role, c)
 }
 
+// hydratePathIndex runs before workers start. The index owns all scoped
+// records after migration. A stale compatibility snapshot cannot revive a
+// removed, ignored or reclassified poster on the next restart.
+func (t *TMDB) hydratePathIndex() {
+	t.byPath = map[string]*Poster{}
+	for key, p := range t.entries {
+		if p.Dir != "" && t.index.Get(core.SpaceOrdinary, p.Dir, p.Name) == nil && !p.Manual {
+			delete(t.entries, key)
+		}
+	}
+	for _, r := range t.index.All() {
+		if r.Space != core.SpaceOrdinary || r.Name == "" || r.Dir == "" {
+			continue
+		}
+		if r.Dir == "/" && r.Reason == "manual-sync" {
+			if old := t.entries[Key(r.Name)]; old != nil && old.Manual && old.Dir == "" {
+				continue
+			}
+		}
+		if r.Ignored || (r.ID <= 0 || !r.Manual) && (r.Role == core.RoleCollectionDir || r.Role == core.RoleCategoryDir || r.Role == core.RoleAuxDir || r.Role == core.RoleAuxFile) {
+			t.removePosterLocked(r.Dir, r.Name)
+			continue
+		}
+		if r.ID <= 0 && !r.None {
+			continue
+		}
+		p := posterFromRecord(r)
+		t.byPath[r.Key] = p
+		if prev := t.entries[Key(r.Name)]; prev != nil && prev.Dir == r.Dir {
+			t.entries[Key(r.Name)] = p
+		}
+	}
+}
+
+func (t *TMDB) blockedLocked(dir, name string) bool {
+	return t.index != nil && t.index.Blocked(core.SpaceOrdinary, dir, name)
+}
+
+// Legacy entries are a compatibility mirror, never a wildcard manual override.
 func (t *TMDB) entryAtLocked(dir, name string) *Poster {
 	t.ensureIndexLocked()
-	cleanDir := core.CleanRealPath(dir)
-	if e := t.entries[Key(name)]; e != nil && e.Manual && (e.Dir == cleanDir || e.Dir == dir || e.Dir == "") {
-		return e
+	if t.blockedLocked(dir, name) {
+		return nil
 	}
-	pk := core.InstanceKey(core.SpaceOrdinary, dir, name)
-	if p := t.byPath[pk]; p != nil {
+	if p := t.byPath[core.InstanceKey(core.SpaceOrdinary, dir, name)]; p != nil {
 		return p
 	}
-	if e := t.entries[Key(name)]; e != nil && (e.Dir == cleanDir || e.Dir == dir || e.Dir == "") {
+	if e := t.entries[Key(name)]; e != nil && ((e.Dir != "" && core.CleanRealPath(e.Dir) == core.CleanRealPath(dir)) || (e.Dir == "" && !e.Manual && t.baseDir == "")) {
 		return e
 	}
 	return nil
+}
+
+func (t *TMDB) removePosterLocked(dir, name string) {
+	delete(t.byPath, core.InstanceKey(core.SpaceOrdinary, dir, name))
+	if e := t.entries[Key(name)]; e != nil && e.Dir == dir {
+		delete(t.entries, Key(name))
+	}
 }
 
 func (t *TMDB) entryAt(dir, name string) *Poster {
@@ -1518,25 +1515,20 @@ func (t *TMDB) storeEntryLocked(dir, name string, p *Poster, role core.NodeRole,
 	if cur := t.byPath[pk]; cur != nil && cur.Manual && !p.Manual {
 		return
 	}
-	t.byPath[pk] = p
-	key := Key(name)
-	if cur := t.entries[key]; cur == nil || !cur.Manual || p.Manual || cur.Dir == cleanDir || cur.Dir == "" {
-		t.entries[key] = p
-	}
-	if mType == "" || mType == core.TypeUnknown {
-		switch p.Kind {
-		case "movie":
-			mType = core.TypeMovie
-		case "tv":
-			mType = core.TypeSeries
-		}
+	if !p.Manual && t.blockedLocked(dir, name) {
+		return
 	}
 	if role == "" {
-		if p.Season > 0 || SeasonOf(name) > 0 {
-			role = core.RoleSeason
-		} else {
+		role = t.recognition(dir, name).Classification.Role
+		if p.Manual && p.ID > 0 {
 			role = core.RoleWork
 		}
+		if role == core.RoleWork && p.Season > 0 {
+			role = core.RoleSeason
+		}
+	}
+	if mType == "" || mType == core.TypeUnknown {
+		mType = core.WorkType(p.Kind, p.Cat, core.TypeUnknown)
 	}
 	if src == "" {
 		if p.Manual {
@@ -1546,10 +1538,10 @@ func (t *TMDB) storeEntryLocked(dir, name string, p *Poster, role core.NodeRole,
 		}
 	}
 	issue := ""
-	if p.None && !p.Manual {
+	if p.None && !p.Manual && core.PolicyFor(role, conf).ReportUnmatchedWork {
 		issue = "unmatched_work"
 	}
-	t.index.Put(&repository.InstanceRecord{
+	if !t.index.Put(&repository.InstanceRecord{
 		Space:          core.SpaceOrdinary,
 		Dir:            cleanDir,
 		Name:           name,
@@ -1582,7 +1574,14 @@ func (t *TMDB) storeEntryLocked(dir, name string, p *Poster, role core.NodeRole,
 		IssueKind:      issue,
 		Reason:         reason,
 		At:             p.At,
-	})
+	}) {
+		return
+	}
+	t.byPath[pk] = p
+	key := Key(name)
+	if cur := t.entries[key]; cur == nil || !cur.Manual || cur.Dir == cleanDir {
+		t.entries[key] = p
+	}
 }
 
 // Lookup answers for the names in one folder (dir is its real path) from the
@@ -1667,12 +1666,15 @@ func (t *TMDB) LookupWithOptions(dir string, entries []PosterEntryInput, opts Lo
 	type effectiveItem struct {
 		rawName string
 		look    string
-		cls     classifier.Classification
 	}
 	effective := make([]effectiveItem, 0, len(siblings))
 	present := make(map[string]bool, len(siblings))
 
 	for _, s := range siblings {
+		present[Key(s.Name)] = true
+		if t.index.Blocked(core.SpaceOrdinary, dir, s.Name) {
+			continue
+		}
 		plan := service.PlanRecognition(parentCtx, s)
 		cls := plan.Classification
 		if cls.Role == core.RoleAuxDir || cls.Role == core.RoleAuxFile {
@@ -1723,7 +1725,7 @@ func (t *TMDB) LookupWithOptions(dir string, entries []PosterEntryInput, opts Lo
 		if query, _, _, _ := CleanName(s.Name); query == "" && SeasonOf(s.Name) > 0 && dir != "/" {
 			look = pathBase(dir) + " " + s.Name
 		}
-		effective = append(effective, effectiveItem{rawName: s.Name, look: look, cls: cls})
+		effective = append(effective, effectiveItem{rawName: s.Name, look: look})
 		present[Key(look)] = true
 		present[Key(s.Name)] = true
 	}
@@ -1759,24 +1761,23 @@ func (t *TMDB) LookupWithOptions(dir string, entries []PosterEntryInput, opts Lo
 	now := time.Now().Unix()
 	for _, item := range effective {
 		name, look := item.rawName, item.look
-		qKey := core.InstanceKey(core.SpaceOrdinary, dir, look)
-		entry := t.entryAtLocked(dir, look)
-		if entry == nil && look != name {
-			entry = t.entryAtLocked(dir, name)
+		if t.blockedLocked(dir, name) {
+			continue
 		}
+		qKey := core.InstanceKey(core.SpaceOrdinary, dir, name)
+		entry := t.entryAtLocked(dir, name)
+
 		ok := entry != nil
 		if ok && t.strayLocked(dir, look, entry) {
 			ok = false
 		}
 		if ok && (!entry.None || entry.Manual || (now-entry.At < 7*24*3600 && entry.Rev >= cleanerRev)) {
-			if entry.Dir == "" && !entry.None {
-				entry.Dir, pruned = dir, true
-			}
+
 			out[name] = entry
 			if t.wantCategoryLocked(entry) {
 				pending++
 			}
-			if name == solo && t.inheritLocked(dir, entry) {
+			if opts.FullListing && name == solo && t.inheritLocked(dir, entry) {
 				pruned = true
 			}
 			continue
@@ -1787,7 +1788,7 @@ func (t *TMDB) LookupWithOptions(dir string, entries []PosterEntryInput, opts Lo
 		pending++
 		if !t.queued[qKey] {
 			select {
-			case t.queue <- lookupJob{name: look, rawName: name, dir: dir, solo: name == solo}:
+			case t.queue <- lookupJob{name: look, rawName: name, dir: dir, solo: opts.FullListing && name == solo}:
 				t.queued[qKey] = true
 			default:
 			}
@@ -1803,7 +1804,7 @@ func (t *TMDB) LookupWithOptions(dir string, entries []PosterEntryInput, opts Lo
 // inheritLocked gives a folder that found nothing under its own name ("最后孤岛"
 // holding "最后孤屋 (2026).mkv") the film of its only video. t.mu is held.
 func (t *TMDB) inheritLocked(dir string, p *Poster) bool {
-	if p == nil || p.None || p.Kind != "movie" || dir == "/" {
+	if p == nil || p.None || p.Kind != "movie" || dir == "/" || t.isRoot(dir) || !libraryNode(stdpath.Dir(dir), pathBase(dir)) || t.blockedLocked(stdpath.Dir(dir), pathBase(dir)) {
 		return false
 	}
 	folder := pathBase(dir)
@@ -1824,10 +1825,18 @@ func (t *TMDB) inheritLocked(dir string, p *Poster) bool {
 func (t *TMDB) RenamedDir(oldPath, newPath string) {
 	t.mu.Lock()
 	t.ensureIndexLocked()
+	oldPath, newPath = core.CleanRealPath(oldPath), core.CleanRealPath(newPath)
+	for key := range t.queued {
+		if strings.HasPrefix(key, string(core.SpaceOrdinary)+":"+oldPath+"/") {
+			delete(t.queued, key)
+		}
+	}
 	changed := false
-	for _, entry := range t.entries {
+	for key, entry := range t.entries {
 		if entry.Dir == oldPath || strings.HasPrefix(entry.Dir, oldPath+"/") {
-			entry.Dir = newPath + strings.TrimPrefix(entry.Dir, oldPath)
+			cp := *entry
+			cp.Dir = newPath + strings.TrimPrefix(entry.Dir, oldPath)
+			t.entries[key] = &cp
 			changed = true
 		}
 	}
@@ -1981,6 +1990,26 @@ func (t *TMDB) Covers(dir string) bool {
 	return false
 }
 
+// UniquePosterDir supports legacy clients which omitted the parent directory.
+func (t *TMDB) UniquePosterDir(name string) string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.uniqueDirLocked(name)
+}
+func (t *TMDB) uniqueDirLocked(name string) string {
+	found := ""
+	for _, p := range t.byPath {
+		if p.Dir == "" || Key(p.Name) != Key(name) {
+			continue
+		}
+		if found != "" && found != p.Dir {
+			return ""
+		}
+		found = p.Dir
+	}
+	return found
+}
+
 // Set stores a choice made by a person; it wins over any lookup.
 // dir is the folder the object is in (real path), "" when not known: the
 // folder recorded before stays.
@@ -1990,14 +2019,21 @@ func (t *TMDB) Set(name, dir string, p *Poster) {
 	p.At = time.Now().Unix()
 	t.mu.Lock()
 	if dir == "" {
-		if old := t.entries[Key(name)]; old != nil {
-			dir = old.Dir
+		dir = t.uniqueDirLocked(name)
+		if dir == "" {
+			t.mu.Unlock()
+			return
 		}
 	}
 	p.Dir = dir
 	t.storeEntryLocked(dir, name, p, "", "", core.SourceManual, 100, "manual-set")
 	t.mu.Unlock()
 	t.save()
+}
+
+func libraryNode(dir, name string) bool {
+	plan := service.PlanRecognition(core.ClassifyContext{Space: core.SpaceOrdinary, Dir: dir}, core.EntryInput{Name: name})
+	return plan.Policy.EnterLibrary
 }
 
 // Library returns copies of the entries that found something and know the
@@ -2009,11 +2045,11 @@ func (t *TMDB) Library() []Poster {
 	out := make([]Poster, 0, len(t.byPath)+len(t.entries))
 	changed := false
 	collect := func(entry *Poster) {
-		if entry == nil || entry.None || entry.Dir == "" || entry.ID <= 0 || entry.Name == "" {
+		if entry == nil || entry.None || entry.Dir == "" || entry.ID <= 0 || entry.Name == "" || t.blockedLocked(entry.Dir, entry.Name) || !t.coversLocked(entry.Dir) {
 			return
 		}
 		pk := core.InstanceKey(core.SpaceOrdinary, entry.Dir, entry.Name)
-		if seen[pk] {
+		if seen[pk] || (!entry.Manual && !libraryNode(entry.Dir, entry.Name)) {
 			return
 		}
 		seen[pk] = true
@@ -2061,7 +2097,7 @@ func (t *TMDB) CachedPosterForPath(realPath string) *Poster {
 			return &cp
 		}
 		for _, entry := range t.entries {
-			if !entry.None && entry.ID > 0 && entry.Dir == dir && entry.Name == base {
+			if !entry.None && entry.ID > 0 && entry.Dir == dir && entry.Name == base && !t.blockedLocked(dir, base) {
 				cp := *entry
 				return &cp
 			}
@@ -2167,6 +2203,7 @@ func (t *TMDB) enrichWork() {
 				t.byPath[pk] = filled
 				if rec := t.index.Get(core.SpaceOrdinary, filled.Dir, filled.Name); rec != nil {
 					rec.Cat = filled.Cat
+					rec.MediaType = core.WorkType(filled.Kind, filled.Cat, rec.MediaType)
 					rec.Genres = append([]string(nil), filled.Genres...)
 					rec.GenresKnown = filled.GenresKnown
 					rec.Region = filled.Region
@@ -2186,19 +2223,35 @@ func (t *TMDB) enrichWork() {
 
 func (t *TMDB) work() {
 	for job := range t.queue {
-		name := job.name
+		name := job.rawName
+		if name == "" {
+			name = job.name
+		}
 		qKey := core.InstanceKey(core.SpaceOrdinary, job.dir, name)
+		t.mu.Lock()
+		skip := !t.queued[qKey] || t.blockedLocked(job.dir, name)
+		if skip {
+			delete(t.queued, qKey)
+		}
+		t.mu.Unlock()
+		if skip {
+			continue
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		p, err := t.lookupIn(ctx, name, job.dir)
+		p, err := t.lookupIn(ctx, job.name, job.dir)
 		cancel()
 		t.mu.Lock()
+		active := t.queued[qKey]
 		delete(t.queued, qKey)
-		delete(t.queued, Key(name))
+		if !active || t.blockedLocked(job.dir, name) {
+			t.mu.Unlock()
+			continue
+		}
 		if err == nil {
 			p.Name = name
 			p.Dir = job.dir
 			t.storeEntryLocked(job.dir, name, p, "", "", core.SourceAuto, 80, "bg-lookup")
-			if job.solo {
+			if job.solo && t.entryAtLocked(job.dir, name) == p {
 				t.inheritLocked(job.dir, p)
 			}
 		}
@@ -2427,7 +2480,11 @@ func (t *TMDB) Stats() PosterStats {
 	t.ensureIndexLocked()
 	seen := map[string]bool{}
 	for _, rec := range t.index.All() {
-		if rec.Ignored || !t.coversLocked(rec.Dir) {
+		if rec.Space != core.SpaceOrdinary {
+			continue
+		}
+		seen[rec.Key] = true
+		if rec.Ignored || !t.coversLocked(rec.Dir) || !rec.Manual && rec.None && !core.PolicyFor(rec.Role, rec.Confidence).ReportUnmatchedWork {
 			continue
 		}
 		if rec.Role == core.RoleAuxDir || rec.Role == core.RoleAuxFile ||
@@ -2435,8 +2492,6 @@ func (t *TMDB) Stats() PosterStats {
 			rec.Role == core.RoleCollectionDir || rec.Role == core.RoleCategoryDir {
 			continue
 		}
-		pk := rec.Key
-		seen[pk] = true
 		switch {
 		case rec.Manual:
 			st.Manual++
@@ -2450,7 +2505,7 @@ func (t *TMDB) Stats() PosterStats {
 		}
 	}
 	for key, entry := range t.entries {
-		if entry == nil || entry.Dir == "" {
+		if entry == nil || entry.Dir == "" || !t.coversLocked(entry.Dir) {
 			continue
 		}
 		pk := core.InstanceKey(core.SpaceOrdinary, entry.Dir, entry.Name)
@@ -2528,7 +2583,7 @@ func (t *TMDB) Reset(scope string) int {
 			}
 		}
 		for _, rec := range t.index.All() {
-			if !rec.Manual && (scope == "auto" || rec.None) {
+			if rec.Space == core.SpaceOrdinary && !rec.Manual && !rec.Ignored && (scope == "auto" || rec.None) {
 				t.index.Delete(rec.Space, rec.Dir, rec.Name, true)
 			}
 		}

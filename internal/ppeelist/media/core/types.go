@@ -75,3 +75,24 @@ type EntryInput struct {
 	IsDirKnown bool   `json:"is_dir_known,omitempty"`
 	Size       int64  `json:"size,omitempty"`
 }
+
+// WorkType preserves the provider format (movie/tv) independently of genre.
+func WorkType(kind, category string, fallback MediaType) MediaType {
+	switch category {
+	case "anime":
+		return TypeAnime
+	case "documentary":
+		return TypeDocumentary
+	case "variety":
+		if kind == "tv" {
+			return TypeVariety
+		}
+	}
+	switch kind {
+	case "movie":
+		return TypeMovie
+	case "tv":
+		return TypeSeries
+	}
+	return fallback
+}

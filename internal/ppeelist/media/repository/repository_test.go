@@ -73,3 +73,23 @@ func TestIndexIsolationManualAndMigration(t *testing.T) {
 		t.Fatal("reloaded index lost manual record")
 	}
 }
+
+func TestIncompleteIndexKeepsRecoveryCopy(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "media_index.json")
+	raw := []byte("{")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	idx, loaded := OpenIndex(dir)
+	if loaded || len(idx.All()) != 0 {
+		t.Fatal("invalid file accepted")
+	}
+	files, _ := filepath.Glob(path + ".invalid-*")
+	if len(files) != 1 {
+		t.Fatal("no backup")
+	}
+	if data, err := os.ReadFile(files[0]); err != nil || string(data) != string(raw) {
+		t.Fatal("backup invalid")
+	}
+}

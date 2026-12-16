@@ -3,7 +3,7 @@ import { capabilitiesFor } from "../core/capabilities";
 import { mediaInstanceKey, mediaProgressKey } from "../core/identity";
 import { resolveMediaKind } from "../core/types";
 import { resolveArtwork } from "../hooks/useMediaArtwork";
-import { buildDanmakuParams } from "../services/danmakuQuery";
+import { buildDanmakuParams, remoteDanmaku } from "../services/danmakuQuery";
 import { buildSubtitleQuery } from "../services/subtitleQuery";
 
 describe("media domain isolation", () => {
@@ -19,6 +19,16 @@ describe("media domain isolation", () => {
     expect(capabilitiesFor("movie").hasVersions).toBe(true);
     expect(capabilitiesFor("variety").hasIssueDates).toBe(true);
     expect(capabilitiesFor("anime").hasAbsoluteEpisodes).toBe(true);
+  });
+
+  it.each(["anime", "documentary"] as const)("keeps both playback formats for %s", kind => {
+    expect(capabilitiesFor(kind, "movie")).toMatchObject({ hasVersions: true, hasSeasons: false });
+    expect(capabilitiesFor(kind, "tv")).toMatchObject({ hasVersions: false, hasSeasons: true });
+  });
+
+  it("keeps protected paths off the remote danmaku service", () => {
+    expect(remoteDanmaku("/test/01.mkv", "test", true)).toBeNull();
+    expect(remoteDanmaku("", "", false)).toBeNull();
   });
 
   it("enforces P1 artwork priority matrix", () => {

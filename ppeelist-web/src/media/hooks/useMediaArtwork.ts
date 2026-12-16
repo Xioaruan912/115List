@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import { posterSrc } from "../../api/posters";
 import type { MediaKind, NodeRole } from "../core/types";
 
@@ -65,23 +64,4 @@ export function resolveArtwork(input: ArtworkInput): ArtworkDecision {
   if (input.manualPoster) return { kind: "poster", src: posterSrc(input.manualPoster, "w342") };
   if (input.seriesPoster) return { kind: "poster", src: posterSrc(input.seriesPoster, "w342") };
   return { kind: "folder_icon" };
-}
-
-export function useMediaArtwork(input: ArtworkInput): ArtworkDecision {
-  return useMemo(() => resolveArtwork(input), [
-    input.mediaKind,
-    input.role,
-    input.manualPoster,
-    input.moviePoster,
-    input.seriesPoster,
-    input.seasonPoster,
-    input.collectionPoster,
-    input.localCover,
-    input.episodeStill,
-    input.issueStill,
-    input.videoThumb,
-    input.seriesBackdrop,
-    input.showBackdrop,
-    input.childPosters,
-  ]);
 }

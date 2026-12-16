@@ -33,10 +33,12 @@ export interface MediaCapabilities {
   supportsCollectionMembers: boolean;
 }
 
+export function resolveMediaKind(item: Pick<Poster, "kind" | "cat">): Exclude<MediaKind, "collection">;
+export function resolveMediaKind(item: { kind: "collection" }): "collection";
 export function resolveMediaKind(item: Pick<Poster, "kind" | "cat"> | { kind: "collection" }): MediaKind {
   if (item.kind === "collection") return "collection";
   const cat: Category | undefined = item.cat;
-  if (cat === "variety") return "variety";
+  if (cat === "variety" && item.kind === "tv") return "variety";
   if (cat === "anime") return "anime";
   if (cat === "documentary") return "documentary";
   return item.kind === "tv" ? "series" : "movie";

@@ -1,43 +1,25 @@
-import { Hero } from "../shared/Hero";
-import { useMediaArtwork } from "../hooks/useMediaArtwork";
-import type { LibraryItem } from "../core/types";
+import { join } from "../../lib/path";
+import { useState } from "react";
+import type { DetailProps } from "../core/detail";
+import { Episodes } from "../shared/PlaybackOptions";
 import { DateSelector } from "./DateSelector";
-import { IssueList, type VarietyIssueItem } from "./IssueList";
 
-export function VarietyDetail({
-  item,
-  dates,
-  activeDate,
-  onSelectDate,
-  issues,
-  onPlayIssue,
-}: {
-  item: LibraryItem;
-  dates: string[];
-  activeDate: string;
-  onSelectDate: (d: string) => void;
-  issues: VarietyIssueItem[];
-  onPlayIssue: (issue: VarietyIssueItem) => void;
-}) {
-  const artwork = useMediaArtwork({
-    mediaKind: "variety",
-    role: "work",
-    manualPoster: item.manual ? item.poster : undefined,
-    seriesPoster: item.poster,
-  });
-
+export function VarietyDetail(data: DetailProps) {
+  const [selected, select] = useState("全部");
+  const months = Array.from(new Set(data.episodes.flatMap(ep => ep.air ? [ep.air.slice(0, 7)] : []))).sort();
+  const active = months.length > 1 && months.includes(selected) ? selected : "全部";
+  const episodes = active === "全部" ? data.episodes : data.episodes.filter(ep => ep.air?.startsWith(active));
+  const changeMonth = (month: string) => {
+    select(month);
+    if (month === "全部") return;
+    const available = data.episodes.filter(ep => ep.air?.startsWith(month) && ep.file);
+    const first = available[0]?.file;
+    if (first && !available.some(ep => ep.file === data.current)) data.onSelect(join(data.dir, first));
+  };
   return (
-    <div className="space-y-4">
-      <Hero
-        title={item.title}
-        kindLabel="综艺"
-        metaLine={[item.year, item.region].filter(Boolean).join(" · ")}
-        rating={item.rating}
-        overview={item.overview}
-        poster={artwork}
-      />
-      <DateSelector dates={dates} activeDate={activeDate} onSelect={onSelectDate} />
-      <IssueList issues={issues} backdrop={item.backdrop} onPlayIssue={onPlayIssue} />
+    <div className="space-y-3">
+      {months.length > 1 && <DateSelector dates={["全部", ...months]} activeDate={active} onSelect={changeMonth} />}
+      <Episodes key={active} data={{ ...data, episodes }} kind="variety" unit="期" role="issue" />
     </div>
   );
 }

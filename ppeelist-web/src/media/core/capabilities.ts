@@ -51,6 +51,15 @@ const CAPABILITIES: Record<MediaKind, MediaCapabilities> = {
   },
 };
 
-export function capabilitiesFor(kind: MediaKind): MediaCapabilities {
-  return CAPABILITIES[kind];
+// TMDB's movie/tv format owns playback. Category owns the labels and filters.
+export function capabilitiesFor(kind: MediaKind, format?: "movie" | "tv"): MediaCapabilities {
+  const defaults = CAPABILITIES[kind];
+  if (!format || kind === "collection") return defaults;
+  return {
+    ...defaults,
+    hasVersions: format === "movie",
+    hasSeasons: format === "tv",
+    hasIssueDates: format === "tv" && defaults.hasIssueDates,
+    hasAbsoluteEpisodes: format === "tv" && defaults.hasAbsoluteEpisodes,
+  };
 }

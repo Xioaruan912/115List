@@ -10,13 +10,15 @@ import { Select } from "./Select";
 const pageSize = 12;
 const filters = ["全部", "未看完", "缺集"] as const;
 
-export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, mediaKind = "series", onFind, onPlay }: {
+export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, mediaKind = "series", unit = "集", role = "episode", onFind, onPlay }: {
   episodes: SeriesEpisode[];
   dir: string;
   current?: string;
   canFind: boolean;
   backdrop?: string;
   mediaKind?: MediaKind;
+  unit?: "期" | "集";
+  role?: "issue" | "episode";
   onFind: (number: number) => void;
   onPlay: (file: string) => void;
 }) {
@@ -38,37 +40,37 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
   const index = Math.max(0, Math.min(pages - 1, page ?? Math.floor(selected / pageSize)));
 
   return (
-    <section aria-label="剧集列表" className="space-y-3">
+    <section aria-label={unit === "期" ? "节目列表" : "剧集列表"} className="space-y-3">
       <div className="episode-tools flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5">
-          <h3>{mediaKind === "variety" ? "选期" : "选集"}</h3>
+          <h3>{"选" + unit}</h3>
           {pages > 1 && (
             <Select
               variant="pill"
-              label="集数范围"
+              label={unit + "数范围"}
               value={String(index)}
               width={168}
               className="h-9 rounded-[10px] bg-surface px-3 text-[13px] font-medium text-ink hairline"
               onChange={v => setPage(Number(v))}
               options={Array.from({ length: pages }, (_, i) => [
                 String(i),
-                `第 ${results[i * pageSize].ep.episode} - ${results[Math.min((i + 1) * pageSize, results.length) - 1].ep.episode} 集`,
+                `第 ${results[i * pageSize].ep.episode} - ${results[Math.min((i + 1) * pageSize, results.length) - 1].ep.episode} ${unit}`,
               ] as const)}
             />
           )}
         </div>
-        <div role="group" aria-label="剧集筛选" className="flex gap-1 rounded-[11px] bg-surface p-1 hairline sm:ml-auto">
+        <div role="group" aria-label={unit === "期" ? "节目筛选" : "剧集筛选"} className="flex gap-1 rounded-[11px] bg-surface p-1 hairline sm:ml-auto">
           {filters.map(label => (
             <button key={label} type="button" aria-pressed={filter === label}
               onClick={() => { setFilter(label); setPage(null); }}
               className="h-8 rounded-[8px] px-3 text-[13px] text-muted transition-colors touch:h-10 aria-pressed:bg-raised aria-pressed:font-medium aria-pressed:text-ink aria-pressed:shadow-xs">
-              {label} <span className="tabular">{groups[label].length}</span>
+              {label === "缺集" ? "缺" + unit : label} <span className="tabular">{groups[label].length}</span>
             </button>
           ))}
         </div>
       </div>
       {!results.length && <p role="status" className="py-5 text-center text-sm text-muted">
-        {filter === "缺集" ? "本季暂无缺集" : "没有未看完的已入库剧集"}
+        {filter === "缺集" ? "本季暂无缺" + unit : "没有未看完的已入库内容"}
       </p>}
       <div key={filter + index} className="episode-grid grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
         {results.slice(index * pageSize, (index + 1) * pageSize).map(({ ep, seen, upcoming }, i) => {
@@ -76,7 +78,7 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
           const active = !!ep.file && ep.file === current;
           const art = resolveArtwork({
             mediaKind,
-            role: mediaKind === "variety" ? "issue" : "episode",
+            role,
             episodeStill: ep.still,
             issueStill: ep.still,
             seriesBackdrop: backdrop,
@@ -84,7 +86,7 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
           });
           const thumbSrc = art.src;
           return (
-            <button key={ep.episode} type="button" disabled={!ep.file && !search}
+            <button key={ep.file || [ep.episode, ep.air, ep.name].join(":")} type="button" disabled={!ep.file && !search}
               style={{ animationDelay: i * 24 + "ms" }} aria-current={active || undefined}
               className="episode-row group flex min-w-0 items-center gap-3 rounded-[14px] bg-surface p-2 text-left hairline transition-colors hover:bg-[var(--hover)] disabled:opacity-65"
               onClick={() => ep.file ? onPlay(ep.file) : search && onFind(ep.episode)}>
@@ -106,11 +108,11 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
                 {seen > 0 && <span className="absolute inset-x-0 bottom-0 h-1 origin-left bg-accent" style={{ transform: "scaleX(" + Math.min(1, seen) + ")" }} />}
               </span>
               <span className="min-w-0 flex-1">
-                <span className={`block truncate text-[14px] font-medium ${active ? "text-accent-text" : "text-ink"}`}>{ep.name || "第 " + ep.episode + " 集"}</span>
+                <span className={`block truncate text-[14px] font-medium ${active ? "text-accent-text" : "text-ink"}`}>{ep.name || "第 " + ep.episode + " " + unit}</span>
                 <span className="mt-1 flex items-center gap-2 text-[12.5px] text-muted tabular">
-                  {ep.name && <span>第 {ep.episode} 集</span>}
+                  {ep.name && <span>第 {ep.episode} {unit}</span>}
                   {ep.file ? seen >= 1 ? "已看完" : seen > 0 ? Math.round(seen * 100) + "%" : ep.runtime ? ep.runtime + " 分钟" : "未看"
-                    : upcoming ? ep.air + " 播出" : search ? "找本集" : "未下载"}
+                    : upcoming ? ep.air + " 播出" : search ? "找本" + unit : "未下载"}
                 </span>
               </span>
               <span className="mr-1.5 shrink-0 text-muted group-aria-current:text-accent-text">

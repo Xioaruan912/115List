@@ -1,3 +1,4 @@
+import { danmakuApi } from "../../api/danmaku";
 import type { MediaKind } from "../core/types";
 
 export interface DanmakuMatchParams {
@@ -15,5 +16,16 @@ export function buildDanmakuParams(params: DanmakuMatchParams): DanmakuMatchPara
     tmdbId: params.tmdbId,
     season: params.mediaKind === "movie" ? undefined : params.season,
     episode: params.mediaKind === "movie" ? undefined : params.episode,
+  };
+}
+
+// Keep the real file path as the server-side match key. Sidecar-only sessions
+// must not perform remote matching, search or binding.
+export function remoteDanmaku(path: string, password: string, sensitive: boolean) {
+  if (sensitive || !path) return null;
+  return {
+    match: (signal: AbortSignal) => danmakuApi.match(path, password, signal),
+    search: (query: string) => danmakuApi.search(path, password, query.trim()),
+    bind: (key: string) => danmakuApi.comments(path, password, key, true),
   };
 }

@@ -143,14 +143,14 @@ it("renders studio strip, studio filmography wall, director/cast strip, person f
 });
 
 const show: LibraryItem = { ...baseItem, kind: "tv", path: "/影视库/某剧", title: "某剧" };
-function mountSeries() {
+function mountSeries(cat: LibraryItem["cat"] = "tv") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(<QueryClientProvider client={client}>
-    <CinemaDetailSheet target={{ kind: "item", item: show }} allItems={[show]} onClose={vi.fn()} onOpenDir={vi.fn()} />
+    <CinemaDetailSheet target={{ kind: "item", item: { ...show, cat } }} allItems={[show]} onClose={vi.fn()} onOpenDir={vi.fn()} />
   </QueryClientProvider>);
 }
 
-it("keeps season controls and sends the selected file to every playback entry", async () => {
+it.each(["tv", "anime", "documentary"] as const)("keeps %s season controls and sends the selected file to every playback entry", async cat => {
   const { series } = await import("../api/series");
   const { useUi } = await import("../stores/ui");
   const openViewer = vi.spyOn(useUi.getState(), "openViewer").mockImplementation(() => {});
@@ -164,7 +164,7 @@ it("keeps season controls and sends the selected file to every playback entry", 
       episodes: season ? [{ episode: 1 }, { episode: 2, file: "02.mkv" }, { episode: 3, file: "03.mkv" }] : [],
     } };
   });
-  mountSeries();
+  mountSeries(cat);
   const episode = await screen.findByLabelText("选择集数");
   expect(episode.getAttribute("data-value")).toBe("/影视库/某剧/季一/02.mkv");
   fireEvent.click(screen.getByLabelText("选择季"));
@@ -209,7 +209,7 @@ it("shows one inline failure and clears it on successful retry", async () => {
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
-it("passes the selected movie version to subtitles and both playback actions", async () => {
+it.each(["movie", "anime", "documentary"] as const)("passes the selected %s film version to subtitles and both playback actions", async cat => {
   const { series } = await import("../api/series");
   const { listDir } = await import("../api/fs");
   const { useUi } = await import("../stores/ui");
@@ -224,7 +224,7 @@ it("passes the selected movie version to subtitles and both playback actions", a
   });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(<QueryClientProvider client={client}>
-    <CinemaDetailSheet target={{ kind: "item", item: baseItem }} allItems={[baseItem]} onClose={vi.fn()} onOpenDir={vi.fn()} />
+    <CinemaDetailSheet target={{ kind: "item", item: { ...baseItem, cat } }} allItems={[baseItem]} onClose={vi.fn()} onOpenDir={vi.fn()} />
   </QueryClientProvider>);
   fireEvent.click(await screen.findByText("HD.mkv"));
   expect(screen.getByText("HD.mkv").closest("button")?.getAttribute("aria-pressed")).toBe("true");
@@ -265,4 +265,33 @@ it("shows play CTA without a white skeleton while listing is pending and opens v
   resolveDir({ content: [{ name: "Spider-Man.2019.mkv", is_dir: false, size: 4096 }] });
   await waitFor(() => expect(viewer).toHaveBeenCalledWith(baseItem.path, "Spider-Man.2019.mkv", null));
   viewer.mockRestore();
+});
+
+it("keeps the variety month, quick selector and subtitle target in sync", async () => {
+  const { series } = await import("../api/series");
+  vi.mocked(series).mockResolvedValue({ series: {
+    base: show, subject: show, season: 1, root: "", extra: null, seasons: [],
+    episodes: [
+      { episode: 1, air: "2024-01-01", file: "01.mkv" },
+      { episode: 2, air: "2024-02-01", file: "02.mkv" },
+    ],
+  } });
+  mountSeries("variety");
+  fireEvent.click(await screen.findByRole("button", { name: "2024-02" }));
+  expect(screen.getByLabelText("选择期数").getAttribute("data-value")).toBe(show.path + "/02.mkv");
+  expect(screen.getByRole("button", { name: "2024-02" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText("选期")).toBeTruthy();
+  expect(screen.queryByText("选集")).toBeNull();
+});
+
+it("opens the right format when a collection contains equal movie and TV IDs", async () => {
+  const { series } = await import("../api/series");
+  vi.mocked(series).mockResolvedValue({ series: null });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}>
+    <CinemaDetailSheet target={{ kind: "collection", name: "作品集", members: [baseItem, show] }}
+      allItems={[baseItem, show]} onClose={vi.fn()} onOpenDir={vi.fn()} />
+  </QueryClientProvider>);
+  fireEvent.click(await screen.findByText(show.title));
+  expect(await screen.findByRole("heading", { name: show.title })).toBeTruthy();
 });

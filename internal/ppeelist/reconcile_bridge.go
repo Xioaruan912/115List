@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	stdpath "path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -98,7 +97,9 @@ func (t *TMDB) buildReviewLocked() ReviewSummary {
 			}
 		case role == core.RoleEpisode && none:
 			cat = "unrecognized_episode"
-		case none:
+		case none && role == core.RoleSeason:
+			cat = "season_conflict"
+		case none && core.PolicyFor(role, 100).ReportUnmatchedWork:
 			cat = "unmatched_work"
 		}
 		if cat == "" {
@@ -218,7 +219,8 @@ func (t *TMDB) Reconcile(dryRun bool) (*service.ReconcileReport, error) {
 		}
 	}
 
-	// Sync any manual entries from t.entries missing from t.index (e.g. Dir == "").
+	// Reuse unique, already indexed names only. Keep unresolved v1 choices unbound.
+	synced := false
 	if !dryRun {
 		for _, entry := range t.entries {
 			if entry == nil || !entry.Manual || entry.Name == "" {
@@ -229,7 +231,7 @@ func (t *TMDB) Reconcile(dryRun bool) (*service.ReconcileReport, error) {
 				found := ""
 				multi := false
 				nameIdx.Walk(func(d string, entries []NameEntry) {
-					if multi || classifier.HasAuxAncestor(d) {
+					if multi || !t.coversLocked(d) || classifier.HasAuxAncestor(d) {
 						return
 					}
 					for _, ne := range entries {
@@ -244,12 +246,22 @@ func (t *TMDB) Reconcile(dryRun bool) (*service.ReconcileReport, error) {
 					}
 				})
 				if !multi && found != "" {
+					if t.index.Get(core.SpaceOrdinary, found, entry.Name) != nil {
+						continue
+					}
+					if marker := t.index.Get(core.SpaceOrdinary, "/", entry.Name); marker != nil && marker.Manual && marker.Reason == "manual-sync" {
+						if marker.ID != entry.ID || marker.Kind != entry.Kind {
+							continue
+						}
+						t.index.Delete(core.SpaceOrdinary, "/", entry.Name, false)
+					}
 					dir = found
 					entry.Dir = dir
 				}
 			}
-			if t.index.Get(core.SpaceOrdinary, dir, entry.Name) == nil {
+			if dir != "" && t.index.Get(core.SpaceOrdinary, dir, entry.Name) == nil {
 				t.storeEntryLocked(dir, entry.Name, entry, "", "", core.SourceManual, 100, "manual-sync")
+				synced = true
 			}
 		}
 	}
@@ -278,7 +290,7 @@ func (t *TMDB) Reconcile(dryRun bool) (*service.ReconcileReport, error) {
 			found := ""
 			multi := false
 			nameIdx.Walk(func(dir string, entries []NameEntry) {
-				if multi || classifier.HasAuxAncestor(dir) {
+				if multi || !t.coversLocked(dir) || classifier.HasAuxAncestor(dir) {
 					return
 				}
 				for _, e := range entries {
@@ -304,7 +316,7 @@ func (t *TMDB) Reconcile(dryRun bool) (*service.ReconcileReport, error) {
 			switch act.Action {
 			case "purge_aux", "reclassify_collection":
 				delete(t.byPath, act.Key)
-				if e := t.entries[Key(act.Name)]; e != nil && !e.Manual && (e.Dir == act.Dir || act.Action == "purge_aux") {
+				if e := t.entries[Key(act.Name)]; e != nil && !e.Manual && e.Dir == act.Dir {
 					delete(t.entries, Key(act.Name))
 				}
 			case "clear_false_inheritance":
@@ -339,13 +351,18 @@ func (t *TMDB) Reconcile(dryRun bool) (*service.ReconcileReport, error) {
 	t.mu.Unlock()
 
 	if !dryRun {
+		if rep.Touched > 0 || synced {
+			if err := t.index.SaveNow(); err != nil {
+				return rep, err
+			}
+		}
 		if t.dir != "" {
 			if raw, err := json.MarshalIndent(rep, "", "  "); err == nil {
 				_ = os.MkdirAll(t.dir, 0o700)
 				_ = os.WriteFile(filepath.Join(t.dir, "reconcile_report.json"), raw, 0o600)
 			}
 		}
-		if rep.Touched > 0 {
+		if rep.Touched > 0 || synced {
 			t.save()
 		}
 	}
@@ -387,6 +404,9 @@ func (t *TMDB) ResolveReview(ctx context.Context, req ResolveRequest) (int, erro
 		t.mu.Lock()
 		t.ensureIndexLocked()
 		for _, target := range req.Targets {
+			if old := t.index.Get(core.SpaceOrdinary, target.Dir, target.Name); old != nil && old.Manual && old.ID > 0 {
+				continue
+			}
 			pk := core.InstanceKey(core.SpaceOrdinary, target.Dir, target.Name)
 			delete(t.byPath, pk)
 			if e := t.entries[Key(target.Name)]; e != nil && !e.Manual && e.Dir == target.Dir {
@@ -418,6 +438,9 @@ func (t *TMDB) ResolveReview(ctx context.Context, req ResolveRequest) (int, erro
 		t.ensureIndexLocked()
 		for _, target := range req.Targets {
 			rec := t.index.Get(core.SpaceOrdinary, target.Dir, target.Name)
+			if rec != nil && rec.Manual {
+				continue
+			}
 			if rec == nil {
 				rec = &repository.InstanceRecord{
 					Space:     core.SpaceOrdinary,
@@ -428,6 +451,11 @@ func (t *TMDB) ResolveReview(ctx context.Context, req ResolveRequest) (int, erro
 					None:      true,
 					At:        time.Now().Unix(),
 				}
+			}
+			if !ignored && rec.Ignored && !rec.Manual {
+				t.index.Delete(core.SpaceOrdinary, target.Dir, target.Name, false)
+				updated++
+				continue
 			}
 			rec.Ignored = ignored
 			rec.Source = core.SourceManual
@@ -446,6 +474,9 @@ func (t *TMDB) ResolveReview(ctx context.Context, req ResolveRequest) (int, erro
 		t.mu.Lock()
 		t.ensureIndexLocked()
 		for _, target := range req.Targets {
+			if rec := t.index.Get(core.SpaceOrdinary, target.Dir, target.Name); rec != nil && rec.Manual {
+				continue
+			}
 			delete(t.byPath, core.InstanceKey(core.SpaceOrdinary, target.Dir, target.Name))
 			if e := t.entries[Key(target.Name)]; e != nil && !e.Manual && e.Dir == target.Dir {
 				delete(t.entries, Key(target.Name))
@@ -455,7 +486,18 @@ func (t *TMDB) ResolveReview(ctx context.Context, req ResolveRequest) (int, erro
 		}
 		t.mu.Unlock()
 		t.save()
+		for _, target := range req.Targets {
+			t.Lookup(target.Dir, []string{target.Name})
+		}
 	}
-	_ = stdpath.Clean
+	if updated > 0 {
+		t.mu.Lock()
+		t.ensureIndexLocked()
+		idx := t.index
+		t.mu.Unlock()
+		if err := idx.SaveNow(); err != nil {
+			return updated, err
+		}
+	}
 	return updated, nil
 }

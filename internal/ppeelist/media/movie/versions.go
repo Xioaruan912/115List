@@ -37,3 +37,23 @@ func FormatEditionSuffix(tags []string) string {
 	}
 	return "[" + strings.Join(tags, " ") + "]"
 }
+
+// VersionLabel only substitutes edition metadata when it distinguishes all copies.
+func VersionLabel(names []string, i int, fallback string) string {
+	if !strings.HasPrefix(fallback, "版本") {
+		return fallback
+	}
+	seen := map[string]bool{}
+	var label string
+	for j, n := range names {
+		tags := strings.Join(ExtractVersions(n), " ")
+		if tags == "" || seen[tags] {
+			return fallback
+		}
+		seen[tags] = true
+		if i == j {
+			label = tags
+		}
+	}
+	return label
+}

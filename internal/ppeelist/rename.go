@@ -14,11 +14,9 @@ import (
 	"unicode"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/anime"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/classifier"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/core"
-	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/documentary"
-	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/movie"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/series"
-	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/variety"
 )
 
 // Renaming a folder's videos after TMDB, so a library reads the same way
@@ -89,19 +87,17 @@ type RenameInherit struct {
 }
 
 var (
-	mediaExt    = regexp.MustCompile(`(?i)\.(mp4|mkv|avi|mov|wmv|flv|ts|m2ts|rmvb|webm|m4v|iso|mpg|mpeg|vob)$`)
+	mediaExt    = classifier.MediaExtRe
 	subtitleExt = regexp.MustCompile(`(?i)\.(srt|ass|ssa|vtt|sub|idx|sup|nfo)$`)
 	badChars    = regexp.MustCompile(`[/\\:*?"<>|\x00-\x1f]+`)
 
-	epSxxEyy    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,4})(?:[^0-9]|$)`)
-	epSeasonNum = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})(?:[._]|\s+-\s+)(\d{1,3})(?:v\d)?(?:$|[\s._\-\[\]()（）【】])`)
-	epCN        = regexp.MustCompile(`第\s*(\d{1,4}|[一二三四五六七八九十百]{1,4})\s*[集话話]`)
-	epTag       = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:ep?|episode)[ ._-]?(\d{1,4})(?:[^0-9]|$)`)
-	epBracket   = regexp.MustCompile(`[\[【(（]\s*(\d{1,4})(?:v\d)?\s*(?:END|完)?\s*[\]】)）]`)
-	epDash      = regexp.MustCompile(`\s-\s(\d{1,4})(?:v\d)?(?:\s|$|[\[(.])`)
-	epBare      = regexp.MustCompile(`^(\d{1,4})$`)
-	epLead      = regexp.MustCompile(`^0*(\d{1,3})(?:[._\-\s]+|$)`)
-	epTail      = regexp.MustCompile(`(?:^|[\s._\-])(\d{1,3})$`)
+	epSxxEyy    = classifier.EpSxxEyyRe
+	epSeasonNum = classifier.EpSeasonNumRe
+	epCN        = classifier.EpCNRe
+	epTag       = classifier.EpTagRe
+	epBracket   = classifier.EpBracketRe
+	epDash      = classifier.EpDashRe
+	epBare      = classifier.EpBareRe
 	// TMDB's stand-in for an episode with no title yet ("第 1 集", "Episode 1"): not worth a file name.
 	placeholderTitle = regexp.MustCompile(`(?i)^(?:第\s*\d+\s*[集话話]|episode\s*\d+|ep\.?\s*\d+)$`)
 	resolutionTag    = regexp.MustCompile(`(?i)\b(?:4320|2160|1440|1080|720|576|480)[pi]\b|\b[48]k\b`)
@@ -114,7 +110,6 @@ var (
 	// leftover (".x.mkv.baiduyun.uploading.cfg").
 	knownAd = regexp.MustCompile(`(?i)^(?:rarbg|rartv)\.(?:txt|url)$`)
 	junkAny = regexp.MustCompile(`(?i)^_{3,}padding_file|\.(?:uploading|downloading)\.cfg$|\.(?:!qb|bc!|aria2|torrent)$|^(?:thumbs\.db|desktop\.ini|\.ds_store)$`)
-	notEp   = regexp.MustCompile(`(?i)\b\d{3,4}p\b|[xh]\.?26[45]|\b(?:19|20)\d{2}\b|\b\d+bit\b|\bddp?\d\.\d\b|\b[257]\.1\b`)
 )
 
 // A release site's own ad, by its name: "更多电视剧集下载请访问 高清剧集网官网（www.DDHDTV.com）.png",
@@ -265,7 +260,7 @@ func (t *TMDB) isRoot(dir string) bool {
 var collectionSuffix = regexp.MustCompile(`(?i)\s*(?:[（(]?系列[）)]?|collection)\s*$`)
 
 // extrasFolder: a release's bonus or subtitle folders, no episodes of the series.
-var extrasFolder = regexp.MustCompile(`(?i)^(?:subs?|subtitles?|字幕|外挂字幕|中字字幕|pv|pvs|sp|specials?|extras?|bonus|featurettes?|ncop|nced|ncop[&+ ]?nced|menu|menus|cds?|scans?|artwork|trailers?|previews?|samples?|screenshots?|screens?|特典|映像特典|花絮|预告|菜单|音楽|音乐)$`)
+var extrasFolder = classifier.AuxDirExactRe
 
 // IsSpecialsFolder reports whether a folder name explicitly denotes Season 0 / Specials.
 func IsSpecialsFolder(name string) bool {
@@ -299,69 +294,17 @@ func localEpisodeTitle(name string, season, episode int) string {
 	if rest == "" || placeholderTitle.MatchString(rest) || releaseTail.MatchString(rest) {
 		return ""
 	}
-	if ep := anime.ParseAbsoluteEpisode(name); ep > 0 {
-		_ = documentary.Parse(name)
-	}
-	_ = movie.ExtractVersions(name)
-	if rest != "" {
-		return SafeName(rest)
-	}
-	if m := variety.ParseIssue(name); m.IssueDate != "" || m.PartLabel != "" {
-		return SafeName(variety.DisplayLabel(m))
-	}
-	return ""
+	return SafeName(rest)
 }
 
 // ParseEpisode reads a season and an episode number from a video name (season 0
 // when the name does not say). It ignores resolutions, codecs and years.
-func ParseEpisode(name string) (season, episode int) {
-	base := mediaExt.ReplaceAllString(strings.TrimSpace(name), "")
-	if m := epSxxEyy.FindStringSubmatch(base); m != nil {
-		season, _ = strconv.Atoi(m[1])
-		episode, _ = strconv.Atoi(m[2])
-		return season, episode
+func ParseEpisode(name string) (int, int) {
+	if classifier.FansubEpisode(name) {
+		p := anime.Parse(name)
+		return p.Season, p.AbsoluteEpisode
 	}
-	if m := epSeasonNum.FindStringSubmatch(base); m != nil {
-		season, _ = strconv.Atoi(m[1])
-		episode, _ = strconv.Atoi(m[2])
-		switch episode {
-		case 264, 265, 360, 480, 576, 720:
-		default:
-			if season > 0 && episode > 0 {
-				return season, episode
-			}
-		}
-	}
-	if m := epCN.FindStringSubmatch(base); m != nil {
-		return SeasonOf(base), cnNumber(m[1])
-	}
-	clean := notEp.ReplaceAllString(base, " ")
-	for _, re := range []*regexp.Regexp{epTag, epBracket, epDash} {
-		if m := re.FindStringSubmatch(clean); m != nil {
-			n, _ := strconv.Atoi(m[1])
-			return SeasonOf(base), n
-		}
-	}
-	trimmed := strings.TrimSpace(brackets.ReplaceAllString(clean, " "))
-	if m := epBare.FindStringSubmatch(trimmed); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		return 0, n
-	}
-	if m := epLead.FindStringSubmatch(trimmed); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		switch n {
-		case 264, 265, 360, 480, 576, 720:
-		default:
-			if n > 0 {
-				return SeasonOf(base), n
-			}
-		}
-	}
-	if m := epTail.FindStringSubmatch(trimmed); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		return SeasonOf(base), n
-	}
-	return 0, 0
+	return series.ParseEpisode(name)
 }
 
 // SafeName makes a title usable as a file name on any drive.
@@ -519,16 +462,31 @@ func (t *TMDB) EpisodeStills(ctx context.Context, dir string, names []string) ma
 
 // resolve answers a name from the store, or looks it up now and stores it.
 func (t *TMDB) resolve(ctx context.Context, name, in string) (*Poster, error) {
+	plan := t.recognition(in, name)
 	t.mu.Lock()
+	blocked := t.blockedLocked(in, name)
 	entry := t.entryAtLocked(in, name)
 	// Kept: a choice made by hand, or a match found by the current rules. A
 	// match found by older rules is looked up again (it may have been wrong).
 	stray := t.strayLocked(in, name, entry)
 	t.mu.Unlock()
+	if blocked {
+		return &Poster{None: true}, nil
+	}
+	if !plan.Policy.AllowWorkPosterLookup && (entry == nil || !entry.Manual) {
+		if p := t.EpisodeSeries(in, name); p != nil {
+			return p, nil
+		}
+		return &Poster{None: true}, nil
+	}
 	if entry != nil && !stray && (entry.Manual || !entry.None && entry.Rev >= cleanerRev) {
 		return entry, nil
 	}
-	p, err := t.lookupIn(ctx, name, in)
+	query := name
+	if title, _, _, _ := CleanName(name); title == "" && SeasonOf(name) > 0 && in != "/" {
+		query = pathBase(in) + " " + name
+	}
+	p, err := t.lookupIn(ctx, query, in)
 	if err != nil {
 		return nil, err
 	}
@@ -545,27 +503,23 @@ func (t *TMDB) resolve(ctx context.Context, name, in string) (*Poster, error) {
 // are stored like background ones.
 func (t *TMDB) subjectOf(ctx context.Context, dir string, entries []RenameEntry) (*Poster, error) {
 	folder := pathBase(dir)
-	look := folder
-	if query, _, _, _ := CleanName(folder); query == "" && SeasonOf(folder) > 0 {
-		look = pathBase(stdpath.Dir(dir)) + " " + folder
-	}
-	p, err := t.resolve(ctx, look, stdpath.Dir(dir))
+	p, err := t.resolve(ctx, folder, stdpath.Dir(dir))
 	if err != nil {
 		return nil, err
 	}
-	if !p.None {
+	if !p.None || p.Manual || t.recognition(stdpath.Dir(dir), folder).Classification.Role == core.RoleEpisode {
 		return p, nil
 	}
 	// A release's own folder ("[DBD-Raws][黑色五叶草][001-170TV全集+特别篇][1080P]…"):
 	// the title sits in one of its brackets.
-	if q := bracketTitle(folder); q != "" && Key(q) != Key(look) {
+	if q := bracketTitle(folder); q != "" && Key(q) != Key(folder) {
 		if qp, qerr := t.lookup(ctx, q); qerr == nil && !qp.None {
 			// Kept as this folder's own record: one named by the bare title would
 			// be taken for the series' own folder in the library.
 			qp.Name, qp.Dir = folder, stdpath.Dir(dir)
 			t.mu.Lock()
-			if cur := t.entries[Key(folder)]; cur == nil || cur.None {
-				t.entries[Key(folder)] = qp
+			if cur := t.entryAtLocked(qp.Dir, folder); cur == nil || cur.None {
+				t.storeEntryLocked(qp.Dir, folder, qp, "", "", core.SourceAuto, 80, "bracket-title")
 			}
 			t.mu.Unlock()
 			t.save()
@@ -604,6 +558,18 @@ func (t *TMDB) subjectOf(ctx context.Context, dir string, entries []RenameEntry)
 	return p, nil
 }
 
+// videoBatch shares only the inputs and output mappings needed by both planners.
+// Subtitle pairing, sidecar moves and collision checks stay in PlanRenameIn.
+type videoBatch struct {
+	base, subject *Poster
+	title         string
+	entries       []RenameEntry
+	videos        []string
+	plan          *RenamePlan
+	newBase, into map[string]string
+	add           func(RenameItem)
+}
+
 // PlanRename proposes TMDB names for a folder's videos, their subtitles and the
 // folder itself. dir is the folder's real path; entries are its contents.
 // season > 0 names the season by hand (the plan's season picker); 0 reads it
@@ -622,6 +588,9 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
+	if t.reviewExcluded(dir) {
+		return &RenamePlan{Need: "confirm"}, nil
+	}
 	subject, err := t.subjectOf(ctx, dir, entries)
 	if err != nil {
 		return nil, err
@@ -754,403 +723,14 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 	}
 
 	folderSeason, seasonYear := 0, 0
+	batch := videoBatch{base: base, subject: subject, title: title, entries: entries, videos: videos, plan: plan, newBase: newBase, into: into, add: add}
 	if subject.Kind == "tv" {
-		// Which season: chosen by hand, the folder's name ("第五季", "Season 2"),
-		// the folder's own poster, then the folder above.
-		switch {
-		case season > 0:
-			folderSeason = season
-		case SeasonOf(folder) > 0:
-			folderSeason = SeasonOf(folder)
-		case ownSeason && subject.Season > 0:
-			folderSeason = subject.Season
-		case inherit != nil && inherit.Season > 0:
-			folderSeason = inherit.Season
-		}
-		// The videos themselves name one season ("… S01E170 …"): the folder is
-		// that season, whatever its own name says.
-		if folderSeason == 0 {
-			one := 0
-			for _, v := range videos {
-				s, _ := ParseEpisode(v)
-				if s == 0 {
-					continue
-				}
-				if one == 0 {
-					one = s
-				} else if one != s {
-					one = -1
-					break
-				}
-			}
-			if one > 0 {
-				folderSeason = one
-			}
-		}
-		// A folder that is one season decides the season, even over "S01E05" in
-		// a file name: names given under a wrong season must be fixable.
-		anthology := false // set below: TMDB has one season, the release counts another
-		seasonOf := func(s int) int {
-			switch {
-			case folderSeason > 0:
-				return folderSeason
-			case anthology && s > 1:
-				return 1
-			case s > 0:
-				return s
-			}
-			return 1
-		}
-		// Episode counts turn absolute numbering (S2 starting at 29) into
-		// numbering within the season.
-		counts := map[int]int{}
-		years := map[int]int{}
-		last := 0
-		if seasons, err := t.Seasons(ctx, subject.ID); err == nil {
-			for _, s := range seasons {
-				counts[s.Season] = s.Episodes
-				years[s.Season] = s.Year
-				if s.Season > last {
-					last = s.Season
-				}
-			}
-		}
-		// A series TMDB has as one season that a release numbers as another: an
-		// anthology's seasons as separate series ("Monster.2022.S02E01" is
-		// 怪物：梅内德斯兄弟的故事, one season of 9 on TMDB). Its only season,
-		// when the episode numbers fit inside it.
-		if last == 1 && counts[1] > 0 {
-			named, top := 0, 0
-			for _, v := range videos {
-				s, ep := ParseEpisode(v)
-				if s > named {
-					named = s
-				}
-				if ep > top {
-					top = ep
-				}
-			}
-			if top > 0 && top <= counts[1] && (folderSeason > 1 || named > 1) {
-				anthology = true
-				if folderSeason > 1 {
-					folderSeason = 1
-				}
-			}
-		}
-		// Nothing names the season, the files do not either, and their numbers
-		// fit inside the first season (so they are not counted on from it): with
-		// several seasons this could be any of them. Wait for the person —
-		// unless the folder holds the whole first season ("001-170全集").
-		if folderSeason == 0 && seasonsWithEpisodes(counts) > 1 {
-			named, top := false, 0
-			seen := map[int]bool{}
-			for _, v := range videos {
-				s, ep := ParseEpisode(v)
-				if s > 0 {
-					named = true
-				}
-				if ep > top {
-					top = ep
-				}
-				if ep > 0 && ep <= counts[1] {
-					seen[ep] = true
-				}
-			}
-			if !named && counts[1] > 0 && top == counts[1] && len(seen)*10 >= counts[1]*9 {
-				folderSeason = 1
-			} else if !named && top > 0 && top <= counts[1] {
-				plan.Need = "season"
-				for _, v := range videos {
-					plan.Items = append(plan.Items, RenameItem{Old: v, Kind: "video", Reason: "pick-season"})
-				}
-				return plan, nil
-			}
-		}
-		seasonYear = years[folderSeason]
-		titles := map[int]map[int]string{}
-		size := map[string]int64{}
-		for _, e := range entries {
-			size[e.Name] = e.Size
-		}
-		type episodeFile struct {
-			old     string
-			s, ep   int
-			name    string
-			version string
-		}
-		var found []*episodeFile
-		byEpisode := map[[2]int][]*episodeFile{}
-		numbered := 0
-		for _, v := range videos {
-			if _, ep := ParseEpisode(v); ep > 0 {
-				numbered++
-			}
-		}
-		for _, v := range videos {
-			s, ep := ParseEpisode(v)
-			if ep == 0 {
-				if numbered > 0 {
-					continue // a bonus beside the episodes ("…[特别篇]…"): it stays as it is
-				}
-				add(RenameItem{Old: v, Kind: "video", Reason: "no-episode"})
-				continue
-			}
-			s, ep = placeEpisode(counts, last, seasonOf(s), ep, s > 0)
-			if titles[s] == nil {
-				titles[s] = t.episodeTitles(ctx, subject.ID, s)
-			}
-			name := fmt.Sprintf("%s - S%02dE%02d", title, s, ep)
-			if et := SafeName(titles[s][ep]); et != "" && !placeholderTitle.MatchString(et) {
-				name += " - " + et
-			} else if lt := localEpisodeTitle(v, s, ep); lt != "" {
-				// TMDB has no name for it: the file's own name keeps its title
-				// ("…S01E100.100期特辑：诸神之战…" stays "… - 100期特辑：诸神之战").
-				name += " - " + lt
-			}
-			f := &episodeFile{old: v, s: s, ep: ep, name: name}
-			found = append(found, f)
-			byEpisode[[2]int{s, ep}] = append(byEpisode[[2]int{s, ep}], f)
-		}
-		// One episode in several files (a 14 GB remux beside a 2 GB encode):
-		// if all files already carry curated title + SxxEyy + release specs, keep them as-is;
-		// otherwise the largest takes the plain name, the others a version tag.
-		for _, group := range byEpisode {
-			if len(group) < 2 {
-				continue
-			}
-			allCurated := true
-			for _, f := range group {
-				if !isCuratedVersionName(f.old, title, 0) {
-					allCurated = false
-					break
-				}
-			}
-			if allCurated {
-				for _, f := range group {
-					f.name = strings.TrimSuffix(f.old, stdpath.Ext(f.old))
-					f.version = "curated"
-				}
-				continue
-			}
-			sort.SliceStable(group, func(i, j int) bool { return size[group[i].old] > size[group[j].old] })
-			names := make([]string, len(group))
-			for i, f := range group {
-				names[i] = f.old
-			}
-			for i, f := range group {
-				f.version = "main"
-				if i > 0 {
-					f.version = versionTag(names, i)
-					f.name += " - " + f.version
-				}
-			}
-		}
-		// A series' own folder holding seasons' folders beside loose episodes (a
-		// season of a one-season series came, then another): the loose ones go
-		// into their season's folder, so each season is one folder.
-		seasonDirs := map[int]string{}
-		for _, e := range entries {
-			if e.IsDir && !Skip(e.Name) {
-				if s := SeasonOf(e.Name); s > 0 && seasonDirs[s] == "" {
-					seasonDirs[s] = e.Name
-				}
-			}
-		}
-		// A series' own folder holding one season's episodes at its level ("请回答1988
-		// (2015)/请回答1988 - S01E01 - ….mkv"): they go into that season's folder.
-		seasonFolder := folderSeason > 0 && SeasonOf(folder) == 0 && len(seasonDirs) == 0 && !plan.Inherited
-		if seasonFolder {
-			for _, v := range videos {
-				if s, ep := ParseEpisode(v); ep > 0 && s > 0 && s != folderSeason {
-					seasonFolder = false // episodes of other seasons too: the folder is no season's
-					break
-				}
-			}
-		}
-		gather := (folderSeason == 0 && len(seasonDirs) > 0 && last > 1) || seasonFolder
-		for _, f := range found {
-			stem := strings.TrimSuffix(f.old, stdpath.Ext(f.old))
-			newBase[stem] = f.name
-			if f.version == "" || f.version == "main" {
-				episodeBase[[2]int{f.s, f.ep}] = f.name
-			}
-			item := RenameItem{Old: f.old, New: f.name + extOf(f.old), Kind: "video", Season: f.s, Episode: f.ep}
-			if gather && f.s > 0 {
-				// By the name its season's folder takes (整理 renames that folder first, deepest first).
-				item.Into = titleYear(title+" 第"+cnNumeral(f.s)+"季", firstYear(years[f.s], base.Year))
-				into[stem] = item.Into
-			}
-			if f.version != "" && f.version != "curated" {
-				item.Reason, item.Size = "version", size[f.old]
-			}
-			add(item)
+		folderSeason, seasonYear = t.planSeriesVideos(ctx, batch, folder, season, ownSeason, inherit, episodeBase)
+		if plan.Need == "season" {
+			return plan, nil
 		}
 	} else {
-		whole := titleYear(title, base.Year)
-		films := map[int]bool{}
-		filmTitles := map[int]string{}
-		size := map[string]int64{}
-		for _, e := range entries {
-			size[e.Name] = e.Size
-		}
-		type placed struct {
-			video, name, part, title string
-			id                       int
-		}
-		var list []placed
-		var unmatched []string
-		for i, v := range videos {
-			if len(videos) == 1 && !shelf {
-				list = append(list, placed{video: v, name: whole, title: title, id: subject.ID})
-				continue
-			}
-			// Several films in one folder ("大话西游之大圣娶亲 - CD1.iso" next to
-			// "唐伯虎点秋香.iso"): each video by its own name, parts by theirs without the part.
-			stem := mediaExt.ReplaceAllString(v, "")
-			part, look := "", v
-			if m := partTag.FindStringSubmatchIndex(stem); m != nil {
-				part = " - CD" + stem[m[2]:m[3]]
-				look = strings.TrimSpace(strings.Trim(stem[:m[0]]+" "+stem[m[1]:], " -_."))
-			}
-			var own *Poster
-			if i < 80 && !Skip(v) {
-				if fp, err := t.resolve(ctx, look, dir); err == nil && !fp.None && fp.Kind == "movie" {
-					own = fp
-				}
-			}
-			if own == nil && part != "" && !shelf {
-				own = subject // the folder's film in parts
-			}
-			if own == nil {
-				unmatched = append(unmatched, v)
-				continue
-			}
-			p := placed{video: v, name: titleYear(SafeName(own.Title), own.Year), title: SafeName(own.Title), part: part, id: own.ID}
-			if own == subject {
-				p.name, p.title = whole, title
-			}
-			list = append(list, p)
-		}
-		// "魔戒再现2.iso" found nothing (it searches like a sequel) beside a
-		// "魔戒再现1.iso" that did: its second disc.
-		for _, v := range unmatched {
-			stem := mediaExt.ReplaceAllString(v, "")
-			found := false
-			if strings.HasSuffix(stem, "2") {
-				for _, p := range list {
-					if mediaExt.ReplaceAllString(p.video, "") == stem[:len(stem)-1]+"1" && p.part == "" {
-						list = append(list, placed{video: v, name: p.name, title: p.title, id: p.id})
-						found = true
-						break
-					}
-				}
-			}
-			if !found {
-				add(RenameItem{Old: v, Kind: "video", Reason: "several"})
-			}
-		}
-		for _, p := range list {
-			films[p.id], filmTitles[p.id] = true, p.title
-		}
-		// Films in folders of their own beside the videos here, or only
-		// folders here: a series' folder ("招魂/招魂3 (2021)/"), not one film's.
-		dirs := 0
-		for _, e := range entries {
-			if e.IsDir && !Skip(e.Name) && SeasonOf(e.Name) == 0 {
-				dirs++
-			}
-		}
-		onlyDirs := len(videos) == 0 && dirs > 1
-		if dirs > 0 && (len(videos) > 0 || onlyDirs) && !shelf {
-			asked := 0
-			for _, e := range entries {
-				if !e.IsDir || Skip(e.Name) || SeasonOf(e.Name) > 0 || asked >= 12 {
-					continue
-				}
-				asked++
-				fp, err := t.resolve(ctx, e.Name, dir)
-				if err != nil || fp.None || fp.Kind != "movie" {
-					continue
-				}
-				if !onlyDirs && fp.ID != subject.ID && !t.sameCollection(ctx, subject.ID, fp.ID) {
-					continue // "花絮", a film's extras: no film of the series
-				}
-				films[fp.ID] = true
-				filmTitles[fp.ID] = SafeName(fp.Title)
-			}
-		}
-		multi = len(films) > 1 || onlyDirs || shelf
-		if multi {
-			seriesName, plan.SeriesFirst = t.seriesOf(ctx, filmTitles)
-		}
-		// One film in several files that are no parts (a 3D and a 4K disc): the
-		// largest takes the plain name, the others a version, for the person to confirm.
-		byFilm := map[string][]int{}
-		for i, p := range list {
-			key := fmt.Sprint(p.id, p.part)
-			byFilm[key] = append(byFilm[key], i)
-		}
-		version := make([]string, len(list))
-		for _, group := range byFilm {
-			if len(group) < 2 {
-				continue
-			}
-			allCurated := true
-			for _, at := range group {
-				if !isCuratedVersionName(list[at].video, list[at].title, base.Year) {
-					allCurated = false
-					break
-				}
-			}
-			if allCurated {
-				for _, at := range group {
-					list[at].name = strings.TrimSuffix(list[at].video, stdpath.Ext(list[at].video))
-					list[at].part = ""
-					version[at] = "curated"
-				}
-				continue
-			}
-			// "魔戒再现1.iso", "魔戒再现2.iso": the two discs of one film, parts.
-			if len(group) == 2 && list[group[0]].part == "" {
-				a, b := mediaExt.ReplaceAllString(list[group[0]].video, ""), mediaExt.ReplaceAllString(list[group[1]].video, "")
-				if a > b {
-					a, b = b, a
-					group[0], group[1] = group[1], group[0]
-				}
-				if len(a) == len(b) && strings.HasSuffix(a, "1") && strings.HasSuffix(b, "2") && a[:len(a)-1] == b[:len(b)-1] &&
-					!sequelTitle(a[:len(a)-1], list[group[0]].title) {
-					list[group[0]].part, list[group[1]].part = " - CD1", " - CD2"
-					continue
-				}
-			}
-			sort.SliceStable(group, func(a, b int) bool { return size[list[group[a]].video] > size[list[group[b]].video] })
-			names := make([]string, len(group))
-			for i, at := range group {
-				names[i] = list[at].video
-			}
-			for i, at := range group {
-				version[at] = "main"
-				if i > 0 {
-					version[at] = versionTag(names, i)
-				}
-			}
-		}
-		for i, p := range list {
-			name := p.name + p.part
-			if version[i] != "" && version[i] != "main" && version[i] != "curated" {
-				name += " - " + version[i]
-			}
-			item := RenameItem{Old: p.video, New: name + extOf(p.video), Kind: "video"}
-			if multi {
-				item.Into = p.name // each film of a folder of several in a folder of its own
-			}
-			if version[i] != "" && version[i] != "curated" {
-				item.Reason, item.Size = "version", size[p.video]
-			}
-			stem := strings.TrimSuffix(p.video, stdpath.Ext(p.video))
-			newBase[stem], into[stem] = name, item.Into
-			add(item)
-		}
+		multi, seriesName = t.planMovieVideos(ctx, batch, dir, shelf)
 	}
 
 	// Subtitles and .nfo files follow the video they are named after, keeping
@@ -1577,44 +1157,8 @@ func freeingFirst(plan *RenamePlan) {
 	})
 }
 
-// placeEpisode fits an episode number to TMDB's seasons. Fansubs often number
-// on from earlier seasons (S2 starting at 29), and TMDB sometimes files a new
-// "season" under the old one (Frieren's second cour is S01E29-38), so a number
-// that does not fit the named season is read as counted from the first one.
 func placeEpisode(counts map[int]int, last, season, ep int, explicit bool) (int, int) {
-	// A release that says its season but numbers the episode from the series'
-	// first episode ("黑色五叶草 Season 2 - 171", the 171st overall): inside
-	// that season the number is the one counted on from the seasons before it.
-	if n, ok := counts[season]; ok && n > 0 && season > 1 && ep > n {
-		before := 0
-		for s := 1; s < season; s++ {
-			before += counts[s]
-		}
-		if ep > before && ep-before <= n {
-			return season, ep - before
-		}
-	}
-	// A name that says its season and episode ("Friends.S04E24") means them,
-	// even past the season's count on TMDB (which merges some two-part
-	// episodes): only bare numbers are read as counted from the first season.
-	if explicit {
-		return season, ep
-	}
-	if n, ok := counts[season]; ok && (n == 0 || ep <= n) {
-		return season, ep
-	}
-	if len(counts) == 0 {
-		return season, ep
-	}
-	before := 0
-	for s := 1; s <= last; s++ {
-		n := counts[s]
-		if ep <= before+n {
-			return s, ep - before
-		}
-		before += n
-	}
-	return season, ep
+	return series.PlaceEpisode(counts, last, season, ep, explicit)
 }
 
 // Each row may be selected on its own. Never assume another row has already
@@ -1660,7 +1204,7 @@ func (t *TMDB) RenamedAs(ctx context.Context, dir, oldName, newName, newDir stri
 	t.ensureIndexLocked()
 	old := t.entryAtLocked(dir, oldName)
 	t.mu.Unlock()
-	if old != nil && old.Manual && !old.None && old.Kind == as.Kind && old.ID == as.ID {
+	if (old != nil && old.Manual) || t.index.Blocked(core.SpaceOrdinary, dir, oldName) {
 		t.Renamed(dir, oldName, newName, newDir)
 		return
 	}
@@ -1674,8 +1218,8 @@ func (t *TMDB) RenamedAs(ctx context.Context, dir, oldName, newName, newDir stri
 	}
 	p.Name, p.Dir, p.At = newName, newDir, time.Now().Unix()
 	t.mu.Lock()
-	delete(t.entries, Key(oldName))
-	delete(t.byPath, core.InstanceKey(core.SpaceOrdinary, dir, oldName))
+	delete(t.queued, core.InstanceKey(core.SpaceOrdinary, dir, oldName))
+	t.removePosterLocked(dir, oldName)
 	t.index.Delete(core.SpaceOrdinary, dir, oldName, true)
 	// A record of the same title left at this folder under its old name
 	// ("黑色五叶草" beside the new "黑色五叶草 (2017)") would be taken for the
@@ -1704,19 +1248,22 @@ func (t *TMDB) Renamed(dir, oldName, newName, newDir string) {
 	t.mu.Lock()
 	t.ensureIndexLocked()
 	entry := t.entryAtLocked(dir, oldName)
+	delete(t.queued, core.InstanceKey(core.SpaceOrdinary, dir, oldName))
 	ok := entry != nil
-	if ok && entry.None && !entry.Manual {
+	if t.blockedLocked(dir, oldName) {
+		ok = t.index.Rename(core.SpaceOrdinary, dir, oldName, newDir, newName)
+	} else if ok && entry.None && !entry.Manual {
 		// "Nothing found" was about the old name; the new one gets its own look.
-		delete(t.entries, Key(oldName))
-		delete(t.byPath, core.InstanceKey(core.SpaceOrdinary, dir, oldName))
+		t.removePosterLocked(dir, oldName)
 		t.index.Delete(core.SpaceOrdinary, dir, oldName, true)
 	} else if ok && (entry.Dir == dir || entry.Dir == "") {
 		moved := *entry
 		moved.Name = newName
 		moved.Dir = newDir
-		delete(t.entries, Key(oldName))
-		delete(t.byPath, core.InstanceKey(core.SpaceOrdinary, dir, oldName))
-		t.entries[Key(newName)] = &moved
+		t.removePosterLocked(dir, oldName)
+		if cur := t.entries[Key(newName)]; cur == nil || !cur.Manual || cur.Dir == newDir {
+			t.entries[Key(newName)] = &moved
+		}
 		t.byPath[core.InstanceKey(core.SpaceOrdinary, newDir, newName)] = &moved
 		t.index.Rename(core.SpaceOrdinary, dir, oldName, newDir, newName)
 	}
@@ -1730,7 +1277,11 @@ func (t *TMDB) Renamed(dir, oldName, newName, newDir string) {
 // belongs to. Directory inheritance is a separate, explicitly labelled fallback.
 func (t *TMDB) selectedFileMatch(ctx context.Context, dir, name string, episode int) (*Poster, bool, error) {
 	t.mu.Lock()
-	cached := t.entries[Key(name)]
+	cached := t.entryAtLocked(dir, name)
+	if t.blockedLocked(dir, name) {
+		t.mu.Unlock()
+		return nil, true, nil
+	}
 	if cached != nil && cached.Manual && (cached.Dir == dir || cached.Dir == "") {
 		copy := *cached
 		t.mu.Unlock()

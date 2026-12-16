@@ -559,6 +559,7 @@ export default function PosterSettings() {
 
   const apply = (next: Settings): void => {
     client.setQueryData(["poster-settings"], next);
+    void client.invalidateQueries({ queryKey: ["library"] });
     void client.invalidateQueries({ queryKey: ["posters"] });
   };
   const save = async (change: Parameters<typeof posterAdmin.save>[0], done: string): Promise<boolean> => {

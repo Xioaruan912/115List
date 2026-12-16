@@ -36,3 +36,24 @@ func Parse(name string) ParsedSeries {
 	out.Episode = ep
 	return out
 }
+
+// EpisodeIdentity strips all release details following the episode marker.
+// It intentionally never accepts partial title matches (parent vs spin-off).
+func EpisodeIdentity(name string) ParsedSeries {
+	p := Parse(name)
+	if loc := classifier.SingleEpisodeRe.FindStringIndex(name); loc != nil {
+		p.Query, p.Year = cleanStemAndYear(strings.Trim(name[:loc[0]], " ._-"))
+	}
+	p.Query = normalizeTokens(p.Query)
+	return p
+}
+
+func (p ParsedSeries) MatchesSeries(id, year int, title, original string) bool {
+	if p.TMDBID > 0 {
+		return id == p.TMDBID
+	}
+	if p.Year > 0 && p.Year != year {
+		return false
+	}
+	return p.Query != "" && (p.Query == normalizeTokens(title) || p.Query == normalizeTokens(original))
+}

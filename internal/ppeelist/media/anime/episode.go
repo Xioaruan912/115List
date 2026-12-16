@@ -1,19 +1,12 @@
 package anime
 
 import (
-	"strconv"
-
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/classifier"
 )
 
 // ParseAbsoluteEpisode extracts an absolute episode number (e.g. "[ANi] 葬送的芙莉莲 - 28" -> 28).
 func ParseAbsoluteEpisode(name string) int {
-	noExt := classifier.MediaExtRe.ReplaceAllString(name, "")
-	if m := classifier.AbsEpisodeRe.FindStringSubmatch(noExt); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		return n
-	}
-	return 0
+	return classifier.AbsoluteEpisode(name)
 }
 
 // MapAbsoluteToSeason maps an absolute episode index onto (season, episodeInSeason)

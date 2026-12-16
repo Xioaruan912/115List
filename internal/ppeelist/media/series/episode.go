@@ -3,42 +3,64 @@ package series
 import (
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/classifier"
 )
 
-var (
-	epSxxEyy  = regexp.MustCompile(`(?i)s(\d{1,2})[ ._-]?e(\d{1,3})`)
-	epNxNN    = regexp.MustCompile(`(?i)\b(\d{1,2})x(\d{2,3})\b`)
-	epCJK     = regexp.MustCompile(`第\s*(\d{1,4})\s*[集话話]`)
-	epBareEP  = regexp.MustCompile(`(?i)(?:^|[\s._\-\[])e[p]?(\d{1,3})(?:v\d)?(?:$|[\s._\-\]])`)
-	epBracket = regexp.MustCompile(`[\[\(【](\d{1,3})(?:v\d)?[\]\)】]`)
-)
-
-// ParseEpisode extracts (season, episode) from a video or subtitle filename.
+// ParseEpisode reads a season and an episode number from a video name (season 0
+// when the name does not say). It ignores resolutions, codecs and years.
 func ParseEpisode(name string) (season, episode int) {
-	noExt := classifier.MediaExtRe.ReplaceAllString(name, "")
-	if m := epSxxEyy.FindStringSubmatch(noExt); m != nil {
-		s, _ := strconv.Atoi(m[1])
-		e, _ := strconv.Atoi(m[2])
-		return s, e
+	base := classifier.MediaExtRe.ReplaceAllString(strings.TrimSpace(name), "")
+	if m := classifier.EpSxxEyyRe.FindStringSubmatch(base); m != nil {
+		season, _ = strconv.Atoi(m[1])
+		episode, _ = strconv.Atoi(m[2])
+		return season, episode
 	}
-	if m := epNxNN.FindStringSubmatch(noExt); m != nil {
-		s, _ := strconv.Atoi(m[1])
-		e, _ := strconv.Atoi(m[2])
-		return s, e
+	if m := classifier.EpNxNNRe.FindStringSubmatch(base); m != nil {
+		season, _ = strconv.Atoi(m[1])
+		episode, _ = strconv.Atoi(m[2])
+		return
 	}
-	if m := epCJK.FindStringSubmatch(noExt); m != nil {
-		e, _ := strconv.Atoi(m[1])
-		return classifier.ExtractSeason(noExt), e
+	if m := classifier.EpSeasonNumRe.FindStringSubmatch(base); m != nil {
+		season, _ = strconv.Atoi(m[1])
+		episode, _ = strconv.Atoi(m[2])
+		switch episode {
+		case 264, 265, 360, 480, 576, 720:
+		default:
+			if season > 0 && episode > 0 {
+				return season, episode
+			}
+		}
 	}
-	if m := epBareEP.FindStringSubmatch(noExt); m != nil {
-		e, _ := strconv.Atoi(m[1])
-		return classifier.ExtractSeason(noExt), e
+	if m := classifier.EpCNRe.FindStringSubmatch(base); m != nil {
+		return classifier.ExtractSeason(base), classifier.ParseCNNumber(m[1])
 	}
-	if m := epBracket.FindStringSubmatch(noExt); m != nil {
-		e, _ := strconv.Atoi(m[1])
-		return classifier.ExtractSeason(noExt), e
+	clean := classifier.NotEpRe.ReplaceAllString(base, " ")
+	for _, re := range []*regexp.Regexp{classifier.EpTagRe, classifier.EpBracketRe, classifier.EpDashRe} {
+		if m := re.FindStringSubmatch(clean); m != nil {
+			n, _ := strconv.Atoi(m[1])
+			return classifier.ExtractSeason(base), n
+		}
 	}
-	return classifier.ExtractSeason(noExt), 0
+	trimmed := strings.TrimSpace(classifier.ReleaseBracketsRe.ReplaceAllString(clean, " "))
+	if m := classifier.EpBareRe.FindStringSubmatch(trimmed); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		return 0, n
+	}
+	if m := classifier.EpLeadRe.FindStringSubmatch(trimmed); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		switch n {
+		case 264, 265, 360, 480, 576, 720:
+		default:
+			if n > 0 {
+				return classifier.ExtractSeason(base), n
+			}
+		}
+	}
+	if m := classifier.EpTailRe.FindStringSubmatch(trimmed); m != nil {
+		n, _ := strconv.Atoi(m[1])
+		return classifier.ExtractSeason(base), n
+	}
+	return 0, 0
 }

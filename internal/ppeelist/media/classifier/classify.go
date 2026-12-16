@@ -69,6 +69,9 @@ func Classify(ctx core.ClassifyContext, entry core.EntryInput) Classification {
 		}
 	}
 
+	if FansubEpisode(name) {
+		return Classification{Role: core.RoleEpisode, MediaTypeHint: core.TypeAnime, Season: season, Confidence: 92, Reason: "fansub-absolute-episode"}
+	}
 	// 5. Explicit single-episode tag (e.g. S01E03, EP03, 第03集), whether file or wrapper folder.
 	// Note: at a library root, a standalone folder with an episode tag may still be absorbed by autoOrganize,
 	// so it carries RoleEpisode (which blocks standalone work poster lookup & unmatched reporting).
@@ -85,24 +88,9 @@ func Classify(ctx core.ClassifyContext, entry core.EntryInput) Classification {
 	}
 
 	// 6. Variety show issue / date episode.
-	if VarietyDateRe.MatchString(noExt) || VarietyIssueRe.MatchString(noExt) {
-		role := core.RoleIssue
-		if isDir && !VarietyDateRe.MatchString(noExt) && !VarietyIssueRe.MatchString(noExt) {
-			role = core.RoleWork
-		}
-		if VarietyIssueRe.MatchString(noExt) || (!isDir && VarietyDateRe.MatchString(noExt)) {
-			return Classification{
-				Role:           role,
-				MediaTypeHint:  core.TypeVariety,
-				Season:         season,
-				ExplicitTMDBID: tmdbID,
-				ExplicitIMDbID: imdbID,
-				Confidence:     88,
-				Reason:         "variety-issue-marker",
-			}
-		}
+	if VarietyIssueRe.MatchString(noExt) || !isDir && VarietyDateRe.MatchString(noExt) {
+		return Classification{Role: core.RoleIssue, MediaTypeHint: core.TypeVariety, Season: season, ExplicitTMDBID: tmdbID, ExplicitIMDbID: imdbID, Confidence: 88, Reason: "variety-issue-marker"}
 	}
-
 	// 7. Season directory inside a series/anime/variety parent (or explicit season folder).
 	if isDir && season > 0 {
 		// Season pack or season folder. If it has a parent series context or pure season naming, mark RoleSeason.

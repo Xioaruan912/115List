@@ -20,16 +20,16 @@ import (
 // Posters for films and series, from TMDB (see internal/tgvio/tmdb.go).
 
 type posterOut struct {
-	Kind           string  `json:"kind"`
-	ID             int     `json:"id"`
-	Title          string  `json:"title"`
-	Original       string  `json:"original,omitempty"`
-	Year           int     `json:"year,omitempty"`
-	Poster         string  `json:"poster,omitempty"`
-	Backdrop       string  `json:"backdrop,omitempty"`
-	Overview       string  `json:"overview,omitempty"`
-	Rating         float64 `json:"rating,omitempty"`
-	Manual         bool    `json:"manual,omitempty"`
+	Kind           string   `json:"kind"`
+	ID             int      `json:"id"`
+	Title          string   `json:"title"`
+	Original       string   `json:"original,omitempty"`
+	Year           int      `json:"year,omitempty"`
+	Poster         string   `json:"poster,omitempty"`
+	Backdrop       string   `json:"backdrop,omitempty"`
+	Overview       string   `json:"overview,omitempty"`
+	Rating         float64  `json:"rating,omitempty"`
+	Manual         bool     `json:"manual,omitempty"`
 	Season         int      `json:"season,omitempty"`
 	Cat            string   `json:"cat,omitempty"`
 	Genres         []string `json:"genres,omitempty"`
@@ -221,12 +221,25 @@ func PpeelistPosterSet(c *gin.Context) {
 		return
 	}
 	// The folder it is in, as the user sees it: recorded with the choice (片库 lists it by it).
+	user := currentUser(c)
 	dir := ""
 	if req.Dir != "" {
-		user := c.Request.Context().Value(conf.UserKey).(*model.User)
-		if real, err := user.JoinPath(req.Dir); err == nil {
-			dir = real
+		real, err := user.JoinPath(req.Dir)
+		if err != nil {
+			common.ErrorResp(c, err, 403)
+			return
 		}
+		dir = real
+	} else {
+		dir = posters().UniquePosterDir(req.Name)
+		if _, ok := user.ShowPath(dir); dir == "" || !ok {
+			common.ErrorStrResp(c, "请选择具体目录", 400)
+			return
+		}
+	}
+	if adultStore().Covers(dir) {
+		common.ErrorStrResp(c, "该目录不属于普通影视库", 403)
+		return
 	}
 	if req.None {
 		posters().Set(req.Name, dir, &ppeelist.Poster{None: true})
@@ -313,7 +326,7 @@ func currentUser(c *gin.Context) *model.User {
 
 type posterSettingsReq struct {
 	Config *ppeelist.PosterConfig `json:"config"`
-	Token  *string             `json:"token"`
+	Token  *string                `json:"token"`
 }
 
 // PpeelistPosterSettings: GET/POST /api/admin/tgvio/posters
@@ -375,9 +388,13 @@ func PpeelistPosterResolve(c *gin.Context) {
 	user := currentUser(c)
 	if user != nil {
 		for i := range req.Targets {
-			if real, err := user.JoinPath(req.Targets[i].Dir); err == nil {
-				req.Targets[i].Dir = real
+			target := &req.Targets[i]
+			real, err := user.JoinPath(target.Dir)
+			if err != nil || target.Dir == "" || target.Name == "" || stdpath.Base(target.Name) != target.Name || target.Name == "." || target.Name == ".." || adultStore().Covers(real) || !posters().Covers(real) {
+				common.ErrorStrResp(c, "无效的影视库目录", 400)
+				return
 			}
+			target.Dir = real
 		}
 	}
 	updated, err := posters().ResolveReview(c.Request.Context(), req)

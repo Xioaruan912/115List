@@ -1,25 +1,23 @@
 import { CheckIcon, PlayIcon } from "@phosphor-icons/react";
 import { formatBytes } from "../../lib/format";
 
-export interface MovieVersionItem {
+export interface VersionItem {
   path: string;
   name: string;
   tags: string[];
   size?: number;
 }
 
-export function MovieVersions({
+export function VersionList({
   versions,
   selectedPath,
-  selectedName,
   onSelect,
   onPlay,
 }: {
-  versions: MovieVersionItem[];
+  versions: VersionItem[];
   selectedPath?: string;
-  selectedName?: string;
-  onSelect: (version: MovieVersionItem) => void;
-  onPlay?: (version: MovieVersionItem) => void;
+  onSelect: (version: VersionItem) => void;
+  onPlay?: (version: VersionItem) => void;
 }) {
   if (versions.length <= 1) return null;
   return (
@@ -27,20 +25,20 @@ export function MovieVersions({
       <h3 className="text-[15px] font-semibold text-ink">选择版本</h3>
       <div className="divide-y divide-line rounded-[14px] bg-surface hairline">
         {versions.map(v => {
-          const active = v.path === selectedPath || (!!selectedName && v.name === selectedName);
+          const active = v.path === selectedPath;
           return (
             <div key={v.path || v.name} className="flex min-w-0 items-center gap-2 pr-3">
               <button
                 type="button"
                 aria-pressed={active}
                 onClick={() => onSelect(v)}
-                className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-3 py-3 text-left hover:bg-[var(--hover)]"
+                className="flex min-h-12 min-w-0 flex-1 items-center gap-3 rounded-xl px-3 py-3 text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent-text hover:bg-[var(--hover)]"
               >
                 <span className={active ? "version-dot selected" : "version-dot"}>
                   {active && <CheckIcon size={13} weight="bold" />}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-[14.5px] font-medium text-ink">{v.name}</p>
+                  <p className="text-balance break-all text-[14.5px] font-medium text-ink">{v.name}</p>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-[13px] text-muted tabular">
                     {v.size != null && <span>{formatBytes(v.size)}</span>}
                     {v.tags.map(t => (

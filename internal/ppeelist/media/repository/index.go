@@ -13,6 +13,7 @@ import (
 
 // Index manages path-scoped InstanceRecords in <data>/ppeelist/media_index.json.
 type Index struct {
+	writeMu sync.Mutex
 	path    string
 	mu      sync.RWMutex
 	records map[string]*InstanceRecord
@@ -27,11 +28,24 @@ func OpenIndex(dir string) (*Index, bool) {
 	}
 	raw, err := os.ReadFile(idx.path)
 	if err != nil {
+		if !os.IsNotExist(err) {
+			idx.path = ""
+		}
 		return idx, false
 	}
-	_ = json.Unmarshal(raw, &idx.records)
-	if idx.records == nil {
+	if json.Unmarshal(raw, &idx.records) != nil || idx.records == nil {
+		// Do not mark a truncated index as migrated or overwrite the only
+		// remaining copy of path-specific choices during recovery.
 		idx.records = map[string]*InstanceRecord{}
+		if os.Rename(idx.path, idx.path+".invalid-"+time.Now().UTC().Format("20060102T150405.000000000")) != nil {
+			idx.path = "" // fail closed on persistence if the backup cannot be made
+		}
+		return idx, false
+	}
+	for key, r := range idx.records {
+		if r == nil {
+			delete(idx.records, key)
+		}
 	}
 	return idx, true
 }
@@ -47,6 +61,15 @@ func (idx *Index) Get(space core.MediaSpace, dir, name string) *InstanceRecord {
 	}
 	cp := *r
 	return &cp
+}
+
+// Blocked is checked at read, enqueue and commit time. An in-flight lookup
+// cannot revoke a review decision, even if the legacy snapshot is stale.
+func (idx *Index) Blocked(space core.MediaSpace, dir, name string) bool {
+	idx.mu.RLock()
+	defer idx.mu.RUnlock()
+	r := idx.records[core.InstanceKey(space, dir, name)]
+	return r != nil && (r.Ignored || r.Manual && r.ID == 0 && (r.Role == core.RoleCollectionDir || r.Role == core.RoleCategoryDir || r.Role == core.RoleAuxDir))
 }
 
 // Put stores rec if its Source rank >= any existing record at the same path key
@@ -67,7 +90,7 @@ func (idx *Index) Put(rec *InstanceRecord) bool {
 	}
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
-	if cur := idx.records[rec.Key]; cur != nil && cur.Manual && !rec.Manual {
+	if cur := idx.records[rec.Key]; cur != nil && (cur.Manual || cur.Ignored) && !rec.Manual {
 		return false
 	}
 	cp := *rec
@@ -98,7 +121,7 @@ func (idx *Index) Delete(space core.MediaSpace, dir, name string, keepManual boo
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	cur := idx.records[key]
-	if cur == nil || (keepManual && cur.Manual) {
+	if cur == nil || (keepManual && (cur.Manual || cur.Ignored)) {
 		return false
 	}
 	delete(idx.records, key)
@@ -200,7 +223,7 @@ func (idx *Index) ForgetMissing(space core.MediaSpace, dir string, presentNames 
 	defer idx.mu.Unlock()
 	changed := false
 	for k, r := range idx.records {
-		if r.Space == space && r.Dir == cleanDir && !r.Manual && !present[core.NormalizeKey(r.Name)] {
+		if r.Space == space && r.Dir == cleanDir && !r.Manual && !r.Ignored && !present[core.NormalizeKey(r.Name)] {
 			delete(idx.records, k)
 			changed = true
 		}
@@ -234,6 +257,11 @@ func (idx *Index) Save() {
 
 // SaveNow writes media_index.json atomically right away.
 func (idx *Index) SaveNow() error {
+	if idx.path == "" {
+		return os.ErrPermission
+	}
+	idx.writeMu.Lock()
+	defer idx.writeMu.Unlock()
 	idx.mu.RLock()
 	raw, err := json.Marshal(idx.records)
 	idx.mu.RUnlock()
