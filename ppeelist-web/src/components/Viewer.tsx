@@ -17,11 +17,11 @@ import * as actions from "../lib/actions";
 import { formatBytes, formatDate } from "../lib/format";
 import { detectClientOS, downloadM3uPlaylist } from "../lib/externalPlayers";
 import { galleryKind, kindOf, type Kind } from "../lib/kind";
-import { pickNextSequentialVideo } from "../lib/playbackPolicy";
+import { isExtraMediaName, parseSeasonFolderNumber, pickNextSequentialVideo } from "../lib/playbackPolicy";
 import { downloadUrl, absolute, proxyUrl } from "../lib/links";
 import { spring } from "../lib/motion";
 import { useOverlayFocus } from "../lib/overlayFocus";
-import { extname, join } from "../lib/path";
+import { basename, extname, join, parent } from "../lib/path";
 import { can, Perm } from "../lib/perm";
 import { loadPreferredExternal, savePreferredExternal, sortExternalPlayers } from "../lib/playerPrefs";
 import { sortObjs } from "../lib/sort";
@@ -444,6 +444,20 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
   }, [fullscreenContainerRef]);
   const candidatePath = obj ? join(dir, obj.name) : dir;
   const isSensitiveMedia = privateSession || isAdultPath(candidatePath) || hasExplicitPassword(dir) || Boolean(passwordFor(dir));
+  const curSeasonNum = kind === "video" && !isSensitiveMedia && !nextVideo ? parseSeasonFolderNumber(basename(dir)) : 0;
+  const parentDir = curSeasonNum > 0 ? parent(dir) : "";
+  const parentDirList = useDir(parentDir, curSeasonNum > 0 && parentDir !== "" && parentDir !== dir);
+  const nextSeasonFolder = useMemo(() => {
+    if (curSeasonNum <= 0) return undefined;
+    return (parentDirList.data?.content ?? []).find(item => item.is_dir && parseSeasonFolderNumber(item.name) === curSeasonNum + 1);
+  }, [curSeasonNum, parentDirList.data]);
+  const nextSeasonDir = nextSeasonFolder ? join(parentDir, nextSeasonFolder.name) : "";
+  const nextSeasonList = useDir(nextSeasonDir, !!nextSeasonDir);
+  const nextSeasonFirstVideo = useMemo(() => {
+    if (!nextSeasonDir) return undefined;
+    const vids = sortObjs((nextSeasonList.data?.content ?? []).filter(item => !item.is_dir && kindOf(item) === "video" && !isExtraMediaName(item.name)), "name", false);
+    return vids[0];
+  }, [nextSeasonDir, nextSeasonList.data]);
   const inOrdinaryLibrary = kind === "video" && !isSensitiveMedia && libraryScope.enabled && (libraryScope.has(candidatePath) || libraryScope.has(dir));
   const effectiveWebFullscreen = kind === "video" && (webFullscreen || (inOrdinaryLibrary && formFactor !== "desktop" && !manualWindowed));
   const wantPhoneLandscape = inOrdinaryLibrary && formFactor === "phone" && !manualPortrait;
@@ -820,7 +834,11 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
                 return res.name;
               } : undefined}
               meta={{ title: obj.name.replace(/\.[^.]+$/, ""), artist: dir.split("/").pop() || undefined, artwork: obj.thumb || undefined }}
-              next={nextVideo ? { title: nextVideo.name.replace(/\.[^.]+$/, ""), thumb: nextVideo.thumb, play: () => { resetZoom(); setDirection(1); setCurrent(files.indexOf(nextVideo)); }, prewarm: cloudCapable ? signal => { void cloudVideo(join(dir, nextVideo.name), passwordFor(dir), true,undefined,signal).catch(()=>undefined); } : undefined } : undefined} fallback={fallback} thumb={obj.thumb} chrome={chrome} onAspect={setAspect} cloud={cloudCapable ? signal => cloudVideo(path, passwordFor(dir), undefined, undefined, signal) : undefined} onDownload={() => actions.download(dir, obj)} onCopy={() => void actions.copyLinks(dir, [obj])} />}
+              next={nextVideo
+                ? { title: nextVideo.name.replace(/\.[^.]+$/, ""), thumb: nextVideo.thumb, play: () => { resetZoom(); setDirection(1); setCurrent(files.indexOf(nextVideo)); }, prewarm: cloudCapable ? signal => { void cloudVideo(join(dir, nextVideo.name), passwordFor(dir), true,undefined,signal).catch(()=>undefined); } : undefined }
+                : nextSeasonFirstVideo && nextSeasonDir
+                  ? { title: `第 ${curSeasonNum + 1} 季 · ${nextSeasonFirstVideo.name.replace(/\.[^.]+$/, "")}`, thumb: nextSeasonFirstVideo.thumb, play: () => { useUi.getState().openViewer(nextSeasonDir, nextSeasonFirstVideo.name, null); }, prewarm: cloudCapable ? signal => { void cloudVideo(join(nextSeasonDir, nextSeasonFirstVideo.name), passwordFor(nextSeasonDir), true, undefined, signal).catch(() => undefined); } : undefined }
+                  : undefined} fallback={fallback} thumb={obj.thumb} chrome={chrome} onAspect={setAspect} cloud={cloudCapable ? signal => cloudVideo(path, passwordFor(dir), undefined, undefined, signal) : undefined} onDownload={() => actions.download(dir, obj)} onCopy={() => void actions.copyLinks(dir, [obj])} />}
             {kind === "audio" && <AudioView dir={dir} obj={obj} src={src} onMinimize={() => closeViewer()} />}
             {(kind === "text" || kind === "code" || kind === "markdown") && <TextView obj={obj} url={fallback} kind={kind} />}
             {isIso && <IsoDiscView obj={obj} dir={dir} src={src} preferredExt={preferredExt}

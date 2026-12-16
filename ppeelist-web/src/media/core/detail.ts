@@ -1,5 +1,5 @@
 import type { LibraryItem } from "../../api/posters";
-import type { SeriesEpisode } from "../../api/series";
+import type { EpisodeVersion, SeriesEpisode, SeriesSeason } from "../../api/series";
 
 export interface CollectionTarget {
   kind: "collection";
@@ -32,6 +32,22 @@ export interface DetailMovieContext {
   onPlayProportional?: (file: string, ratio: number, fallbackTimeSec: number) => void;
 }
 
+export interface DetailSeriesContext {
+  seriesTitle: string;
+  seriesPoster?: string;
+  activeSeason?: number;
+  activeDir: string;
+  allSeasons: SeriesSeason[];
+  seasonPaths: string[];
+  seasonsWithFolders: SeriesSeason[];
+  extraFiles?: EpisodeVersion[];
+  relatedSeries?: LibraryItem[];
+  onPickSeasonDir?: (dir: string) => void;
+  onPickVirtualSeason?: (season: number) => void;
+  onFindSeason?: (season: number) => void;
+  onSwitchItem?: (item: LibraryItem) => void;
+}
+
 export interface DetailProps {
   format: "movie" | "tv";
   dir: string;
@@ -46,4 +62,5 @@ export interface DetailProps {
   canFind: boolean;
   onFind: (number: number) => void;
   movieContext?: DetailMovieContext;
+  seriesContext?: DetailSeriesContext;
 }

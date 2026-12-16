@@ -33,6 +33,9 @@ type V1Entry struct {
 	Certification  string
 	People         []string
 	Aliases        []string
+	SeriesStatus   string
+	TotalSeasons   int
+	TotalEpisodes  int
 	Season         int
 	Name           string
 	Dir            string
@@ -116,6 +119,9 @@ func MigrateV1Entries(idx *Index, entries map[string]V1Entry) int {
 			Certification:  e.Certification,
 			People:         append([]string(nil), e.People...),
 			Aliases:        append([]string(nil), e.Aliases...),
+			SeriesStatus:   e.SeriesStatus,
+			TotalSeasons:   e.TotalSeasons,
+			TotalEpisodes:  e.TotalEpisodes,
 			None:           e.None,
 			Manual:         e.Manual,
 			At:             e.At,

@@ -1,8 +1,15 @@
 import { post } from "../lib/api";
 import type { Poster, SeasonInfo } from "./posters";
 
+export interface EpisodeVersion {
+  file: string;
+  size?: number;
+}
+
 export interface SeriesEpisode {
   episode: number;
+  start_episode?: number;
+  end_episode?: number;
   name?: string;
   overview?: string;
   /** Still image URL (server path). */
@@ -13,11 +20,15 @@ export interface SeriesEpisode {
   rating?: number;
   /** The file of the folder that is this episode. */
   file?: string;
+  /** Multiple video editions available for this episode (best quality first). */
+  versions?: EpisodeVersion[];
 }
 
 export interface SeriesSeason extends SeasonInfo {
   /** The season's folder inside this one (a series' own folder). */
   folder?: string;
+  /** True when the flat series folder holds files for this season without a subfolder. */
+  virtual?: boolean;
 }
 
 export interface Series {
@@ -28,6 +39,7 @@ export interface Series {
   seasons: SeriesSeason[];
   episodes: SeriesEpisode[];
   extra: string[] | null;
+  extra_files?: EpisodeVersion[];
   /** The series' own folder above this season folder, as the user sees it. */
   root: string;
 }
@@ -66,7 +78,8 @@ export interface Films {
 }
 
 /** The series page of a folder: a TV series, or the film collection its films belong to; both null when neither. */
-export const series = (path: string, password: string) => post<{ series: Series | null; films?: Films | null }>("/ppeelist/series", { path, password });
+export const series = (path: string, password: string, season?: number) =>
+  post<{ series: Series | null; films?: Films | null }>("/ppeelist/series", season !== undefined ? { path, password, season } : { path, password });
 
 /** The same page for a folder inside a share: no account needed, paths relative to the share. */
 export const seriesInShare = (sid: string, pwd: string, path: string) =>

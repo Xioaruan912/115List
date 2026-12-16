@@ -37,6 +37,9 @@ export interface TitleMeta {
   release_date?: string;
   imdb_id?: string;
   aliases?: string[];
+  series_status?: "ended" | "returning" | "miniseries";
+  total_seasons?: number;
+  total_episodes?: number;
   directors?: PersonCredit[];
   cast?: PersonCredit[];
   studios?: StudioCredit[];

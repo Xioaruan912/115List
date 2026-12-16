@@ -15,14 +15,18 @@ export function FileVersions({ dir, files, videos, current, onSelect, onPlay }: 
   />;
 }
 
-export function Episodes({ data, kind, unit = "集", role = "episode" }: {
+export function Episodes({ data, kind, unit = "集", role = "episode", activeSeason, onFindSeason }: {
   data: DetailProps;
   kind: MediaKind;
   unit?: "集" | "期";
   role?: "episode" | "issue";
+  activeSeason?: number;
+  onFindSeason?: (season: number) => void;
 }) {
   if (!data.episodes.length) return null;
   return <CinemaEpisodes key={data.dir} episodes={data.episodes} dir={data.dir}
     current={data.current} canFind={data.canFind} backdrop={data.backdrop} mediaKind={kind}
-    unit={unit} role={role} onPlay={data.onPlay} onFind={data.onFind} />;
+    unit={unit} role={role} activeSeason={activeSeason}
+    onSelectFile={data.onSelect} onFindSeason={onFindSeason}
+    onPlay={data.onPlay} onFind={data.onFind} />;
 }

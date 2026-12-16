@@ -14,22 +14,32 @@ import (
 // gets its seasons, each pointed at its folder. Everything comes from the
 // poster store and TMDB (cached for half a day), never from the drive.
 
+// EpisodeVersion represents one available video file for an episode or bonus clip.
+type EpisodeVersion struct {
+	File string `json:"file"`
+	Size int64  `json:"size,omitempty"`
+}
+
 // SeriesEpisode is one episode of the season, with its file when the folder has it.
 type SeriesEpisode struct {
-	Episode  int     `json:"episode"`
-	Name     string  `json:"name,omitempty"`
-	Overview string  `json:"overview,omitempty"`
-	Still    string  `json:"still,omitempty"`
-	Air      string  `json:"air,omitempty"`
-	Runtime  int     `json:"runtime,omitempty"`
-	Rating   float64 `json:"rating,omitempty"`
-	File     string  `json:"file,omitempty"`
+	Episode      int              `json:"episode"`
+	StartEpisode int              `json:"start_episode,omitempty"`
+	EndEpisode   int              `json:"end_episode,omitempty"`
+	Name         string           `json:"name,omitempty"`
+	Overview     string           `json:"overview,omitempty"`
+	Still        string           `json:"still,omitempty"`
+	Air          string           `json:"air,omitempty"`
+	Runtime      int              `json:"runtime,omitempty"`
+	Rating       float64          `json:"rating,omitempty"`
+	File         string           `json:"file,omitempty"`
+	Versions     []EpisodeVersion `json:"versions,omitempty"`
 }
 
 // SeriesSeason is one season of the series and, when known, its folder here.
 type SeriesSeason struct {
 	SeasonInfo
-	Folder string `json:"folder,omitempty"`
+	Folder  string `json:"folder,omitempty"`
+	Virtual bool   `json:"virtual,omitempty"`
 }
 
 // SeriesView is what the series page shows for one folder.
@@ -41,7 +51,8 @@ type SeriesView struct {
 	Seasons  []SeriesSeason
 	Episodes []SeriesEpisode
 	// Extra: video files of the folder that are no episode of the season.
-	Extra []string
+	Extra      []string
+	ExtraFiles []EpisodeVersion
 }
 
 var (
@@ -87,6 +98,11 @@ func episodeCounts(seasons []SeasonInfo) []int {
 
 // Series builds the series page of a folder; nil when the folder is no series.
 func (t *TMDB) Series(ctx context.Context, dir string, entries []RenameEntry) (*SeriesView, error) {
+	return t.SeriesAt(ctx, dir, entries, -1)
+}
+
+// SeriesAt builds the series page of a folder for an optional requested season (negative = auto).
+func (t *TMDB) SeriesAt(ctx context.Context, dir string, entries []RenameEntry, requestedSeason int) (*SeriesView, error) {
 	if !t.Enabled() || !t.Config().Enabled || !t.Covers(dir) || dir == "/" {
 		return nil, nil
 	}
@@ -110,79 +126,194 @@ func (t *TMDB) Series(ctx context.Context, dir string, entries []RenameEntry) (*
 		}
 	}
 
-	// Season folders inside: "第二季", "Season 2", "我们这一天 第五季 (2020)".
+	// Season folders inside: "第二季", "Season 2", "Season 0", "Specials".
 	folders := map[int]string{}
-	var videos []string
+	var videoEntries []RenameEntry
 	for _, e := range entries {
 		switch {
 		case e.IsDir:
 			if s := SeasonOf(e.Name); s > 0 && folders[s] == "" {
 				folders[s] = e.Name
+			} else if IsSpecialsFolder(e.Name) && folders[0] == "" {
+				folders[0] = e.Name
 			}
 		case mediaExt.MatchString(e.Name):
-			videos = append(videos, e.Name)
+			videoEntries = append(videoEntries, e)
 		}
 	}
-	sort.Strings(videos)
+	sort.Slice(videoEntries, func(i, j int) bool { return videoEntries[i].Name < videoEntries[j].Name })
+	seenSeasonInList := map[int]bool{}
 	for _, s := range seasons {
+		seenSeasonInList[s.Season] = true
 		view.Seasons = append(view.Seasons, SeriesSeason{SeasonInfo: s, Folder: folders[s.Season]})
 	}
-	if len(videos) == 0 {
+	if folders[0] != "" && !seenSeasonInList[0] {
+		seenSeasonInList[0] = true
+		view.Seasons = append(view.Seasons, SeriesSeason{
+			SeasonInfo: SeasonInfo{Season: 0, Name: "特别篇"},
+			Folder:     folders[0],
+		})
+	}
+	if len(videoEntries) == 0 {
 		return view, nil // the series' own folder: its seasons only
 	}
+	folder := pathBase(dir)
+	isSpecialDir := IsSpecialsFolder(folder)
 	// The series' own folder with seasons' folders in it, and a video or two
 	// lying beside them ("泰迪熊 (2024)/泰迪熊.mkv"): still the series' page,
 	// its seasons; the loose videos are extras, not a season of their own.
-	if len(folders) > 0 && SeasonOf(pathBase(dir)) == 0 && subject.Season == 0 {
-		view.Extra = videos
+	if len(folders) > 0 && SeasonOf(folder) == 0 && !isSpecialDir && subject.Season == 0 {
+		for _, v := range videoEntries {
+			view.Extra = append(view.Extra, v.Name)
+			view.ExtraFiles = append(view.ExtraFiles, EpisodeVersion{File: v.Name, Size: v.Size})
+		}
 		return view, nil
 	}
 
-	// The season of this folder, as the rename planner reads it.
-	folder := pathBase(dir)
-	season := subject.Season
-	if season == 0 {
-		season = SeasonOf(folder)
+	// Detect explicit seasons across files in this folder (supports flat multi-season folders).
+	explicitSeasons := map[int]int{}
+	for _, v := range videoEntries {
+		if IsSeriesExtraName(v.Name) {
+			continue
+		}
+		s, startEp, _ := ParseEpisodeRange(v.Name)
+		if startEp == 0 {
+			continue
+		}
+		if s > 0 || IsExplicitSpecialEpisode(v.Name) {
+			explicitSeasons[s]++
+		}
 	}
-	if season == 0 {
-		named := map[int]int{}
-		for _, v := range videos {
-			if s, _ := ParseEpisode(v); s > 0 {
-				named[s]++
+
+	folderSeason := subject.Season
+	if folderSeason == 0 {
+		folderSeason = SeasonOf(folder)
+	}
+	pinned := folderSeason > 0 || isSpecialDir
+	flatMultiSeason := len(folders) == 0 && !pinned && len(explicitSeasons) > 1
+	if flatMultiSeason {
+		for s, cnt := range explicitSeasons {
+			if !seenSeasonInList[s] {
+				seenSeasonInList[s] = true
+				name := ""
+				if s == 0 {
+					name = "特别篇"
+				}
+				view.Seasons = append(view.Seasons, SeriesSeason{
+					SeasonInfo: SeasonInfo{Season: s, Name: name, Episodes: cnt},
+					Virtual:    true,
+				})
 			}
 		}
+		for i := range view.Seasons {
+			if explicitSeasons[view.Seasons[i].Season] > 0 {
+				view.Seasons[i].Virtual = true
+			}
+		}
+		sort.Slice(view.Seasons, func(i, j int) bool {
+			si, sj := view.Seasons[i].Season, view.Seasons[j].Season
+			if (si == 0) != (sj == 0) {
+				return si != 0
+			}
+			return si < sj
+		})
+	}
+
+	season := folderSeason
+	switch {
+	case isSpecialDir:
+		season = 0
+	case requestedSeason >= 0 && !pinned && explicitSeasons[requestedSeason] > 0:
+		season = requestedSeason
+	case flatMultiSeason:
 		best := 0
-		for s, n := range named {
-			if n > named[best] || (n == named[best] && s < best) {
+		for s := range explicitSeasons {
+			if s > 0 && (best == 0 || s < best) {
 				best = s
 			}
 		}
 		season = best
+	case season == 0:
+		best := 0
+		for s, n := range explicitSeasons {
+			if n > explicitSeasons[best] || (n == explicitSeasons[best] && s < best) {
+				best = s
+			}
+		}
+		season = best
+		if season == 0 {
+			season = 1
+		}
 	}
-	fixed := season > 0
-	if season == 0 {
-		season = 1
-	}
+	fixed := pinned
 	view.Season = season
 
-	files := map[int]string{}
-	for _, v := range videos {
-		s, ep := ParseEpisode(v)
-		if ep == 0 {
-			view.Extra = append(view.Extra, v)
+	type epCand struct {
+		file  string
+		size  int64
+		start int
+		end   int
+	}
+	candsByEp := map[int][]epCand{}
+	for _, v := range videoEntries {
+		if IsSeriesExtraName(v.Name) {
+			view.Extra = append(view.Extra, v.Name)
+			view.ExtraFiles = append(view.ExtraFiles, EpisodeVersion{File: v.Name, Size: v.Size})
 			continue
 		}
-		explicit := s > 0
-		if fixed || s == 0 {
+		s, startEp, endEp := ParseEpisodeRange(v.Name)
+		if startEp == 0 {
+			view.Extra = append(view.Extra, v.Name)
+			view.ExtraFiles = append(view.ExtraFiles, EpisodeVersion{File: v.Name, Size: v.Size})
+			continue
+		}
+		explicit := s > 0 || IsExplicitSpecialEpisode(v.Name)
+		if fixed || !explicit {
 			s = season
 		}
-		s, ep = placeEpisode(counts, last, s, ep, explicit)
-		if s != season || files[ep] != "" {
-			view.Extra = append(view.Extra, v)
+		if startEp == endEp {
+			s, startEp = placeEpisode(counts, last, s, startEp, explicit)
+			endEp = startEp
+		}
+		if s != season {
+			if flatMultiSeason {
+				continue // belongs to another virtual season in this flat directory
+			}
+			view.Extra = append(view.Extra, v.Name)
+			view.ExtraFiles = append(view.ExtraFiles, EpisodeVersion{File: v.Name, Size: v.Size})
 			continue
 		}
-		files[ep] = v
+		for ep := startEp; ep <= endEp; ep++ {
+			candsByEp[ep] = append(candsByEp[ep], epCand{file: v.Name, size: v.Size, start: startEp, end: endEp})
+		}
 	}
+
+	buildEpisodeBinding := func(epNum int) (file string, startEp, endEp int, versions []EpisodeVersion) {
+		cands := candsByEp[epNum]
+		if len(cands) == 0 {
+			return "", 0, 0, nil
+		}
+		sort.SliceStable(cands, func(i, j int) bool {
+			si := ScoreEpisodeVersion(cands[i].file, cands[i].size)
+			sj := ScoreEpisodeVersion(cands[j].file, cands[j].size)
+			if si != sj {
+				return si > sj
+			}
+			return cands[i].file < cands[j].file
+		})
+		best := cands[0]
+		if best.end > best.start {
+			startEp, endEp = best.start, best.end
+		}
+		if len(cands) > 1 {
+			versions = make([]EpisodeVersion, len(cands))
+			for i, c := range cands {
+				versions[i] = EpisodeVersion{File: c.file, Size: c.size}
+			}
+		}
+		return best.file, startEp, endEp, versions
+	}
+
 	cached := t.episodes(ctx, subject.ID, season)
 	seen := map[int]bool{}
 	for _, e := range cached.list {
@@ -190,14 +321,23 @@ func (t *TMDB) Series(ctx context.Context, dir string, entries []RenameEntry) (*
 		if genericEpisode.MatchString(name) {
 			name = ""
 		}
-		view.Episodes = append(view.Episodes, SeriesEpisode{Episode: e.EpisodeNumber, Name: name, Overview: e.Overview, Still: e.StillPath,
-			Air: e.AirDate, Runtime: e.Runtime, Rating: e.VoteAverage, File: files[e.EpisodeNumber]})
+		file, startEp, endEp, versions := buildEpisodeBinding(e.EpisodeNumber)
+		view.Episodes = append(view.Episodes, SeriesEpisode{
+			Episode: e.EpisodeNumber, StartEpisode: startEp, EndEpisode: endEp,
+			Name: name, Overview: e.Overview, Still: e.StillPath,
+			Air: e.AirDate, Runtime: e.Runtime, Rating: e.VoteAverage,
+			File: file, Versions: versions,
+		})
 		seen[e.EpisodeNumber] = true
 	}
 	// Files beyond what TMDB lists (a season still airing, a special) keep their place.
-	for ep, file := range files {
+	for ep := range candsByEp {
 		if !seen[ep] {
-			view.Episodes = append(view.Episodes, SeriesEpisode{Episode: ep, File: file})
+			file, startEp, endEp, versions := buildEpisodeBinding(ep)
+			view.Episodes = append(view.Episodes, SeriesEpisode{
+				Episode: ep, StartEpisode: startEp, EndEpisode: endEp,
+				File: file, Versions: versions,
+			})
 		}
 	}
 	sort.Slice(view.Episodes, func(i, j int) bool { return view.Episodes[i].Episode < view.Episodes[j].Episode })

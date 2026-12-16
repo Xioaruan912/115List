@@ -7,7 +7,7 @@ import { passwordFor } from "../../hooks/useDir";
 import { isFilm, kindOf } from "../../lib/kind";
 import { isExtraMediaName, parseDiscPartNumber } from "../../lib/playbackPolicy";
 import { basename, join, parent } from "../../lib/path";
-import { recentProgress } from "../../lib/progress";
+import { countCompletedInDir, latestActivityUnder, recentProgress } from "../../lib/progress";
 import type { CollectionTarget } from "../core/detail";
 import { capabilitiesFor } from "../core/capabilities";
 import { mediaKindLabel } from "../core/identity";
@@ -22,12 +22,14 @@ export function useMediaDetailState({
   target,
   currentItem,
   pickedSeasonDir,
+  pickedVirtualSeason = null,
   selection,
   progressTick,
 }: {
   target: MediaDetailTarget | null;
   currentItem: LibraryItem | null;
   pickedSeasonDir: string;
+  pickedVirtualSeason?: number | null;
   selection: string;
   progressTick: number;
 }) {
@@ -56,22 +58,42 @@ export function useMediaDetailState({
   });
   const rootSeries = rootQuery.data?.series;
   const seasons = currentItem?.file ? [] : (rootSeries?.seasons ?? [])
-    .filter(s => s.folder).sort((a, b) => (a.season || Infinity) - (b.season || Infinity));
+    .filter(s => s.folder).sort((a, b) => {
+      if ((a.season === 0) !== (b.season === 0)) return a.season === 0 ? 1 : -1;
+      return a.season - b.season;
+    });
   const seasonPaths = seasons.map(s => join(activeDir, s.folder!));
   const recent = useMemo(() => currentItem ? recentProgress(Infinity) : [], [currentItem, progressTick]);
-  const resumeDir = recent.find(entry => seasonPaths.includes(parent(entry.path)));
-  const seriesDir = seasonPaths.includes(pickedSeasonDir) ? pickedSeasonDir
-    : resumeDir ? parent(resumeDir.path) : seasonPaths[0] || activeDir;
+  const lastActivity = useMemo(() => currentItem && seasonPaths.length > 0 ? latestActivityUnder(seasonPaths) : undefined, [currentItem, seasonPaths, progressTick]);
+  const defaultSeasonDir = useMemo(() => {
+    if (!seasonPaths.length) return activeDir;
+    const resume = recent.find(entry => seasonPaths.includes(parent(entry.path)));
+    if (resume) return parent(resume.path);
+    if (lastActivity) {
+      const idx = seasonPaths.findIndex(p => lastActivity.path === p || lastActivity.path.startsWith(p + "/"));
+      if (idx >= 0) {
+        const s = seasons[idx];
+        if (lastActivity.progress.done && s?.episodes && countCompletedInDir(seasonPaths[idx]) >= s.episodes) {
+          const nextIdx = seasons.findIndex((cand, j) => j > idx && cand.season > 0);
+          if (nextIdx >= 0) return seasonPaths[nextIdx];
+        }
+        return seasonPaths[idx];
+      }
+    }
+    return seasonPaths[0];
+  }, [seasonPaths, recent, lastActivity, seasons, activeDir]);
+  const seriesDir = seasonPaths.includes(pickedSeasonDir) ? pickedSeasonDir : defaultSeasonDir;
+  const virtualSeasonArg = seriesDir === activeDir && pickedVirtualSeason !== null ? pickedVirtualSeason : undefined;
 
   const seasonQuery = useQuery({
-    queryKey: ["cinema-detail-series", seriesDir],
-    queryFn: () => fetchSeries(seriesDir, passwordFor(seriesDir)),
-    enabled: shouldFetchSeries && !!seriesDir && seriesDir !== activeDir,
+    queryKey: ["cinema-detail-series", seriesDir, virtualSeasonArg ?? "auto"],
+    queryFn: () => fetchSeries(seriesDir, passwordFor(seriesDir), virtualSeasonArg),
+    enabled: shouldFetchSeries && !!seriesDir && (seriesDir !== activeDir || virtualSeasonArg !== undefined),
     staleTime: 60_000,
     refetchOnWindowFocus: true,
     retry: false,
   });
-  const seriesQuery = seriesDir === activeDir ? rootQuery : seasonQuery;
+  const seriesQuery = (seriesDir === activeDir && virtualSeasonArg === undefined) ? rootQuery : seasonQuery;
 
   const shouldListDir = !!seriesDir && !!currentItem && !currentItem.file;
   const dirQuery = useQuery({
@@ -142,11 +164,16 @@ export function useMediaDetailState({
   const seasonNumber = tv?.season || seasons[seasonPaths.indexOf(seriesDir)]?.season;
   const episodeLabel = selectedEpisode ? `${seasonNumber ? `第 ${seasonNumber} 季 ` : ""}第 ${selectedEpisode.episode} ${unit}` : "";
 
+  const virtualSeasons = (tv?.seasons ?? rootSeries?.seasons ?? []).filter(s => s.virtual);
+  const allSeasons = rootSeries?.seasons?.length ? rootSeries.seasons : (tv?.seasons ?? []);
+
   return {
     activeDir,
     rootQuery,
     rootSeries,
     seasons,
+    allSeasons,
+    virtualSeasons,
     seasonPaths,
     recent,
     seriesDir,

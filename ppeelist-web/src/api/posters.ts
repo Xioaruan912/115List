@@ -30,6 +30,10 @@ export interface Poster {
   certification?: string;
   people?: string[];
   aliases?: string[];
+  /** TV series airing status & totals from TMDB details. */
+  series_status?: "ended" | "returning" | "miniseries";
+  total_seasons?: number;
+  total_episodes?: number;
 }
 
 export type Category = "movie" | "tv" | "anime" | "variety" | "documentary";

@@ -841,8 +841,8 @@ func PpeelistLibraryDuplicates(c *gin.Context) {
 			if e.Dir || !ppeelist.IsVideo(e.Name) {
 				continue
 			}
-			s, ep := ppeelist.ParseEpisode(e.Name)
-			if ep <= 0 || ep > 200 {
+			s, startEp, endEp := ppeelist.ParseEpisodeRange(e.Name)
+			if startEp <= 0 || startEp > 200 {
 				continue
 			}
 			if s == 0 {
@@ -857,7 +857,9 @@ func PpeelistLibraryDuplicates(c *gin.Context) {
 			if bySeason[s] == nil {
 				bySeason[s] = map[int]bool{}
 			}
-			bySeason[s][ep] = true
+			for ep := startEp; ep <= endEp && ep <= 200; ep++ {
+				bySeason[s][ep] = true
+			}
 		}
 		if len(bySeason) == 0 {
 			return

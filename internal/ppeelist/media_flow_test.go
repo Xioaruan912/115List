@@ -241,4 +241,26 @@ func TestEnrichPosterFromMeta(t *testing.T) {
 	if len(got.People) != 2 || got.People[0] != "克里斯托弗·诺兰" || len(got.Aliases) != 2 {
 		t.Fatalf("unexpected people/aliases: %+v", got)
 	}
+
+	tmdb.mu.Lock()
+	tmdb.entries["嗜血法医 (2006)"] = &Poster{Kind: "tv", ID: 1405, Title: "嗜血法医", Name: "嗜血法医 (2006)", Dir: "/115/剧集", Manual: true}
+	tmdb.byPath["ordinary:/115/剧集/嗜血法医 (2006)"] = tmdb.entries["嗜血法医 (2006)"]
+	tmdb.mu.Unlock()
+	tmdb.EnrichPosterFromMeta("tv", 1405, &TitleMeta{
+		Kind:          "tv",
+		ID:            1405,
+		SeriesStatus:  NormalizeSeriesStatus("Ended", "Scripted"),
+		TotalSeasons:  8,
+		TotalEpisodes: 96,
+		Certification: "TV-MA",
+	})
+	tmdb.mu.Lock()
+	tvGot := tmdb.entries["嗜血法医 (2006)"]
+	tmdb.mu.Unlock()
+	if tvGot.SeriesStatus != "ended" || tvGot.TotalSeasons != 8 || tvGot.TotalEpisodes != 96 || tvGot.Certification != "TV-MA" {
+		t.Fatalf("unexpected enriched TV fields: %+v", tvGot)
+	}
+	if NormalizeSeriesStatus("Returning Series", "Miniseries") != "miniseries" {
+		t.Fatal("expected miniseries status")
+	}
 }

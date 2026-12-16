@@ -85,3 +85,37 @@ export function pickNextSequentialVideo(files: readonly { name: string }[], curr
   }
   return undefined;
 }
+
+const SEASON_EN_FOLDER_RE = /(?:^|[\s._\-\[(])(?:season|s)[ ._-]*(\d{1,2})(?:$|[\s._\-\])])/i;
+const SEASON_CN_FOLDER_RE = /第\s*([0-9一二三四五六七八九十百]{1,3})\s*[季部]/;
+
+function parseChineseSeasonNum(raw: string): number {
+  const n = Number(raw);
+  if (Number.isFinite(n) && n > 0) return n;
+  const digits: Record<string, number> = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  let total = 0;
+  let unit = 0;
+  for (const ch of raw) {
+    if (ch === "十") {
+      total += (unit || 1) * 10;
+      unit = 0;
+    } else if (digits[ch]) {
+      unit = digits[ch];
+    }
+  }
+  return total + unit;
+}
+
+/** Extracts regular season number (> 0) from a season folder name, or 0 otherwise. */
+export function parseSeasonFolderNumber(folderName: string): number {
+  const trimmed = folderName.trim();
+  if (!trimmed || /^(?:season\s*0+|s0+|specials?|第\s*[0零]\s*季)$/i.test(trimmed)) return 0;
+  const cn = SEASON_CN_FOLDER_RE.exec(trimmed);
+  if (cn) return parseChineseSeasonNum(cn[1]);
+  const en = SEASON_EN_FOLDER_RE.exec(trimmed);
+  if (en) {
+    const n = Number(en[1]);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+  return 0;
+}

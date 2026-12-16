@@ -32,6 +32,7 @@ type seriesSeasonOut struct {
 type seriesReq struct {
 	Path     string `json:"path"`
 	Password string `json:"password"`
+	Season   *int   `json:"season,omitempty"`
 	Share    string `json:"share"`     // a share's series page: the folder inside it
 	SharePwd string `json:"share_pwd"` // that share's code
 }
@@ -93,7 +94,11 @@ func seriesFor(c *gin.Context, req *seriesReq) {
 	for _, obj := range objs {
 		entries = append(entries, ppeelist.RenameEntry{Name: obj.GetName(), IsDir: obj.IsDir(), Size: obj.GetSize()})
 	}
-	view, err := posters().Series(c.Request.Context(), reqPath, entries)
+	reqSeason := -1
+	if req.Season != nil {
+		reqSeason = *req.Season
+	}
+	view, err := posters().SeriesAt(c.Request.Context(), reqPath, entries, reqSeason)
 	if err != nil {
 		common.ErrorResp(c, err, 502)
 		return
@@ -163,6 +168,6 @@ func seriesFor(c *gin.Context, req *seriesReq) {
 	}
 	common.SuccessResp(c, gin.H{"series": gin.H{
 		"base": toPosterOut(view.Base), "subject": toPosterOut(view.Subject), "season": view.Season,
-		"seasons": seasons, "episodes": episodes, "extra": view.Extra, "root": root,
+		"seasons": seasons, "episodes": episodes, "extra": view.Extra, "extra_files": view.ExtraFiles, "root": root,
 	}})
 }

@@ -38,7 +38,7 @@ import { formatBytes } from "../lib/format";
 import { can, hasBit, isAdmin, isGuest, Perm } from "../lib/perm";
 import { spring } from "../lib/motion";
 import { basename, encodePath, parent } from "../lib/path";
-import { clearProgress, continueGroupKey, dedupeContinueEntries, extractEpisodeLabel, formatClock, recentProgress, subscribeProgress, watched, watchStatusMap, type WatchStatus } from "../lib/progress";
+import { clearProgress, continueGroupKey, dedupeContinueEntries, extractEpisodeLabel, formatClock, recentCompletedSeriesEntries, recentProgress, subscribeProgress, watched, watchStatusMap, type WatchStatus } from "../lib/progress";
 import { toast, useToasts } from "../stores/toast";
 import { usePrefs } from "../stores/prefs";
 import { activeProfileOf, useProfiles } from "../stores/profiles";
@@ -322,11 +322,15 @@ type RegionFilter = "all" | "华语" | "欧美" | "日韩" | "其他";
 type DecadeFilter = "all" | "2020s" | "2010s" | "2000s" | "classic";
 type SpecFilter = "all" | "4k" | "dvhdr" | "remux" | "iso";
 type DurationFilter = "all" | "short" | "medium" | "epic";
+type AiringFilter = "all" | "ended" | "returning" | "miniseries";
+type CompletenessFilter = "all" | "complete" | "incomplete";
 const STATUS_OPTIONS: [StatusFilter, string][] = [["all", "全部"], ["unwatched", "未看"], ["watching", "观看中"], ["done", "已看完"]];
 const REGION_OPTIONS: [RegionFilter, string][] = [["all", "全部地区"], ["华语", "华语"], ["欧美", "欧美"], ["日韩", "日韩"], ["其他", "其他"]];
 const DECADE_OPTIONS: [DecadeFilter, string][] = [["all", "全部年代"], ["2020s", "2020后"], ["2010s", "2010s"], ["2000s", "2000s"], ["classic", "2000前"]];
 const SPEC_OPTIONS: [SpecFilter, string][] = [["all", "全部规格"], ["4k", "4K"], ["dvhdr", "杜比视界 / HDR"], ["remux", "REMUX"], ["iso", "原盘 ISO"]];
 const DURATION_OPTIONS: [DurationFilter, string][] = [["all", "全部时长"], ["short", "100 分钟内"], ["medium", "100 至 130 分钟"], ["epic", "130 分钟以上"]];
+const AIRING_OPTIONS: [AiringFilter, string][] = [["all", "全部状态"], ["ended", "已完结"], ["returning", "连载中"], ["miniseries", "限定剧"]];
+const COMPLETENESS_OPTIONS: [CompletenessFilter, string][] = [["all", "全部"], ["complete", "全集齐全"], ["incomplete", "有缺集待补"]];
 
 const VIEW_KEY = "ppeelist:library-view";
 interface LibraryView {
@@ -340,6 +344,8 @@ interface LibraryView {
   decade: DecadeFilter;
   spec: SpecFilter;
   duration: DurationFilter;
+  airing: AiringFilter;
+  completeness: CompletenessFilter;
   listId: string;
   shelfDir: string | null;
   scroll: number;
@@ -352,15 +358,25 @@ function savedView(key: string): Partial<LibraryView> {
 // A video opened from the library plays over it (the page stays as it was).
 const Viewer = lazy(() => import("../components/Viewer").then(m => ({ default: m.Viewer })));
 
+const CONTINUE_COMPLETED_DISMISSED = "ppeelist:continue-completed-dismissed";
+function loadDismissedCompleted(): Set<string> {
+  try { return new Set(JSON.parse(localStorage.getItem(CONTINUE_COMPLETED_DISMISSED) ?? "[]") as string[]); } catch { return new Set(); }
+}
+
 /**
  * 继续观看 across every folder: the videos started and not finished (on any
  * device, the progress is synced), each under its film's or series' art.
  */
-function ContinueRow({ items, scopePaths, onPlay }: { items: LibraryItem[]; scopePaths: string[]; onPlay: (path: string) => void }) {
+function ContinueRow({ items, scopePaths, watchMap, onPlay, onOpenItem }: {
+  items: LibraryItem[];
+  scopePaths: string[];
+  watchMap: Map<string, { status: WatchStatus; ratio: number }>;
+  onPlay: (path: string) => void;
+  onOpenItem: (item: LibraryItem) => void;
+}) {
   useProgressTick();
-  const rawRows = recentProgress(200).flatMap(({ path, progress }) => {
-    if (isAdultPath(path)) return [];
-    // The film itself, or the series whose folder holds the episode.
+  const [dismissedCompleted, setDismissedCompleted] = useState<Set<string>>(loadDismissedCompleted);
+  const findOwner = (path: string): LibraryItem | undefined => {
     let owner: LibraryItem | undefined;
     let depth = -1;
     for (const item of items) {
@@ -368,14 +384,35 @@ function ContinueRow({ items, scopePaths, onPlay }: { items: LibraryItem[]; scop
         if ((place === path || path.startsWith(place + "/")) && place.length > depth) { owner = item; depth = place.length; }
       }
     }
+    return owner;
+  };
+  const midRows = recentProgress(200).flatMap(({ path, progress }) => {
+    if (isAdultPath(path)) return [];
+    const owner = findOwner(path);
     const inScope = scopePaths.length > 0 && scopePaths.some(r => path === r || path.startsWith(r === "/" ? "/" : r + "/"));
     if (!owner && !inScope) return [];
     const episode = extractEpisodeLabel(basename(path));
-    return [{ path, progress, owner, episode, groupKey: continueGroupKey(path, owner) }];
+    return [{ path, progress, owner, episode, completed: false, groupKey: continueGroupKey(path, owner) }];
   });
+  const completedTvRows = recentCompletedSeriesEntries(40).flatMap(({ path, progress }) => {
+    if (isAdultPath(path)) return [];
+    const owner = findOwner(path);
+    if (!owner || owner.kind !== "tv") return [];
+    if (watchMap.get(owner.path)?.status !== "watching") return [];
+    if (dismissedCompleted.has(owner.path)) return [];
+    const episode = extractEpisodeLabel(basename(path));
+    return [{ path, progress, owner, episode, completed: true, groupKey: continueGroupKey(path, owner) }];
+  });
+  const rawRows = [...midRows, ...completedTvRows].sort((a, b) => b.progress.at - a.progress.at);
   const rows = dedupeContinueEntries(rawRows).slice(0, 16);
   if (!rows.length) return null;
-  const clear = (paths: string[], title: string): void => {
+  const clear = (paths: string[], title: string, ownerPath?: string, completed?: boolean): void => {
+    if (completed && ownerPath) {
+      const next = new Set(dismissedCompleted).add(ownerPath);
+      setDismissedCompleted(next);
+      try { localStorage.setItem(CONTINUE_COMPLETED_DISMISSED, JSON.stringify([...next].slice(-200))); } catch { /* ignore */ }
+      return;
+    }
     const undo = clearProgress(paths);
     useToasts.getState().push({ tone: "info", title, action: { label: "撤销", run: undo } }, 6000);
   };
@@ -383,29 +420,31 @@ function ContinueRow({ items, scopePaths, onPlay }: { items: LibraryItem[]; scop
     <section className="mt-8">
       <div className="mb-3 flex items-center justify-between px-2 sm:px-0">
         <h2 className="text-[17px] font-semibold tracking-tight">继续观看</h2>
-        <button className="rounded-lg px-2.5 py-1 text-[13px] text-muted hover:bg-[var(--hover)] hover:text-ink" onClick={() => clear(rows.flatMap(row => row.allPaths), "已清空继续观看")}>清空</button>
+        <button className="rounded-lg px-2.5 py-1 text-[13px] text-muted hover:bg-[var(--hover)] hover:text-ink" onClick={() => clear(rows.filter(r => !r.completed).flatMap(row => row.allPaths), "已清空继续观看")}>清空</button>
       </div>
       <Strip className="-mx-3 flex snap-x gap-3 overflow-x-auto px-3 pb-2 [scrollbar-width:none] sm:-mx-8 sm:px-8">
-        {rows.map(({ path, allPaths, progress, owner, episode }, index) => {
+        {rows.map(({ path, allPaths, progress, owner, episode, completed }, index) => {
           const art = owner?.backdrop || owner?.poster;
           return (
-            <motion.div key={path} role="button" tabIndex={0} className="tile group/cont relative w-[min(72vw,300px)] shrink-0 cursor-pointer snap-start text-left" onClick={() => onPlay(path)}
-              onKeyDown={event => { if (event.key === "Enter") onPlay(path); }}
+            <motion.div key={path} role="button" tabIndex={0} className="tile group/cont relative w-[min(72vw,300px)] shrink-0 cursor-pointer snap-start text-left" onClick={() => (completed && owner ? onOpenItem(owner) : onPlay(path))}
+              onKeyDown={event => { if (event.key === "Enter") { if (completed && owner) onOpenItem(owner); else onPlay(path); } }}
               initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.soft, delay: index * 0.04 }}>
               <button aria-label="从继续观看里移除" title="移除"
                 className="absolute right-2 top-2 z-[1] grid size-7 place-items-center rounded-full bg-black/55 text-white opacity-0 backdrop-blur-md transition-opacity hover:bg-black/75 group-hover/cont:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-                onClick={event => { event.stopPropagation(); clear(allPaths, `已移除「${owner?.title ?? basename(path)}」`); }}>
+                onClick={event => { event.stopPropagation(); clear(allPaths, `已移除「${owner?.title ?? basename(path)}」`, owner?.path, completed); }}>
                 <XIcon size={13} weight="bold" />
               </button>
               <div className="relative aspect-video overflow-hidden rounded-[12px] bg-surface" style={{ boxShadow: "inset 0 0 0 1px var(--line)" }}>
                 {art ? <img src={posterSrc(art, owner?.backdrop ? "w780" : "w342")} alt="" loading="lazy" className="thumb size-full object-cover transition-transform duration-700 ease-[var(--ease-expo)] group-hover/cont:scale-105" />
                   : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={28} /></span>}
                 <span className="absolute inset-x-0 bottom-0 h-1 bg-black/45">
-                  <span className="block h-full origin-left bg-accent" style={{ transform: `scaleX(${Math.min(1, progress.time / progress.duration)})` }} />
+                  <span className="block h-full origin-left bg-accent" style={{ transform: `scaleX(${completed ? 1 : Math.min(1, progress.time / progress.duration)})` }} />
                 </span>
               </div>
               <p className="mt-2 truncate text-[13px] font-medium">{owner?.title ?? basename(path)}{episode && <span className="ml-1.5 font-mono text-[12px] text-muted">{episode}</span>}</p>
-              <p className="text-[12px] text-muted tabular">还剩 {formatClock(progress.duration - progress.time)}</p>
+              <p className="text-[12px] text-muted tabular">
+                {completed ? `已看完 ${episode || "上一集"} · 继续追下一集` : `还剩 ${formatClock(progress.duration - progress.time)}`}
+              </p>
             </motion.div>
           );
         })}
@@ -980,6 +1019,8 @@ function LibraryContent() {
   const [decadeFilter, setDecadeFilter] = useState<DecadeFilter>(saved.decade ?? "all");
   const [specFilter, setSpecFilter] = useState<SpecFilter>(saved.spec ?? "all");
   const [durationFilter, setDurationFilter] = useState<DurationFilter>(saved.duration ?? "all");
+  const [airingFilter, setAiringFilter] = useState<AiringFilter>(saved.airing ?? "all");
+  const [completenessFilter, setCompletenessFilter] = useState<CompletenessFilter>(saved.completeness ?? "all");
   const [listId, setListId] = useState<string>(saved.listId ?? "");
   const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
   const [strmOpen, setStrmOpen] = useState(false);
@@ -1044,12 +1085,14 @@ function LibraryContent() {
       decade: decadeFilter,
       spec: specFilter,
       duration: durationFilter,
+      airing: airingFilter,
+      completeness: completenessFilter,
       listId,
       shelfDir,
 
       scroll: scrollAt.current,
     } satisfies LibraryView));
-  }, [viewKey, search, sort, cat, genre, studioFilter, statusFilter, regionFilter, decadeFilter, specFilter, durationFilter, listId, shelfDir]);
+  }, [viewKey, search, sort, cat, genre, studioFilter, statusFilter, regionFilter, decadeFilter, specFilter, durationFilter, airingFilter, completenessFilter, listId, shelfDir]);
   useEffect(() => {
     const onScroll = (): void => { scrollAt.current = window.scrollY; };
     const saveScroll = () => sessionStorage.setItem(viewKey, JSON.stringify({ ...savedView(viewKey), scroll: scrollAt.current }));
@@ -1081,7 +1124,7 @@ function LibraryContent() {
   const chosenGenre = genres.some(([g]) => g === genre) ? genre : "all";
   const studios = useMemo(() => studioCounts(catPool), [catPool]);
   const chosenStudio = studios.some(([s]) => s === studioFilter) ? studioFilter : "all";
-  const extraFilterCount = (statusFilter !== "all" ? 1 : 0) + (regionFilter !== "all" ? 1 : 0) + (decadeFilter !== "all" ? 1 : 0) + (specFilter !== "all" ? 1 : 0) + (durationFilter !== "all" ? 1 : 0) + (chosenStudio !== "all" ? 1 : 0);
+  const extraFilterCount = (statusFilter !== "all" ? 1 : 0) + (regionFilter !== "all" ? 1 : 0) + (decadeFilter !== "all" ? 1 : 0) + (specFilter !== "all" ? 1 : 0) + (durationFilter !== "all" ? 1 : 0) + (airingFilter !== "all" ? 1 : 0) + (completenessFilter !== "all" ? 1 : 0) + (chosenStudio !== "all" ? 1 : 0);
   const hasActiveFilter = !!deferred || !!shelfDir || chosen !== "all" || chosenGenre !== "all" || extraFilterCount > 0 || !!activeList;
   const resetFilters = (): void => {
 
@@ -1094,9 +1137,22 @@ function LibraryContent() {
     setDecadeFilter("all");
     setSpecFilter("all");
     setDurationFilter("all");
+    setAiringFilter("all");
+    setCompletenessFilter("all");
     setListId("");
     setShelfDir(null);
   };
+  const incompleteTvPaths = useMemo(() => {
+    const out = new Set<string>();
+    for (const item of all) {
+      if (item.kind !== "tv") continue;
+      const places = [item.path, ...(item.places ?? [])];
+      const hasGap = dupMissing.some(g => places.some(p => g.dir === p || g.dir.startsWith((p === "/" ? "/" : p + "/"))));
+      const missingSeason = (item.total_seasons ?? 0) > 0 && (item.seasons ?? 0) > 0 && item.seasons! < item.total_seasons!;
+      if (hasGap || missingSeason) out.add(item.path);
+    }
+    return out;
+  }, [all, dupMissing]);
   const categoryFiltered = useMemo(
     () => sortItems(
       catPool.filter(item => {
@@ -1125,11 +1181,20 @@ function LibraryContent() {
           if (durationFilter === "medium" && (rt <= 100 || rt > 130)) return false;
           if (durationFilter === "epic" && rt <= 130) return false;
         }
+        if (airingFilter !== "all") {
+          if (item.kind !== "tv" || item.series_status !== airingFilter) return false;
+        }
+        if (completenessFilter !== "all") {
+          if (item.kind !== "tv") return false;
+          const inc = incompleteTvPaths.has(item.path);
+          if (completenessFilter === "incomplete" && !inc) return false;
+          if (completenessFilter === "complete" && inc) return false;
+        }
         return true;
       }),
       sort,
     ),
-    [catPool, chosenGenre, chosenStudio, statusFilter, regionFilter, decadeFilter, specFilter, durationFilter, watchMap, sort],
+    [catPool, chosenGenre, chosenStudio, statusFilter, regionFilter, decadeFilter, specFilter, durationFilter, airingFilter, completenessFilter, incompleteTvPaths, watchMap, sort],
   );
   const individualHits = useMemo(
     () => categoryFiltered.filter(item => matches(item, deferred)),
@@ -1331,7 +1396,7 @@ function LibraryContent() {
         {!deferred && query.isPending && <div className="cinema-stage skeleton" aria-hidden />}
         {order.map(section=> <div className="contents" key={section}>
           {section==="精选" && !deferred && !shelfDir && picks.length > 0 && <LibrarySpotlight items={picks} onOpen={open} />}
-          {section==="继续观看" && query.data && !hasActiveFilter && <ContinueRow items={all} scopePaths={scope.paths} onPlay={path => {
+          {section==="继续观看" && query.data && !hasActiveFilter && <ContinueRow items={all} scopePaths={scope.paths} watchMap={watchMap} onOpenItem={open} onPlay={path => {
           useUi.getState().openViewer(parent(path), basename(path), null);
         }} />}
           {section==="最近入库" && query.data && !hasActiveFilter && shelves.recent && <RecentRow items={all} onPrewarm={prewarmItem} onOpen={open} onCollapse={() => toggleShelf("recent")} />}
@@ -1468,6 +1533,34 @@ function LibraryContent() {
                   ))}
                 </div>
               </div>
+            )}
+            {(chosen === "tv" || chosen === "anime" || chosen === "all") && (
+              <>
+                <div className="flex items-baseline gap-2" role="group" aria-label="连载状态">
+                  <span className="w-9 shrink-0 text-[12px] text-faint">连载</span>
+                  <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                    {AIRING_OPTIONS.map(([k, label]) => (
+                      <button key={k} type="button" aria-pressed={airingFilter === k}
+                        onClick={() => { setAiringFilter(k); }}
+                        className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-11 ${airingFilter === k ? (k === "all" ? "bg-raised font-medium text-ink hairline" : "bg-accent font-medium text-accent-ink") : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="flex items-baseline gap-2" role="group" aria-label="剧集完整度">
+                  <span className="w-9 shrink-0 text-[12px] text-faint">完整度</span>
+                  <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                    {COMPLETENESS_OPTIONS.map(([k, label]) => (
+                      <button key={k} type="button" aria-pressed={completenessFilter === k}
+                        onClick={() => { setCompletenessFilter(k); }}
+                        className={`h-7 rounded-full px-3 text-[12.5px] transition-colors touch:h-11 ${completenessFilter === k ? (k === "all" ? "bg-raised font-medium text-ink hairline" : "bg-accent font-medium text-accent-ink") : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </>
             )}
             <div className="flex items-baseline gap-2" role="group" aria-label="画质规格">
               <span className="w-9 shrink-0 text-[12px] text-faint">规格</span>

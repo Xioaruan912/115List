@@ -123,6 +123,72 @@ export function clearProgress(paths: string[]): () => void {
   };
 }
 
+/**
+ * Batch-marks ordinary media paths as watched (done: true) and returns an undo callback.
+ * Preserves any existing duration >= 60s, otherwise records a nominal feature/episode duration.
+ */
+export function markPathsWatched(paths: readonly string[], defaultDurationSec = 2700): () => void {
+  const generation = accountGeneration;
+  const before: Record<string, Progress | undefined> = {};
+  const next: Store = { ...store };
+  const now = Date.now();
+  let changed = false;
+  for (const path of paths) {
+    if (!path || isAdultPath(path)) continue;
+    const prev = store[path];
+    if (prev?.done) continue;
+    before[path] = prev;
+    const dur = prev && prev.duration >= 60 ? prev.duration : defaultDurationSec;
+    next[path] = { time: Math.round(dur), duration: Math.round(dur), at: now, done: true };
+    queue(path, next[path]);
+    changed = true;
+  }
+  if (changed) commit(next);
+  return () => {
+    if (!changed || generation !== accountGeneration) return;
+    const restored: Store = { ...store };
+    const at = Date.now();
+    for (const [path, prev] of Object.entries(before)) {
+      if (prev) {
+        restored[path] = { ...prev, at };
+        queue(path, restored[path]);
+      } else {
+        delete restored[path];
+        restored[path] = { time: 0, duration: 0, at };
+        queue(path, restored[path]);
+        delete restored[path];
+      }
+    }
+    commit(restored);
+  };
+}
+
+/** Most recent playback activity (in-progress or finished) under any of the given directory prefixes. */
+export function latestActivityUnder(prefixes: readonly string[]): { path: string; progress: Progress } | undefined {
+  let best: { path: string; progress: Progress } | undefined;
+  for (const [path, progress] of Object.entries(store)) {
+    if (!progress.done && progress.time < 15) continue;
+    if (!prefixes.some(p => p && (path === p || path.startsWith(p === "/" ? "/" : p + "/")))) continue;
+    if (!best || progress.at > best.progress.at) {
+      best = { path, progress };
+    }
+  }
+  return best;
+}
+
+/** Count finished episodes directly inside a directory. */
+export function countCompletedInDir(dir: string): number {
+  const prefix = dir === "/" ? "/" : `${dir}/`;
+  let count = 0;
+  for (const [path, progress] of Object.entries(store)) {
+    if (!progress.done) continue;
+    if (path.startsWith(prefix) && !path.slice(prefix.length).includes("/")) {
+      count++;
+    }
+  }
+  return count;
+}
+
 export function subscribeProgress(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -367,6 +433,15 @@ export function syncProgress(account: string | null): void {
 export function recentProgress(limit = 16): { path: string; progress: Progress }[] {
   return Object.entries(store)
     .filter(([, progress]) => started(progress))
+    .sort((a, b) => b[1].at - a[1].at)
+    .slice(0, limit)
+    .map(([path, progress]) => ({ path, progress }));
+}
+
+/** Most recent finished videos (done: true), used to keep active TV series ready for next episode. */
+export function recentCompletedSeriesEntries(limit = 32): { path: string; progress: Progress }[] {
+  return Object.entries(store)
+    .filter(([path, progress]) => !!progress.done && path.startsWith("/"))
     .sort((a, b) => b[1].at - a[1].at)
     .slice(0, limit)
     .map(([path, progress]) => ({ path, progress }));

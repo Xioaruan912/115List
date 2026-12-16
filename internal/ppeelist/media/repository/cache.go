@@ -38,6 +38,9 @@ type InstanceRecord struct {
 	Certification  string           `json:"certification,omitempty"`
 	People         []string         `json:"people,omitempty"`
 	Aliases        []string         `json:"aliases,omitempty"`
+	SeriesStatus   string           `json:"series_status,omitempty"`
+	TotalSeasons   int              `json:"total_seasons,omitempty"`
+	TotalEpisodes  int              `json:"total_episodes,omitempty"`
 	None           bool             `json:"none,omitempty"`
 	Ignored        bool             `json:"ignored,omitempty"`
 	Manual         bool             `json:"manual,omitempty"`

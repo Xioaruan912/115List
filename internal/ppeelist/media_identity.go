@@ -122,6 +122,26 @@ func HasRemuxTag(s string) bool {
 	return movie.HasRemuxTag(s)
 }
 
+// ParseEpisodeRange extracts season and inclusive [startEp, endEp] episode numbers.
+func ParseEpisodeRange(name string) (season, startEp, endEp int) {
+	return series.ParseEpisodeRange(name)
+}
+
+// ScoreEpisodeVersion ranks multiple video files for the same episode by quality and size.
+func ScoreEpisodeVersion(name string, size int64) int64 {
+	return series.ScoreEpisodeVersion(name, size)
+}
+
+// IsSeriesExtraName reports whether a filename looks like NCOP/NCED/PV/featurette bonus media.
+func IsSeriesExtraName(name string) bool {
+	return series.IsSeriesExtraName(name)
+}
+
+// IsExplicitSpecialEpisode reports whether a filename explicitly specifies Season 0 (e.g. S00E01).
+func IsExplicitSpecialEpisode(name string) bool {
+	return series.IsExplicitSpecialEpisode(name)
+}
+
 // HasAuxPath reports whether any segment in p is an internal or auxiliary directory.
 func HasAuxPath(p string) bool {
 	return classifier.HasAuxAncestor(p)

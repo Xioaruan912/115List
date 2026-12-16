@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/core"
 )
 
 // PersonCredit is a director or cast member attached to a film or series.
@@ -38,6 +40,9 @@ type TitleMeta struct {
 	ReleaseDate     string         `json:"release_date,omitempty"`
 	IMDbID          string         `json:"imdb_id,omitempty"`
 	Aliases         []string       `json:"aliases,omitempty"`
+	SeriesStatus    string         `json:"series_status,omitempty"`
+	TotalSeasons    int            `json:"total_seasons,omitempty"`
+	TotalEpisodes   int            `json:"total_episodes,omitempty"`
 	Directors       []PersonCredit `json:"directors,omitempty"`
 	Cast            []PersonCredit `json:"cast,omitempty"`
 	Studios         []StudioCredit `json:"studios,omitempty"`
@@ -70,7 +75,7 @@ type PersonProfile struct {
 }
 
 var (
-	metaMemo   = newMemo[*TitleMeta]("meta3")
+	metaMemo   = newMemo[*TitleMeta]("meta4")
 	personMemo = newMemo[*PersonProfile]("person")
 )
 
@@ -135,6 +140,10 @@ func (t *TMDB) TitleMeta(ctx context.Context, kind string, id int) (*TitleMeta, 
 		var raw struct {
 			Runtime             int      `json:"runtime"`
 			EpisodeRunTime      []int    `json:"episode_run_time"`
+			Status              string   `json:"status"`
+			Type                string   `json:"type"`
+			NumberOfSeasons     int      `json:"number_of_seasons"`
+			NumberOfEpisodes    int      `json:"number_of_episodes"`
 			Tagline             string   `json:"tagline"`
 			ReleaseDate         string   `json:"release_date"`
 			FirstAirDate        string   `json:"first_air_date"`
@@ -251,6 +260,11 @@ func (t *TMDB) TitleMeta(ctx context.Context, kind string, id int) (*TitleMeta, 
 			Aliases:       aliases,
 			Studios:       ExtractStudios(kind, raw.ProductionCompanies, raw.Networks),
 			Trailer:       pickBestTrailer(raw.Videos.Results, raw.OriginalLanguage),
+		}
+		if kind == "tv" {
+			meta.SeriesStatus = NormalizeSeriesStatus(raw.Status, raw.Type)
+			meta.TotalSeasons = raw.NumberOfSeasons
+			meta.TotalEpisodes = raw.NumberOfEpisodes
 		}
 		seenDir := map[int]bool{}
 		for _, c := range raw.Credits.Crew {
@@ -453,6 +467,20 @@ func (t *TMDB) EnrichPosterFromMeta(kind string, id int, meta *TitleMeta) {
 			entry.Aliases = append([]string(nil), meta.Aliases...)
 			changed = true
 		}
+		if entry.Kind == "tv" {
+			if meta.SeriesStatus != "" && entry.SeriesStatus != meta.SeriesStatus {
+				entry.SeriesStatus = meta.SeriesStatus
+				changed = true
+			}
+			if meta.TotalSeasons > 0 && entry.TotalSeasons != meta.TotalSeasons {
+				entry.TotalSeasons = meta.TotalSeasons
+				changed = true
+			}
+			if meta.TotalEpisodes > 0 && entry.TotalEpisodes != meta.TotalEpisodes {
+				entry.TotalEpisodes = meta.TotalEpisodes
+				changed = true
+			}
+		}
 		return changed
 	}
 
@@ -466,6 +494,20 @@ func (t *TMDB) EnrichPosterFromMeta(kind string, id int, meta *TitleMeta) {
 	for _, e := range t.byPath {
 		if apply(e) {
 			changed = true
+		} else {
+			continue
+		}
+		if t.index != nil {
+			if rec := t.index.Get(core.SpaceOrdinary, e.Dir, e.Name); rec != nil {
+				rec.Runtime = e.Runtime
+				rec.Certification = e.Certification
+				rec.People = append([]string(nil), e.People...)
+				rec.Aliases = append([]string(nil), e.Aliases...)
+				rec.SeriesStatus = e.SeriesStatus
+				rec.TotalSeasons = e.TotalSeasons
+				rec.TotalEpisodes = e.TotalEpisodes
+				t.index.ForcePut(rec)
+			}
 		}
 	}
 	t.mu.Unlock()

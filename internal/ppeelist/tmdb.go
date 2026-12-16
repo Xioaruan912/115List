@@ -76,11 +76,14 @@ type Poster struct {
 	// Collection: the film's TMDB series (from its details only; 0 in search results).
 	Collection     int    `json:"collection,omitempty"`
 	CollectionName string `json:"collection_name,omitempty"`
-	Runtime        int    `json:"runtime,omitempty"`
-	Certification  string `json:"certification,omitempty"`
+	Runtime        int      `json:"runtime,omitempty"`
+	Certification  string   `json:"certification,omitempty"`
 	People         []string `json:"people,omitempty"`
 	Aliases        []string `json:"aliases,omitempty"`
-	None           bool   `json:"none,omitempty"` // looked up, nothing fits (or the user said no poster)
+	SeriesStatus   string   `json:"series_status,omitempty"`
+	TotalSeasons   int      `json:"total_seasons,omitempty"`
+	TotalEpisodes  int      `json:"total_episodes,omitempty"`
+	None           bool     `json:"none,omitempty"` // looked up, nothing fits (or the user said no poster)
 	At             int64  `json:"at"`
 }
 
@@ -365,6 +368,7 @@ func Posters(dataDir string) *TMDB {
 						Region: e.Region, RegionKnown: e.RegionKnown, Studios: e.Studios, StudiosKnown: e.StudiosKnown,
 						Collection: e.Collection, CollectionName: e.CollectionName,
 						Runtime: e.Runtime, Certification: e.Certification, People: e.People, Aliases: e.Aliases,
+						SeriesStatus: e.SeriesStatus, TotalSeasons: e.TotalSeasons, TotalEpisodes: e.TotalEpisodes,
 						Season: e.Season,
 						Name: e.Name, Dir: e.Dir, Manual: e.Manual, None: e.None, At: e.At,
 					}
@@ -480,6 +484,25 @@ type tmdbItem struct {
 		ID   int    `json:"id"`
 		Name string `json:"name"`
 	} `json:"belongs_to_collection"`
+	Status           string `json:"status"`
+	Type             string `json:"type"`
+	NumberOfSeasons  int    `json:"number_of_seasons"`
+	NumberOfEpisodes int    `json:"number_of_episodes"`
+}
+
+// NormalizeSeriesStatus maps TMDB TV status and type into "ended", "returning", or "miniseries".
+func NormalizeSeriesStatus(status, tvType string) string {
+	if strings.EqualFold(strings.TrimSpace(tvType), "Miniseries") {
+		return "miniseries"
+	}
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "ended", "canceled":
+		return "ended"
+	case "returning series", "in production", "planned", "pilot":
+		return "returning"
+	default:
+		return ""
+	}
 }
 
 // TMDB genre ids that decide a category.
@@ -621,6 +644,11 @@ func (i tmdbItem) poster(kind string) *Poster {
 		Studios: studios, StudiosKnown: len(studios) > 0, At: time.Now().Unix(), Rev: cleanerRev}
 	if i.BelongsToCollection != nil && i.BelongsToCollection.ID > 0 {
 		p.Collection, p.CollectionName = i.BelongsToCollection.ID, i.BelongsToCollection.Name
+	}
+	if kind == "tv" {
+		p.SeriesStatus = NormalizeSeriesStatus(i.Status, i.Type)
+		p.TotalSeasons = i.NumberOfSeasons
+		p.TotalEpisodes = i.NumberOfEpisodes
 	}
 	return p
 }
@@ -1510,6 +1538,9 @@ func posterFromRecord(rec *repository.InstanceRecord) *Poster {
 		Certification:  rec.Certification,
 		People:         append([]string(nil), rec.People...),
 		Aliases:        append([]string(nil), rec.Aliases...),
+		SeriesStatus:   rec.SeriesStatus,
+		TotalSeasons:   rec.TotalSeasons,
+		TotalEpisodes:  rec.TotalEpisodes,
 		None:           rec.None,
 		At:             rec.At,
 	}
@@ -1583,6 +1614,9 @@ func (t *TMDB) storeEntryLocked(dir, name string, p *Poster, role core.NodeRole,
 		Certification:  p.Certification,
 		People:         append([]string(nil), p.People...),
 		Aliases:        append([]string(nil), p.Aliases...),
+		SeriesStatus:   p.SeriesStatus,
+		TotalSeasons:   p.TotalSeasons,
+		TotalEpisodes:  p.TotalEpisodes,
 		None:           p.None,
 		Manual:         p.Manual,
 		IssueKind:      issue,
@@ -2204,15 +2238,24 @@ func (t *TMDB) enrichWork() {
 				filled.Collection = p.Collection
 				filled.CollectionName = p.CollectionName
 			}
+			if p.SeriesStatus != "" {
+				filled.SeriesStatus = p.SeriesStatus
+			}
+			if p.TotalSeasons > 0 {
+				filled.TotalSeasons = p.TotalSeasons
+			}
+			if p.TotalEpisodes > 0 {
+				filled.TotalEpisodes = p.TotalEpisodes
+			}
 			return &filled
 		}
 		for key, entry := range t.entries {
-			if entry.Kind == job[0] && entry.ID == id && (entry.Cat == "" || !entry.GenresKnown || !entry.RegionKnown || !entry.StudiosKnown) {
+			if entry.Kind == job[0] && entry.ID == id && (entry.Cat == "" || !entry.GenresKnown || !entry.RegionKnown || !entry.StudiosKnown || (entry.Kind == "tv" && entry.SeriesStatus == "")) {
 				t.entries[key] = fillEntry(entry)
 			}
 		}
 		for pk, entry := range t.byPath {
-			if entry.Kind == job[0] && entry.ID == id && (entry.Cat == "" || !entry.GenresKnown || !entry.RegionKnown || !entry.StudiosKnown) {
+			if entry.Kind == job[0] && entry.ID == id && (entry.Cat == "" || !entry.GenresKnown || !entry.RegionKnown || !entry.StudiosKnown || (entry.Kind == "tv" && entry.SeriesStatus == "")) {
 				filled := fillEntry(entry)
 				t.byPath[pk] = filled
 				if rec := t.index.Get(core.SpaceOrdinary, filled.Dir, filled.Name); rec != nil {
@@ -2226,6 +2269,9 @@ func (t *TMDB) enrichWork() {
 					rec.StudiosKnown = filled.StudiosKnown
 					rec.Collection = filled.Collection
 					rec.CollectionName = filled.CollectionName
+					rec.SeriesStatus = filled.SeriesStatus
+					rec.TotalSeasons = filled.TotalSeasons
+					rec.TotalEpisodes = filled.TotalEpisodes
 					t.index.ForcePut(rec)
 				}
 			}

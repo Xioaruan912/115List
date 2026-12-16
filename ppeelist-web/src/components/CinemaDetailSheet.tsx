@@ -8,6 +8,7 @@ import { launchPlayback } from "../media/services/playback";
 import { buildEpisodeFindQuery } from "../media/services/resourceQuery";
 import { buildSubtitleQuery } from "../media/services/subtitleQuery";
 import { Rating } from "../media/shared/Rating";
+import { cnNumeral } from "./SeriesPanel";
 import "../styles/cinema-detail.css";
 import {
   ArrowSquareOutIcon,
@@ -104,6 +105,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const [overrideItem, setOverrideItem] = useState<LibraryItem | null>(null);
   const [activeMovie, setActiveMovie] = useState<LibraryItem | null>(null);
   const [pickedSeasonDir, setPickedSeasonDir] = useState<string>("");
+  const [pickedVirtualSeason, setPickedVirtualSeason] = useState<number | null>(null);
   const [trailerOpen, setTrailerOpen] = useState(false);
   const [selectedPerson, setSelectedPerson] = useState<PersonCredit | null>(null);
   const [selectedStudio, setSelectedStudio] = useState<StudioCredit | null>(null);
@@ -145,6 +147,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     setOverrideItem(null);
     setActiveMovie(null);
     setPickedSeasonDir("");
+    setPickedVirtualSeason(null);
     setTrailerOpen(false);
     setSelectedPerson(null);
     setSelectedStudio(null);
@@ -154,6 +157,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     activeDir,
     rootSeries,
     seasons,
+    allSeasons,
     seasonPaths,
     recent,
     seriesDir,
@@ -176,7 +180,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     playbackPath,
     selectedEpisode,
     episodeLabel,
-  } = useMediaDetailState({ target, currentItem, pickedSeasonDir, selection, progressTick });
+  } = useMediaDetailState({ target, currentItem, pickedSeasonDir, pickedVirtualSeason, selection, progressTick });
 
   const follows = useQuery({
     queryKey: ["follow"],
@@ -236,6 +240,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const handleClose = (): void => {
     setActiveMovie(null);
     setPickedSeasonDir("");
+    setPickedVirtualSeason(null);
     onClose();
   };
 
@@ -412,6 +417,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const switchToItem = (next: LibraryItem): void => {
     setOverrideItem(next);
     setPickedSeasonDir("");
+    setPickedVirtualSeason(null);
     setTrailerOpen(false);
     setSelectedPerson(null);
     setSelectedStudio(null);
@@ -448,7 +454,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     <Sheet open onClose={handleClose} width={960} title={mediaCaps.hasIssueDates ? "综艺详情" : isTV ? "剧集详情" : "影片详情"}>
       <div ref={detail} className="cinema-detail space-y-5">
         {(overrideItem || (target.kind === "collection" && activeMovie)) && (
-          <button type="button" className="btn btn-ghost h-9 px-3 text-[13.5px] text-muted" onClick={() => { setOverrideItem(null); setPickedSeasonDir(""); setActiveMovie(null); setSelectedPerson(null); setSelectedStudio(null); setTrailerOpen(false); }}>
+          <button type="button" className="btn btn-ghost h-9 px-3 text-[13.5px] text-muted" onClick={() => { setOverrideItem(null); setPickedSeasonDir(""); setPickedVirtualSeason(null); setActiveMovie(null); setSelectedPerson(null); setSelectedStudio(null); setTrailerOpen(false); }}>
             {overrideItem ? "返回上一部" : `返回「${target.kind === "collection" ? target.name : ""}」合集`}
           </button>
         )}
@@ -489,6 +495,16 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                 ) : null}
                 {isTV && tv?.season ? <span className="text-white/70">第 {tv.season} 季 · {tv.episodes.filter(e => e.file).length}/{tv.episodes.length} {unit}</span> : null}
                 {isTV && !tv?.season && tv?.seasons.length ? <span className="text-white/70">共 {tv.seasons.filter(s => s.season > 0).length} 季</span> : null}
+                {isTV && (() => {
+                  const st = meta?.series_status || item.series_status;
+                  if (!st) return null;
+                  const label = st === "miniseries" ? "限定剧" : st === "ended" ? "已完结" : "连载中";
+                  return (
+                    <span className={`rounded-full px-2 py-0.5 text-[12px] font-medium ${st === "returning" ? "bg-[#c4ec5c]/15 text-accent" : "bg-white/10 text-white/80"}`}>
+                      {label}
+                    </span>
+                  );
+                })()}
                 {mediaCaps.hasVersions && files.length > 1 ? <span key={playbackPath} className="detail-quality rounded-full bg-[#c4ec5c]/15 px-2 py-0.5 text-[12px] font-medium text-accent">
                   {primaryVideoName && (extractTags(primaryVideoName).join(" · ") || "版本 " + (files.indexOf(primaryVideoName) + 1))}
                 </span> : null}
@@ -524,6 +540,11 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                       <PlayIcon size={16} weight="fill" />
                     )}
                     <span>{pending && queuedPlay ? "正在打开…" : playLabel}</span>
+                    {isTV && selectedEpisode && (
+                      <span className="rounded-full bg-black/15 px-1.5 py-px text-[12px] font-medium tabular">
+                        第 {selectedEpisode.episode} {unit}
+                      </span>
+                    )}
                     {mainSeen > 0 && mainSeen < 1 && (
                       <span className="ml-0.5 rounded-full bg-black/15 px-1.5 py-px font-mono text-[11px] font-semibold tabular">
                         {Math.round(mainSeen * 100)}%
@@ -679,6 +700,28 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                       }))
                   : undefined)
             : undefined;
+          const relatedSeries = isTV
+            ? (() => {
+                const recSet = new Set(meta?.recommendations ?? []);
+                const baseTitle = displayTitle.split(/[：:]/)[0].trim().toLowerCase();
+                const baseOrig = (item.original || "").split(/[：:]/)[0].trim().toLowerCase();
+                const scored: { it: LibraryItem; score: number }[] = [];
+                for (const cand of allItems) {
+                  if (cand.kind !== "tv" || cand.id === item.id) continue;
+                  const cTitle = cand.title.toLowerCase();
+                  const cOrig = (cand.original || "").toLowerCase();
+                  const familyMatch = (baseTitle.length >= 2 && (cTitle.startsWith(baseTitle) || baseTitle.startsWith(cTitle.split(/[：:]/)[0].trim())))
+                    || (baseOrig.length >= 3 && (cOrig.startsWith(baseOrig) || baseOrig.startsWith(cOrig.split(/[：:]/)[0].trim())));
+                  let sc = 0;
+                  if (familyMatch) sc += 200;
+                  if (recSet.has(cand.id)) sc += 80;
+                  if (sc > 0) scored.push({ it: cand, score: sc + (cand.rating ?? 0) });
+                }
+                scored.sort((a, b) => b.score - a.score);
+                return scored.slice(0, 10).map(x => x.it);
+              })()
+            : undefined;
+
           return (
             <MediaDetail key={playDir} kind={mediaKind} format={isTV ? "tv" : "movie"}
               dir={playDir} files={files} videos={videos} rawEntries={rawEntries} current={primaryVideoName}
@@ -688,6 +731,21 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
               onFind={number => {
                 openFinder(buildEpisodeFindQuery(displayTitle, tv?.season, number), parent(seriesDir), basename(seriesDir));
               }}
+              seriesContext={isTV ? {
+                seriesTitle: displayTitle,
+                seriesPoster: poster,
+                activeSeason: tv?.season,
+                activeDir,
+                allSeasons,
+                seasonPaths,
+                seasonsWithFolders: seasons,
+                extraFiles: tv?.extra_files,
+                relatedSeries,
+                onPickSeasonDir: d => { setPickedSeasonDir(d); setPickedVirtualSeason(null); setSelection(""); },
+                onPickVirtualSeason: s => { setPickedVirtualSeason(s); setSelection(""); },
+                onFindSeason: s => openFinder(`${displayTitle} 第${s}季`, activeDir, `${displayTitle} 第${cnNumeral(s)}季`),
+                onSwitchItem: switchToItem,
+              } : undefined}
               movieContext={!isTV ? {
                 collectionName: seriesQuery.data?.films?.name || item.collection_name,
                 franchiseParts,
