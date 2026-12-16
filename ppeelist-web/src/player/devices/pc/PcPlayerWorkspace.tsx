@@ -16,7 +16,7 @@ import { PcStatsOverlay } from "./PcStatsOverlay";
 import { PcTransportBar } from "./PcTransportBar";
 import { PcVolumeHud } from "./PcVolumeHud";
 import { usePcAudioBoost } from "./usePcAudioBoost";
-import { useKeyboardShortcuts } from "./usePcShortcuts";
+import { useKeyboardShortcuts } from "../../shared/useKeyboardShortcuts";
 
 /**
  * Isolated PC Player Workspace:

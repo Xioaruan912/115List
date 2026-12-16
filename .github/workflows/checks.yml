@@ -36,6 +36,9 @@ jobs:
       - name: Check and stage ppeelist frontend (npm ci and npm run check)
         run: bash ppeelist/prepare-web.sh
 
+      - name: Check player and media boundaries
+        run: bash ppeelist/check-boundaries.sh
+
       - name: Test frontend build selection offline
         run: bash ppeelist/build_test.sh
 

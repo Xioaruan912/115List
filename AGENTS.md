@@ -10,6 +10,14 @@
 - **后端核心与兼容**：改 `internal/ppeelist/`、`server/handles/ppeelist_*.go`、`drivers/115/` 先读 [后端 AGENTS.md](internal/ppeelist/AGENTS.md)。接口与构建见 [技术说明](ppeelist/README.md)，发布前看 [核对清单](docs/ppeelist-release-checklist.md)。
 - **排查旧问题**时按需检索 [月度记录](docs/handover/)，再对照当前实现与测试。例如 `git grep -n -E '^### .*字幕' -- docs/handover/`。
 
+## 多 Agent 协作与结构保护
+
+- 开始前核对分支、最新提交和工作区差异。说明本次影响的设备 × 播放空间、媒体类型 × 内容层级，不涉及的维度不改。按实际调用链读子规范，组件、页面、接口和样式等外部入口同样适用。
+- 只暂存本任务的文件或改动块。并行工作时给共享文件指定一位整合者，提交前复查差异，保留他人未提交改动。不得覆盖、清理或顺带发布其他任务的修改。
+- 专属行为留在对应目录，共用能力提到共享层，由入口传入参数。禁止跨设备、跨空间、跨影视类型直接借用内部实现，也不能通过重导出或全局样式绕过。改共享层时验证所有受影响的入口及至少一个应保持原样的相邻场景。
+- 结构变更需同步维护入口、子规范和回归测试。未明确要求调整架构时，不合并工作区、不删除隔离测试、不靠扩大例外、跳过检查或修改测试预期来消除失败。其他工具的规则文件只链接到本规范。
+- 前端依赖就绪后运行 `bash ppeelist/check-boundaries.sh` 快速检查。它检查直接依赖和关键分发入口，行为、样式与隐私仍按子规范验收。完整交付检查见下文。
+
 ## 权限、隐私与数据安全
 
 - 新登录入口调用 `common.GenerateToken(user, c)`，会话持久化至 `data/ppeelist/sessions.json`（由 `ppeelist.DataDir` 自动兼容迁移旧 `data/tgvio/`）。用户路径用 `JoinPath` / `ShowPath` 转换，禁止拼接 `BasePath`。保留管理员 WebDAV 免密权限，网页目录密码由 `ppeelist_admin_folder_password`（兼容读取 `tgvio_admin_folder_password`）控制。
@@ -21,7 +29,7 @@
 ## 115、媒体与缓存
 
 - 避免额外列目录。悬停只预取未缓存目录，每次最多请求一个。文件夹封面（`ppeelist-web/src/hooks/useCover.ts`）只排队可见项，单并发，缓存 30 分钟。
-- TMDB 海报请求限 4 次/秒（`internal/ppeelist/tmdb.go`）。记录和令牌分别存于 `data/ppeelist/posters.json`、`data/ppeelist/tmdb_token`。整理命名先预览再逐条执行，改名通过 `TMDB.Renamed` / `RenamedDir` 同步记录。
+- TMDB 海报请求限 4 次/秒（`internal/ppeelist/tmdb.go`）。`data/ppeelist/media_index.json` 是路径索引，`posters.json` 为兼容快照，`tmdb_token` 单独保管。整理命名先预览再逐条执行，改名通过 `TMDB.Renamed` / `RenamedDir` 同步记录。
 - 缩略图由服务端单队列限速截帧缓存。网页播放优先 115 云端 HLS（`/api/ppeelist/video`、`/ppeelist/hls/`，同时保留 `/tgvio/` 兼容别名），不向浏览器暴露网盘直链。小幻中转透传 Range，上游 Cookie 留在服务端。字幕按版本保留，选轨校验版本完整性。
 - 115 分享提取码保留大小写。找资源遇 Cloudflare 人机验证，引导「浏览器打开」后粘贴磁力或用书签送回，禁止服务端绕过验证。
 - Cloudflare 后的 HTML 用 `no-cache`，`/api` 用 `no-store`，缺失静态资源返回 404（`server/static/ppeelist_cache.go`）。保留最近 6 次构建的哈希资源。

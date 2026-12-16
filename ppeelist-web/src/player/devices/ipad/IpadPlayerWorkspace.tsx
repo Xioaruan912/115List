@@ -10,7 +10,7 @@ import { TouchStage } from "../../shared/TouchStage";
 import { bestCloud, useMediaCore } from "../../shared/useMediaCore";
 import { useTouchBrightness } from "../../shared/useTouchBrightness";
 import type { SpaceAdapter, VideoPlayerProps } from "../../shared/types";
-import { useKeyboardShortcuts } from "../pc/usePcShortcuts";
+import { useKeyboardShortcuts } from "../../shared/useKeyboardShortcuts";
 import { IpadTransportBar } from "./IpadTransportBar";
 
 /**

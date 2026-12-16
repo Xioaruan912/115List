@@ -1,10 +1,10 @@
 import { useEffect, useRef } from "react";
-import { LONG_SPEEDS } from "../../../lib/playerPrefs";
-import { formatClock } from "../../../lib/progress";
-import { setSubtitlesOff } from "../../../lib/subtitles";
-import { useUi } from "../../../stores/ui";
-import type { MediaCore } from "../../shared/useMediaCore";
-import type { SpaceAdapter } from "../../shared/types";
+import { LONG_SPEEDS } from "../../lib/playerPrefs";
+import { formatClock } from "../../lib/progress";
+import { setSubtitlesOff } from "../../lib/subtitles";
+import { useUi } from "../../stores/ui";
+import type { MediaCore } from "./useMediaCore";
+import type { SpaceAdapter } from "./types";
 
 /**
  * Keyboard shortcuts for PC (and external keyboards on iPad).

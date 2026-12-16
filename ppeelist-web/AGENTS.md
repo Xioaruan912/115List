@@ -9,6 +9,8 @@
 - **设计系统与文案**：近黑底 `#0c0c0d` + 单一酸橙绿 `--accent: #c4ec5c`；图标统一使用 Phosphor（`XxxIcon`）；界面与日志前缀（`[ppeelist]`）用简洁中文，禁止 emoji 与英文破折号（em dash）。
 - **视觉与动效流程**：涉及新页面、组件重构或视觉打磨时遵守 [前端规范](../docs/frontend-workflow.md)，并在真实浏览器检查桌面 `1440px` 与手机 `390px` 渲染结果。
 - **播放器隔离**：任何播放器改动须先阅读 [播放器 AGENTS.md](src/player/AGENTS.md)。
+- **影视库隔离**：改 `Library`、`CinemaDetailSheet`、`CinemaEpisodes`、`DirectoryView`、`PosterSettings` 或播放联动时读[影视库规范](src/media/AGENTS.md)。播放器和影视库交界同时读两份子规范。
+- **样式隔离**：单设备或单空间样式限定在对应根节点。屏宽不能替代设备识别，普通与私密不能仅靠 CSS 区分数据权限。
 
 ## 交付检查
 

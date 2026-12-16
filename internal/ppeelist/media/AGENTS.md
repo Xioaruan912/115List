@@ -16,3 +16,10 @@
 10. 禁止为了迁移清空全部海报缓存；所有升级须先自动备份，保留全部 `Manual` 手动选择并支持回退。
 11. 保留现有 `/api/ppeelist/...` 与 `/api/tgvio/...` 接口兼容、115 零额外列目录纪律与 TMDB `4 req/s` 限速。
 12. 新增媒体类型或策略分支必须提供独立单元测试样例。
+
+## 运行入口与回归
+
+- 六类策略不得直接互引。跨类型组合由 `service/` 及上层入口负责，分类、索引、数据源等公共包不能反向依赖策略。电影与剧集分别走 `../rename_movie.go`、`../rename_series.go`，字幕跟随与重名冲突共用 `../rename.go`。
+- `media_index.json` 按空间、真实父目录和名称定位。无路径的旧记录只在唯一确认后绑定。忽略、手动指定与角色修正优先于异步结果，改名、移动、重启后保留。升级校正规则须更新版本与迁移回归。
+- 单集、附属资源、分类目录不作为独立作品报未匹配。自动整理先验证作品归属，不能只靠季号合并原剧、衍生剧或同名翻拍。不能确定时保留原位。
+- 运行 `go test ./internal/ppeelist/media/... ./internal/ppeelist ./server/handles`，同时覆盖[包依赖](architecture_test.go)与[跨层回归](../media_flow_test.go)。涉及并发写入时增加 `go test -race ./internal/ppeelist/... -run 'TestMediaFlow|TestIndexIsolation'`。
