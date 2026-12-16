@@ -9,7 +9,7 @@ var versionPatterns = []struct {
 	tag string
 	re  *regexp.Regexp
 }{
-	{"4K", regexp.MustCompile(`(?i)\b(2160p|4k|uhd)\b`)},
+	{"4K", regexp.MustCompile(`(?i)(?:^|[^0-9a-z])(2160p|4k|uhd)(?:$|[^0-9a-z])`)},
 	{"1080P", regexp.MustCompile(`(?i)\b1080[pi]\b`)},
 	{"杜比视界", regexp.MustCompile(`(?i)(杜比视界|\bdv\b|dovi|dolby\.?\s*vision)`)},
 	{"HDR", regexp.MustCompile(`(?i)\bhdr(10\+?)?\b`)},
@@ -36,6 +36,11 @@ func FormatEditionSuffix(tags []string) string {
 		return ""
 	}
 	return "[" + strings.Join(tags, " ") + "]"
+}
+
+// HasUHDTag reports whether a path or filename carries a 4K/2160p/UHD release tag.
+func HasUHDTag(s string) bool {
+	return versionPatterns[0].re.MatchString(s)
 }
 
 // VersionLabel only substitutes edition metadata when it distinguishes all copies.

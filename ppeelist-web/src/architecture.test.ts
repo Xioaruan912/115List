@@ -26,8 +26,21 @@ const phonePrivate = new Set([
 function allowed(from: string, to: string) {
   if (roots[from]?.includes(to)) return true;
   if (from.startsWith("player/devices/pc/") && /^player\/shared\/(TouchStage|useTouchBrightness)$/.test(to)) return false;
-  if (to.startsWith("player/devices/phone/private/") && phonePrivate.has(from))
-    return /\/(Session|policy)$/.test(to) || (from === shorts && to.endsWith("/useShortZoom"));
+  if (to.startsWith("player/devices/phone/private/")) {
+    if (from.startsWith("player/devices/phone/private/")) return true;
+    if (from === "player/devices/phone/PhonePlayerWorkspace")
+      return /\/(Session|LongControls|policy)$/.test(to);
+    if (phonePrivate.has(from))
+      return /\/(Session|policy)$/.test(to) || (from === shorts && to.endsWith("/useShortZoom"));
+    return false;
+  }
+  if (to === router) return from === ordinary || from === long;
+  if (to === detail || to === "media/collection/CollectionDetail") return from === sheet;
+  if (to === "media/shared/EpisodePicker") return from.startsWith("media/");
+  if (/^player\/shared\/(TouchStage|useTouchBrightness)$/.test(to))
+    return /^(player\/devices\/(ipad|phone)\/|player\/shared\/(Menus|TouchStage)$)/.test(from);
+  if (to === "player/shared/useKeyboardShortcuts")
+    return /^player\/devices\/(pc|ipad)\//.test(from);
   if (from.startsWith("media/shared/") && (to === "media/core/capabilities" || to === "media/MediaDetail")) return false;
   if (from.startsWith("media/") && /^(pages\/AdultLibrary|components\/(PrivateCinema|AdultSheets))$/.test(to)) return false;
   if (from.startsWith("media/") && to.startsWith("player/")) return false;
@@ -93,6 +106,68 @@ function inspectFile(file: string, src: string) {
   return { deps, violations };
 }
 
+function splitTopSelectors(selectorList: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < selectorList.length; i++) {
+    const ch = selectorList[i];
+    if (ch === "(" || ch === "[") depth++;
+    else if ((ch === ")" || ch === "]") && depth > 0) depth--;
+    else if (ch === "," && depth === 0) {
+      const part = selectorList.slice(start, i).trim();
+      if (part) out.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = selectorList.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function validateCssScope(file: string, css: string, allowedRootRe: RegExp, forbidBrightness = false): string[] {
+  const violations: string[] = [];
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  if (forbidBrightness && /\bbrightness\s*\(/i.test(stripped)) {
+    violations.push(`${file} uses forbidden brightness() filter`);
+  }
+
+  const walk = (input: string) => {
+    let i = 0;
+    while (i < input.length) {
+      while (i < input.length && /\s/.test(input[i])) i++;
+      if (i >= input.length) break;
+      const brace = input.indexOf("{", i);
+      if (brace === -1) break;
+      const prelude = input.slice(i, brace).trim();
+      let depth = 1;
+      let j = brace + 1;
+      while (j < input.length && depth > 0) {
+        if (input[j] === "{") depth++;
+        else if (input[j] === "}") depth--;
+        j++;
+      }
+      const body = input.slice(brace + 1, j - 1);
+      i = j;
+      if (!prelude) continue;
+      if (/^@keyframes\b/i.test(prelude)) continue;
+      if (/^@(media|container|supports|layer)\b/i.test(prelude)) {
+        walk(body);
+        continue;
+      }
+      if (prelude.startsWith("@")) continue;
+      for (const sel of splitTopSelectors(prelude)) {
+        if (!allowedRootRe.test(sel)) {
+          violations.push(`${file} -> unscoped selector "${sel}"`);
+        }
+      }
+    }
+  };
+
+  walk(stripped);
+  return violations;
+}
+
 function dependencies(file: string, src: string) {
   return inspectFile(file, src).deps;
 }
@@ -134,6 +209,13 @@ it("rejects cross-workspace imports, re-exports and lazy imports", () => {
   expect(allowed("media/shared/A", "media/MediaDetail")).toBe(false);
   expect(allowed("media/movie/MovieDetail", "components/PrivateCinema")).toBe(false);
   expect(allowed("media/anime/A", "media/shared/EpisodePicker")).toBe(true);
+  expect(allowed("player/devices/phone/PhoneTransportBar", "player/devices/phone/private/Session")).toBe(false);
+  expect(allowed("player/devices/phone/PhonePlayerWorkspace", "player/devices/phone/private/useShortZoom")).toBe(false);
+  expect(allowed("pages/Library", "media/MediaDetail")).toBe(false);
+  expect(allowed("components/CinemaDetailSheet", "media/shared/EpisodePicker")).toBe(false);
+  expect(allowed("components/VideoPlayer", "player/shared/DeviceWorkspaceRouter")).toBe(false);
+  expect(allowed("player/spaces/ordinary/OrdinaryVideoPlayer", "player/shared/TouchStage")).toBe(false);
+  expect(allowed("player/devices/phone/PhonePlayerWorkspace", "player/shared/useKeyboardShortcuts")).toBe(false);
 });
 
 it("rejects computed dynamic imports and PC brightness symbols or filters", () => {
@@ -151,4 +233,20 @@ it("rejects computed dynamic imports and PC brightness symbols or filters", () =
 
   const pcCommentOnly = inspectFile("player/devices/pc/Fixture.tsx", `// Zero brightness filter or BrightnessHud\nexport function Ok() { return <video />; }`);
   expect(pcCommentOnly.violations).toEqual([]);
+});
+
+it("keeps domain stylesheets scoped to their workspace roots", () => {
+  const playbackRe = /\.(video-player|transport-[a-z0-9-]+|player-head)\b/;
+  const detailRe = /\.(cinema-detail|detail-[a-z0-9-]+|episode-[a-z0-9-]+|version-dot)\b/;
+  const vaultRe = /\.vault-[a-z0-9-]+\b/;
+  const libraryRe = /\.(cinema-[a-z0-9-]+|library-[a-z0-9-]+)\b/;
+
+  expect(validateCssScope("src/styles/playback.css", readFileSync("src/styles/playback.css", "utf8"), playbackRe, true)).toEqual([]);
+  expect(validateCssScope("src/styles/cinema-detail.css", readFileSync("src/styles/cinema-detail.css", "utf8"), detailRe)).toEqual([]);
+  expect(validateCssScope("src/styles/vault.css", readFileSync("src/styles/vault.css", "utf8"), vaultRe)).toEqual([]);
+  expect(validateCssScope("src/styles/library.css", readFileSync("src/styles/library.css", "utf8"), libraryRe)).toEqual([]);
+
+  expect(validateCssScope("src/styles/playback.css", "video { filter: brightness(0.8); }", playbackRe, true).length).toBeGreaterThan(0);
+  expect(validateCssScope("src/styles/vault.css", ".cinema-stage { padding: 0; }", vaultRe).length).toBeGreaterThan(0);
+  expect(validateCssScope("src/styles/library.css", ".vault-main { display: none; }", libraryRe).length).toBeGreaterThan(0);
 });

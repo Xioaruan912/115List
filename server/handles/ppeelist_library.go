@@ -2,7 +2,6 @@ package handles
 
 import (
 	stdpath "path"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -14,8 +13,6 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/sharing"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
-	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/classifier"
-	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/core"
 	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
@@ -39,31 +36,6 @@ type libraryItem struct {
 	// elsewhere, a copy of the film), so a video can be traced to its title.
 	Places        []string `json:"places,omitempty"`
 	EpisodeCounts []int    `json:"episode_counts,omitempty"`
-}
-
-var (
-	explicitYearRe = regexp.MustCompile(`\((?:19|20)\d{2}\)\s*$`)
-	uhdTagRe       = regexp.MustCompile(`(?i)(?:^|[^0-9a-z])(2160p|4k|uhd)(?:$|[^0-9a-z])`)
-)
-
-func hasExplicitYearSuffix(path string) bool {
-	return explicitYearRe.MatchString(stdpath.Base(path))
-}
-
-// Folders of extras, never a title of their own ("Subs" once matched a film called Subs).
-var libraryExtras = regexp.MustCompile(`(?i)^(subs?|subtitles?|字幕|花絮|特典|幕后花絮|extras?|featurettes?|behind the scenes|bonus|samples?|预告片?|trailers?|sp|ova|oad|pv|pvs|ncop|nced|ncop[&+ ]?nced|scans?|cds?|cd\d*|disc\s*\d*|fonts?|artwork|booklet|menus?|covers?|proof|liner|posters?|screens?|storyboards?)$`)
-
-// extrasPath reports whether a path goes through an extras folder (Scans,
-// Fonts, Subs…): what is inside is a part of a title, never a title. The
-// library keeps the title and drops those, as the drive page shows them only
-// once one opens the title itself.
-func extrasPath(path string) bool {
-	for _, seg := range strings.Split(strings.Trim(path, "/"), "/") {
-		if seg != "" && libraryExtras.MatchString(strings.TrimSpace(seg)) {
-			return true
-		}
-	}
-	return false
 }
 
 // shareScope is a share looked at by someone who may not be signed in: the
@@ -290,21 +262,8 @@ func PpeelistLibrary(c *gin.Context) {
 		if prefix := stdpath.Base(entry.Dir) + " "; entry.Season > 0 && strings.HasPrefix(entry.Name, prefix) && entry.Dir != "/" {
 			continue
 		}
-		if libraryExtras.MatchString(strings.TrimSpace(entry.Name)) || classifier.HasAuxAncestor(entry.Dir) {
+		if !ppeelist.ShouldShowInLibrary(entry.Dir, entry.Name, shown, entry.Manual) {
 			continue
-		}
-		// Anything inside an extras/subs folder belongs to the title above it.
-		if extrasPath(shown) {
-			continue
-		}
-		cls := classifier.Classify(core.ClassifyContext{
-			Space: core.SpaceOrdinary,
-			Dir:   entry.Dir,
-		}, core.EntryInput{Name: entry.Name})
-		if cls.Role == core.RoleAuxDir || cls.Role == core.RoleAuxFile || cls.Role == core.RoleCollectionDir || cls.Role == core.RoleCategoryDir {
-			if !entry.Manual {
-				continue
-			}
 		}
 		file := ppeelist.IsMediaFile(entry.Name) // a file shares its folder's access
 		key := entry.Kind + "/" + strconv.Itoa(entry.ID)
@@ -362,7 +321,7 @@ func PpeelistLibrary(c *gin.Context) {
 			if i < 40 {
 				p.places = append(p.places, c.path)
 			}
-			if !c.file && shelf(c.path, key) && !shareRoots[c.path] && !hasExplicitYearSuffix(c.path) {
+			if !c.file && shelf(c.path, key) && !shareRoots[c.path] && !ppeelist.HasExplicitYearSuffix(c.path) {
 				continue
 			}
 			if best == nil || better(&pick{entry: best.entry, path: best.path, file: best.file}, c.file, c.entry, c.path) {
@@ -415,10 +374,10 @@ func PpeelistLibrary(c *gin.Context) {
 				isIso = false
 			}
 		}
-		isUHD := uhdTagRe.MatchString(p.path)
+		isUHD := ppeelist.HasUHDTag(p.path)
 		if !isUHD {
 			for _, pl := range p.places {
-				if uhdTagRe.MatchString(pl) {
+				if ppeelist.HasUHDTag(pl) {
 					isUHD = true
 					break
 				}
@@ -427,7 +386,7 @@ func PpeelistLibrary(c *gin.Context) {
 		if !isUHD && share == nil && !p.file {
 			if realDir, rErr := user.JoinPath(p.path); rErr == nil {
 				for _, ne := range ppeelist.Names(flags.DataDir).Entries(realDir) {
-					if !ne.Dir && ppeelist.IsMediaFile(ne.Name) && uhdTagRe.MatchString(ne.Name) {
+					if !ne.Dir && ppeelist.IsMediaFile(ne.Name) && ppeelist.HasUHDTag(ne.Name) {
 						isUHD = true
 						break
 					}

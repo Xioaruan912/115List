@@ -295,3 +295,47 @@ it("opens the right format when a collection contains equal movie and TV IDs", a
   fireEvent.click(await screen.findByText(show.title));
   expect(await screen.findByRole("heading", { name: show.title })).toBeTruthy();
 });
+
+it("skips series query for standalone movies and skips listDir for single-file movies", async () => {
+  const { series } = await import("../api/series");
+  const { listDir } = await import("../api/fs");
+  const { useUi } = await import("../stores/ui");
+  const viewer = vi.spyOn(useUi.getState(), "openViewer").mockImplementation(() => {});
+  const dialog = vi.spyOn(useUi.getState(), "openDialog").mockImplementation(() => {});
+
+  vi.mocked(series).mockClear();
+  vi.mocked(listDir).mockClear();
+  const client1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { unmount } = render(<QueryClientProvider client={client1}>
+    <CinemaDetailSheet target={{ kind: "item", item: baseItem }} allItems={[baseItem]} onClose={vi.fn()} onOpenDir={vi.fn()} />
+  </QueryClientProvider>);
+  await screen.findByText("克里斯托弗·诺兰");
+  expect(series).not.toHaveBeenCalled();
+  expect(listDir).toHaveBeenCalledTimes(1);
+  unmount();
+
+  vi.mocked(series).mockClear();
+  vi.mocked(listDir).mockClear();
+  vi.mocked(libraryExtra.external).mockClear();
+  const singleFileMovie: LibraryItem = {
+    ...baseItem,
+    file: true,
+    path: "/影视库/星际穿越 (2014).mkv",
+  };
+  const client2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client2}>
+    <CinemaDetailSheet target={{ kind: "item", item: singleFileMovie }} allItems={[singleFileMovie]} onClose={vi.fn()} onOpenDir={vi.fn()} />
+  </QueryClientProvider>);
+  await screen.findByText("克里斯托弗·诺兰");
+  expect(series).not.toHaveBeenCalled();
+  expect(listDir).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("找字幕"));
+  expect(dialog).toHaveBeenCalledWith(expect.objectContaining({ path: "/影视库/星际穿越 (2014).mkv", kind: "subtitle-search" }));
+  fireEvent.click(screen.getByText("立即播放"));
+  expect(viewer).toHaveBeenCalledWith("/影视库", "星际穿越 (2014).mkv", null);
+  fireEvent.click(screen.getByText("外部播放"));
+  await screen.findByText("复制直链地址");
+  expect(libraryExtra.external).toHaveBeenCalledWith("/影视库/星际穿越 (2014).mkv", "");
+  viewer.mockRestore();
+  dialog.mockRestore();
+});

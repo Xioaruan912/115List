@@ -400,7 +400,7 @@ func PpeelistLibraryInsights(c *gin.Context) {
 			continue
 		}
 		real := stdpath.Join(entry.Dir, entry.Name)
-		if extrasPath(real) {
+		if ppeelist.HasAuxPath(real) {
 			continue
 		}
 		shown, ok := user.ShowPath(real)

@@ -697,7 +697,7 @@ func PpeelistLibraryDuplicates(c *gin.Context) {
 			continue
 		}
 		real := stdpath.Join(entry.Dir, entry.Name)
-		if extrasPath(real) {
+		if ppeelist.HasAuxPath(real) {
 			continue
 		}
 		shown, ok := user.ShowPath(real)
@@ -773,7 +773,7 @@ func PpeelistLibraryDuplicates(c *gin.Context) {
 			continue
 		}
 		for anc != "" && anc != "/" && posters().InLibrary(anc) {
-			if ancEntry, ok := foldersByReal[anc]; ok && ancEntry.ID > 0 && hasExplicitYearSuffix(anc) {
+			if ancEntry, ok := foldersByReal[anc]; ok && ancEntry.ID > 0 && ppeelist.HasExplicitYearSuffix(anc) {
 				ancKey := ancEntry.Kind + "/" + strconv.Itoa(ancEntry.ID)
 				if ancKey != item.key && !seenMis[item.shown] {
 					if isSameTitleVariant(item.entry, ancEntry, anc) {
@@ -825,7 +825,7 @@ func PpeelistLibraryDuplicates(c *gin.Context) {
 	var missingGaps []MissingEpisodeGap
 	coverage := map[string][]int{}
 	names().Walk(func(dir string, entries []ppeelist.NameEntry) {
-		if !posters().InLibrary(dir) || isPrivateOrLockedRealPath(dir) || !mayOpen(dir) || extrasPath(dir) {
+		if !posters().InLibrary(dir) || isPrivateOrLockedRealPath(dir) || !mayOpen(dir) || ppeelist.HasAuxPath(dir) {
 			return
 		}
 		if seasonZeroDirRe.MatchString(stdpath.Base(dir)) {

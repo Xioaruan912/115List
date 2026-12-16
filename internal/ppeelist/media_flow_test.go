@@ -175,3 +175,36 @@ func TestMediaFlowSeasonTarget(t *testing.T) {
 		t.Fatal("manual identity overridden")
 	}
 }
+
+func TestShouldShowInLibraryAndDomainPredicates(t *testing.T) {
+	if ShouldShowInLibrary("/影视库/黑袍纠察队", "Subs", "/影视库/黑袍纠察队/Subs", false) {
+		t.Fatal("non-manual Subs folder must not enter library")
+	}
+	if ShouldShowInLibrary("/影视库/星际穿越 (2014)", "Disc", "/影视库/星际穿越 (2014)/Disc", false) {
+		t.Fatal("non-manual Disc folder must not enter library")
+	}
+	if ShouldShowInLibrary("/影视库", "周星驰电影合集", "/影视库/周星驰电影合集", false) {
+		t.Fatal("non-manual collection folder must not enter library")
+	}
+	if !ShouldShowInLibrary("/影视库", "Extras", "/影视库/Extras", true) {
+		t.Fatal("explicit manual match at top-level folder must remain visible in library")
+	}
+	if !ShouldShowInLibrary("/影视库", "Proof", "/影视库/Proof", true) {
+		t.Fatal("explicit manual match for Proof at top-level folder must remain visible in library")
+	}
+	if ShouldShowInLibrary("/影视库/某片/Subs", "zh.srt", "/影视库/某片/Subs/zh.srt", true) {
+		t.Fatal("item nested inside Subs ancestor must never surface in library")
+	}
+	if !HasUHDTag("Movie_2160p_HDR.mkv") {
+		t.Fatal("expected HasUHDTag to detect 2160p")
+	}
+	if HasUHDTag("Movie_1080p.mkv") {
+		t.Fatal("unexpected HasUHDTag match on 1080p")
+	}
+	if !HasExplicitYearSuffix("/影视库/星际穿越 (2014)") {
+		t.Fatal("expected HasExplicitYearSuffix to detect (2014)")
+	}
+	if HasExplicitYearSuffix("/影视库/星际穿越") {
+		t.Fatal("unexpected HasExplicitYearSuffix match without year")
+	}
+}

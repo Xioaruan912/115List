@@ -4,12 +4,8 @@ import type { Films, FilmPart } from "../../api/series";
 import { basename, join, parent } from "../../lib/path";
 import { Sheet } from "../../components/Sheet";
 
-export interface CollectionTarget {
-  kind: "collection";
-  name: string;
-  dir?: string;
-  members: LibraryItem[];
-}
+import type { CollectionTarget } from "../core/detail";
+export type { CollectionTarget };
 
 export function CollectionDetail({
   target, films, allItems, canFind, openFinder, openViewerAt, onOpenDir, handleClose, onSelect,

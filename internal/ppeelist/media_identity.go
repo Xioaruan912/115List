@@ -4,7 +4,9 @@ import (
 	"path"
 	"strings"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/classifier"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/core"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/movie"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/series"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/service"
 )
@@ -98,4 +100,41 @@ func (t *TMDB) AcceptSeasonChild(parent Poster, name string, season int) bool {
 	return series.VerifySeasonInheritance(series.ParentSeries{
 		ID: parent.ID, Title: parent.Title, Original: parent.Original, FolderName: parent.Name, Year: parent.Year,
 	}, name).Inherited
+}
+
+// HasExplicitYearSuffix reports whether the final path segment ends with "(YYYY)".
+func HasExplicitYearSuffix(p string) bool {
+	return classifier.HasExplicitYearSuffix(path.Base(p))
+}
+
+// HasUHDTag reports whether a path or filename carries a 4K/2160p/UHD release tag.
+func HasUHDTag(s string) bool {
+	return movie.HasUHDTag(s)
+}
+
+// HasAuxPath reports whether any segment in p is an internal or auxiliary directory.
+func HasAuxPath(p string) bool {
+	return classifier.HasAuxAncestor(p)
+}
+
+// ShouldShowInLibrary decides whether an entry may surface as a Library card.
+// Ancestor auxiliary directories always suppress nested items, while explicit
+// manual matches at a non-auxiliary parent remain visible.
+func ShouldShowInLibrary(dir, name, shownPath string, manual bool) bool {
+	if classifier.HasAuxAncestor(dir) {
+		return false
+	}
+	if shownPath != "" {
+		if parentShown := path.Dir(strings.TrimRight(shownPath, "/")); parentShown != "." && parentShown != "/" && classifier.HasAuxAncestor(parentShown) {
+			return false
+		}
+	}
+	if manual {
+		return true
+	}
+	if classifier.IsAuxDirName(strings.TrimSpace(name), false, nil) || (shownPath != "" && classifier.HasAuxAncestor(shownPath)) {
+		return false
+	}
+	cls := classifier.Classify(core.ClassifyContext{Space: core.SpaceOrdinary, Dir: dir}, core.EntryInput{Name: name})
+	return cls.Role != core.RoleAuxDir && cls.Role != core.RoleAuxFile && cls.Role != core.RoleCollectionDir && cls.Role != core.RoleCategoryDir
 }

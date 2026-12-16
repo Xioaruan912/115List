@@ -1,13 +1,11 @@
 import { gsap } from "gsap";
 import { useLite } from "../lib/lite";
 import { CollectionDetail, type CollectionTarget } from "../media/collection/CollectionDetail";
-import { MediaDetail } from "../media/MediaDetail";
-import { EpisodePicker } from "../media/shared/EpisodePicker";
+import { MediaDetail, MediaHeroControls } from "../media/MediaDetail";
+import { useMediaDetailState } from "../media/hooks/useMediaDetailState";
 import { extractTags } from "../media/shared/versions";
-import { selectPlayback, launchPlayback } from "../media/services/playback";
-import { capabilitiesFor } from "../media/core/capabilities";
-import { mediaKindLabel } from "../media/core/identity";
-import { resolveMediaKind } from "../media/core/types";
+import { launchPlayback } from "../media/services/playback";
+import { buildEpisodeFindQuery } from "../media/services/resourceQuery";
 import { buildSubtitleQuery } from "../media/services/subtitleQuery";
 import { Rating } from "../media/shared/Rating";
 import "../styles/cinema-detail.css";
@@ -41,17 +39,15 @@ import { follow } from "../api/follow";
 import * as fs from "../api/fs";
 import { libraryExtra, type LibraryExternalLinks, type PersonCredit, type StudioCredit } from "../api/libraryExtra";
 import { posterSrc, type LibraryItem } from "../api/posters";
-import { series as fetchSeries } from "../api/series";
 import { watchlist } from "../api/watchlist";
 import { passwordFor } from "../hooks/useDir";
 import { explain } from "../lib/errors";
 import { useResourceRoot } from "../hooks/useResourceRoot";
-import { kindOf } from "../lib/kind";
 import { copyText } from "../lib/links";
 import { buildExternalPlayers, downloadM3uPlaylist } from "../lib/externalPlayers";
-import { basename, join, parent } from "../lib/path";
+import { basename, parent } from "../lib/path";
 import { loadPreferredExternal, savePreferredExternal } from "../lib/playerPrefs";
-import { recentProgress, subscribeProgress, watched } from "../lib/progress";
+import { subscribeProgress, watched } from "../lib/progress";
 import { can, isGuest, Perm } from "../lib/perm";
 import { useSession } from "../stores/session";
 import { toast } from "../stores/toast";
@@ -153,49 +149,30 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     setSelectedStudio(null);
     setExtMenu(null);
   }, [target]);
-  const activeDir = useMemo(() => {
-    if (!target) return "";
-    if (currentItem) return currentItem.file ? parent(currentItem.path) : currentItem.path;
-    if (target.kind === "collection") {
-      return target.dir || (target.members[0]?.file ? parent(target.members[0].path) : target.members[0]?.path ?? "");
-    }
-    return "";
-  }, [target, currentItem]);
-
-  // Keep the root query mounted. Season responses only describe their own children.
-  const rootQuery = useQuery({
-    queryKey: ["cinema-detail-series", activeDir],
-    queryFn: () => fetchSeries(activeDir, passwordFor(activeDir)),
-    enabled: !!activeDir,
-    staleTime: 60_000,
-    refetchOnWindowFocus: true,
-    retry: false,
-  });
-  const rootSeries = rootQuery.data?.series;
-  const seasons = currentItem?.file ? [] : (rootSeries?.seasons ?? [])
-    .filter(s => s.folder).sort((a, b) => (a.season || Infinity) - (b.season || Infinity));
-  const seasonPaths = seasons.map(s => join(activeDir, s.folder!));
-  const recent = useMemo(() => currentItem ? recentProgress(Infinity) : [], [currentItem, progressTick]);
-  const resumeDir = recent.find(entry => seasonPaths.includes(parent(entry.path)));
-  const seriesDir = seasonPaths.includes(pickedSeasonDir) ? pickedSeasonDir
-    : resumeDir ? parent(resumeDir.path) : seasonPaths[0] || activeDir;
-  const seasonQuery = useQuery({
-    queryKey: ["cinema-detail-series", seriesDir],
-    queryFn: () => fetchSeries(seriesDir, passwordFor(seriesDir)),
-    enabled: !!seriesDir && seriesDir !== activeDir,
-    staleTime: 60_000,
-    refetchOnWindowFocus: true,
-    retry: false,
-  });
-  const seriesQuery = seriesDir === activeDir ? rootQuery : seasonQuery;
-  const dirQuery = useQuery({
-    queryKey: ["cinema-detail-list", seriesDir],
-    queryFn: ({ signal }) => fs.listDir(seriesDir, passwordFor(seriesDir), false, signal),
-    enabled: !!seriesDir && !!currentItem,
-    staleTime: 30_000,
-    refetchOnWindowFocus: true,
-    retry: false,
-  });
+  const {
+    activeDir,
+    rootSeries,
+    seasons,
+    seasonPaths,
+    recent,
+    seriesDir,
+    seriesQuery,
+    dirQuery,
+    videos,
+    tv,
+    isTV,
+    mediaKind,
+    mediaCaps,
+    kindBadge,
+    unit,
+    playableEpisodes,
+    files,
+    pending,
+    primaryVideoName,
+    playbackPath,
+    selectedEpisode,
+    episodeLabel,
+  } = useMediaDetailState({ target, currentItem, pickedSeasonDir, selection, progressTick });
 
   const follows = useQuery({
     queryKey: ["follow"],
@@ -237,11 +214,6 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     retry: false,
   });
 
-  const videos = useMemo(() => {
-    const list = (dirQuery.data?.content ?? []).filter(o => !o.is_dir && kindOf(o) === "video");
-    return [...list].sort((a, b) => b.size - a.size);
-  }, [dirQuery.data]);
-
   const openViewerAt = (dir: string, name: string): void => {
     onClose();
     launchPlayback(dir, name, useUi.getState().openViewer);
@@ -263,21 +235,6 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     onClose();
   };
 
-  const tv = seriesQuery.data?.series;
-  const isTV = currentItem?.kind === "tv" || !!rootSeries || !!tv;
-  const mediaKind = currentItem ? resolveMediaKind({ kind: isTV ? "tv" : "movie", cat: currentItem.cat }) : (isTV ? "series" : "movie");
-  const mediaCaps = capabilitiesFor(mediaKind, isTV ? "tv" : "movie");
-  const kindBadge = mediaKindLabel(mediaKind);
-  const unit = mediaCaps.hasIssueDates ? "期" : "集";
-  const playableEpisodes = (tv?.episodes ?? []).filter(ep => ep.file);
-  const files = currentItem?.file ? [basename(currentItem.path)] : playableEpisodes.length
-    ? playableEpisodes.map(ep => ep.file!)
-    : isTV ? videos.map(v => v.name).sort((a, b) => a.localeCompare(b, "zh-CN", { numeric: true }))
-    : videos.map(v => v.name);
-  const resume = recent.find(entry => parent(entry.path) === seriesDir && files.includes(basename(entry.path)));
-  const pending = !currentItem?.file && ((isTV && seriesQuery.isPending) || (!files.length && dirQuery.isPending));
-  const { primaryVideoName, playbackPath } = selectPlayback(seriesDir, files, selection, resume?.path, pending);
-  const selectedEpisode = currentItem?.file ? undefined : playableEpisodes.find(ep => ep.file === primaryVideoName);
   useEffect(() => {
     setExtMenu(null);
     setMoreMenu(null);
@@ -412,8 +369,6 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     }
   };
 
-  const seasonNumber = tv?.season || seasons[seasonPaths.indexOf(seriesDir)]?.season;
-  const episodeLabel = selectedEpisode ? `${seasonNumber ? `第 ${seasonNumber} 季 ` : ""}第 ${selectedEpisode.episode} ${unit}` : "";
   const playbackTitle = episodeLabel ? `${displayTitle} ${episodeLabel}` : displayTitle;
 
   const runtime = isTV ? selectedEpisode?.runtime : meta?.runtime;
@@ -517,13 +472,11 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
             </div>
           </div>
           <div className="detail-beat detail-console space-y-3">
-            {mediaCaps.hasSeasons && (seasons.length > 0 || primaryVideoName) && (
-              <EpisodePicker seasons={seasons} seriesDir={seriesDir} seasonPaths={seasonPaths}
-                setPickedSeasonDir={setPickedSeasonDir} setSelection={setSelection}
-                primaryVideoName={primaryVideoName} playbackPath={playbackPath} files={files}
-                singleFile={!!currentItem?.file} playableEpisodes={playableEpisodes}
-                unit={unit} />
-            )}
+            <MediaHeroControls hasSeasons={mediaCaps.hasSeasons} seasons={seasons} seriesDir={seriesDir} seasonPaths={seasonPaths}
+              setPickedSeasonDir={setPickedSeasonDir} setSelection={setSelection}
+              primaryVideoName={primaryVideoName} playbackPath={playbackPath} files={files}
+              singleFile={!!currentItem?.file} playableEpisodes={playableEpisodes}
+              unit={unit} />
 
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               {(primaryVideoName || pending) ? (
@@ -666,8 +619,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
           onPlay={file => openViewerAt(seriesDir, file)} onSelect={setSelection}
           canFind={finder.enabled && !!tv && tv.season > 0}
           onFind={number => {
-            const tag = `S${String(tv?.season).padStart(2, "0")}E${String(number).padStart(2, "0")}`;
-            openFinder(displayTitle + " " + tag, parent(seriesDir), basename(seriesDir));
+            openFinder(buildEpisodeFindQuery(displayTitle, tv?.season, number), parent(seriesDir), basename(seriesDir));
           }} />
         {/* Studios & Networks strip */}
         {(meta?.studios?.length || (metaQuery.isPending && item.studios?.length)) ? (

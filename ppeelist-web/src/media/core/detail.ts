@@ -1,4 +1,12 @@
+import type { LibraryItem } from "../../api/posters";
 import type { SeriesEpisode } from "../../api/series";
+
+export interface CollectionTarget {
+  kind: "collection";
+  name: string;
+  dir?: string;
+  members: LibraryItem[];
+}
 
 export interface DetailProps {
   format: "movie" | "tv";

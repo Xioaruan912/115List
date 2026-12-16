@@ -152,10 +152,10 @@ func PpeelistSearch(c *gin.Context) {
 				break
 			}
 		}
-		if !match || !posters().InLibrary(entry.Dir) || !mayOpen(entry.Dir) || libraryExtras.MatchString(entry.Name) {
+		real := stdpath.Join(entry.Dir, entry.Name)
+		if !match || !posters().InLibrary(entry.Dir) || !mayOpen(entry.Dir) || !ppeelist.ShouldShowInLibrary(entry.Dir, entry.Name, real, entry.Manual) {
 			continue
 		}
-		real := stdpath.Join(entry.Dir, entry.Name)
 		if seen[real] || len(out) >= limit/3 {
 			continue
 		}

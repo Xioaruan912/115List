@@ -15,18 +15,20 @@ export PATH=/usr/local/go/bin:/root/.local/bin:$PATH
 commit=$(git -C "$repo" rev-parse --short HEAD)
 [[ -z "$(git -C "$repo" status --porcelain)" ]] || { echo "working tree is not clean" >&2; exit 2; }
 trap 'git -C "$repo" checkout -q -- public/dist && git -C "$repo" clean -fdq public/dist' EXIT
-rm -rf "$repo/public/dist" && mkdir -p "$repo/public/dist"
 case "$ui" in
     ppeelist|tgvio)
         for rule in AGENTS.md GEMINI.md CLAUDE.md .agents/rules/115list.md .cursor/rules/115list.mdc .github/copilot-instructions.md \
-            internal/ppeelist/{,media/}AGENTS.md ppeelist-web/{,src/player/,src/media/}AGENTS.md; do
+            internal/ppeelist/{,media/}AGENTS.md ppeelist-web/{,src/player/,src/media/}AGENTS.md server/handles/architecture_test.go; do
             test -s "$repo/$rule" || { echo "Missing architecture rule: $rule" >&2; exit 1; }
         done
-        (cd "$repo" && go test -count=1 ./internal/ppeelist/media && go test -count=1 -run '^Test(LibraryAndRenameBoundaries|RenameBoundaryRuleHelper)$' ./internal/ppeelist)
+        test -x "$repo/.githooks/pre-commit" || { echo "Missing executable .githooks/pre-commit" >&2; exit 1; }
+        (cd "$repo" && go test -count=1 ./internal/ppeelist/media && go test -count=1 -run '^Test(LibraryAndRenameBoundaries|RenameBoundaryRuleHelper)$' ./internal/ppeelist && go test -count=1 -run '^TestServerAndDriverMediaBoundaries$' ./server/handles && rm -rf "$repo/server/handles/ppeelist")
+        rm -rf "$repo/public/dist" && mkdir -p "$repo/public/dist"
         bash "$repo/ppeelist/prepare-web.sh" "$out/web/ppeelist-assets"
         label="ppeelist-$commit"
         ;;
     official)
+        rm -rf "$repo/public/dist" && mkdir -p "$repo/public/dist"
         mkdir -p "$out/web"
         dist="$out/web/openlist-frontend-dist-$web_version.tar.gz"
         if [[ ! -f "$dist" ]]; then

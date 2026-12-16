@@ -103,7 +103,7 @@ func accessibleLibraryMap(c *gin.Context) map[string]accessibleLibraryEntry {
 		if prefix := stdpath.Base(entry.Dir) + " "; entry.Season > 0 && strings.HasPrefix(entry.Name, prefix) && entry.Dir != "/" {
 			continue
 		}
-		if libraryExtras.MatchString(strings.TrimSpace(entry.Name)) || extrasPath(shown) {
+		if !ppeelist.ShouldShowInLibrary(entry.Dir, entry.Name, shown, entry.Manual) {
 			continue
 		}
 		file := ppeelist.IsMediaFile(entry.Name)
