@@ -24,6 +24,7 @@ var (
 	SeasonCNRe    = regexp.MustCompile(`第\s*([0-9一二三四五六七八九十]{1,3})\s*[季部]`)
 	SeasonENRe    = regexp.MustCompile(`(?i)\bseason[ ._-]?(\d{1,2})\b`)
 	SeasonShortRe = regexp.MustCompile(`(?i)(?:^|[\s._\-\[(])s(\d{1,2})(?:e\d{1,3})?(?:$|[\s._\-\])])`)
+	MultiSeasonRe = regexp.MustCompile(`(?i)(?:全\s*[0-9一二三四五六七八九十]+\s*季|第\s*\d+\s*[-~～到至]\s*\d+\s*季|\bs\d{1,2}\s*[-~～]\s*s?\d{1,2}\b|\bseason\s*\d+\s*[-~～]\s*\d+\b)`)
 	SpecialS0Re   = regexp.MustCompile(`(?i)^(?:season\s*0+|s0+|第\s*[0零]\s*季|specials?|ova|oad|sp)$`)
 
 	// Single-episode markers: S01E03, 1x03, EP03, 第03集, [SubGroup] Show - 171
@@ -88,6 +89,9 @@ func ParseCNNumber(s string) int {
 
 // ExtractSeason reads a season number from a file or folder name.
 func ExtractSeason(name string) int {
+	if MultiSeasonRe.MatchString(name) {
+		return 0
+	}
 	if m := SeasonCNRe.FindStringSubmatch(name); m != nil {
 		return ParseCNNumber(m[1])
 	}

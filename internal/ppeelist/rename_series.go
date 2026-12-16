@@ -36,11 +36,22 @@ func (t *TMDB) planSeriesVideos(ctx context.Context, b videoBatch, folder string
 	if category == "variety" {
 		parse = varietyEpisode
 	}
+	seasonDirs := map[int]string{}
+	for _, e := range entries {
+		if e.IsDir && !Skip(e.Name) {
+			if s := SeasonOf(e.Name); s > 0 && seasonDirs[s] == "" {
+				seasonDirs[s] = e.Name
+			}
+		}
+	}
 	// Which season: chosen by hand, the folder's name ("第五季", "Season 2"),
-	// the folder's own poster, then the folder above.
+	// the folder's own poster, then the folder above. A folder that already holds
+	// 2+ distinct season subdirectories is always a multi-season series/pack, never one season.
 	switch {
 	case season > 0:
 		folderSeason = season
+	case len(seasonDirs) >= 2 && parsedSeason == 0:
+		folderSeason = 0
 	case parsedSeason > 0:
 		folderSeason = parsedSeason
 	case ownSeason && subject.Season > 0:
@@ -50,7 +61,7 @@ func (t *TMDB) planSeriesVideos(ctx context.Context, b videoBatch, folder string
 	}
 	// The videos themselves name one season ("… S01E170 …"): the folder is
 	// that season, whatever its own name says.
-	if folderSeason == 0 {
+	if folderSeason == 0 && len(seasonDirs) < 2 {
 		one := 0
 		for _, v := range videos {
 			s, _ := parse(v)
@@ -227,17 +238,6 @@ func (t *TMDB) planSeriesVideos(ctx context.Context, b videoBatch, folder string
 			if i > 0 {
 				f.version = versionTag(names, i)
 				f.name += " - " + f.version
-			}
-		}
-	}
-	// A series' own folder holding seasons' folders beside loose episodes (a
-	// season of a one-season series came, then another): the loose ones go
-	// into their season's folder, so each season is one folder.
-	seasonDirs := map[int]string{}
-	for _, e := range entries {
-		if e.IsDir && !Skip(e.Name) {
-			if s := SeasonOf(e.Name); s > 0 && seasonDirs[s] == "" {
-				seasonDirs[s] = e.Name
 			}
 		}
 	}

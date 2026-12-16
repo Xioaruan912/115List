@@ -767,3 +767,44 @@ func TestPlanSeriesMultiVersionPreservesSameAndTagsOther(t *testing.T) {
 		t.Fatalf("secondary version should get distinct versioned filename, got %+v", got)
 	}
 }
+
+func TestExtractSeasonIgnoresMultiSeasonPacks(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		want int
+	}{
+		{"【美剧】美国恐怖故事.全9季1080P中文字幕收藏版", 0},
+		{"Demon.Slayer.S01-S05.1080p.WEB-DL", 0},
+		{"鬼灭之刃 第1-5季 合集", 0},
+		{"Season 1-4", 0},
+		{"美国恐怖故事 第九季 (2019)", 9},
+		{"Demon.Slayer.S02E01.1080p.mkv", 2},
+	} {
+		if got := SeasonOf(c.name); got != c.want {
+			t.Errorf("SeasonOf(%q) = %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+func TestPlanMultiSeasonPackNeverRenamesToSeasonOne(t *testing.T) {
+	tm := planTMDB(t, nil, nil)
+	tm.http.Transport = rawTMDB{
+		"tv/1413": `{"id":1413,"name":"美国恐怖故事","first_air_date":"2011-10-05","seasons":[
+			{"season_number":1,"name":"第 1 季","episode_count":12,"air_date":"2011-10-05"},
+			{"season_number":2,"name":"第 2 季","episode_count":13,"air_date":"2012-10-17"}]}`,
+	}
+	tm.entries[Key("美国恐怖故事.S01-S02.1080p")] = &Poster{Kind: "tv", ID: 1413, Season: 1, Title: "美国恐怖故事", Year: 2011, Name: "美国恐怖故事.S01-S02.1080p", Dir: "/lib", Rev: cleanerRev}
+	plan, err := tm.PlanRenameIn(context.Background(), "/lib/美国恐怖故事.S01-S02.1080p", []RenameEntry{
+		{Name: "Season 1", IsDir: true},
+		{Name: "Season 2", IsDir: true},
+	}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Season != 0 {
+		t.Fatalf("expected multi-season pack plan.Season = 0, got %d", plan.Season)
+	}
+	if got := find(plan, "美国恐怖故事.S01-S02.1080p"); got.New != "美国恐怖故事 (2011)" {
+		t.Fatalf("expected series folder name '美国恐怖故事 (2011)', got %+v", got)
+	}
+}
