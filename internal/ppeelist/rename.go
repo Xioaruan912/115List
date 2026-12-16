@@ -807,6 +807,15 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 				continue
 			}
 		}
+		// A quality/release wrapper folder inside a TV series ("1080P 多语(LGNB)/鬼灭之刃 第一季 (2019)"):
+		// lift its season subfolders up into the series' folder.
+		if subject.Kind == "tv" && plan.Inherited && folderSeason == 0 && season == 0 && e.IsDir && !Skip(e.Name) &&
+			!extrasFolder.MatchString(folder) && !IsSpecialsFolder(folder) {
+			if s := SeasonOf(e.Name); s > 0 {
+				plan.Items = append(plan.Items, RenameItem{Old: e.Name, Kind: "up", Action: "up", Season: s})
+				continue
+			}
+		}
 		kept = append(kept, e)
 	}
 	// A folder named exactly like the one holding it is a download's own wrapper

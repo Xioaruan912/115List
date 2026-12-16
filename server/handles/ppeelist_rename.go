@@ -383,13 +383,29 @@ func unwrapFolder(ctx context.Context, dir, name string) (moved []string, err er
 		if obj.GetName() == name {
 			return nil, fmt.Errorf("[%s] holds a folder of its own name", name)
 		}
-		if err := requireVacant(ctx, stdpath.Join(dir, obj.GetName())); err != nil {
+		existing, err := optionalOrganizeObj(ctx, stdpath.Join(dir, obj.GetName()))
+		if err != nil {
 			return nil, err
+		}
+		if existing != nil && !(obj.IsDir() && existing.IsDir()) {
+			return nil, fmt.Errorf("[%s] already exists", obj.GetName())
 		}
 	}
 	for i, obj := range objs {
 		if i > 0 {
 			time.Sleep(time.Second) // 115 moves folders in the background, one after another
+		}
+		dstPath := stdpath.Join(dir, obj.GetName())
+		existing, err := optionalOrganizeObj(ctx, dstPath)
+		if err != nil {
+			return moved, err
+		}
+		if existing != nil && obj.IsDir() && existing.IsDir() {
+			if err := mergeDirIntoExisting(ctx, stdpath.Join(inner, obj.GetName()), stdpath.Join(dir, existing.GetName())); err != nil {
+				return moved, err
+			}
+			moved = append(moved, obj.GetName())
+			continue
 		}
 		if err := moveRetrying(ctx, stdpath.Join(inner, obj.GetName()), dir); err != nil {
 			return moved, err
@@ -514,17 +530,27 @@ func moveUp(ctx context.Context, dir, name string) error {
 		return fmt.Errorf("not a name here")
 	}
 	up := stdpath.Dir(dir)
-	if err := organizeWritable(ctx, dir, up, stdpath.Join(dir, name), stdpath.Join(up, name)); err != nil {
+	srcPath := stdpath.Join(dir, name)
+	dstPath := stdpath.Join(up, name)
+	if err := organizeWritable(ctx, dir, up, srcPath, dstPath); err != nil {
 		return err
 	}
-	if err := requireVacant(ctx, stdpath.Join(up, name)); err != nil {
+	existing, err := optionalOrganizeObj(ctx, dstPath)
+	if err != nil {
 		return err
 	}
-	if err := moveRetrying(ctx, stdpath.Join(dir, name), up); err != nil {
+	if existing != nil {
+		srcObj, serr := optionalOrganizeObj(ctx, srcPath)
+		if serr == nil && srcObj != nil && srcObj.IsDir() && existing.IsDir() {
+			return mergeDirIntoExisting(ctx, srcPath, stdpath.Join(up, existing.GetName()))
+		}
+		return requireVacant(ctx, dstPath)
+	}
+	if err := moveRetrying(ctx, srcPath, up); err != nil {
 		return err
 	}
 	posters().Moved(dir, up, name)
-	posters().RenamedDir(stdpath.Join(dir, name), stdpath.Join(up, name))
+	posters().RenamedDir(srcPath, dstPath)
 	return nil
 }
 

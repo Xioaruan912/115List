@@ -732,9 +732,14 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 				continue
 			}
 			videos++
-			// A video without a name (no episode number, a conflict) or a version to confirm: a person decides.
-			if item.New == "" && item.Reason != "same" || item.Reason == "version" {
+			// A video without a name (no episode number, a conflict) or a movie version to confirm: a person decides.
+			// TV multi-version episodes already have distinct versioned filenames when New != "".
+			isTVVersion := plan.Subject != nil && plan.Subject.Kind == "tv" && item.Reason == "version"
+			if item.New == "" && item.Reason != "same" && !isTVVersion {
 				return false, "", autoWhy{need: firstOf(item.Reason, "unknown"), folder: strings.TrimPrefix(f.Path, root)}, nil
+			}
+			if item.Reason == "version" && !(isTVVersion && item.New != "") {
+				return false, "", autoWhy{need: "version", folder: strings.TrimPrefix(f.Path, root)}, nil
 			}
 		}
 		folders = append(folders, &autoFolder{path: f.Path, depth: f.Depth, plan: plan})
@@ -761,6 +766,13 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 	if u, ok := ctx.Value(conf.UserKey).(*model.User); ok {
 		admin = u.ID
 	}
+	renamedChild := map[string]map[string]string{}
+	resolveChild := func(dir, name string) string {
+		if m := renamedChild[dir]; m != nil && m[name] != "" {
+			return m[name]
+		}
+		return name
+	}
 	for _, f := range folders {
 		rank := func(item ppeelist.RenameItem) int {
 			switch item.Action {
@@ -773,6 +785,7 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 		}
 		items := append([]ppeelist.RenameItem(nil), f.plan.Items...)
 		sort.SliceStable(items, func(i, j int) bool { return rank(items[i]) < rank(items[j]) })
+		didUp := false
 		for _, item := range items {
 			switch {
 			case item.Action == "delete":
@@ -780,17 +793,22 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 					record(batch, admin, nil, 1)
 				}
 			case item.Action == "up":
-				if err = moveUp(ctx, f.path, item.Old); err == nil {
-					record(batch, admin, &journalOp{Op: "up", Dir: f.path, Old: item.Old}, 0)
+				child := resolveChild(f.path, item.Old)
+				if err = moveUp(ctx, f.path, child); err == nil {
+					didUp = true
+					record(batch, admin, &journalOp{Op: "up", Dir: f.path, Old: child}, 0)
 				}
 			case item.Action == "unwrap":
+				child := resolveChild(f.path, item.Old)
 				var moved []string
-				moved, err = unwrapFolder(ctx, f.path, item.Old)
+				moved, err = unwrapFolder(ctx, f.path, child)
 				if len(moved) > 0 {
-					record(batch, admin, &journalOp{Op: "unwrap", Dir: f.path, Old: item.Old, Moved: moved}, 0)
+					record(batch, admin, &journalOp{Op: "unwrap", Dir: f.path, Old: child, Moved: moved}, 0)
 				}
-			case item.Action == "spill" || item.Reason == "version":
+			case item.Action == "spill":
 				continue // a person decides
+			case item.Reason == "version" && (f.plan.Subject == nil || f.plan.Subject.Kind != "tv" || item.New == ""):
+				continue // movie version conflict waits for a person; TV multi-version with distinct New name is placed
 			case item.Kind != "folder" && item.New != "":
 				if err = placeFile(ctx, f.path, item.Old, item.New, item.Into); err == nil {
 					record(batch, admin, placedOp(f.path, item.Old, item.New, item.Into), 0)
@@ -802,6 +820,9 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 				return false, final, why, err
 			}
 			pause()
+		}
+		if didUp && f.depth > 0 {
+			_ = removeEmptyOrganizeDir(ctx, f.path)
 		}
 		if unwrapped[f.path] {
 			continue // opened up by the folder above: its name goes with it
@@ -820,6 +841,12 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 			// episode wrapper to open up.
 			if f.depth > 0 && target != f.path {
 				if obj, _ := fs.Get(ctx, target, &fs.GetArgs{NoLog: true}); obj != nil {
+					if f.plan.Subject != nil && f.plan.Subject.Kind == "tv" && f.plan.Season > 0 && obj.IsDir() {
+						if merr := mergeDirIntoExisting(ctx, f.path, target); merr == nil {
+							pause()
+							continue
+						}
+					}
 					if moved, uerr := unwrapFolder(ctx, stdpath.Dir(f.path), item.Old); uerr == nil {
 						if len(moved) > 0 {
 							record(batch, admin, &journalOp{Op: "unwrap", Dir: stdpath.Dir(f.path), Old: item.Old, Moved: moved}, 0)
@@ -853,6 +880,12 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 					}
 				}
 				return false, final, why, err
+			}
+			if parentDir := stdpath.Dir(f.path); moved != "" && stdpath.Base(moved) != stdpath.Base(f.path) {
+				if renamedChild[parentDir] == nil {
+					renamedChild[parentDir] = map[string]string{}
+				}
+				renamedChild[parentDir][stdpath.Base(f.path)] = stdpath.Base(moved)
 			}
 			record(batch, admin, &journalOp{Op: "folder", Dir: stdpath.Dir(f.path), Old: stdpath.Base(f.path), New: item.New}, 0)
 			if f.depth == 0 {

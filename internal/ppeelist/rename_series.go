@@ -265,7 +265,7 @@ func (t *TMDB) planSeriesVideos(ctx context.Context, b videoBatch, folder string
 			item.Into = titleYear(title+" 第"+cnNumeral(f.s)+"季", firstYear(years[f.s], base.Year))
 			into[stem] = item.Into
 		}
-		if f.version != "" && f.version != "curated" {
+		if f.version != "" && f.version != "curated" && (item.New != item.Old || item.Into != "") {
 			item.Reason, item.Size = "version", size[f.old]
 		}
 		add(item)

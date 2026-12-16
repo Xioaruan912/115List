@@ -715,3 +715,55 @@ func TestPlanCuratedMultiVersionStaysIntact(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanSeriesWrapperLiftsSeasonsUp(t *testing.T) {
+	tm := planTMDB(t, nil, nil)
+	tm.http.Transport = rawTMDB{
+		"tv/85937": `{"id":85937,"name":"鬼灭之刃","first_air_date":"2019-04-06","seasons":[
+			{"season_number":1,"name":"第 1 季","episode_count":26,"air_date":"2019-04-06"},
+			{"season_number":2,"name":"第 2 季","episode_count":18,"air_date":"2021-10-10"}]}`,
+	}
+	tm.entries[Key("鬼灭之刃 (2019)")] = &Poster{Kind: "tv", ID: 85937, Title: "鬼灭之刃", Year: 2019, Name: "鬼灭之刃 (2019)", Dir: "/lib", Rev: cleanerRev}
+	plan, err := tm.PlanRenameIn(context.Background(), "/lib/鬼灭之刃 (2019)/1080P 多语(LGNB)", []RenameEntry{
+		{Name: "鬼灭之刃 第一季 (2019)", IsDir: true},
+		{Name: "鬼灭之刃 第二季 (2021)", IsDir: true},
+	}, 0, &RenameInherit{Kind: "tv", ID: 85937})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sName := range []string{"鬼灭之刃 第一季 (2019)", "鬼灭之刃 第二季 (2021)"} {
+		it := find(plan, sName)
+		if it.Action != "up" || it.Kind != "up" {
+			t.Fatalf("expected season folder %s inside quality wrapper to lift up, got %+v", sName, it)
+		}
+	}
+	if it := find(plan, "1080P 多语(LGNB)"); it.Reason != "inner" || it.New != "" {
+		t.Fatalf("wrapper folder should stay inner (empty-removed after up), got %+v", it)
+	}
+}
+
+func TestPlanSeriesMultiVersionPreservesSameAndTagsOther(t *testing.T) {
+	tm := planTMDB(t, nil, nil)
+	tm.http.Transport = rawTMDB{
+		"tv/1413": `{"id":1413,"name":"美国恐怖故事","first_air_date":"2011-10-05","seasons":[
+			{"season_number":9,"name":"第 9 季","episode_count":9,"air_date":"2019-09-18"}]}`,
+		"tv/1413/season/9": `{"episodes":[
+			{"episode_number":5,"name":"红色黎明"}]}`,
+	}
+	tm.entries[Key("美国恐怖故事 (2011)")] = &Poster{Kind: "tv", ID: 1413, Title: "美国恐怖故事", Year: 2011, Name: "美国恐怖故事 (2011)", Dir: "/lib", Rev: cleanerRev}
+	mainFile := "美国恐怖故事 - S09E05 - 红色黎明.mp4"
+	subFile := "美国恐怖故事.American.Horror.Story.S09E05.中英字幕.WEBrip.720P-人人影视.mp4"
+	plan, err := tm.PlanRenameIn(context.Background(), "/lib/美国恐怖故事 (2011)/美国恐怖故事 第九季 (2019)", []RenameEntry{
+		{Name: mainFile, Size: 2 << 30},
+		{Name: subFile, Size: 700 << 20},
+	}, 0, &RenameInherit{Kind: "tv", ID: 1413})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := find(plan, mainFile); got.Reason != "same" || got.New != "" {
+		t.Fatalf("already-named main version should be 'same' without New, got %+v", got)
+	}
+	if got := find(plan, subFile); got.Reason != "version" || got.New != "美国恐怖故事 - S09E05 - 红色黎明 - 版本2.mp4" {
+		t.Fatalf("secondary version should get distinct versioned filename, got %+v", got)
+	}
+}
