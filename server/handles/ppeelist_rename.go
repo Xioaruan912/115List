@@ -117,8 +117,9 @@ type renameTreeReq struct {
 }
 
 type renameTreeFolder struct {
-	Path  string `json:"path"`
-	Depth int    `json:"depth"`
+	Path   string `json:"path"`
+	Depth  int    `json:"depth"`
+	nested bool
 }
 
 const (
@@ -169,6 +170,9 @@ func renameTreeOf(ctx context.Context, reqPath string, refresh bool) ([]renameTr
 			if here.depth == 0 {
 				return nil, err
 			}
+			if refresh {
+				return nil, fmt.Errorf("incomplete organize listing: %v", err)
+			}
 			continue
 		}
 		for _, obj := range objs {
@@ -183,6 +187,7 @@ func renameTreeOf(ctx context.Context, reqPath string, refresh bool) ([]renameTr
 		// Folders with videos or subtitles, ads to clear, or one folder wrapped
 		// in them ("潜伏3 (2015)/[DBD-Raws][潜伏3]…/").
 		worth, kept, keptDir := false, 0, false
+		var childDirs []string
 		for _, obj := range objs {
 			entry := ppeelist.RenameEntry{Name: obj.GetName(), IsDir: obj.IsDir(), Size: obj.GetSize()}
 			if ppeelist.IsJunk(entry) || !obj.IsDir() && ppeelist.RenameWorthy(obj.GetName()) {
@@ -191,11 +196,18 @@ func renameTreeOf(ctx context.Context, reqPath string, refresh bool) ([]renameTr
 			if !ppeelist.IsJunk(entry) {
 				kept++
 				keptDir = obj.IsDir()
+				if keptDir {
+					childDirs = append(childDirs, obj.GetName())
+				}
 			}
 		}
-		if worth || kept == 1 && keptDir {
-			folders = append(folders, renameTreeFolder{Path: here.path, Depth: here.depth})
+		nested := kept == len(childDirs) && ppeelist.SeasonContainer(stdpath.Base(here.path), childDirs)
+		if worth || kept == 1 && keptDir || nested {
+			folders = append(folders, renameTreeFolder{Path: here.path, Depth: here.depth, nested: nested})
 		}
+	}
+	if refresh && len(queue) > 0 {
+		return nil, fmt.Errorf("incomplete organize listing: folder limit")
 	}
 	return folders, nil
 }

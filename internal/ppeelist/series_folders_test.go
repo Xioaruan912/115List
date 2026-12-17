@@ -77,7 +77,39 @@ func TestPlanNestedSeasonWrapper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if find(plan, one).Action != "unwrap" || find(plan, two).Action != "up" {
+	unwrap := 0
+	for _, it := range plan.Items {
+		if it.Action == "unwrap" && it.Old == one {
+			unwrap++
+		}
+	}
+	if unwrap != 1 || find(plan, one).Action != "unwrap" || find(plan, two).Action != "up" {
 		t.Fatalf("unsafe season plan %+v", plan.Items)
+	}
+}
+
+func TestSeasonRepairIsSelective(t *testing.T) {
+	tm := filmsTMDB(t, nil, nil)
+	const root = "/lib/Show"
+	const one = "Season 1"
+	const two = "Season 2"
+	tm.storeEntryLocked("/lib", "Show", &Poster{Kind: "tv", Name: "Show", Dir: "/lib", ID: 42, Title: "Show"}, "", "", "", 95, "test")
+	tree := map[string][]NameEntry{root: {{Name: one, Dir: true}}, root + "/" + one: {{Name: one, Dir: true}, {Name: two, Dir: true}}}
+	get := func(p string) []NameEntry { return tree[p] }
+	if !SeasonContainer(one, []string{one, two}) || !tm.NeedsSeasonRepair(root, get) {
+		t.Fatal("missed nested seasons")
+	}
+	tree[root] = append(tree[root], NameEntry{Name: two, Dir: true})
+	if tm.NeedsSeasonRepair(root, get) {
+		t.Fatal("target collision")
+	}
+	tree[root] = tree[root][:1]
+	tree[root+"/"+one][1].Name = "Spin-off Season 2"
+	if tm.NeedsSeasonRepair(root, get) {
+		t.Fatal("different series")
+	}
+	tree[root+"/"+one] = []NameEntry{{Name: "Show.S01E01.mkv"}}
+	if tm.NeedsSeasonRepair(root, get) {
+		t.Fatal("requeued completed season")
 	}
 }

@@ -872,7 +872,7 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 		} else {
 			other = !inner.None && inner.ID != subject.ID && strings.Contains(normalizeTitle(kept[0].Name), normalizeTitle(inner.Title))
 		}
-		if err == nil && !other {
+		if err == nil && !other && kept[0].Name != stdpath.Base(dir) {
 			plan.Items = append(plan.Items, RenameItem{Old: kept[0].Name, Kind: "unwrap", Action: "unwrap"})
 		}
 	}

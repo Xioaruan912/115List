@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	stdpath "path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -577,6 +578,34 @@ func scanLibraryRoots(ctx context.Context) {
 		// (e.g. from interrupted downloads or manual drops) are queued for
 		// absorption into their matching season folder.
 		busy := downloadingInto()
+		// Revisit only real, previously auto-organized series with positive evidence
+		// of nesting. Never rescan the drive or requeue a manual completion.
+		autoMu.Lock()
+		recent := append([]autoNote(nil), autoRecent...)
+		autoMu.Unlock()
+		completed := map[string]bool{}
+		for _, n := range recent {
+			if n.Done && n.Batch != "" {
+				completed[n.Path] = true
+			}
+		}
+		_, done, _ := organizeStore().Children(root)
+		for _, name := range done {
+			dir := stdpath.Join(root, name)
+			if !completed[dir] || !slices.Contains(names, name) || busyUnder(busy, dir) || isPrivateOrLockedRealPath(dir) || !posters().CanAutoOrganize(dir) {
+				continue
+			}
+			if posters().NeedsSeasonRepair(dir, func(p string) []ppeelist.NameEntry {
+				if isPrivateOrLockedRealPath(p) {
+					return nil
+				}
+				return ppeelist.Names(flags.DataDir).Entries(p)
+			}) {
+				if err := organizeStore().Mark(dir, true); err == nil {
+					log.Infof("ppeelist auto organize: queued nested season repair %s", dir)
+				}
+			}
+		}
 		for _, name := range names {
 			season, ep := ppeelist.ParseEpisode(name)
 			if ep <= 0 {
@@ -744,10 +773,9 @@ func autoOrganizePass(ctx context.Context, root string) (done bool, final string
 	for _, f := range tree {
 		objs, err := fs.List(ctx, f.Path, &fs.ListArgs{})
 		if err != nil {
-			// The tree was listed a moment ago; a folder moved or renamed since
-			// (by the round before, or by hand) is skipped, not run over again.
+			// A changed tree cannot be marked complete from a partial plan.
 			if strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "does not exist") {
-				continue
+				return false, root, autoWhy{need: "busy"}, false, nil
 			}
 			return false, root, why, false, err
 		}
@@ -767,6 +795,29 @@ func autoOrganizePass(ctx context.Context, root string) (done bool, final string
 		plan, err := store.PlanRenameIn(ctx, f.Path, entries, 0, inherit)
 		if err != nil {
 			return false, root, why, false, err
+		}
+		if f.nested {
+			// A season container must have an explicit, same-series placement plan.
+			if inherit == nil || inherit.Kind != "tv" || plan.Subject == nil || plan.Subject.Kind != "tv" || plan.Subject.ID != inherit.ID {
+				return false, "", autoWhy{need: "confirm", folder: strings.TrimPrefix(f.Path, root)}, false, nil
+			}
+			actions := map[string]string{}
+			for _, it := range plan.Items {
+				if it.Action == "up" || it.Action == "unwrap" {
+					actions[it.Old] = it.Action
+				}
+			}
+			parent := *plan.Subject
+			parent.Dir, parent.Name = stdpath.Dir(f.Path), stdpath.Base(f.Path)
+			for _, e := range entries {
+				if !e.IsDir || ppeelist.IsSpecialsFolder(e.Name) {
+					continue
+				}
+				n := ppeelist.SeasonOf(e.Name)
+				if actions[e.Name] == "" || !store.AcceptSeasonChild(parent, e.Name, n) || isPrivateOrLockedRealPath(stdpath.Join(f.Path, e.Name)) {
+					return false, "", autoWhy{need: "confirm", folder: strings.TrimPrefix(f.Path, root)}, false, nil
+				}
+			}
 		}
 		if plan.Reason != "" || plan.Need != "" {
 			return false, "", autoWhy{need: firstOf(plan.Need, plan.Reason), folder: strings.TrimPrefix(f.Path, root)}, false, nil // a person decides

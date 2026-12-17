@@ -98,3 +98,58 @@ func (t *TMDB) ExpandSeasonFolders(root string, entries []RenameEntry, view *Ser
 		}
 	}
 }
+
+// SeasonContainer is structural work even when no file sits directly inside it.
+func SeasonContainer(name string, children []string) bool {
+	if len(children) < 2 || (SeasonOf(name) == 0 && !series.QualityWrapper(name)) {
+		return false
+	}
+	for _, child := range children {
+		if SeasonOf(child) == 0 && !IsSpecialsFolder(child) {
+			return false
+		}
+	}
+	return true
+}
+
+// NeedsSeasonRepair only nominates a previously organized tree. The normal
+// organizer still refreshes it under its lock and plans every operation.
+func (t *TMDB) NeedsSeasonRepair(root string, cached func(string) []NameEntry) bool {
+	p := t.entryAt(path.Dir(root), path.Base(root))
+	if p == nil || p.Kind != "tv" || p.None || p.ID <= 0 || p.Season != 0 || p.Manual || SeasonOf(path.Base(root)) > 0 {
+		return false
+	}
+	top := cached(root)
+	owned := map[int]bool{}
+	for _, e := range top {
+		if e.Dir {
+			owned[SeasonOf(e.Name)] = true
+		}
+	}
+	for _, e := range top {
+		season := SeasonOf(e.Name)
+		if !e.Dir || season == 0 || !t.AcceptSeasonChild(*p, e.Name, season) {
+			continue
+		}
+		outer := path.Join(root, e.Name)
+		kids := cached(outer)
+		parent := *p
+		parent.Dir, parent.Name = root, e.Name
+		seen := map[int]bool{}
+		for _, k := range kids {
+			n := SeasonOf(k.Name)
+			if !k.Dir || seen[n] || (n != season && owned[n]) || !t.AcceptSeasonChild(parent, k.Name, n) {
+				break
+			}
+			entry := t.entryAt(outer, k.Name)
+			if entry != nil && entry.Manual {
+				break
+			}
+			seen[n] = true
+		}
+		if seen[season] && len(seen) == len(kids) && (len(kids) > 1 || kids[0].Name == e.Name) {
+			return true
+		}
+	}
+	return false
+}
