@@ -8,6 +8,7 @@
 - **播放器工作区**：改播放器、手势、亮度或设备适配先读 [播放器 AGENTS.md](ppeelist-web/src/player/AGENTS.md)，严格按设备（`pc` / `ipad` / `phone`）与媒体空间（`ordinary` / `private-long` / `private-short`）隔离开发。
 - **影视库隔离架构**：改影视库识别、层级分类、缓存索引与详情展示先读 [后端影视库 AGENTS.md](internal/ppeelist/media/AGENTS.md) 与 [前端影视库 AGENTS.md](ppeelist-web/src/media/AGENTS.md)，严格遵守媒体类型 × 内容层级 × 公共能力隔离边界。
 - **后端核心与兼容**：改 `internal/ppeelist/`、`server/handles/ppeelist_*.go`、`drivers/115/` 先读 [后端 AGENTS.md](internal/ppeelist/AGENTS.md)。接口与构建见 [技术说明](ppeelist/README.md)，发布前看 [核对清单](docs/ppeelist-release-checklist.md)。
+- **自动整理**涉及下载完成、后台扫描、整理计划、校验、撤销或任务中心时，先读[整理协作规范](internal/ppeelist/organize/AGENTS.md)。普通媒体识别、设备渲染和私密空间仍分别遵循各自作用域。
 - **排查旧问题**时按需检索 [月度记录](docs/handover/)，再对照当前实现与测试。例如 `git grep -n -E '^### .*字幕' -- docs/handover/`。
 
 ## 多 Agent 协作与结构保护

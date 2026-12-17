@@ -2,6 +2,7 @@ package ppeelist
 
 import (
 	"context"
+	"fmt"
 	stdpath "path"
 	"sort"
 	"strings"
@@ -12,11 +13,14 @@ import (
 )
 
 func varietyEpisode(name string) (int, int) {
+	issue := variety.ParseIssue(name)
+	if issue.IssueDate != "" && issue.IssueNum == 0 && !epSxxEyy.MatchString(name) {
+		return issue.Season, 0
+	}
 	s, e := ParseEpisode(name)
 	if e > 0 {
 		return s, e
 	}
-	issue := variety.ParseIssue(name)
 	return issue.Season, issue.IssueNum
 }
 
@@ -32,9 +36,15 @@ func (t *TMDB) planSeriesVideos(ctx context.Context, b videoBatch, folder string
 	if category == "documentary" {
 		parsedSeason = documentary.Parse(folder).Season
 	}
-	parse := ParseEpisode
-	if category == "variety" {
-		parse = varietyEpisode
+	parse := func(name string) (int, int) {
+		if series.PreserveBonus(name) {
+			return 0, 0
+		}
+		if category == "variety" {
+			return varietyEpisode(name)
+		}
+		s, e, _ := ParseEpisodeRange(name)
+		return s, e
 	}
 	seasonDirs := map[int]string{}
 	for _, e := range entries {
@@ -180,6 +190,18 @@ func (t *TMDB) planSeriesVideos(ctx context.Context, b videoBatch, folder string
 	}
 	for _, v := range videos {
 		s, ep := parse(v)
+		if series.PreserveBonus(v) {
+			continue
+		}
+		if category == "variety" && ep == 0 {
+			issue := variety.ParseIssue(v)
+			if issue.IssueDate != "" {
+				name := title + " - " + SafeName(variety.DisplayLabel(issue))
+				newBase[VideoStem(v)] = name
+				add(RenameItem{Old: v, Kind: "video", New: name + extOf(v), Season: folderSeason})
+				continue
+			}
+		}
 		if ep == 0 {
 			if numbered > 0 {
 				continue // a bonus beside the episodes ("…[特别篇]…"): it stays as it is
@@ -192,7 +214,15 @@ func (t *TMDB) planSeriesVideos(ctx context.Context, b videoBatch, folder string
 			titles[s] = t.episodeTitles(ctx, subject.ID, s)
 		}
 		name := series.FormatEpisodeFile(title, s, ep, "", "")
-		if et := SafeName(titles[s][ep]); et != "" && !placeholderTitle.MatchString(et) {
+		issue := variety.ParsedIssue{}
+		if category == "variety" {
+			issue = variety.ParseIssue(v)
+		}
+		if _, start, end := ParseEpisodeRange(v); start > 0 && end > start {
+			name += fmt.Sprintf("-E%02d", ep+end-start)
+		} else if issue.PartLabel != "" || issue.IssueDate != "" {
+			name += " - " + SafeName(variety.DisplayLabel(issue))
+		} else if et := SafeName(titles[s][ep]); et != "" && !placeholderTitle.MatchString(et) {
 			name += " - " + et
 		} else if lt := localEpisodeTitle(v, s, ep); lt != "" {
 			// TMDB has no name for it: the file's own name keeps its title
@@ -211,6 +241,15 @@ func (t *TMDB) planSeriesVideos(ctx context.Context, b videoBatch, folder string
 	// if all files already carry curated title + SxxEyy + release specs, keep them as-is;
 	// otherwise the largest takes the plain name, the others a version tag.
 	for _, group := range byEpisode {
+		if category == "variety" {
+			labels := map[string]bool{}
+			for _, part := range group {
+				labels[part.name] = true
+			}
+			if len(labels) == len(group) {
+				continue
+			}
+		}
 		if len(group) < 2 {
 			continue
 		}
@@ -273,3 +312,5 @@ func (t *TMDB) planSeriesVideos(ctx context.Context, b videoBatch, folder string
 
 	return folderSeason, seasonYear
 }
+
+func OrganizeIssueLabel(name string) string { return variety.DisplayLabel(variety.ParseIssue(name)) }

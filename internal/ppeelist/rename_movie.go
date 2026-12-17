@@ -168,11 +168,11 @@ func (t *TMDB) planMovieVideos(ctx context.Context, b videoBatch, dir string, sh
 		if version[i] != "" && version[i] != "main" && version[i] != "curated" {
 			name += " - " + version[i]
 		}
-		item := RenameItem{Old: p.video, New: name + extOf(p.video), Kind: "video"}
+		item := RenameItem{MediaID: p.id, Old: p.video, New: name + extOf(p.video), Kind: "video"}
 		if multi {
 			item.Into = p.name // each film of a folder of several in a folder of its own
 		}
-		if version[i] != "" && version[i] != "curated" {
+		if version[i] != "" && version[i] != "curated" && (item.Old != item.New || item.Into != "") {
 			item.Reason, item.Size = "version", size[p.video]
 		}
 		stem := strings.TrimSuffix(p.video, stdpath.Ext(p.video))

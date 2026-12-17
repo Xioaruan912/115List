@@ -32,6 +32,19 @@ type DownloadTask struct {
 	callStatusRetried int
 }
 
+// Completed is a coalesced wakeup; the consumer checks all destinations and
+// task states. Credentials and storage paths never cross the channel.
+var completed = make(chan struct{}, 1)
+
+func Completions() <-chan struct{} { return completed }
+func signalCompletion() {
+	select {
+	case completed <- struct{}{}:
+	default:
+	}
+}
+func (t *DownloadTask) OnSucceeded() { signalCompletion() }
+
 func (t *DownloadTask) Run() (err error) {
 	defer func() {
 		if err != nil {

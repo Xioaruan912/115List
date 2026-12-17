@@ -34,6 +34,7 @@ type RenameEntry struct {
 
 // RenameItem is one proposed rename.
 type RenameItem struct {
+	MediaID   int    `json:"-"` // Identity of this film, including multi-film shelves.
 	Old       string `json:"old"`
 	New       string `json:"new,omitempty"`
 	Kind      string `json:"kind"` // "video", "subtitle", "extra" (.nfo, -thumb.jpg), "folder", "junk", "unwrap", "up"
@@ -87,9 +88,10 @@ type RenameInherit struct {
 }
 
 var (
-	mediaExt    = classifier.MediaExtRe
-	subtitleExt = regexp.MustCompile(`(?i)\.(srt|ass|ssa|vtt|sub|idx|sup|nfo)$`)
-	badChars    = regexp.MustCompile(`[/\\:*?"<>|\x00-\x1f]+`)
+	mediaExt     = classifier.MediaExtRe
+	audioSidecar = regexp.MustCompile(`(?i)\.(ac3|eac3|dts|dtshd|mka|aac|flac|m4a|thd|truehd|atmos)$`)
+	subtitleExt  = regexp.MustCompile(`(?i)\.(srt|ass|ssa|vtt|sub|idx|sup|nfo)$`)
+	badChars     = regexp.MustCompile(`[/\\:*?"<>|\x00-\x1f]+`)
 
 	epSxxEyy    = classifier.EpSxxEyyRe
 	epSeasonNum = classifier.EpSeasonNumRe
@@ -136,7 +138,7 @@ func IsJunk(e RenameEntry) bool {
 	switch {
 	case junkAny.MatchString(e.Name):
 		return true
-	case subtitleExt.MatchString(e.Name), companionImage.MatchString(e.Name), adEpisode.MatchString(e.Name):
+	case audioSidecar.MatchString(e.Name), subtitleExt.MatchString(e.Name), companionImage.MatchString(e.Name), adEpisode.MatchString(e.Name):
 		// A subtitle, a film's or an episode's artwork ("…S01E720.完美的二维码比赛-thumb.jpg"), anything
 		// named for an episode: its name is the title's, not an ad, whatever words it has.
 		return false
@@ -737,11 +739,12 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 	// what follows its name (".chs.ass", ".zh-CN.srt").
 	for _, e := range entries {
 		image := companionImage.MatchString(e.Name)
-		if e.IsDir || !subtitleExt.MatchString(e.Name) && !image {
+		audio := audioSidecar.MatchString(e.Name)
+		if e.IsDir || !subtitleExt.MatchString(e.Name) && !image && !audio {
 			continue
 		}
 		kind := "subtitle"
-		if image || strings.HasSuffix(strings.ToLower(e.Name), ".nfo") {
+		if audio || image || strings.HasSuffix(strings.ToLower(e.Name), ".nfo") {
 			kind = "extra"
 		}
 		best := ""
@@ -803,6 +806,12 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 		// downloaded into one): it goes back up beside it, into the series' folder.
 		if subject.Kind == "tv" && folderSeason > 0 && e.IsDir && !Skip(e.Name) {
 			if s := SeasonOf(e.Name); s > 0 && s != folderSeason {
+				parent := *subject
+				parent.Dir, parent.Name = stdpath.Dir(dir), folder
+				if !t.AcceptSeasonChild(parent, e.Name, s) {
+					plan.Need = "confirm"
+					continue
+				}
 				plan.Items = append(plan.Items, RenameItem{Old: e.Name, Kind: "up", Action: "up", Season: s})
 				continue
 			}
@@ -812,6 +821,12 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 		if subject.Kind == "tv" && plan.Inherited && folderSeason == 0 && season == 0 && e.IsDir && !Skip(e.Name) &&
 			!extrasFolder.MatchString(folder) && !IsSpecialsFolder(folder) {
 			if s := SeasonOf(e.Name); s > 0 {
+				parent := *subject
+				parent.Dir, parent.Name = stdpath.Dir(dir), folder
+				if !t.AcceptSeasonChild(parent, e.Name, s) {
+					plan.Need = "confirm"
+					continue
+				}
 				plan.Items = append(plan.Items, RenameItem{Old: e.Name, Kind: "up", Action: "up", Season: s})
 				continue
 			}
@@ -988,6 +1003,9 @@ func (t *TMDB) seriesOf(ctx context.Context, films map[int]string) (name string,
 }
 
 // RenameWorthy reports whether a file is one the planner names (a video, a subtitle or .nfo).
+func IsCompanion(name string) bool {
+	return audioSidecar.MatchString(name) || subtitleExt.MatchString(name)
+}
 func RenameWorthy(name string) bool {
 	return mediaExt.MatchString(name) || subtitleExt.MatchString(name)
 }
@@ -1449,7 +1467,7 @@ func (t *TMDB) PlanFiles(ctx context.Context, dir string, entries []RenameEntry,
 		}
 	}
 	for _, e := range entries {
-		if e.IsDir || !subtitleExt.MatchString(e.Name) {
+		if e.IsDir || !subtitleExt.MatchString(e.Name) && !audioSidecar.MatchString(e.Name) {
 			continue
 		}
 		best := ""

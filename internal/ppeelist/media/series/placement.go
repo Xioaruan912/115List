@@ -11,6 +11,9 @@ func PlaceEpisode(counts map[int]int, last, season, ep int, explicit bool) (int,
 	if n, ok := counts[season]; ok && n > 0 && season > 1 && ep > n {
 		before := 0
 		for s := 1; s < season; s++ {
+			if counts[s] <= 0 {
+				return season, ep
+			}
 			before += counts[s]
 		}
 		if ep > before && ep-before <= n {
@@ -32,6 +35,9 @@ func PlaceEpisode(counts map[int]int, last, season, ep int, explicit bool) (int,
 	before := 0
 	for s := 1; s <= last; s++ {
 		n := counts[s]
+		if n <= 0 {
+			return season, ep
+		}
 		if ep <= before+n {
 			return s, ep - before
 		}

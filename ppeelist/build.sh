@@ -18,11 +18,11 @@ trap 'git -C "$repo" checkout -q -- public/dist && git -C "$repo" clean -fdq pub
 case "$ui" in
     ppeelist|tgvio)
         for rule in AGENTS.md GEMINI.md CLAUDE.md .agents/rules/115list.md .cursor/rules/115list.mdc .github/copilot-instructions.md \
-            internal/ppeelist/{,media/}AGENTS.md ppeelist-web/{,src/player/,src/media/}AGENTS.md server/handles/architecture_test.go; do
+            internal/ppeelist/{,media/,organize/}AGENTS.md internal/ppeelist/organize/verification_test.go ppeelist-web/{,src/player/,src/media/}AGENTS.md server/handles/architecture_test.go; do
             test -s "$repo/$rule" || { echo "Missing architecture rule: $rule" >&2; exit 1; }
         done
         test -x "$repo/.githooks/pre-commit" || { echo "Missing executable .githooks/pre-commit" >&2; exit 1; }
-        (cd "$repo" && go test -count=1 ./internal/ppeelist/media && go test -count=1 -run '^Test(LibraryAndRenameBoundaries|RenameBoundaryRuleHelper)$' ./internal/ppeelist && go test -count=1 -run '^TestServerAndDriverMediaBoundaries$' ./server/handles && rm -rf "$repo/server/handles/ppeelist")
+        (cd "$repo" && go test -count=1 ./internal/ppeelist/media ./internal/ppeelist/organize && go test -count=1 -run '^Test(LibraryAndRenameBoundaries|RenameBoundaryRuleHelper)$' ./internal/ppeelist && go test -count=1 -run '^TestServerAndDriverMediaBoundaries$' ./server/handles && rm -rf "$repo/server/handles/ppeelist")
         rm -rf "$repo/public/dist" && mkdir -p "$repo/public/dist"
         bash "$repo/ppeelist/prepare-web.sh" "$out/web/ppeelist-assets"
         label="ppeelist-$commit"

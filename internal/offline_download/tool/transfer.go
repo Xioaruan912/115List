@@ -89,6 +89,7 @@ func (t *TransferTask) GetName() string {
 }
 
 func (t *TransferTask) OnSucceeded() {
+	defer signalCompletion()
 	if t.DeletePolicy == DeleteOnUploadSucceed || t.DeletePolicy == DeleteAlways {
 		if t.SrcStorage == nil {
 			removeStdTemp(t)

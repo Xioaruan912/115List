@@ -42,12 +42,24 @@ func PpeelistOrganizeMark(c *gin.Context) {
 		return
 	}
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	if req.Pending && !user.IsAdmin() && (!user.CanRename() || !user.CanMove() || !user.CanRemove()) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return
+	}
+	if prof := activeProfileFrom(c); req.Pending && prof != nil && (prof.Kids || prof.OnlyKidsCat || len(prof.Paths) > 0) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return
+	}
+	realPaths := make([]string, 0, len(req.Paths))
 	for _, p := range req.Paths {
 		real, err := user.JoinPath(p)
-		if err != nil || real == "/" {
+		if err != nil || real == "/" || isPrivateOrLockedRealPath(real) || req.Pending && isLibraryRoot(real) {
 			common.ErrorResp(c, errs.PermissionDenied, 403)
 			return
 		}
+		realPaths = append(realPaths, real)
+	}
+	for _, real := range realPaths {
 		if err := organizeStore().Mark(real, req.Pending); err != nil {
 			common.ErrorResp(c, err, 500)
 			return

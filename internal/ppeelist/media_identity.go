@@ -67,7 +67,13 @@ func (t *TMDB) EpisodeSeries(dir, name string) *Poster {
 		if p.Kind != "tv" || p.None || p.ID <= 0 || !(p.Dir == dir || strings.HasPrefix(p.Dir, prefix)) || IsMediaFile(p.Name) || t.blockedLocked(p.Dir, p.Name) {
 			continue
 		}
-		if !q.MatchesSeries(p.ID, p.Year, p.Title, p.Original) || !libraryNode(p.Dir, p.Name) {
+		matches := q.MatchesSeries(p.ID, p.Year, p.Title, p.Original)
+		// A manually corrected local folder name is an exact, scoped alias only.
+		if !matches && p.Manual && p.Dir == dir && p.Season == 0 && q.TMDBID == 0 && q.IMDbID == "" && q.Query != "" {
+			alias := series.EpisodeIdentity(p.Name)
+			matches = alias.Query == q.Query && (q.Year == 0 || q.Year == p.Year) && (alias.Year == 0 || alias.Year == p.Year)
+		}
+		if !matches || !libraryNode(p.Dir, p.Name) {
 			continue
 		}
 		if match != nil && match.ID != p.ID {
@@ -168,3 +174,6 @@ func ShouldShowInLibrary(dir, name, shownPath string, manual bool) bool {
 	cls := classifier.Classify(core.ClassifyContext{Space: core.SpaceOrdinary, Dir: dir}, core.EntryInput{Name: name})
 	return cls.Role != core.RoleAuxDir && cls.Role != core.RoleAuxFile && cls.Role != core.RoleCollectionDir && cls.Role != core.RoleCategoryDir
 }
+
+// EditionKey keeps release vocabulary inside the movie package.
+func EditionKey(name string) string { return movie.FormatEditionSuffix(movie.ExtractVersions(name)) }

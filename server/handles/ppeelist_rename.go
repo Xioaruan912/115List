@@ -176,6 +176,9 @@ func renameTreeOf(ctx context.Context, reqPath string, refresh bool) ([]renameTr
 			continue
 		}
 		for _, obj := range objs {
+			if refresh && obj.IsDir() && !ppeelist.SkipDir(obj.GetName()) && (here.depth+1 > renameTreeDepth || isPrivateOrLockedRealPath(stdpath.Join(here.path, obj.GetName()))) {
+				return nil, fmt.Errorf("incomplete organize listing: protected or too deep")
+			}
 			if !obj.IsDir() || here.depth+1 > renameTreeDepth || ppeelist.SkipDir(obj.GetName()) {
 				continue
 			}
@@ -399,7 +402,7 @@ func unwrapFolder(ctx context.Context, dir, name string) (moved []string, err er
 		if err != nil {
 			return nil, err
 		}
-		if existing != nil && !(obj.IsDir() && existing.IsDir()) {
+		if existing != nil {
 			return nil, fmt.Errorf("[%s] already exists", obj.GetName())
 		}
 	}
@@ -412,12 +415,8 @@ func unwrapFolder(ctx context.Context, dir, name string) (moved []string, err er
 		if err != nil {
 			return moved, err
 		}
-		if existing != nil && obj.IsDir() && existing.IsDir() {
-			if err := mergeDirIntoExisting(ctx, stdpath.Join(inner, obj.GetName()), stdpath.Join(dir, existing.GetName())); err != nil {
-				return moved, err
-			}
-			moved = append(moved, obj.GetName())
-			continue
+		if existing != nil {
+			return moved, fmt.Errorf("[%s] already exists", obj.GetName())
 		}
 		if err := moveRetrying(ctx, stdpath.Join(inner, obj.GetName()), dir); err != nil {
 			return moved, err
@@ -552,11 +551,7 @@ func moveUp(ctx context.Context, dir, name string) error {
 		return err
 	}
 	if existing != nil {
-		srcObj, serr := optionalOrganizeObj(ctx, srcPath)
-		if serr == nil && srcObj != nil && srcObj.IsDir() && existing.IsDir() {
-			return mergeDirIntoExisting(ctx, srcPath, stdpath.Join(up, existing.GetName()))
-		}
-		return requireVacant(ctx, dstPath)
+		return fmt.Errorf("[%s] already exists", name)
 	}
 	if err := moveRetrying(ctx, srcPath, up); err != nil {
 		return err

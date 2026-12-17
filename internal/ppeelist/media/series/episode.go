@@ -175,3 +175,10 @@ func IsExplicitSpecialEpisode(name string) bool {
 	}
 	return false
 }
+
+// Preserve unnumbered specials without turning their release numbers into episodes.
+var bonusFile = regexp.MustCompile(`(?i)(?:^|[ ._(-])(?:ova|oad|sp|special)[ -]?[0-9]{0,3}(?:$|[ ._)-])`)
+
+func PreserveBonus(name string) bool {
+	return IsExplicitSpecialEpisode(name) || IsSeriesExtraName(name) || bonusFile.MatchString(name)
+}

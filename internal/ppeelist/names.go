@@ -27,8 +27,9 @@ type NameEntry struct {
 }
 
 type nameDir struct {
-	At      int64       `json:"at"`
-	Entries []NameEntry `json:"e"`
+	revision uint64
+	At       int64       `json:"at"`
+	Entries  []NameEntry `json:"e"`
 }
 
 // NameHit is a search result: the folder (real path) and the object in it.
@@ -41,11 +42,12 @@ type NameHit struct {
 const nameLimit = 400_000 // objects kept across all folders
 
 type NameIndex struct {
-	path   string
-	mu     sync.RWMutex
-	dirs   map[string]*nameDir
-	total  int
-	saveAt *time.Timer
+	path     string
+	mu       sync.RWMutex
+	dirs     map[string]*nameDir
+	total    int
+	revision uint64
+	saveAt   *time.Timer
 }
 
 var (
@@ -148,7 +150,8 @@ func (n *NameIndex) Record(parent string, entries []NameEntry) {
 			}
 		}
 	}
-	n.dirs[parent] = &nameDir{At: time.Now().Unix(), Entries: entries}
+	n.revision++
+	n.dirs[parent] = &nameDir{revision: n.revision, At: time.Now().Unix(), Entries: entries}
 	n.total += len(entries)
 	if n.total > nameLimit {
 		n.trimLocked()
@@ -350,4 +353,24 @@ func (n *NameIndex) save() {
 		}
 		_ = os.Rename(tmp, n.path)
 	})
+}
+
+// SeasonRevision reads only passive listings. A new process starts with an
+// empty audit cache, so a loaded listing needs no persistent generation.
+func (n *NameIndex) SeasonRevision(dir string) uint64 {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	d := n.dirs[cleanDir(dir)]
+	if d == nil {
+		return 0
+	}
+	rev := d.revision + 1
+	for _, e := range d.Entries {
+		if e.Dir {
+			if child := n.dirs[joinDir(dir, e.Name)]; child != nil {
+				rev = max(rev, child.revision+1)
+			}
+		}
+	}
+	return rev
 }

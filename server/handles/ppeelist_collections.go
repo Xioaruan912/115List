@@ -71,7 +71,10 @@ func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool
 		return nil, nil
 	}
 	found, _ := posters().Lookup(root, names)
-	type film struct{ name, title string }
+	type film struct {
+		name, title string
+		id          int
+	}
 	groups := map[int][]film{}
 	collName := map[int]string{}
 	for _, name := range names {
@@ -83,7 +86,7 @@ func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool
 		if id == 0 {
 			continue
 		}
-		groups[id] = append(groups[id], film{name, p.Title})
+		groups[id] = append(groups[id], film{name, p.Title, p.ID})
 		collName[id] = cname
 	}
 	out := []collectionGroup{}
@@ -93,6 +96,7 @@ func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool
 	}
 	for id, films := range groups {
 		single := make([]film, 0, len(films))
+		ids := map[int]bool{}
 		for _, f := range films {
 			path := stdpath.Join(root, f.name)
 			if isPrivateOrLockedRealPath(path) {
@@ -104,6 +108,7 @@ func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool
 			}
 			if holds {
 				single = append(single, f)
+				ids[f.id] = true
 			}
 		}
 		if len(single) == 0 {
@@ -126,7 +131,7 @@ func groupCollectionsIn(ctx context.Context, root string, apply, allowMerge bool
 			continue
 		}
 		targetExists := dirSet[g.Target]
-		if !targetExists && len(single) < 2 {
+		if !targetExists && len(ids) < 2 {
 			continue
 		}
 		if targetExists {
@@ -434,6 +439,7 @@ func autoGroupCollections(ctx context.Context) {
 		}
 		for _, g := range groups {
 			if g.Moved {
+				notifyOrganized()
 				log.Infof("tgvio collections: %s -> %s/%s", strings.Join(g.Members, ", "), root, g.Target)
 			}
 		}

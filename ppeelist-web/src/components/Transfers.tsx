@@ -1,4 +1,4 @@
-import { ArrowClockwiseIcon, CheckCircleIcon, PauseIcon, PlayIcon, TrashIcon, WarningCircleIcon, XIcon, CircleNotchIcon } from "@phosphor-icons/react";
+import { ArrowClockwiseIcon, CheckCircleIcon, PauseIcon, PlayIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Ref } from "react";
@@ -25,7 +25,8 @@ import { clearReceiptHistory, readReceiptHistory, receiptHistoryRevision, RECEIP
 import { transferReceiptScope } from "../lib/transferReceiptScope";
 import { directoryCopyStatus } from "../lib/directoryCopyStatus";
 import { matchingTransferTasks, transferTaskLookupState, type TransferTaskLink } from "../lib/transferTaskLink";
-import { needText, organize } from "../api/organize";
+import { OrganizeRows } from "./organize/OrganizeRows";
+import { organize } from "../api/organize";
 import { undoRun } from "../lib/undo";
 import { encodePath } from "../lib/path";
 import { navigate } from "wouter/use-browser-location";
@@ -308,14 +309,14 @@ function OwnTaskList() {
 }
 
 /** Downloads 找资源 made, as the server's organizer left them: organized, or waiting for a person. */
-export function AutoOrganized() {
+export function AutoOrganized({ center = false }: { center?: boolean } = {}) {
   const me = useSession(state => state.me);
   const recent = useQuery({ queryKey: ["organize-recent"], queryFn: organize.recent, retry: false,
     refetchInterval: q => (q.state.data?.active.length ? 3000 : 15_000) });
   const items = recent.data?.items ?? [];
   const active = recent.data?.active ?? [];
   const removed = recent.data?.removed ?? [];
-  if (!items.length && !active.length && !removed.length) return null;
+  if (!items.length && !active.length && !removed.length) return center ? <section className="py-4"><h3 className="font-semibold">自动整理</h3>{recent.isError ? <button className="btn btn-line mt-3" onClick={() => void recent.refetch()}>读取失败，重试</button> : <p className="py-4 text-sm text-muted" role="status">{recent.isPending ? "正在读取" : "暂无整理任务"}</p>}</section> : null;
   const open = (path: string): void => { useUi.getState().setTasks(false); navigate(encodePath(path)); };
   // 115 refuses a link it already has a record of ("任务已存在"): clearing the
   // finished and failed records lets a re-download run.
@@ -330,42 +331,14 @@ export function AutoOrganized() {
   return (
     <section>
       <div className="flex items-center justify-between px-2 pb-1">
-        <h3 className="text-[12px] font-medium text-muted">自动整理</h3>
+        <h3 className="text-base font-semibold text-ink">自动整理</h3>
         {me && isAdmin(me) && (
-          <button className="rounded-lg px-2 py-1 text-[12px] text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink"
+          <button className="min-h-11 rounded-lg px-2 py-1 text-sm text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink"
             onClick={() => void clean()}>清理云下载记录</button>
         )}
       </div>
-      <ul>
-        {active.map(item => (
-          <li key={`now-${item.path}`}>
-            <button className="flex w-full min-w-0 items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--hover)]" onClick={() => open(item.path)}>
-              <CircleNotchIcon size={18} weight="bold" className="spin shrink-0 text-accent-text" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13.5px]">{item.path.slice(item.path.lastIndexOf("/") + 1)}</span>
-                <span className="block text-[12px] text-faint">{item.state === "downloading" ? "下载中，完成后马上自动整理" : item.state === "waiting" ? "下载完了，等文件到齐" : "正在自动整理"}</span>
-              </span>
-            </button>
-          </li>
-        ))}
-        {items.map(item => (
-          <li key={item.path} className="flex items-center gap-1">
-            <button className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-2 py-2 text-left transition-colors hover:bg-[var(--hover)]" onClick={() => open(item.path)}>
-              {item.done ? <CheckCircleIcon size={18} weight="fill" className="shrink-0 text-accent-text" /> : <WarningCircleIcon size={18} weight="fill" className="shrink-0 text-muted" />}
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-[13.5px]">{item.path.slice(item.path.lastIndexOf("/") + 1)}</span>
-                <span className="block text-[12px] text-faint">
-                  {item.done ? "已整理好" : needText(item)} · {formatDate(item.at)}
-                </span>
-              </span>
-            </button>
-            {item.done && item.batch && (
-              <button className="h-8 shrink-0 rounded-lg px-2.5 text-[12.5px] text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink"
-                onClick={() => void undoRun(item.batch as string).then(() => recent.refetch())}>撤销</button>
-            )}
-          </li>
-        ))}
-      </ul>
+      <OrganizeRows items={items} active={active} center={center} canEdit={!!me && isAdmin(me)} open={open}
+        refresh={() => recent.refetch()} undo={undoRun} />
       {removed.length > 0 && (
         <details className="mt-1 px-2">
           <summary className="cursor-pointer py-1.5 text-[12.5px] text-muted hover:text-ink">历史自动清理记录 {removed.length} 个（能否恢复取决于存储的回收站或备份）</summary>

@@ -298,6 +298,16 @@ func undoOp(ctx context.Context, op journalOp) error {
 	case "up":
 		// Moved up out of a season's folder: back in.
 		up := stdpath.Dir(op.Dir)
+		if err := organizeWritable(ctx, up, op.Dir); err != nil {
+			return err
+		}
+		if obj, err := optionalOrganizeObj(ctx, op.Dir); err != nil {
+			return err
+		} else if obj == nil {
+			if err := fs.MakeDir(ctx, op.Dir); err != nil {
+				return err
+			}
+		}
 		return undoMove(ctx, stdpath.Join(up, op.Old), op.Dir)
 	case "folder":
 		if box, leaf, ok := strings.Cut(op.New, "/"); ok {

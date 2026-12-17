@@ -23,6 +23,12 @@ import (
 // Kept on the server so every device agrees.
 
 type organizeEntry struct {
+	Auto     bool      `json:"auto,omitempty"`
+	Manual   bool      `json:"manual,omitempty"`
+	Failure  string    `json:"failure,omitempty"`
+	Attempts int       `json:"attempts,omitempty"`
+	RetryAt  time.Time `json:"retry_at,omitzero"`
+
 	At   time.Time `json:"at"`
 	Done bool      `json:"done,omitempty"`
 }
@@ -75,8 +81,52 @@ func (o *Organize) Mark(p string, pending bool) error {
 			}
 		}
 	}
-	o.at[p] = organizeEntry{At: time.Now(), Done: !pending}
+	o.at[p] = organizeEntry{At: time.Now(), Done: !pending, Manual: !pending}
 	return o.saveLocked()
+}
+
+// CompleteAuto settles only the observed folder. A concurrent child download
+// must retain its own job. Explicit manual completion remains separate.
+func (o *Organize) CompleteAuto(p string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	p = organizeKey(p)
+	old, ok := o.at[p]
+	if old.Manual {
+		return nil
+	}
+	o.at[p] = organizeEntry{At: time.Now(), Done: true, Auto: true}
+	if err := o.saveLocked(); err != nil {
+		if ok {
+			o.at[p] = old
+		} else {
+			delete(o.at, p)
+		}
+		return err
+	}
+	return nil
+}
+func (o *Organize) CanRevisit(p string, legacy bool) bool {
+	_, repair := o.AuditEligibility(p, legacy)
+	return repair
+}
+func (o *Organize) Defer(p, reason string, delay func(string, int) time.Duration) (time.Time, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	p = organizeKey(p)
+	e, ok := o.at[p]
+	if !ok || e.Done {
+		return time.Time{}, nil
+	}
+	e.Attempts++
+	if delay == nil {
+		e.Failure = reason
+		e.RetryAt = time.Time{}
+	} else {
+		e.RetryAt = time.Now().Add(delay(reason, e.Attempts))
+	}
+	o.at[p] = e
+	return e.RetryAt, o.saveLocked()
 }
 
 // Children are the folders directly in dir by state; self is dir's own state ("", "pending" or "done").
@@ -86,7 +136,7 @@ func (o *Organize) Children(dir string) (pending, done []string, self string) {
 	defer o.mu.Unlock()
 	pending, done = []string{}, []string{}
 	for key, entry := range o.at {
-		if !entry.Done && time.Since(entry.At) > organizeTTL {
+		if entry.Failure != "" || !entry.Done && time.Since(entry.At) > organizeTTL {
 			continue
 		}
 		state := "pending"
@@ -157,6 +207,7 @@ func (o *Organize) NewFolders(root string, names []string) []string {
 	baseline := root + "/\x00baseline"
 	_, known := o.seen[baseline]
 	now := time.Now()
+	removed := false
 	changed := false
 	present := map[string]bool{}
 	var out []string
@@ -179,8 +230,15 @@ func (o *Organize) NewFolders(root string, names []string) []string {
 	for p := range o.seen {
 		if path.Dir(p) == root && !present[p] && p != baseline {
 			delete(o.seen, p)
+			if item, ok := o.at[p]; ok && item.Done && item.Auto {
+				delete(o.at, p)
+				removed = true
+			}
 			changed = true
 		}
+	}
+	if removed {
+		_ = o.saveLocked()
 	}
 	if !known {
 		o.seen[baseline], changed = now, true
@@ -198,7 +256,7 @@ func (o *Organize) Pending(minAge time.Duration) []string {
 	defer o.mu.Unlock()
 	var out []string
 	for key, entry := range o.at {
-		if age := time.Since(entry.At); !entry.Done && age >= minAge && age <= organizeTTL {
+		if age := time.Since(entry.At); !entry.Done && entry.Failure == "" && !time.Now().Before(entry.RetryAt) && age >= minAge && age <= organizeTTL {
 			out = append(out, key)
 		}
 	}
@@ -283,4 +341,31 @@ func (t *TMDB) Wants(ctx context.Context, dir string, folders, files []string) m
 		}
 	}
 	return out
+}
+
+func (o *Organize) ForgetPending(p string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	p = organizeKey(p)
+	if e, ok := o.at[p]; ok && !e.Done {
+		delete(o.at, p)
+		_ = o.saveLocked()
+	}
+}
+
+func (o *Organize) Tracked(p string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, ok := o.at[organizeKey(p)]
+	return ok
+}
+
+// AuditEligibility distinguishes legacy completion from explicit manual decisions.
+// Missing provenance permits a passive consistency check, never a drive write.
+func (o *Organize) AuditEligibility(p string, legacy bool) (inspect, repair bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	e := o.at[organizeKey(p)]
+	inspect = e.Done && !e.Manual
+	return inspect, inspect && (e.Auto || legacy)
 }

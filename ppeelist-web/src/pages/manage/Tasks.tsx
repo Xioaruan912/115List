@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { ArrowClockwiseIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { AutoOrganized, TaskRow, taskStatus, useServerTasks } from "../../components/Transfers";
@@ -7,6 +8,7 @@ import { Records } from "./Records";
 
 export default function Tasks() {
   const { groups, refresh, anyPending, problems, recovering, verified } = useServerTasks();
+  const client = useQueryClient();
   const [busy, setBusy] = useState(false);
   const rows = groups.flatMap((group) =>
     group.rows.map(({ task, fresh }) => ({
@@ -27,7 +29,7 @@ export default function Tasks() {
           onClick={async () => {
             setBusy(true);
             try {
-              await refresh();
+              await Promise.all([refresh(), client.invalidateQueries({ queryKey: ["organize-recent"] })]);
             } finally {
               setBusy(false);
             }
@@ -83,7 +85,7 @@ export default function Tasks() {
         </Records>
       )}
       <div className="records-tasks mt-4">
-        <AutoOrganized />
+        <AutoOrganized center />
       </div>
     </div>
   );

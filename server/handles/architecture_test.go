@@ -47,6 +47,7 @@ func TestServerAndDriverMediaBoundaries(t *testing.T) {
 		"ppeelist_poster.go",
 		"ppeelist_series.go",
 		"ppeelist_autoorganize.go",
+		"ppeelist_organize_discovery.go", "ppeelist_organize_execution.go", "ppeelist_organize_verification.go", "ppeelist_organize_planning.go", "ppeelist_organize_api.go", "ppeelist_organize_history.go",
 	} {
 		parsed, err := parser.ParseFile(fset, file, nil, parser.ImportsOnly)
 		if err != nil {

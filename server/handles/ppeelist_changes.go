@@ -45,19 +45,35 @@ func notifyProgress(key progressScope) {
 	}
 }
 
+// Broadcast invalidation only, never paths or metadata across accounts.
+var organized = make(chan struct{})
+
+func notifyOrganized() {
+	changeMu.Lock()
+	defer changeMu.Unlock()
+	close(organized)
+	organized = make(chan struct{})
+}
+
 // One bounded long poll, reauthorised on every reconnect.
 func PpeelistLibraryChanges(c *gin.Context) {
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
 	updates, stop := listenProgress(progressScope{user.ID, activeProfileID(c)})
 	defer stop()
 	library := posters().Changes()
+	changeMu.Lock()
+	finished := organized
+	changeMu.Unlock()
 	timeout := time.NewTimer(25 * time.Second)
 	defer timeout.Stop()
-	var cat, pos bool
+	var cat, pos, refresh bool
 	select {
 	case <-c.Request.Context().Done():
 		return
 	case <-timeout.C:
+	case <-finished:
+		refresh = true
+		cat = true
 	case <-library:
 		cat = true
 	case <-updates:
@@ -72,6 +88,9 @@ func PpeelistLibraryChanges(c *gin.Context) {
 			return
 		}
 		select {
+		case <-finished:
+			refresh = true
+			cat = true
 		case <-library:
 			cat = true
 		default:
@@ -82,5 +101,11 @@ func PpeelistLibraryChanges(c *gin.Context) {
 		default:
 		}
 	}
-	common.SuccessResp(c, gin.H{"library": cat, "progress": pos})
+	select {
+	case <-finished:
+		refresh = true
+		cat = true
+	default:
+	}
+	common.SuccessResp(c, gin.H{"library": cat, "progress": pos, "organized": refresh})
 }

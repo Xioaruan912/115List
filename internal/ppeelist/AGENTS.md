@@ -12,3 +12,7 @@
 ## 普通影视库
 
 修改 `tmdb.go`、`media_identity.go`、`reconcile_bridge.go`、`rename*.go` 或处理海报、入库和整理的服务端接口时，先读[影视库隔离规范](media/AGENTS.md)。HTTP 层校验权限和真实路径，识别与整理规则留在领域模块。涉及详情展示时同时读[前端影视库规范](../../ppeelist-web/src/media/AGENTS.md)。
+
+## 自动整理
+
+改动自动整理、配套文件、历史检查或下载完成通知，遵循[整理模块规范](organize/AGENTS.md)。手动预览与后台执行共用 PlanRenameIn。不得复制另一套媒体分类器。
