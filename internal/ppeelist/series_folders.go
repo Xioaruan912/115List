@@ -1,0 +1,100 @@
+package ppeelist
+
+import (
+	"path"
+	"strings"
+
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/series"
+)
+
+// ExpandSeasonFolders reads only already observed listings. The first level is
+// always the live list, never a prefix scan over possibly stale old paths.
+func (t *TMDB) ExpandSeasonFolders(root string, entries []RenameEntry, view *SeriesView, cached func(string) []NameEntry) {
+	if view == nil || view.Base == nil || view.Base.ID <= 0 || view.Season != 0 || len(view.Episodes) > 0 {
+		return
+	}
+	type candidate struct {
+		folder string
+		count  int
+	}
+	best := map[int]candidate{}
+	wrappers := map[string]bool{}
+	var visit func(string, string, int)
+	visit = func(rel, name string, depth int) {
+		if depth > 3 || name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") || Skip(name) {
+			return
+		}
+		dir := path.Join(root, rel)
+		child := path.Join(dir, name)
+		if t.reviewExcluded(child) || HasAuxPath(child) {
+			return
+		}
+		base := *view.Base
+		base.Kind = "tv"
+		base.Dir, base.Name = path.Dir(dir), path.Base(dir)
+		n := SeasonOf(name)
+		if n > 0 {
+			if !t.AcceptSeasonChild(base, name, n) {
+				return
+			}
+		} else {
+			id := series.Parse(name).TMDBID
+			if id != base.ID && !(id == 0 && series.QualityWrapper(name)) {
+				return
+			}
+			if p := t.entryAt(dir, name); p != nil && (p.Manual || p.ID > 0) && (p.ID != base.ID || p.Kind != "tv") {
+				return
+			}
+		}
+		list := cached(child)
+		if len(list) == 0 {
+			return
+		}
+		sub := path.Join(rel, name)
+		videos := 0
+		for _, x := range list {
+			if !x.Dir && IsVideo(x.Name) && !IsSeriesExtraName(x.Name) {
+				videos++
+			}
+		}
+		if videos > 0 {
+			if n > 0 && (depth == 1 || videos > best[n].count) {
+				best[n] = candidate{sub, videos}
+			}
+			return
+		}
+
+		for _, x := range list {
+			if x.Dir {
+				visit(sub, x.Name, depth+1)
+			}
+		}
+		if depth == 1 {
+			for _, b := range best {
+				if strings.HasPrefix(b.folder, sub+"/") {
+					wrappers[name] = true
+					break
+				}
+			}
+		}
+	}
+	for _, e := range entries {
+		if e.IsDir {
+			visit("", e.Name, 1)
+		}
+	}
+	for i := range view.Seasons {
+		s := &view.Seasons[i]
+		if s.Virtual {
+			continue
+		}
+		if s.Folder != "" && !wrappers[s.Folder] {
+			continue
+		}
+		if b := best[s.Season]; b.folder != "" {
+			s.Folder = b.folder
+		} else if wrappers[s.Folder] {
+			s.Folder = ""
+		}
+	}
+}

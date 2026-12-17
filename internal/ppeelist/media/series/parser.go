@@ -57,3 +57,16 @@ func (p ParsedSeries) MatchesSeries(id, year int, title, original string) bool {
 	}
 	return p.Query != "" && (p.Query == normalizeTokens(title) || p.Query == normalizeTokens(original))
 }
+
+// QualityWrapper accepts release quality labels, never arbitrary collection names.
+func QualityWrapper(name string) bool {
+	fields := strings.Fields(strings.ToLower(name))
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "720p", "1080p", "2160p", "4k", "uhd":
+		return true
+	}
+	return false
+}

@@ -301,6 +301,17 @@ func autoOrganizeRound() {
 			continue
 		}
 		delete(autoMissingSince, dir)
+		if why.need == "verify" {
+			// A move may have changed the queue key. Retry the actual destination,
+			// and back off instead of continuously rearranging a non-converging tree.
+			if final != dir {
+				_ = organizeStore().Mark(final, true)
+			}
+			autoTried[final] = time.Now()
+			noteAuto(autoNote{Path: final, At: time.Now(), Why: "person", Need: "confirm", Batch: why.batch})
+			setActive(dir, "")
+			continue
+		}
 		if why.need == "busy" {
 			setActive(dir, "")
 			continue
@@ -386,6 +397,11 @@ func mergeIntoSeries(ctx context.Context, dir, final string) string {
 	if err != nil {
 		log.Warnf("tgvio auto organize (series) %s: %v", parent, err)
 		return final
+	}
+	if !done && why.need == "verify" && merged != "" {
+		_ = organizeStore().Mark(merged, true)
+		autoTried[merged] = time.Now()
+		noteAuto(autoNote{Path: merged, At: time.Now(), Why: "person", Need: "confirm", Batch: why.batch})
 	}
 	if done {
 		noteAuto(autoNote{Path: merged, At: time.Now(), Done: true, Batch: why.batch})
@@ -684,10 +700,13 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 		return false, root, autoWhy{need: "busy"}, nil
 	}
 	defer release()
-	cur := root
+	return settleOrganize(root, func(dir string) (bool, string, autoWhy, bool, error) { return autoOrganizePass(ctx, dir) })
+}
+
+func settleOrganize(cur string, passOnce func(string) (bool, string, autoWhy, bool, error)) (bool, string, autoWhy, error) {
 	var lastBatch string
 	for pass := 0; pass < 4; pass++ {
-		done, next, w, restructured, err := autoOrganizePass(ctx, cur)
+		done, next, w, restructured, err := passOnce(cur)
 		if w.batch != "" {
 			lastBatch = w.batch
 		}
@@ -704,7 +723,8 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 			return true, cur, w, nil
 		}
 	}
-	return true, cur, autoWhy{batch: lastBatch}, nil
+	// A fourth structural change still needs verification. Leave it pending.
+	return false, cur, autoWhy{need: "verify", batch: lastBatch}, nil
 }
 
 func autoOrganizePass(ctx context.Context, root string) (done bool, final string, why autoWhy, restructured bool, err error) {
@@ -752,6 +772,9 @@ func autoOrganizePass(ctx context.Context, root string) (done bool, final string
 			return false, "", autoWhy{need: firstOf(plan.Need, plan.Reason), folder: strings.TrimPrefix(f.Path, root)}, false, nil // a person decides
 		}
 		for _, item := range plan.Items {
+			if item.Action == "spill" {
+				return false, "", autoWhy{need: "confirm", folder: strings.TrimPrefix(f.Path, root)}, false, nil
+			}
 			if item.Kind != "video" {
 				continue
 			}
@@ -871,7 +894,9 @@ func autoOrganizePass(ctx context.Context, root string) (done bool, final string
 			if f.depth > 0 && target != f.path {
 				if obj, _ := fs.Get(ctx, target, &fs.GetArgs{NoLog: true}); obj != nil {
 					if f.plan.Subject != nil && f.plan.Subject.Kind == "tv" && f.plan.Season > 0 && obj.IsDir() {
-						if merr := mergeDirIntoExisting(ctx, f.path, target); merr == nil {
+						if merr := mergeDirIntoExisting(ctx, f.path, target); merr != nil {
+							return false, final, why, restructured, merr
+						} else {
 							restructured = true
 							pause()
 							continue

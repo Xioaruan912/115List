@@ -453,7 +453,10 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
         staleTime: 0,
         retry: false,
       });
-      await client.invalidateQueries({ queryKey: ["cinema-detail-series", seriesDir], exact: true });
+      // Refresh the root season map and the selected physical/virtual season.
+      await Promise.all([...new Set([activeDir, seriesDir])].map(dir =>
+        client.invalidateQueries({ queryKey: ["cinema-detail-series", dir] }),
+      ));
     } catch {
       // The directory query displays the failure and keeps the retry action available.
     }

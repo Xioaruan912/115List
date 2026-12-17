@@ -4,6 +4,7 @@ import (
 	stdpath "path"
 	"strings"
 
+	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
@@ -149,6 +150,18 @@ func seriesFor(c *gin.Context, req *seriesReq) {
 		}
 		common.SuccessResp(c, gin.H{"series": nil, "films": films})
 		return
+	}
+	if share == nil && view.Season == 0 && !adultStore().Covers(reqPath) {
+		posters().ExpandSeasonFolders(reqPath, entries, view, func(dir string) []ppeelist.NameEntry {
+			if adultStore().Covers(dir) {
+				return nil
+			}
+			meta, err := op.GetNearestMeta(dir)
+			if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) || !webCanAccess(user, meta, dir, req.Password) {
+				return nil
+			}
+			return ppeelist.Names(flags.DataDir).Entries(dir)
+		})
 	}
 	episodes := make([]seriesEpisodeOut, 0, len(view.Episodes))
 	for _, e := range view.Episodes {
