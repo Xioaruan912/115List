@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/organize"
 )
@@ -82,5 +83,30 @@ func TestAutomaticLegacySafety(t *testing.T) {
 	}
 	if s, e := placeEpisode(map[int]int{1: 12, 3: 12}, 3, 3, 13, true); s != 3 || e != 13 {
 		t.Fatal("guessed absent season", s, e)
+	}
+}
+
+func TestSupersededReview(t *testing.T) {
+	o := &Organize{path: t.TempDir() + "/queue", at: map[string]organizeEntry{}}
+	old := time.Now().Add(-time.Minute)
+	for _, p := range []string{"/a", "/a/b", "/a/b/b"} {
+		o.at[p] = organizeEntry{At: time.Now(), Done: true}
+	}
+	if _, ok := o.CompletionAfter("/a", old); !ok {
+		t.Fatal("stale review")
+	}
+	if _, ok := o.CompletionAfter("/a", time.Now()); ok {
+		t.Fatal("newer review hidden")
+	}
+	if !o.SettledTree("/a", "/a/b", "/a/b/b") {
+		t.Fatal("old settled tree")
+	}
+	_ = o.Mark("/a/b", false)
+	if o.SettledTree("/a", "/a/b", "/a/b/b") {
+		t.Fatal("manual child")
+	}
+	_ = o.Mark("/a", true)
+	if _, ok := o.CompletionAfter("/a", old); ok {
+		t.Fatal("pending treated as done")
 	}
 }

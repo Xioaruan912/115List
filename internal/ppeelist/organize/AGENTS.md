@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 调度、清单对比、集号间隔 | 本包 | 纯 Go 数据和策略，不直接依赖存储、媒体解析、网络、HTTP 或设备 |
 | 身份与命名 | 上层 media_identity.go、rename_movie.go、rename_series.go、media/ 各领域 | 统一由 PlanRenameIn 产生计划。禁止在任务中心或 handlers 猜片名、跨类型引用规则 |
-| 队列与历史 | 上层 organize.go、server/handles/ppeelist_organize_history.go | 完成、人工标记、延迟重试、等待复核独立。旧记录缺少来源时只能被动检查 |
+| 队列与历史 | 上层 organize.go、server/handles/ppeelist_organize_history.go | 完成、人工标记、延迟重试、等待复核独立。旧记录缺少来源时只能被动检查，唯一例外见下文 |
 | 后台处理 | server/handles/ppeelist_autoorganize.go 和 ppeelist_organize_{discovery,planning,execution,verification}.go | 单轮串行、目录锁、先完整计划再执行。下载事件只唤醒，不携带路径或凭据 |
 | 管理界面 | ppeelist_organize_api.go 和 ppeelist-web/src/components/organize/ | 受限档案、私密、加密路径不返回。只消费结构化结果、复用预览与撤销。保留桌面与移动边界 |
 
@@ -14,3 +14,5 @@
 - 一次整理的多轮变动共用批次，最多四轮，变更后重新读取。保留文件重数、大小、媒体身份和集号。错误、超时、消失、校验不一致不得写为成功。撤销只覆盖实际持久化的可逆操作。
 - 调度或接口变更同时核对 Android/iOS/桌面使用的公共接口、旧别名和授权。只发无路径的刷新事件。不要改动播放器分发和私密索引。
 - 运行 bash ppeelist/check-boundaries.sh，并按全局交付流程跑全量检查。回归用隔离临时目录、模拟 TMDB、合成媒体，覆盖手动与历史来源、跨季、合并集、版本和冲突、延迟恢复、键盘批选和只读权限。禁用测试、放宽架构门禁、用真实网盘试删均不可接受。
+
+旧记录只允许通过 ppeelist_organize_repair.go 的严格同季消层检查。剧、外层季、内层季均已完成且未人工保护，内外同名，外层仅一个条目，内层身份、所有文件的剧名季号与独立集号一致才允许执行。锁内重新读取，拒绝混合内容、同名冲突和下载中目录，核对文件名和大小。独立 wrapper 批次不能作为全剧自动重排的授权。撤销后保护恢复的目录。历史异常仅在同一路径存在更新的完成记录时失效。

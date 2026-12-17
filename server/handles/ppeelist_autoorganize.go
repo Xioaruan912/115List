@@ -132,6 +132,7 @@ func autoOrganizeRound() {
 			log.Errorf("tgvio auto organize: %v", r)
 		}
 	}()
+	reconcileAutoNotes()
 	if resourceSites().Config().ManualOrganize || !posters().Enabled() {
 		return
 	}

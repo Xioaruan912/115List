@@ -369,3 +369,42 @@ func (o *Organize) AuditEligibility(p string, legacy bool) (inspect, repair bool
 	inspect = e.Done && !e.Manual
 	return inspect, inspect && (e.Auto || legacy)
 }
+
+// CompletionAfter is scoped to one exact path. A parent's success cannot
+// retire an unresolved child, and a requeue invalidates the old completion.
+func (o *Organize) CompletionAfter(dir string, at time.Time) (time.Time, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	e := o.at[organizeKey(dir)]
+	return e.At, e.Done && e.At.After(at)
+}
+
+// Only previously settled, non-manual paths can participate in this repair.
+func (o *Organize) SettledTree(root string, paths ...string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, p := range append(paths, root) {
+		if e := o.at[p]; !e.Done || e.Manual {
+			return false
+		}
+	}
+	for p, e := range o.at {
+		if strings.HasPrefix(p, root+"/") && (!e.Done || e.Manual) {
+			return false
+		}
+	}
+	return true
+}
+
+// ProtectRestored records an explicit undo without settling child downloads.
+func (o *Organize) ProtectRestored(p string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	p = organizeKey(p)
+	if e := o.at[p]; e.Done {
+		e.Manual = true
+		o.at[p] = e
+		return o.saveLocked()
+	}
+	return nil
+}

@@ -264,7 +264,15 @@ func PpeelistRenameUndo(c *gin.Context) {
 	}
 	journalMu.Lock()
 	deleted := b.Deleted
+	wrapper := b.Root
 	journalMu.Unlock()
+	if strings.HasPrefix(req.ID, "wrapper-") && wrapper != "" && user.IsAdmin() && retireWrapperNote(stdpath.Dir(wrapper), req.ID) {
+		if err := organizeStore().ProtectRestored(wrapper); err != nil {
+			common.ErrorResp(c, err, 500)
+			return
+		}
+		notifyOrganized()
+	}
 	common.SuccessResp(c, gin.H{"changes": total, "deleted": deleted})
 }
 

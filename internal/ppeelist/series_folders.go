@@ -153,3 +153,45 @@ func (t *TMDB) NeedsSeasonRepair(root string, cached func(string) []NameEntry) b
 	}
 	return false
 }
+
+// ExactSeasonWrapper accepts a single redundant level, never a season pack.
+// Both the cached inner identity and every episode must agree with the show.
+func (t *TMDB) ExactSeasonWrapper(root, name string, top, outer, files []NameEntry) *RenamePlan {
+	show := t.entryAt(path.Dir(root), path.Base(root))
+	s := SeasonOf(name)
+	if show == nil || show.Manual || show.None || show.Kind != "tv" || show.ID <= 0 || show.Season != 0 || s <= 0 || !t.AcceptSeasonChild(*show, name, s) {
+		return nil
+	}
+	count := 0
+	for _, e := range top {
+		if e.Dir && SeasonOf(e.Name) == s {
+			if e.Name != name {
+				return nil
+			}
+			count++
+		}
+	}
+	if count != 1 || len(outer) != 1 || !outer[0].Dir || outer[0].Name != name || len(files) == 0 {
+		return nil
+	}
+	dir := path.Join(root, name)
+	if p := t.entryAt(root, name); p != nil && p.Manual {
+		return nil
+	}
+	p := t.entryAt(dir, name)
+	if p == nil || p.Manual || p.None || p.Kind != "tv" || p.ID != show.ID || p.Season != s || t.reviewExcluded(dir) || t.reviewExcluded(path.Join(dir, name)) {
+		return nil
+	}
+	plan := &RenamePlan{Subject: show, Season: s}
+	seen := map[int]bool{}
+	for _, e := range files {
+		season, ep, end := ParseEpisodeRange(e.Name)
+		identity := series.EpisodeIdentity(e.Name)
+		if e.Dir || !IsVideo(e.Name) || e.Size <= 0 || season != s || ep <= 0 || ep != end || seen[ep] || series.PreserveBonus(e.Name) || !identity.MatchesSeries(show.ID, show.Year, show.Title, show.Original) {
+			return nil
+		}
+		seen[ep] = true
+		plan.Items = append(plan.Items, RenameItem{Kind: "video", Old: e.Name, Reason: "same", Season: s, Episode: ep})
+	}
+	return plan
+}

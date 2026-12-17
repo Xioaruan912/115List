@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 )
 
@@ -63,6 +64,25 @@ func TestAutoUndoEmptyWrapper(t *testing.T) {
 		}
 	}
 	if got, err := os.ReadFile(filepath.Join(dir, "wrapper", "show.mkv")); err != nil || string(got) != "episode" {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckedWrapperTransaction(t *testing.T) {
+	ctx, dir := undoTestFolder(t)
+	file := filepath.Join(dir, "into", "episode.mkv")
+	writeUndoFile(t, file, "demo")
+	if moved, err := unwrapChecked(ctx, "/team/a", "into", func([]model.Obj) bool { return false }); err == nil || len(moved) > 0 {
+		t.Fatal("ignored changed input")
+	}
+	moved, err := unwrapChecked(ctx, "/team/a", "into", func(objs []model.Obj) bool { return len(objs) == 1 && objs[0].GetSize() == 4 })
+	if err != nil || len(moved) != 1 {
+		t.Fatal(moved, err)
+	}
+	if err = undoOp(ctx, journalOp{Op: "unwrap", Dir: "/team/a", Old: "into", Moved: moved}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "demo" {
 		t.Fatal(err)
 	}
 }

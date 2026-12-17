@@ -113,3 +113,29 @@ func TestSeasonRepairIsSelective(t *testing.T) {
 		t.Fatal("requeued completed season")
 	}
 }
+
+func TestExactSeasonWrapper(t *testing.T) {
+	tm := filmsTMDB(t, nil, nil)
+	const name = "样例 第三季 (2026)"
+	const root = "/lib/样例 (2019)"
+	dir := path.Join(root, name)
+	tm.storeEntryLocked("/lib", path.Base(root), &Poster{Kind: "tv", Name: path.Base(root), Dir: "/lib", ID: 41, Title: "样例", Year: 2019}, "", "", "", 95, "test")
+	tm.storeEntryLocked(dir, name, &Poster{Kind: "tv", Name: name, Dir: dir, ID: 41, Season: 3, Title: "样例", Year: 2019}, "", "", "", 95, "test")
+	outer := []NameEntry{{Name: name, Dir: true}}
+	top := append([]NameEntry{{Name: "S00", Dir: true}}, outer...)
+	files := []NameEntry{{Name: "样例 - S03E01 - 启程.mkv", Size: 91}, {Name: "样例 - S03E02 - 归来.mkv", Size: 92}}
+	if plan := tm.ExactSeasonWrapper(root, name, top, outer, files); plan == nil || len(plan.Items) != 2 {
+		t.Fatal("missed canonical duplicate wrapper")
+	}
+	for _, bad := range []string{"样例 - S03E01.mkv", "样例 S01E02.mkv", "样例外传 S03E02.mkv", "样例 - S03E02.srt", "OVA.mkv"} {
+		if tm.ExactSeasonWrapper(root, name, top, outer, append(files[:1:1], NameEntry{Name: bad, Size: 92})) != nil {
+			t.Fatal(bad)
+		}
+	}
+	if tm.ExactSeasonWrapper(root, name, append(top, NameEntry{Name: "Season 3", Dir: true}), outer, files) != nil {
+		t.Fatal("ambiguous season")
+	}
+	if tm.ExactSeasonWrapper(root, name, top, append(outer, files[0]), files) != nil {
+		t.Fatal("nonempty destination")
+	}
+}

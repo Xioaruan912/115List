@@ -370,7 +370,11 @@ func removeJunk(ctx context.Context, dir, name string) error {
 // unwrapFolder moves what is in dir/name up into dir, then removes the folder
 // once it is empty. Nothing moves when a name is taken in dir already.
 // moved: what came up, also when it stopped half way.
-func unwrapFolder(ctx context.Context, dir, name string) (moved []string, err error) {
+func unwrapFolder(ctx context.Context, dir, name string) ([]string, error) {
+	return unwrapChecked(ctx, dir, name, nil)
+}
+
+func unwrapChecked(ctx context.Context, dir, name string, check func([]model.Obj) bool) (moved []string, err error) {
 	if err := checkRelativePath(name); err != nil || strings.Contains(name, "/") {
 		return nil, fmt.Errorf("not a name here")
 	}
@@ -388,6 +392,9 @@ func unwrapFolder(ctx context.Context, dir, name string) (moved []string, err er
 	}
 	// An unwrap moves the listed contents, including sidecars. Removing an
 	// advertisement is a separate explicit operation, not part of this move.
+	if check != nil && !check(objs) {
+		return nil, fmt.Errorf("wrapper changed before move")
+	}
 	if len(objs) == 0 {
 		return nil, fmt.Errorf("nothing to unwrap")
 	}

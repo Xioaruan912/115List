@@ -207,7 +207,7 @@ func scanLibraryRoots(ctx context.Context) {
 		autoMu.Unlock()
 		completed := map[string]bool{}
 		for _, n := range recent {
-			if n.Done && n.Batch != "" {
+			if n.Done && strings.HasPrefix(n.Batch, "auto-") {
 				completed[n.Path] = true
 			}
 		}
@@ -239,6 +239,9 @@ func scanLibraryRoots(ctx context.Context) {
 				return ppeelist.Names(flags.DataDir).Entries(p)
 			}) {
 				if !repair {
+					if repairExactSeason(ctx, dir) {
+						continue
+					}
 					noteAuto(autoNote{Path: dir, At: time.Now(), Why: "person", Need: "confirm"})
 					continue
 				}

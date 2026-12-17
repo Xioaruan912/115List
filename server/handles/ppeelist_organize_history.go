@@ -121,3 +121,37 @@ func saveRecentLocked() {
 		log.Warnf("auto organize history: %v", err)
 	}
 }
+
+// Keep the history row but discard obsolete diagnostics, never grant a
+// verification badge or reuse a previous batch for a later completion.
+func reconcileAutoNotes() {
+	autoMu.Lock()
+	defer autoMu.Unlock()
+	changed := false
+	for i, n := range autoRecent {
+		if n.Done {
+			continue
+		}
+		if at, ok := organizeStore().CompletionAfter(n.Path, n.At); ok {
+			autoRecent[i] = autoNote{Path: n.Path, At: at, Done: true}
+			changed = true
+		}
+	}
+	if changed {
+		saveRecentLocked()
+	}
+}
+
+// Undo only retires its own report. New issues and sibling notes survive.
+func retireWrapperNote(root, batch string) bool {
+	autoMu.Lock()
+	defer autoMu.Unlock()
+	for i, n := range autoRecent {
+		if n.Path == root && n.Batch == batch {
+			autoRecent = append(autoRecent[:i], autoRecent[i+1:]...)
+			saveRecentLocked()
+			return true
+		}
+	}
+	return false
+}
