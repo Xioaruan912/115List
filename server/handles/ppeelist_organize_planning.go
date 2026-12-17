@@ -7,7 +7,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/organize"
 )
@@ -38,6 +40,12 @@ func autoOrganize(ctx context.Context, root string) (done bool, final string, wh
 	}
 	defer release()
 	run := &autoRunState{origin: root, batch: "auto-" + strconv.FormatInt(time.Now().UnixNano(), 36)}
+	if u, ok := ctx.Value(conf.UserKey).(*model.User); ok {
+		if b := organizeStore().BundleBatch(root); b != "" && canUndoBatch(u.ID, b) {
+			run.batch = b
+			run.report.Changes = 1
+		}
+	}
 	defer setActive(root, "")
 	done, final, why, err = settleOrganize(root, func(dir string) (bool, string, autoWhy, bool, error) {
 		setActive(root, "identifying")
@@ -119,8 +127,12 @@ func autoOrganizePass(ctx context.Context, root string, run *autoRunState) (done
 			}
 			return false, root, why, false, err
 		}
+		digests := map[string]string{}
 		entries := make([]ppeelist.RenameEntry, 0, len(objs))
 		for _, obj := range objs {
+			if !obj.IsDir() && ppeelist.IsVideo(obj.GetName()) {
+				digests[obj.GetName()] = organizeDigest(obj)
+			}
 			entries = append(entries, ppeelist.RenameEntry{Name: obj.GetName(), IsDir: obj.IsDir(), Size: obj.GetSize()})
 		}
 		// Named after the nearest folder above that found something (as 整理 does).
@@ -165,7 +177,7 @@ func autoOrganizePass(ctx context.Context, root string, run *autoRunState) (done
 		if !validateDestinations(plan) {
 			return false, "", autoWhy{need: "exists", folder: strings.TrimPrefix(f.Path, root)}, false, nil
 		}
-		inventoryFolder(&inventory, plan, entries)
+		inventoryWithHashes(&inventory, plan, entries, digests)
 		if plan.Reason != "" || plan.Need != "" {
 			return false, "", autoWhy{need: firstOf(plan.Need, plan.Reason), folder: strings.TrimPrefix(f.Path, root)}, false, nil // a person decides
 		}
@@ -193,7 +205,7 @@ func autoOrganizePass(ctx context.Context, root string, run *autoRunState) (done
 		return false, root, autoWhy{need: "integrity"}, false, nil
 	}
 	changes := run.report.Changes
-	run.report = inventory.Summary()
+	run.report = inventory.WithAirDates(store.CachedAirDates, time.Now())
 	run.report.Changes = changes
 	run.before = &inventory
 	if videos == 0 {
@@ -202,8 +214,6 @@ func autoOrganizePass(ctx context.Context, root string, run *autoRunState) (done
 	if busyUnder(downloadingInto(), root) {
 		return false, root, autoWhy{need: "busy"}, false, nil
 	}
-	if changes == 0 {
-		setActive(run.origin, "organizing")
-	}
+	setActive(run.origin, "organizing")
 	return executeOrganize(ctx, root, folders, run)
 }

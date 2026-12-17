@@ -1,3 +1,4 @@
+import { aired } from "../media/services/airDate";
 import { CheckIcon, EyeIcon, EyeSlashIcon, MagnifyingGlassIcon, MagnetIcon, PlayIcon, StarIcon } from "@phosphor-icons/react";
 import { useState, useSyncExternalStore } from "react";
 import type { SeriesEpisode } from "../api/series";
@@ -59,7 +60,7 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
   const groups = {
     全部: rows,
     未看完: rows.filter(row => row.ep.file && row.seen < 1),
-    缺集: rows.filter(row => !row.ep.file && !row.upcoming),
+    缺集: rows.filter(row => !row.ep.file && activeSeason !== 0 && aired(row.ep.air, today)),
   };
   const results = groups[filter];
   const pages = Math.ceil(results.length / pageSize);
@@ -186,7 +187,7 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
       </p>}
       <div key={filter + index} className="episode-grid grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
         {results.slice(index * pageSize, (index + 1) * pageSize).map(({ ep, seen, upcoming }, i) => {
-          const search = !ep.file && !upcoming && canFind;
+          const search = !ep.file && activeSeason !== 0 && aired(ep.air, today) && canFind;
           const active = !!ep.file && ep.file === current;
           const hideSpoiler = spoilerGuard && seen < 1;
           const art = resolveArtwork({

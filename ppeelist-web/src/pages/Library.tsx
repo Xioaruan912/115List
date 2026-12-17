@@ -330,7 +330,7 @@ const DECADE_OPTIONS: [DecadeFilter, string][] = [["all", "全部年代"], ["202
 const SPEC_OPTIONS: [SpecFilter, string][] = [["all", "全部规格"], ["4k", "4K"], ["dvhdr", "杜比视界 / HDR"], ["remux", "REMUX"], ["iso", "原盘 ISO"]];
 const DURATION_OPTIONS: [DurationFilter, string][] = [["all", "全部时长"], ["short", "100 分钟内"], ["medium", "100 至 130 分钟"], ["epic", "130 分钟以上"]];
 const AIRING_OPTIONS: [AiringFilter, string][] = [["all", "全部状态"], ["ended", "已完结"], ["returning", "连载中"], ["miniseries", "限定剧"]];
-const COMPLETENESS_OPTIONS: [CompletenessFilter, string][] = [["all", "全部"], ["complete", "全集齐全"], ["incomplete", "有缺集待补"]];
+const COMPLETENESS_OPTIONS: [CompletenessFilter, string][] = [["all", "全部"], ["complete", "已播齐全"], ["incomplete", "有缺集待补"]];
 
 const VIEW_KEY = "ppeelist:library-view";
 interface LibraryView {
@@ -793,7 +793,7 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, consolid
                 <span>剧集缺集巡检 ({missingGaps.length})</span>
               </div>
               {missingGaps.map(g => {
-                const epList = g.missing.map(n => `E${String(n).padStart(2, "0")}`).join("、");
+                const epList = g.missing.slice(0, 8).map(n => `E${String(n).padStart(2, "0")}`).join("、") + (g.missing.length > 8 ? ` 等 ${g.missing.length} 集` : "");
                 const query = g.missing.length === 1
                   ? `${g.title} S${String(g.season).padStart(2, "0")}E${String(g.missing[0]).padStart(2, "0")}`
                   : `${g.title} 第${cnNumeral(g.season)}季`;
@@ -808,7 +808,7 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, consolid
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[14.5px] font-medium">{g.title} · 第 {g.season} 季</p>
                         <p className="mt-0.5 text-[13px] text-muted tabular">
-                          已有 {g.have}/{g.max_ep} 集 · <span className="font-medium text-accent-text">缺 {epList}</span>
+                          {g.aired ? `已播 ${g.max_ep} 集 · 已有 ${g.have} 集` : "播出日期待核对"} · <span className="font-medium text-accent-text [overflow-wrap:anywhere]">{g.aired ? "缺 " : "集号间隔 "}{epList}</span>
                         </p>
                       </div>
                     </div>
@@ -817,7 +817,7 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, consolid
                         onClick={() => { onClose(); onOpenDir(g.dir); }}>
                         <FolderOpenIcon size={15} />打开
                       </button>
-                      {canFind && (
+                      {canFind && g.aired && (
                         <button type="button" className="btn btn-line h-9 px-3 text-[13.5px] text-accent-text"
                           onClick={() => {
                             onClose();
@@ -963,8 +963,8 @@ function LibraryContent() {
   const profileItems = useProfiles(state => state.items);
   const activeProf = activeProfileOf({ activeId: activeProfileId, items: profileItems });
   const isKids = !!activeProf?.kids;
-  const dupQuery = useQuery({ queryKey: ["library-duplicates", userId, activeProfileId], queryFn: libraryDuplicates, enabled: !isKids, staleTime: 120_000, retry: false });
   const [dupOpen, setDupOpen] = useState(false);
+  const dupQuery = useQuery({ queryKey: ["library-duplicates", userId, activeProfileId], queryFn: libraryDuplicates, enabled: !isKids, staleTime: 120_000, refetchInterval: dupOpen ? 60_000 : false, retry: false });
   const consolidateQuery = useQuery({ queryKey: ["library-consolidate", userId, activeProfileId], queryFn: () => consolidateLibrary(false), enabled: dupOpen && !isKids && mayConsolidate, staleTime: 30_000, retry: false });
   const adultStatus = useQuery({ queryKey: ["adult-status"], queryFn: adult.status, enabled: !activeProfileId, staleTime: 5 * 60_000, retry: false });
   const libStealth = useStealthTrigger(!activeProfileId && !!adultStatus.data?.enabled, () => navigate("/@space"), { allowTriple: true });
@@ -1147,9 +1147,8 @@ function LibraryContent() {
     for (const item of all) {
       if (item.kind !== "tv") continue;
       const places = [item.path, ...(item.places ?? [])];
-      const hasGap = dupMissing.some(g => places.some(p => g.dir === p || g.dir.startsWith((p === "/" ? "/" : p + "/"))));
-      const missingSeason = (item.total_seasons ?? 0) > 0 && (item.seasons ?? 0) > 0 && item.seasons! < item.total_seasons!;
-      if (hasGap || missingSeason) out.add(item.path);
+      const hasGap = dupMissing.some(g => g.aired && (g.id ? g.id === item.id : places.some(p => g.dir === p || g.dir.startsWith((p === "/" ? "/" : p + "/")))));
+      if (hasGap) out.add(item.path);
     }
     return out;
   }, [all, dupMissing]);
@@ -1188,13 +1187,13 @@ function LibraryContent() {
           if (item.kind !== "tv") return false;
           const inc = incompleteTvPaths.has(item.path);
           if (completenessFilter === "incomplete" && !inc) return false;
-          if (completenessFilter === "complete" && inc) return false;
+          if (completenessFilter === "complete" && (inc || !dupQuery.data?.checked_tv?.includes(item.id))) return false;
         }
         return true;
       }),
       sort,
     ),
-    [catPool, chosenGenre, chosenStudio, statusFilter, regionFilter, decadeFilter, specFilter, durationFilter, airingFilter, completenessFilter, incompleteTvPaths, watchMap, sort],
+    [catPool, chosenGenre, chosenStudio, statusFilter, regionFilter, decadeFilter, specFilter, durationFilter, airingFilter, completenessFilter, incompleteTvPaths, dupQuery.data?.checked_tv, watchMap, sort],
   );
   const individualHits = useMemo(
     () => categoryFiltered.filter(item => matches(item, deferred)),

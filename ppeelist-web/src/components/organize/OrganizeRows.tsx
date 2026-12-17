@@ -158,7 +158,8 @@ export function OrganizeRows({ items, active, center, canEdit, open, refresh, un
                               r.verified ? "已校验" : "已整理",
                               r.videos + " 个视频",
                               r.versions ? r.versions + " 个附加版本" : "",
-                              r.gaps?.length ? "集号不连续" : "",
+                              r.copies ? r.copies + " 个相同副本" : "",
+                              r.missing ? "已播缺 " + r.missing + " 集" : r.gaps?.length ? "集号待核对" : "",
                             ]
                               .filter(Boolean)
                               .join(" · ")
@@ -181,6 +182,7 @@ export function OrganizeRows({ items, active, center, canEdit, open, refresh, un
                       {r.extras} 个附加视频
                     </p>
                   )}
+                  {!!r?.aired && <p>TMDB 已播 {r.aired} 集 · {r.missing ? "缺 " + r.missing_labels?.join("、") + (r.missing > 20 ? " 等 " + r.missing + " 集" : "") : "已核对的集数均已入库"}</p>}
                   {!!r?.gaps?.length && <p>待核对 {r.gaps.join("、")}</p>}
                   <div className="flex flex-wrap gap-2">
                     <button className="btn btn-line min-h-11" onClick={() => open(n.path)}>

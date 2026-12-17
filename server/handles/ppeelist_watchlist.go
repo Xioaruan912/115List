@@ -632,12 +632,14 @@ type MisplacedItem struct {
 
 // MissingEpisodeGap describes missing episode numbers within an indexed TV season folder.
 type MissingEpisodeGap struct {
+	ID      int    `json:"id"`
 	Dir     string `json:"dir"`
 	Title   string `json:"title"`
 	Season  int    `json:"season"`
 	Have    int    `json:"have"`
 	MaxEp   int    `json:"max_ep"`
 	Missing []int  `json:"missing"`
+	Aired   bool   `json:"aired,omitempty"`
 	Poster  string `json:"poster,omitempty"`
 }
 
@@ -667,6 +669,11 @@ func isSameTitleVariant(a, b ppeelist.Poster, ancPath string) bool {
 // of the same movie or TV season and misplaced items across the user's visible library (zero 115 requests).
 func PpeelistLibraryDuplicates(c *gin.Context) {
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	prof := activeProfileFrom(c)
+	if prof != nil && (prof.Kids || prof.OnlyKidsCat) {
+		common.SuccessResp(c, gin.H{"groups": []LibraryDupGroup{}, "misplaced": []MisplacedItem{}, "missing_episodes": []MissingEpisodeGap{}, "coverage": map[string][]int{}})
+		return
+	}
 	allowed := map[string]bool{}
 	mayOpen := func(dir string) bool {
 		if ok, seen := allowed[dir]; seen {
@@ -697,7 +704,7 @@ func PpeelistLibraryDuplicates(c *gin.Context) {
 			continue
 		}
 		real := stdpath.Join(entry.Dir, entry.Name)
-		if ppeelist.HasAuxPath(real) {
+		if ppeelist.HasAuxPath(real) || isPrivateOrLockedRealPath(real) || !mayOpen(real) {
 			continue
 		}
 		shown, ok := user.ShowPath(real)
@@ -822,8 +829,7 @@ func PpeelistLibraryDuplicates(c *gin.Context) {
 		misplaced = []MisplacedItem{}
 	}
 
-	var missingGaps []MissingEpisodeGap
-	coverage := map[string][]int{}
+	audit := newLibraryAudit()
 	names().Walk(func(dir string, entries []ppeelist.NameEntry) {
 		if !posters().InLibrary(dir) || isPrivateOrLockedRealPath(dir) || !mayOpen(dir) || ppeelist.HasAuxPath(dir) {
 			return
@@ -835,79 +841,41 @@ func PpeelistLibraryDuplicates(c *gin.Context) {
 		if !hasDirPoster {
 			tvPoster = foldersByReal[stdpath.Dir(dir)]
 		}
-		dirSeason := ppeelist.SeasonOf(stdpath.Base(dir))
-		bySeason := map[int]map[int]bool{}
-		for _, e := range entries {
-			if e.Dir || !ppeelist.IsVideo(e.Name) {
-				continue
-			}
-			s, startEp, endEp := ppeelist.ParseEpisodeRange(e.Name)
-			if startEp <= 0 || startEp > 200 {
-				continue
-			}
-			if s == 0 {
-				s = dirSeason
-			}
-			if s == 0 && tvPoster.Kind == "tv" {
-				s = 1
-			}
-			if s <= 0 {
-				continue
-			}
-			if bySeason[s] == nil {
-				bySeason[s] = map[int]bool{}
-			}
-			for ep := startEp; ep <= endEp && ep <= 200; ep++ {
-				bySeason[s][ep] = true
-			}
+		if tvPoster.Kind != "tv" || tvPoster.ID <= 0 {
+			return
 		}
-		if len(bySeason) == 0 {
+		dirSeason := ppeelist.SeasonOf(stdpath.Base(dir))
+		if !hasDirPoster && (dirSeason <= 0 || !posters().AcceptSeasonChild(tvPoster, stdpath.Base(dir), dirSeason)) {
 			return
 		}
 		shownDir, okShown := user.ShowPath(dir)
 		if !okShown {
 			return
 		}
-		seriesTitle := strings.TrimSpace(strings.SplitN(tvPoster.Title, " 第", 2)[0])
-		if seriesTitle == "" {
-			seriesTitle = stdpath.Base(dir)
+		audit.observe(tvPoster, shownDir, entries)
+		counts := ppeelist.CachedEpisodeCounts(tvPoster.ID)
+		if dirSeason == 0 {
+			dirSeason = tvPoster.Season
 		}
-		for season, epSet := range bySeason {
-			if len(epSet) < 3 {
+		bySeason := map[int]map[int]bool{}
+		for _, e := range entries {
+			if e.Dir || !ppeelist.IsVideo(e.Name) || ppeelist.IsExplicitSpecialEpisode(e.Name) || ppeelist.IsSeriesBonus(e.Name) {
 				continue
 			}
-			maxEp := 0
-			for ep := range epSet {
-				if ep > maxEp {
-					maxEp = ep
+			if !ppeelist.AuditEpisodes(e.Name, dirSeason, counts, func(s, ep int) {
+				if bySeason[s] == nil {
+					bySeason[s] = map[int]bool{}
 				}
+				bySeason[s][ep] = true
+			}) {
+				audit.unparsed[tvPoster.ID] = true
 			}
-			var miss []int
-			for ep := 1; ep <= maxEp; ep++ {
-				if !epSet[ep] {
-					miss = append(miss, ep)
-				}
-			}
-			if tvPoster.Kind == "tv" && tvPoster.ID > 0 {
-				key := "tv/" + strconv.Itoa(tvPoster.ID) + "/" + strconv.Itoa(season)
-				for ep := range epSet {
-					coverage[key] = append(coverage[key], ep)
-				}
-			}
-			if len(miss) == 0 || len(miss) > 12 {
-				continue
-			}
-			missingGaps = append(missingGaps, MissingEpisodeGap{
-				Dir:     shownDir,
-				Title:   seriesTitle,
-				Season:  season,
-				Have:    len(epSet),
-				MaxEp:   maxEp,
-				Missing: miss,
-				Poster:  posterURL("w185", tvPoster.Poster),
-			})
+		}
+		for season, eps := range bySeason {
+			audit.include(tvPoster, shownDir, season, eps)
 		}
 	})
+	missingGaps, coverage, checked := audit.results(posters().CachedAirDates, time.Now())
 	sort.Slice(missingGaps, func(i, j int) bool {
 		if missingGaps[i].Title != missingGaps[j].Title {
 			return missingGaps[i].Title < missingGaps[j].Title
@@ -921,7 +889,7 @@ func PpeelistLibraryDuplicates(c *gin.Context) {
 		missingGaps = []MissingEpisodeGap{}
 	}
 
-	common.SuccessResp(c, gin.H{"groups": groups, "misplaced": misplaced, "missing_episodes": missingGaps, "coverage": coverage})
+	common.SuccessResp(c, gin.H{"groups": groups, "misplaced": misplaced, "missing_episodes": missingGaps, "coverage": coverage, "checked_tv": checked})
 }
 
 type relocateReq struct {

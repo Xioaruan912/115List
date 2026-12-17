@@ -9,15 +9,19 @@ import (
 )
 
 type Report struct {
-	Videos   int      `json:"videos"`
-	Bytes    int64    `json:"bytes"`
-	Episodes int      `json:"episodes"`
-	Versions int      `json:"versions"`
-	Sidecars int      `json:"sidecars"`
-	Extras   int      `json:"extras"`
-	Gaps     []string `json:"gaps,omitempty"`
-	Changes  int      `json:"changes"`
-	Verified bool     `json:"verified"`
+	Videos        int      `json:"videos"`
+	Bytes         int64    `json:"bytes"`
+	Episodes      int      `json:"episodes"`
+	Copies        int      `json:"copies,omitempty"`
+	Aired         int      `json:"aired,omitempty"`
+	Missing       int      `json:"missing,omitempty"`
+	MissingLabels []string `json:"missing_labels,omitempty"`
+	Versions      int      `json:"versions"`
+	Sidecars      int      `json:"sidecars"`
+	Extras        int      `json:"extras"`
+	Gaps          []string `json:"gaps,omitempty"`
+	Changes       int      `json:"changes"`
+	Verified      bool     `json:"verified"`
 }
 
 type Track struct {
@@ -31,8 +35,9 @@ type fingerprint struct {
 }
 type Inventory struct {
 	Report
-	files  map[fingerprint]int
-	tracks map[Track]bool
+	files   map[fingerprint]int
+	tracks  map[Track]bool
+	digests map[digestKey]bool
 }
 
 // Include multiplicity: two encodes of equal length must not collapse into one.
@@ -128,4 +133,28 @@ func (s Inventory) Summary() Report {
 
 func SafeTarget(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\\\x00")
+}
+
+type digestKey struct {
+	fingerprint
+	hash string
+}
+
+// Count byte-identical files independently of additional editions. A digest
+// is supplied by storage, never computed by downloading a video.
+func (s *Inventory) AddVideo(t Track, size int64, hash string) {
+	prev := s.Versions
+	s.Add(t, size)
+	if t.ID <= 0 || size <= 0 || hash == "" {
+		return
+	}
+	if s.digests == nil {
+		s.digests = map[digestKey]bool{}
+	}
+	key := digestKey{fingerprint{t, size}, hash}
+	if s.digests[key] {
+		s.Copies++
+		s.Versions = prev
+	}
+	s.digests[key] = true
 }

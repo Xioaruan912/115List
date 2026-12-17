@@ -374,3 +374,13 @@ func (n *NameIndex) SeasonRevision(dir string) uint64 {
 	}
 	return rev
 }
+
+// LastListing only inspects passive metadata; it never reads the drive.
+func (n *NameIndex) LastListing(dir string) time.Time {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	if d := n.dirs[cleanDir(dir)]; d != nil {
+		return time.Unix(d.At, 0)
+	}
+	return time.Time{}
+}

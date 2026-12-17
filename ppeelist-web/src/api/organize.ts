@@ -38,6 +38,10 @@ export interface AutoNote {
     sidecars: number;
     extras: number;
     gaps?: string[];
+    aired?: number;
+    missing?: number;
+    missing_labels?: string[];
+    copies?: number;
     changes: number;
     verified: boolean;
   };

@@ -77,17 +77,19 @@ export interface MisplacedItem {
 }
 
 export interface MissingEpisodeGap {
+  id?: number;
   dir: string;
   title: string;
   season: number;
   have: number;
   max_ep: number;
   missing: number[];
+  aired?: boolean;
   poster?: string;
 }
 
 export const libraryDuplicates = () =>
-  get<{ groups: LibraryDupGroup[]; misplaced?: MisplacedItem[]; missing_episodes?: MissingEpisodeGap[];coverage?:Record<string,number[]> }>("/ppeelist/library/duplicates");
+  get<{ groups: LibraryDupGroup[]; misplaced?: MisplacedItem[]; missing_episodes?: MissingEpisodeGap[]; checked_tv?: number[];coverage?:Record<string,number[]> }>("/ppeelist/library/duplicates");
 
 export const relocateLibraryItem = (body: { path: string; title?: string; year?: number }) =>
   post<{ target: string }>("/ppeelist/library/relocate", body);

@@ -85,7 +85,7 @@ func repairExactSeason(ctx context.Context, root string) bool {
 	}
 	var inv organize.Inventory
 	inventoryFolder(&inv, plan, entries)
-	report := inv.Summary()
+	report := inv.WithAirDates(posters().CachedAirDates, time.Now())
 	batch := "wrapper-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	setActive(root, "organizing")
 	defer setActive(root, "")

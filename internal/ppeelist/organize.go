@@ -23,11 +23,13 @@ import (
 // Kept on the server so every device agrees.
 
 type organizeEntry struct {
-	Auto     bool      `json:"auto,omitempty"`
-	Manual   bool      `json:"manual,omitempty"`
-	Failure  string    `json:"failure,omitempty"`
-	Attempts int       `json:"attempts,omitempty"`
-	RetryAt  time.Time `json:"retry_at,omitzero"`
+	Bundle       string    `json:"bundle,omitempty"`
+	RestoredSize int64     `json:"restored_size,omitempty"`
+	Auto         bool      `json:"auto,omitempty"`
+	Manual       bool      `json:"manual,omitempty"`
+	Failure      string    `json:"failure,omitempty"`
+	Attempts     int       `json:"attempts,omitempty"`
+	RetryAt      time.Time `json:"retry_at,omitzero"`
 
 	At   time.Time `json:"at"`
 	Done bool      `json:"done,omitempty"`
@@ -136,7 +138,7 @@ func (o *Organize) Children(dir string) (pending, done []string, self string) {
 	defer o.mu.Unlock()
 	pending, done = []string{}, []string{}
 	for key, entry := range o.at {
-		if entry.Failure != "" || !entry.Done && time.Since(entry.At) > organizeTTL {
+		if entry.RestoredSize > 0 || entry.Failure != "" || !entry.Done && time.Since(entry.At) > organizeTTL {
 			continue
 		}
 		state := "pending"
@@ -407,4 +409,32 @@ func (o *Organize) ProtectRestored(p string) error {
 		return o.saveLocked()
 	}
 	return nil
+}
+
+// Preserve the journal for loose files across the scan-to-plan handoff.
+func (o *Organize) BundleBatch(dir string) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.at[organizeKey(dir)].Bundle
+}
+func (o *Organize) QueueBundle(dir, batch string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.at[organizeKey(dir)] = organizeEntry{At: time.Now(), Bundle: batch}
+	return o.saveLocked()
+}
+func (o *Organize) RememberRestoredFile(file string, size int64) error {
+	if size <= 0 {
+		return nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.at[organizeKey(file)] = organizeEntry{At: time.Now(), Done: true, Manual: true, RestoredSize: size}
+	return o.saveLocked()
+}
+func (o *Organize) WasRestored(file string, size int64) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	e := o.at[organizeKey(file)]
+	return e.RestoredSize > 0 && e.RestoredSize == size
 }

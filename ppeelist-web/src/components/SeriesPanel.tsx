@@ -1,3 +1,4 @@
+import { aired } from "../media/services/airDate";
 import { BellSimpleIcon, CaretLeftIcon, CaretRightIcon, CheckIcon, MagnetIcon, PlayIcon, StarIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "motion/react";
@@ -59,11 +60,6 @@ export function cnNumeral(n: number): string {
   if (n === 10) return "十";
   if (n < 20) return "十" + CN[n % 10];
   return CN[Math.floor(n / 10)] + "十" + (n % 10 ? CN[n % 10] : "");
-}
-
-/** Out already: an air or release date today or before. */
-function aired(date?: string): boolean {
-  return !!date && date <= new Date().toISOString().slice(0, 10);
 }
 
 function openFinder(query: string, base: string, folder?: string): void {

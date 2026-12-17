@@ -102,6 +102,7 @@ func setActive(dir, state string) {
 func StartPpeelistAutoOrganize() {
 	autoOrganizeOnce.Do(func() {
 		followPaths()
+		go warmLibraryCalendars()
 		if raw, err := os.ReadFile(autoRecentFile()); err == nil {
 			_ = json.Unmarshal(raw, &autoRecent)
 		}

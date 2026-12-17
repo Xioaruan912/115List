@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	stdpath "path"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
@@ -102,7 +104,7 @@ func holdLooseVideos(ctx context.Context, root string, objs []model.Obj) []strin
 		if at := obj.ModTime(); !at.IsZero() && time.Since(at) < 30*time.Minute {
 			continue
 		}
-		if isPrivateOrLockedRealPath(stdpath.Join(root, obj.GetName())) || !posters().CanAutoOrganize(stdpath.Join(root, obj.GetName())) {
+		if organizeStore().WasRestored(stdpath.Join(root, obj.GetName()), obj.GetSize()) || isPrivateOrLockedRealPath(stdpath.Join(root, obj.GetName())) || !posters().CanAutoOrganize(stdpath.Join(root, obj.GetName())) {
 			continue
 		}
 		if season, ep := ppeelist.ParseEpisode(obj.GetName()); ep > 0 {
@@ -155,6 +157,7 @@ func holdLooseVideos(ctx context.Context, root string, objs []model.Obj) []strin
 }
 
 var lastRootScan time.Time
+var historyCursor string
 var audited = organize.AuditCache{}
 
 // scanLibraryRoots: folders put straight into a library folder (by hand, by
@@ -167,6 +170,7 @@ func scanLibraryRoots(ctx context.Context) {
 	}
 	lastRootScan = time.Now()
 	restoreWrapperIndexes(ctx)
+	refreshOldListing(ctx)
 	for _, root := range posters().Config().Paths {
 		if root == "/" || !posters().InLibrary(root) || isPrivateOrLockedRealPath(root) {
 			continue // the whole drive: no folder of its own to watch
@@ -188,9 +192,7 @@ func scanLibraryRoots(ctx context.Context) {
 		// A title deleted in the 115 app leaves a record behind: the listing is
 		// the truth, so what is not in it is forgotten.
 		posters().ForgetMissing(root, all)
-		for _, folder := range holdLooseVideos(ctx, root, objs) {
-			_ = organizeStore().Mark(folder, true)
-		}
+		holdLooseVideos(ctx, root, objs)
 		for _, p := range organizeStore().NewFolders(root, names) {
 			if !busyUnder(downloadingInto(), p) {
 				_ = organizeStore().Mark(p, true)
@@ -280,9 +282,13 @@ func moveLooseBundle(ctx context.Context, root, dst, video string, objs []model.
 		return fmt.Errorf("busy")
 	}
 	names := []string{}
+	sizes := map[string]int64{}
 	stem := ppeelist.VideoStem(video)
 	for _, o := range objs {
 		name := o.GetName()
+		if name == video {
+			sizes[name] = o.GetSize()
+		}
 		if o.IsDir() || !ppeelist.IsCompanion(name) || !strings.HasPrefix(name, stem+".") {
 			continue
 		}
@@ -294,6 +300,7 @@ func moveLooseBundle(ctx context.Context, root, dst, video string, objs []model.
 				return fmt.Errorf("ambiguous companion")
 			}
 		}
+		sizes[name] = o.GetSize()
 		names = append(names, name)
 	}
 	names = append(names, video)
@@ -321,6 +328,54 @@ func moveLooseBundle(ctx context.Context, root, dst, video string, objs []model.
 		}
 		posters().Moved(root, dst, name)
 	}
+	u := ctx.Value(conf.UserKey).(*model.User)
+	batch := organizeStore().BundleBatch(dst)
+	if !canUndoBatch(u.ID, batch) {
+		batch = "auto-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	if !record(batch, u.ID, &journalOp{Op: "bundle", Dir: dst, Into: root, Moved: names, Sizes: sizes}, 0) {
+		batch = ""
+	}
+	if err := organizeStore().QueueBundle(dst, batch); err != nil {
+		return err
+	}
 	notifyOrganized()
 	return nil
+}
+
+// One bounded, rotating refresh per root-scan round. Never recursively list
+// descendants. Only known, completed TV folders can be selected.
+func refreshOldListing(ctx context.Context) {
+	idx := ppeelist.Names(flags.DataDir)
+	busy := downloadingInto()
+	first, next := "", ""
+	for _, p := range posters().Library() {
+		if p.Kind != "tv" || p.Manual || p.None || p.ID <= 0 || p.Dir == "" || ppeelist.IsMediaFile(p.Name) {
+			continue
+		}
+		d := stdpath.Join(p.Dir, p.Name)
+		if !posters().InLibrary(d) || isLibraryRoot(d) || busyUnder(busy, d) || time.Since(idx.LastListing(d)) < 72*time.Hour {
+			continue
+		}
+		if ok, _ := organizeStore().AuditEligibility(d, false); !ok || isPrivateOrLockedRealPath(d) {
+			continue
+		}
+		if first == "" || d < first {
+			first = d
+		}
+		if d > historyCursor && (next == "" || d < next) {
+			next = d
+		}
+	}
+	if next == "" {
+		next = first
+	}
+	if next == "" {
+		return
+	}
+	historyCursor = next
+	if release, ok := acquireOrganize([]string{next}, "", false); ok {
+		defer release()
+		_, _ = fs.List(ctx, next, &fs.ListArgs{Refresh: true})
+	}
 }

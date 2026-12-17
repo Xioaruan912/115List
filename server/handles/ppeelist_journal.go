@@ -24,16 +24,17 @@ import (
 )
 
 // TGVIO: what 整理 changed, run by run, so a run can be put back
-// (data/tgvio/rename-journal.json, the last 30 runs). Deleted ads cannot
+// (data/tgvio/rename-journal.json, the last 100 runs). Deleted ads cannot
 // come back; they are only counted.
 
 type journalOp struct {
-	Op    string   `json:"op"` // "rename", "place", "unwrap", "folder", "up"
-	Dir   string   `json:"dir"`
-	Old   string   `json:"old"`
-	New   string   `json:"new,omitempty"`
-	Into  string   `json:"into,omitempty"`
-	Moved []string `json:"moved,omitempty"` // unwrap: what came up out of Old
+	Op    string           `json:"op"` // "rename", "place", "unwrap", "folder", "up"
+	Dir   string           `json:"dir"`
+	Old   string           `json:"old"`
+	New   string           `json:"new,omitempty"`
+	Into  string           `json:"into,omitempty"`
+	Sizes map[string]int64 `json:"sizes,omitempty"`
+	Moved []string         `json:"moved,omitempty"` // unwrap: what came up out of Old
 }
 
 type journalBatch struct {
@@ -52,7 +53,7 @@ var (
 	journal       []*journalBatch // oldest first
 )
 
-const journalKeep = 30
+const journalKeep = 100
 
 func journalFile() string { return ppeelist.DataDir(flags.DataDir, "rename-journal.json") }
 
@@ -212,6 +213,14 @@ func PpeelistRenameUndo(c *gin.Context) {
 			return
 		}
 		paths = append(paths, op.Dir)
+		if op.Op == "bundle" {
+			if !user.IsAdmin() || !user.Sees(op.Into) || isPrivateOrLockedRealPath(op.Into) || isPrivateOrLockedRealPath(op.Dir) {
+				journalMu.Unlock()
+				common.ErrorResp(c, errs.PermissionDenied, 403)
+				return
+			}
+			paths = append(paths, op.Into)
+		}
 		if op.Op == "up" {
 			paths = append(paths, stdpath.Dir(op.Dir))
 		}
@@ -248,6 +257,9 @@ func PpeelistRenameUndo(c *gin.Context) {
 			common.ErrorStrResp(c, fmt.Sprintf("%s: %v", stdpath.Join(op.Dir, op.Old), err), 500)
 			return
 		}
+		if op.Op == "bundle" && organizeStore().BundleBatch(op.Dir) == req.ID {
+			organizeStore().ForgetPending(op.Dir)
+		}
 		journalMu.Lock()
 		before := b.Ops
 		b.Ops = b.Ops[:len(b.Ops)-1]
@@ -276,8 +288,54 @@ func PpeelistRenameUndo(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"changes": total, "deleted": deleted})
 }
 
+func undoBundle(ctx context.Context, op journalOp, remember func(string, int64) error) error {
+	for _, name := range op.Moved {
+		if checkRelativePath(name) != nil || stdpath.Base(name) != name {
+			return fmt.Errorf("unsafe restore name")
+		}
+		src, dst := stdpath.Join(op.Dir, name), stdpath.Join(op.Into, name)
+		if isPrivateOrLockedRealPath(src) || isPrivateOrLockedRealPath(dst) {
+			return errs.PermissionDenied
+		}
+		if err := organizeWritable(ctx, op.Dir, src, op.Into, dst); err != nil {
+			return err
+		}
+		from, err := optionalOrganizeObj(ctx, src)
+		if err != nil {
+			return err
+		}
+		to, err := optionalOrganizeObj(ctx, dst)
+		if err != nil {
+			return err
+		}
+		if from != nil && to != nil {
+			return fmt.Errorf("file [%s] exists", dst)
+		}
+		if from == nil {
+			from = to
+		}
+		size, ok := op.Sizes[name]
+		if from == nil || from.IsDir() || !ok || from.GetSize() != size {
+			return fmt.Errorf("file [%s] missing or changed", name)
+		}
+	}
+	for _, name := range op.Moved {
+		if err := undoMove(ctx, stdpath.Join(op.Dir, name), op.Into); err != nil {
+			return err
+		}
+		if ppeelist.IsVideo(name) {
+			if err := remember(stdpath.Join(op.Into, name), op.Sizes[name]); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func undoOp(ctx context.Context, op journalOp) error {
 	switch op.Op {
+	case "bundle":
+		return undoBundle(ctx, op, organizeStore().RememberRestoredFile)
 	case "rename":
 		return undoRename(ctx, op.Dir, op.New, op.Old, false)
 	case "place":

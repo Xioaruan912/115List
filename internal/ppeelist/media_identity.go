@@ -69,9 +69,14 @@ func (t *TMDB) EpisodeSeries(dir, name string) *Poster {
 		}
 		matches := q.MatchesSeries(p.ID, p.Year, p.Title, p.Original)
 		// A manually corrected local folder name is an exact, scoped alias only.
-		if !matches && p.Manual && p.Dir == dir && p.Season == 0 && q.TMDBID == 0 && q.IMDbID == "" && q.Query != "" {
-			alias := series.EpisodeIdentity(p.Name)
-			matches = alias.Query == q.Query && (q.Year == 0 || q.Year == p.Year) && (alias.Year == 0 || alias.Year == p.Year)
+		if !matches && p.Manual && p.Season == 0 && q.TMDBID == 0 && q.IMDbID == "" && q.Query != "" {
+			for _, local := range append([]string{p.Name}, p.Aliases...) {
+				alias := series.EpisodeIdentity(local)
+				if alias.Query == q.Query && (q.Year == 0 || q.Year == p.Year) && (alias.Year == 0 || alias.Year == p.Year) && (p.Dir == dir || q.Year > 0) {
+					matches = true
+					break
+				}
+			}
 		}
 		if !matches || !libraryNode(p.Dir, p.Name) {
 			continue
@@ -177,3 +182,27 @@ func ShouldShowInLibrary(dir, name, shownPath string, manual bool) bool {
 
 // EditionKey keeps release vocabulary inside the movie package.
 func EditionKey(name string) string { return movie.FormatEditionSuffix(movie.ExtractVersions(name)) }
+
+func IsSeriesBonus(name string) bool { return series.PreserveBonus(name) }
+
+// AuditEpisodes uses the same absolute-number conversion as the rename plan.
+// Do not project a bare number across seasons without a contiguous calendar.
+func AuditEpisodes(name string, folder int, counts []int, add func(int, int)) bool {
+	season, start, end := series.ParseEpisodeRange(name)
+	if start <= 0 || end < start || end > 2000 {
+		return false
+	}
+	explicit := season > 0
+	if !explicit {
+		season = max(1, folder)
+	}
+	sizes := make(map[int]int, len(counts))
+	for i, n := range counts {
+		sizes[i+1] = n
+	}
+	for ep := start; ep <= end; ep++ {
+		s, e := series.PlaceEpisode(sizes, len(counts), season, ep, explicit)
+		add(s, e)
+	}
+	return true
+}

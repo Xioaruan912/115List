@@ -4,8 +4,10 @@ import (
 	"path"
 	"strings"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/organize"
+	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 )
 
 func safeVersion(plan *ppeelist.RenamePlan, item ppeelist.RenameItem) bool {
@@ -44,6 +46,19 @@ func safeVersion(plan *ppeelist.RenamePlan, item ppeelist.RenameItem) bool {
 }
 
 func inventoryFolder(inv *organize.Inventory, plan *ppeelist.RenamePlan, entries []ppeelist.RenameEntry) {
+	inventoryWithHashes(inv, plan, entries, nil)
+}
+
+func organizeDigest(obj model.Obj) string {
+	hashes := obj.GetHash()
+	for _, algo := range []*utils.HashType{utils.SHA256, utils.SHA1} {
+		if digest, ok := validHexDigest(hashes.GetHash(algo), algo.Width); ok && strings.Trim(digest, "0") != "" {
+			return digest
+		}
+	}
+	return ""
+}
+func inventoryWithHashes(inv *organize.Inventory, plan *ppeelist.RenamePlan, entries []ppeelist.RenameEntry, hashes map[string]string) {
 	index := map[string]ppeelist.RenameItem{}
 	for _, item := range plan.Items {
 		if item.Kind == "video" {
@@ -78,7 +93,7 @@ func inventoryFolder(inv *organize.Inventory, plan *ppeelist.RenamePlan, entries
 				track.ID = row.MediaID
 			}
 		}
-		inv.Add(track, e.Size)
+		inv.AddVideo(track, e.Size, hashes[e.Name])
 	}
 }
 
