@@ -166,6 +166,7 @@ func scanLibraryRoots(ctx context.Context) {
 		return
 	}
 	lastRootScan = time.Now()
+	restoreWrapperIndexes(ctx)
 	for _, root := range posters().Config().Paths {
 		if root == "/" || !posters().InLibrary(root) || isPrivateOrLockedRealPath(root) {
 			continue // the whole drive: no folder of its own to watch

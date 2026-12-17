@@ -139,3 +139,22 @@ func TestExactSeasonWrapper(t *testing.T) {
 		t.Fatal("nonempty destination")
 	}
 }
+
+func TestRestoreSeasonIdentity(t *testing.T) {
+	tm := planTMDB(t, nil, nil)
+	tm.http.Transport = rawTMDB{"tv/42/season/3": `{"name":"第三季","air_date":"2026-01-02","poster_path":"/s3.jpg"}`}
+	tm.storeEntryLocked("/lib", "样例 (2019)", &Poster{Kind: "tv", Name: "样例 (2019)", Dir: "/lib", ID: 42, Title: "样例", Year: 2019}, "", "", "", 95, "test")
+	const dir = "/lib/样例 (2019)"
+	const name = "样例 第三季 (2026)"
+	files := []NameEntry{{Name: "样例 - S03E01 - 开始.mkv", Size: 234}}
+	if !tm.RestoreSeasonIdentity(t.Context(), dir, name, files) {
+		t.Fatal("did not restore identity")
+	}
+	got := tm.entryAt(dir, name)
+	if got == nil || got.Season != 3 || got.ID != 42 || got.Poster != "/s3.jpg" || got.Manual {
+		t.Fatal(got)
+	}
+	if tm.RestoreSeasonIdentity(t.Context(), dir, name, files) {
+		t.Fatal("overwrote existing record")
+	}
+}

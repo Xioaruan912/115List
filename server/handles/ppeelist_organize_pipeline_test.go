@@ -7,6 +7,7 @@ import (
 
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/organize"
 )
 
 func TestAutomaticEditionSafety(t *testing.T) {
@@ -84,5 +85,17 @@ func TestCheckedWrapperTransaction(t *testing.T) {
 	}
 	if got, err := os.ReadFile(file); err != nil || string(got) != "demo" {
 		t.Fatal(err)
+	}
+}
+
+func TestWrapperIndexRequiresSameFiles(t *testing.T) {
+	r := &organize.Report{Videos: 2, Bytes: 10}
+	files := []ppeelist.NameEntry{{Name: "A", Size: 2}, {Name: "B", Size: 8}}
+	if !matchesWrapperReport(files, []string{"B", "A"}, r) || matchesWrapperReport(files, []string{"A", "C"}, r) {
+		t.Fatal("membership")
+	}
+	files[0].Size = 1
+	if matchesWrapperReport(files, []string{"B", "A"}, r) {
+		t.Fatal("changed size")
 	}
 }

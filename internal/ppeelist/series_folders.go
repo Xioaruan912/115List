@@ -1,8 +1,11 @@
 package ppeelist
 
 import (
+	"context"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/core"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/series"
 )
@@ -182,6 +185,12 @@ func (t *TMDB) ExactSeasonWrapper(root, name string, top, outer, files []NameEnt
 	if p == nil || p.Manual || p.None || p.Kind != "tv" || p.ID != show.ID || p.Season != s || t.reviewExcluded(dir) || t.reviewExcluded(path.Join(dir, name)) {
 		return nil
 	}
+	return exactSeasonFiles(show, s, files)
+}
+func exactSeasonFiles(show *Poster, s int, files []NameEntry) *RenamePlan {
+	if len(files) == 0 {
+		return nil
+	}
 	plan := &RenamePlan{Subject: show, Season: s}
 	seen := map[int]bool{}
 	for _, e := range files {
@@ -194,4 +203,33 @@ func (t *TMDB) ExactSeasonWrapper(root, name string, top, outer, files []NameEnt
 		plan.Items = append(plan.Items, RenameItem{Kind: "video", Old: e.Name, Reason: "same", Season: s, Episode: ep})
 	}
 	return plan
+}
+
+// RestoreSeasonIdentity handles a storage removal hook forgetting the old
+// season before Renamed can carry it. Only fill a missing, verified child.
+func (t *TMDB) RestoreSeasonIdentity(ctx context.Context, root, name string, files []NameEntry) bool {
+	s := SeasonOf(name)
+	if s <= 0 || t.entryAt(root, name) != nil || t.reviewExcluded(path.Join(root, name)) {
+		return false
+	}
+	parent := t.entryAt(path.Dir(root), path.Base(root))
+	if parent == nil || parent.Manual || parent.Season != 0 || parent.None || !t.AcceptSeasonChild(*parent, name, s) || exactSeasonFiles(parent, s, files) == nil {
+		return false
+	}
+	child := *parent
+	child.Name, child.Dir, child.At = name, root, time.Now().Unix()
+	t.ApplySeason(ctx, &child, s)
+	if child.Season != s {
+		return false
+	}
+	t.mu.Lock()
+	current := t.entryAtLocked(path.Dir(root), path.Base(root))
+	if current == nil || current.Manual || current.None || current.ID != parent.ID || current.Kind != "tv" || t.entryAtLocked(root, name) != nil || t.blockedLocked(root, name) {
+		t.mu.Unlock()
+		return false
+	}
+	t.storeEntryLocked(root, name, &child, core.RoleSeason, "", core.SourceInheritedVerified, 95, "verified-unwrapped-season")
+	t.mu.Unlock()
+	t.save()
+	return true
 }

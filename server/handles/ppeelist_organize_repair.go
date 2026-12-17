@@ -5,6 +5,7 @@ import (
 	"maps"
 	"path"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
@@ -122,8 +123,68 @@ func repairExactSeason(ctx context.Context, root string) bool {
 	} else {
 		idx.Record(dir, result)
 		posters().Renamed(dir, name, name, root)
+		posters().RestoreSeasonIdentity(ctx, root, name, result)
 	}
 	noteAuto(note)
 	notifyOrganized()
 	return true
+}
+
+// Replay only metadata from a verified, non-undone wrapper operation. Never
+// replay storage operations. A changed passive listing invalidates the proof.
+func restoreWrapperIndexes(ctx context.Context) {
+	autoMu.Lock()
+	notes := map[string]autoNote{}
+	for _, n := range autoRecent {
+		if n.Done && n.Report != nil && n.Report.Verified && strings.HasPrefix(n.Batch, "wrapper-") {
+			notes[n.Batch] = n
+		}
+	}
+	autoMu.Unlock()
+	if len(notes) == 0 {
+		return
+	}
+	journalMu.Lock()
+	journalLoadLocked()
+	candidates := map[string]journalOp{}
+	for _, b := range journal {
+		if _, ok := notes[b.ID]; ok && !b.Undone && len(b.Ops) == 1 && b.Ops[0].Op == "unwrap" {
+			candidates[b.ID] = b.Ops[0]
+		}
+	}
+	journalMu.Unlock()
+	for id, op := range candidates {
+		n := notes[id]
+		if path.Dir(op.Dir) != n.Path || path.Base(op.Dir) != op.Old || !posters().InLibrary(n.Path) || isPrivateOrLockedRealPath(op.Dir) || !organizeStore().SettledTree(n.Path, op.Dir) {
+			continue
+		}
+		release, ok := acquireOrganize([]string{n.Path}, "", false)
+		if !ok {
+			continue
+		}
+		files := ppeelist.Names(flags.DataDir).Entries(op.Dir)
+		if matchesWrapperReport(files, op.Moved, n.Report) && posters().RestoreSeasonIdentity(ctx, n.Path, op.Old, files) {
+			notifyOrganized()
+		}
+		release()
+	}
+}
+
+func matchesWrapperReport(files []ppeelist.NameEntry, moved []string, r *organize.Report) bool {
+	if len(files) == 0 || len(files) != len(moved) || len(files) != r.Videos {
+		return false
+	}
+	names := map[string]bool{}
+	for _, name := range moved {
+		names[name] = true
+	}
+	var size int64
+	for _, e := range files {
+		if e.Dir || e.Size <= 0 || !names[e.Name] {
+			return false
+		}
+		delete(names, e.Name)
+		size += e.Size
+	}
+	return size == r.Bytes && len(names) == 0
 }
