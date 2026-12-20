@@ -154,23 +154,31 @@ func autoMatchFolderSubtitles(ctx context.Context, realDir string) int {
 	}
 
 	dirBase := stdpath.Base(realDir)
+	hints := subtitleHintsForPath(stdpath.Join(realDir, missing[0]), dirBase)
 	sctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	results, err := subtitles().SearchInDir(sctx, missing[0], dirBase, "")
+	results, err := subtitles().SearchWithHints(sctx, missing[0], dirBase, "", hints)
 	cancel()
 	if err != nil || len(results) == 0 {
 		return 0
 	}
 
-	// Episode or multi-video directory: use season pack matcher.
+	// Episode or multi-video directory: use season pack matcher across top 6 packs.
 	defaultSeason := ppeelist.SeasonOf(dirBase)
 	_, firstEp := ppeelist.ParseEpisode(missing[0])
 	if len(missing) > 1 || firstEp > 0 {
 		var bestRes *ppeelist.SubtitleResult
 		var bestMatches []ppeelist.SeasonSubMatch
-		for i := 0; i < len(results) && i < 3; i++ {
+		scanned := 0
+		for i := 0; i < len(results) && scanned < 6; i++ {
 			if results[i].ID <= 0 {
 				continue
 			}
+			if len(missing) > 1 {
+				if _, candEp := ppeelist.ParseEpisode(results[i].Name + " " + results[i].Video); candEp > 0 {
+					continue
+				}
+			}
+			scanned++
 			files, fErr := subtitles().Files(ctx, results[i].ID)
 			if fErr != nil || len(files) == 0 {
 				continue

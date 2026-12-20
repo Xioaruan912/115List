@@ -219,6 +219,8 @@ func Init(e *gin.Engine) {
 		auth.POST(prefix+"/subtitles/save-batch", middlewares.AuthNotGuest, handles.PpeelistSubtitlesSaveBatch)
 		auth.POST(prefix+"/subtitles/auto-season", middlewares.AuthNotGuest, handles.PpeelistSubtitlesAutoSeason)
 		auth.POST(prefix+"/subtitles/upload", middlewares.AuthNotGuest, handles.PpeelistSubtitlesUpload)
+		auth.POST(prefix+"/subtitles/embedded", middlewares.AuthNotGuest, handles.PpeelistSubtitlesEmbedded)
+		auth.POST(prefix+"/subtitles/extract-embedded", middlewares.AuthNotGuest, handles.PpeelistSubtitlesExtractEmbedded)
 		g.GET(prefix+"/poster/:size/:file", handles.PpeelistPosterImage)
 		// Trakt sends the person back here after they approve the app (PKCE).
 		g.GET(prefix+"/trakt/callback", handles.PpeelistTraktCallback)

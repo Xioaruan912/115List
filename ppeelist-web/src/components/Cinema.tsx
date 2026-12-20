@@ -262,7 +262,7 @@ function ContinueRow({ dir, items, handlers }: { dir: string; items: Obj[]; hand
           <motion.div key={obj.name} role="button" tabIndex={0} data-name={obj.name} className="group/cont relative w-[min(72vw,300px)] shrink-0 cursor-pointer snap-start text-left"
             initial={{ opacity: 0, x: 40 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.soft, delay: index * 0.06 }}
             onClick={event => handlers.onActivate(obj, event, event.currentTarget)}
-            onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); handlers.onActivate(obj, event as unknown as MouseEvent, event.currentTarget); } }}>
+            onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); handlers.onActivate(obj, event as unknown as MouseEvent<HTMLElement>, event.currentTarget); } }}>
             <div className="absolute right-2 top-2 z-[1] flex items-center gap-1 opacity-0 transition-opacity group-hover/cont:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
               <button type="button" aria-label="标为已看" title="标为已看"
                 className="grid size-7 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md transition-colors hover:bg-accent hover:text-accent-ink"

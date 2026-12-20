@@ -28,15 +28,29 @@ import (
 // minute per token and address; calls queue behind a limiter well under that.
 // The token lives in <data>/ppeelist/assrt_token (0600) or PPEELIST_ASSRT_TOKEN.
 
-// SubtitleResult is one subtitle found on assrt.
+// SubtitleResult is one subtitle found on assrt or an external subtitle provider.
 type SubtitleResult struct {
-	ID       int     `json:"id"`
-	Name     string  `json:"name"`
-	Video    string  `json:"video,omitempty"`
-	Lang     string  `json:"lang,omitempty"`
-	Type     string  `json:"type,omitempty"`
-	Score    float64 `json:"score,omitempty"`
-	Uploaded string  `json:"uploaded,omitempty"`
+	ID         int     `json:"id"`
+	Name       string  `json:"name"`
+	Video      string  `json:"video,omitempty"`
+	Lang       string  `json:"lang,omitempty"`
+	Type       string  `json:"type,omitempty"`
+	Score      float64 `json:"score,omitempty"`
+	Uploaded   string  `json:"uploaded,omitempty"`
+	Provider   string  `json:"provider,omitempty"`
+	Ref        string  `json:"ref,omitempty"`
+	DirectFile string  `json:"direct_file,omitempty"`
+}
+
+// SubtitleHints provides optional library metadata (original title, aliases,
+// season/episode, TMDB id) to improve recall and ranking across providers.
+type SubtitleHints struct {
+	Titles  []string
+	Season  int
+	Episode int
+	Year    int
+	TMDBID  int
+	Kind    string
 }
 
 // SubtitleFile is one downloadable file of a subtitle.
@@ -254,7 +268,7 @@ func (s assrtSub) result() (SubtitleResult, bool) {
 	if uploaded == "" {
 		uploaded = s.UploadTime2
 	}
-	return SubtitleResult{ID: id, Name: name, Video: video, Lang: strings.TrimSpace(lang), Type: kind, Score: score, Uploaded: uploaded}, true
+	return SubtitleResult{ID: id, Name: name, Video: video, Lang: strings.TrimSpace(lang), Type: kind, Score: score, Uploaded: uploaded, Provider: "射手网"}, true
 }
 
 // Assrt sometimes encodes zero matches as {} rather than []. Only accept
@@ -299,18 +313,32 @@ func videoTitle(name string) string {
 	return strings.Join(strings.Fields(title), " ")
 }
 
-// matches reports whether a result names this title anywhere it may appear.
-func matches(item SubtitleResult, extra []string, title string) bool {
-	want := strings.ToLower(strings.ReplaceAll(title, " ", ""))
-	if want == "" {
+// matchesAny reports whether a result names any candidate title anywhere it may appear.
+func matchesAny(item SubtitleResult, extra []string, titles []string) bool {
+	wants := make([]string, 0, len(titles))
+	for _, t := range titles {
+		w := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(t), " ", ""))
+		if len([]rune(w)) >= 2 {
+			wants = append(wants, w)
+		}
+	}
+	if len(wants) == 0 {
 		return true
 	}
 	for _, text := range append([]string{item.Name, item.Video}, extra...) {
-		if strings.Contains(strings.ToLower(strings.ReplaceAll(text, " ", "")), want) {
-			return true
+		hay := strings.ToLower(strings.ReplaceAll(text, " ", ""))
+		for _, want := range wants {
+			if strings.Contains(hay, want) {
+				return true
+			}
 		}
 	}
 	return false
+}
+
+// matches reports whether a result names this title anywhere it may appear.
+func matches(item SubtitleResult, extra []string, title string) bool {
+	return matchesAny(item, extra, []string{title})
 }
 
 // Search finds subtitles. fileName is a video's name; query a free search when the person typed one.
@@ -329,7 +357,28 @@ func cnSeasonLabel(season int) string {
 	return ""
 }
 
+var multiSeasonPackRe = regexp.MustCompile(`(?i)全\s*\d+\s*季|s0?1\s*[-~]\s*s0?\d`)
+
+func isLikelySeasonPack(r SubtitleResult, targetSeason int) bool {
+	if targetSeason <= 0 {
+		return false
+	}
+	text := strings.ToLower(r.Name + " " + r.Video)
+	_, candEp := ParseEpisode(r.Name + " " + r.Video)
+	if candEp > 0 {
+		return false
+	}
+	sTag := fmt.Sprintf("s%02d", targetSeason)
+	cnLbl := cnSeasonLabel(targetSeason)
+	dLbl := fmt.Sprintf("第%d季", targetSeason)
+	return strings.Contains(text, sTag) || (cnLbl != "" && strings.Contains(text, cnLbl)) || strings.Contains(text, dLbl) || multiSeasonPackRe.MatchString(text)
+}
+
 func scoreSeasonPack(r SubtitleResult, targetSeason int) int {
+	return scoreSubtitleCandidate(r, targetSeason, 0)
+}
+
+func scoreSubtitleCandidate(r SubtitleResult, targetSeason, targetEp int) int {
 	score := 0
 	text := strings.ToLower(r.Name + " " + r.Video + " " + r.Lang + " " + r.Type)
 	if strings.Contains(text, "双语") || strings.Contains(text, "简英") || strings.Contains(text, "中英") {
@@ -340,16 +389,18 @@ func scoreSeasonPack(r SubtitleResult, targetSeason int) int {
 	if strings.EqualFold(r.Type, "ass") || strings.Contains(text, "ass") {
 		score += 12
 	}
+	candSeason, candEp := ParseEpisode(r.Name + " " + r.Video)
 	if targetSeason > 0 {
 		sTag := fmt.Sprintf("s%02d", targetSeason)
-		sAlt := fmt.Sprintf("s%d", targetSeason)
 		cnLbl := cnSeasonLabel(targetSeason)
 		dLbl := fmt.Sprintf("第%d季", targetSeason)
-		if strings.Contains(text, sTag) || strings.Contains(text, cnLbl) || strings.Contains(text, dLbl) ||
-			regexp.MustCompile(`全\s*\d+\s*季|s01[-~]s0?\d`).MatchString(text) {
-			score += 60
+		if isLikelySeasonPack(r, targetSeason) {
+			score += 85
+		} else if strings.Contains(text, sTag) || (cnLbl != "" && strings.Contains(text, cnLbl)) || strings.Contains(text, dLbl) || multiSeasonPackRe.MatchString(text) {
+			score += 55
+		} else if candSeason > 0 && candSeason != targetSeason {
+			score -= 50
 		} else {
-			// Penalize packs explicitly naming a different season (e.g. S02 when looking for S01).
 			for other := 1; other <= 15; other++ {
 				if other == targetSeason {
 					continue
@@ -361,7 +412,13 @@ func scoreSeasonPack(r SubtitleResult, targetSeason int) int {
 					break
 				}
 			}
-			_ = sAlt
+		}
+	}
+	if targetEp > 0 && candEp > 0 {
+		if candEp == targetEp {
+			score += 55
+		} else {
+			score -= 70
 		}
 	}
 	if r.Score > 0 {
@@ -370,29 +427,97 @@ func scoreSeasonPack(r SubtitleResult, targetSeason int) int {
 	return score
 }
 
+func isASCIIAlphaTitle(s string) bool {
+	hasLetter := false
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			hasLetter = true
+			continue
+		}
+		if r > 127 {
+			return false
+		}
+	}
+	return hasLetter
+}
+
 // SearchInDir finds subtitles using both the video filename and its parent folder
 // (for season context like "嗜血法医 第一季 (2006)"), ranking season packs highest.
 func (a *Assrt) SearchInDir(ctx context.Context, fileName, dirName, query string) ([]SubtitleResult, error) {
+	return a.SearchWithHints(ctx, fileName, dirName, query, SubtitleHints{})
+}
+
+// SearchWithHints expands search recall and outer-title matching across localized,
+// original, and alias titles so English-named season packs are never discarded.
+func (a *Assrt) SearchWithHints(ctx context.Context, fileName, dirName, query string, hints SubtitleHints) ([]SubtitleResult, error) {
 	title := videoTitle(fileName)
-	season, _ := ParseEpisode(fileName)
+	season, ep := ParseEpisode(fileName)
+	if season == 0 {
+		season = hints.Season
+	}
 	if season == 0 && dirName != "" {
 		season = SeasonOf(dirName)
 	}
-	trimmed := strings.TrimSpace(query)
+	if ep == 0 {
+		ep = hints.Episode
+	}
+
+	addUnique := func(dst []string, val string) []string {
+		v := strings.TrimSpace(val)
+		if v == "" {
+			return dst
+		}
+		low := strings.ToLower(v)
+		for _, prev := range dst {
+			if strings.ToLower(prev) == low {
+				return dst
+			}
+		}
+		return append(dst, v)
+	}
+
+	var matchTitles []string
 	var queries []string
-	matchTitle := title
+	trimmed := strings.TrimSpace(query)
 	if trimmed != "" {
 		queries = []string{trimmed}
-		matchTitle = trimmed
-	} else if season > 0 && title != "" {
-		queries = []string{title + " " + cnSeasonLabel(season), title}
+		matchTitles = []string{trimmed}
 	} else {
-		queries = []string{title}
+		matchTitles = addUnique(matchTitles, title)
+		for _, t := range hints.Titles {
+			matchTitles = addUnique(matchTitles, t)
+		}
+		if season > 0 && title != "" {
+			queries = addUnique(queries, title+" "+cnSeasonLabel(season))
+			queries = addUnique(queries, title)
+		} else if title != "" {
+			queries = addUnique(queries, title)
+		}
+		// Include one distinct original/Latin title to recover English-only season packs.
+		normPrimary := strings.ToLower(strings.ReplaceAll(title, " ", ""))
+		for _, t := range hints.Titles {
+			cand := strings.TrimSpace(t)
+			if cand == "" || strings.ToLower(strings.ReplaceAll(cand, " ", "")) == normPrimary {
+				continue
+			}
+			if isASCIIAlphaTitle(cand) {
+				if season > 0 {
+					queries = addUnique(queries, fmt.Sprintf("%s S%02d", cand, season))
+				}
+				queries = addUnique(queries, cand)
+				break
+			}
+		}
 	}
 
 	seen := map[int]bool{}
 	kept, others := []SubtitleResult{}, []SubtitleResult{}
-	for i, qStr := range queries {
+	maxQueries := len(queries)
+	if maxQueries > 4 {
+		maxQueries = 4
+	}
+	for i := 0; i < maxQueries; i++ {
+		qStr := queries[i]
 		if len([]rune(qStr)) < 3 {
 			if i == 0 && len(queries) == 1 {
 				return nil, AssrtError{101}
@@ -400,7 +525,18 @@ func (a *Assrt) SearchInDir(ctx context.Context, fileName, dirName, query string
 			continue
 		}
 		if i > 0 && len(kept) >= 2 {
-			break
+			hasPack := false
+			if season > 0 {
+				for _, k := range kept {
+					if isLikelySeasonPack(k, season) {
+						hasPack = true
+						break
+					}
+				}
+			}
+			if season == 0 || hasPack || i >= 3 {
+				break
+			}
 		}
 		q := url.Values{"cnt": {"15"}, "q": {qStr}}
 		var answer assrtAnswer
@@ -416,7 +552,7 @@ func (a *Assrt) SearchInDir(ctx context.Context, fileName, dirName, query string
 				continue
 			}
 			seen[item.ID] = true
-			if matches(item, []string{s.MTitle, s.Chinese, s.SubName}, matchTitle) {
+			if matchesAny(item, []string{s.MTitle, s.Chinese, s.SubName}, matchTitles) {
 				kept = append(kept, item)
 			} else {
 				others = append(others, item)
@@ -427,7 +563,7 @@ func (a *Assrt) SearchInDir(ctx context.Context, fileName, dirName, query string
 		kept = others
 	}
 	sort.SliceStable(kept, func(i, j int) bool {
-		return scoreSeasonPack(kept[i], season) > scoreSeasonPack(kept[j], season)
+		return scoreSubtitleCandidate(kept[i], season, ep) > scoreSubtitleCandidate(kept[j], season, ep)
 	})
 	return kept, nil
 }

@@ -97,7 +97,7 @@ func memberRouteAllowed(route string, writable bool) bool {
 		"/api/ppeelist/library", "/api/ppeelist/library/scope", "/api/ppeelist/library/news",
 		"/api/ppeelist/video", "/api/ppeelist/series", "/api/ppeelist/search", "/api/ppeelist/posters",
 		"/api/ppeelist/posters/seasons", "/api/ppeelist/thumbs", "/api/ppeelist/subtitles/status",
-		"/api/ppeelist/subtitles/search", "/api/ppeelist/subtitles/files",
+		"/api/ppeelist/subtitles/search", "/api/ppeelist/subtitles/files", "/api/ppeelist/subtitles/embedded",
 		"/api/ppeelist/danmaku/status", "/api/ppeelist/danmaku/match",
 		"/api/ppeelist/danmaku/search", "/api/ppeelist/danmaku/comments", "/api/ppeelist/danmaku/send",
 		"/api/ppeelist/progress", "/api/ppeelist/watchlist":

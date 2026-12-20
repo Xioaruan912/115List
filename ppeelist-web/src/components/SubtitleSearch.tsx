@@ -2,7 +2,7 @@ import { ArrowDownIcon, CaretLeftIcon, CheckIcon, MagnifyingGlassIcon, SparkleIc
 import { useQuery } from "@tanstack/react-query";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { isAdultPath } from "../api/adult";
-import { subtitleFit, type SubtitleBatchResult, isMatchingEpisodeFile, matchEpisodeSubtitles, onlineSubtitles, type SubtitleBatchSaved, type SubtitleFile, type SubtitleResult } from "../api/subtitles";
+import { subtitleFit, type SubtitleBatchResult, type EmbeddedSubtitleStream, isMatchingEpisodeFile, matchEpisodeSubtitles, onlineSubtitles, type SubtitleBatchSaved, type SubtitleFile, type SubtitleResult } from "../api/subtitles";
 import { hasExplicitPassword, passwordFor, useDir } from "../hooks/useDir";
 import * as actions from "../lib/actions";
 import { kindOf } from "../lib/kind";
@@ -88,12 +88,13 @@ export function SubtitleSearch({
   }, [chosen]);
 
   const [saving, setSaving] = useState("");
+  const [extractingIdx, setExtractingIdx] = useState<number | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
   const [autoBusy, setAutoBusy] = useState(false);
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [wholeSeason, setWholeSeason] = useState(false);
   const [showAll, setShowAll] = useState(false);
-  const busy = !!saving || batchBusy || autoBusy;
+  const busy = !!saving || extractingIdx !== null || batchBusy || autoBusy;
   const multiple = seasonVideos.length > 1;
   const season = writable && multiple && wholeSeason;
   type Pair={video:string;file:string};
@@ -126,10 +127,19 @@ export function SubtitleSearch({
     retry: false,
   });
   const tokenMissing = statusQuery.data?.enabled === false;
+  const assrtMissing = statusQuery.data?.enabled === true && statusQuery.data?.assrt_enabled === false;
+  const searchEnabled = !!statusQuery.data?.enabled && !!activePath;
   const results = useQuery({
     queryKey: ["subtitle-search", activePath, query],
     queryFn: () => onlineSubtitles.search(activePath, passwordFor(dir), query),
-    enabled: !!statusQuery.data?.enabled && !!activePath,
+    enabled: searchEnabled,
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
+  const embeddedQuery = useQuery({
+    queryKey: ["subtitle-embedded", activePath],
+    queryFn: () => onlineSubtitles.embedded?.(activePath, passwordFor(dir)) ?? Promise.resolve({ streams: [] }),
+    enabled: searchEnabled && !season && writable && listing.isSuccess && typeof onlineSubtitles.embedded === "function",
     staleTime: 10 * 60_000,
     retry: false,
   });
@@ -257,6 +267,22 @@ export function SubtitleSearch({
     }
   };
 
+  const extractEmbedded = async (stream: EmbeddedSubtitleStream): Promise<void> => {
+    if (!activePath || extractingIdx !== null) return;
+    setExtractingIdx(stream.index);
+    try {
+      const { name } = await onlineSubtitles.extractEmbedded(activePath, passwordFor(dir), stream.index, replaceExisting);
+      await refreshSaved([{ video: activeVideoName, name }]);
+      setReplaceExisting(false);
+      toast.success(`已提取内封字幕：${name}`);
+      if (!isDir || videos.length <= 1) onClose();
+    } catch (error) {
+      toast.error("提取内封字幕失败", error);
+    } finally {
+      setExtractingIdx(null);
+    }
+  };
+
   const packSaved = chosen && matchedPairs.length > 0 && matchedPairs.every(pair =>
     savedNames[`${join(dir, pair.video)}:${chosen.id}:${pair.file}`]);
   const matches = sortedPackFiles.filter(item => item.matchesEpisode);
@@ -276,7 +302,7 @@ export function SubtitleSearch({
         {listing.isPending && <div className="skeleton h-11 rounded-[10px]" />}
         {listing.isError && <ErrorState compact error={listing.error} onRetry={() => listing.refetch()} />}
         {isDir && listing.isSuccess && !activePath && <p className="py-6 text-center text-muted">此目录没有视频</p>}
-        {activePath && multiple && writable && !tokenMissing && (
+        {activePath && multiple && writable && statusQuery.data?.enabled && (
           <div className="flex gap-1 rounded-[14px] bg-surface p-1 hairline" role="group" aria-label="下载范围">
             {[false, true].map(all => (
               <button key={String(all)} type="button" aria-pressed={season === all}
@@ -295,6 +321,11 @@ export function SubtitleSearch({
         {activePath && statusQuery.isPending && <div aria-label="正在检查字幕服务" role="status" className="skeleton h-11 rounded-[10px]" />}
         {statusQuery.isError && <ErrorState compact error={statusQuery.error} onRetry={() => statusQuery.refetch()} />}
         {tokenMissing && <p className="py-5 text-sm">请在「管理 → 设置 → 影视库」配置射手网字幕令牌</p>}
+        {assrtMissing && (
+          <p className="rounded-[10px] bg-surface px-3 py-2 text-[12.5px] text-muted hairline">
+            未配置射手网令牌，已启用迅雷与云端字幕源（可在「管理 → 设置 → 影视库」补充令牌）
+          </p>
+        )}
         {activePath && statusQuery.data?.enabled && <>
           {!chosen && <form className="flex gap-2" onSubmit={event => {
             event.preventDefault();
@@ -329,6 +360,32 @@ export function SubtitleSearch({
         </div>
         {report.rows.some(row=>row.status==="失败") && <button disabled={busy} className="btn btn-line mt-2 h-11 w-full" onClick={()=>void saveBatchPack(report,report)}>仅重试失败集</button>}
       </section>}
+      {!chosen && !season && writable && (embeddedQuery.data?.streams?.length ?? 0) > 0 && (
+        <section className="mt-4 rounded-[12px] bg-surface p-3 hairline">
+          <p className="mb-2 text-[12.5px] font-medium text-ink">内封字幕提取到同目录</p>
+          <ul className="divide-y divide-line">
+            {embeddedQuery.data!.streams.map(stream => (
+              <li key={stream.index} className="flex items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[13.5px] font-medium">{stream.label}</p>
+                  <p className="font-mono text-[11.5px] text-faint">
+                    {[stream.format?.toUpperCase() || stream.codec.toUpperCase(), stream.lang?.toUpperCase()].filter(Boolean).join(" · ")}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="btn btn-line h-9 shrink-0 px-3 text-[12.5px]"
+                  onClick={() => void extractEmbedded(stream)}
+                >
+                  <ArrowDownIcon size={14} />
+                  {extractingIdx === stream.index ? "提取中…" : "提取保存"}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {!chosen && statusQuery.data?.enabled && activePath && (
         <div className="mt-4">
           {results.isPending && <div className="space-y-2">{Array.from({ length: 4 }, (_, i) => <div key={i} className="skeleton h-14 rounded-[12px]" />)}</div>}
@@ -336,22 +393,35 @@ export function SubtitleSearch({
           {results.data && !results.data.items.some(result => result.id > 0) && <p className="py-10 text-center text-[13.5px] text-muted">没有找到，换个关键词试试</p>}
           <ul className="divide-y divide-line">
             {results.data?.items.filter(result => result.id > 0).sort((a,b)=>season?0:subtitleFit(activeVideoName,b)-subtitleFit(activeVideoName,a)).map(result => (
-              <li key={result.id}>
-                <button className="flex w-full items-center gap-2 py-3 text-left hover:bg-[var(--hover)] max-sm:-mx-1 max-sm:px-1 sm:rounded-[10px] sm:px-2" disabled={busy} onClick={event => { lastResult.current = event.currentTarget; setShowAll(false); setReport(null); setChosen(result); }}>
+              <li key={result.id} className="flex items-center gap-2 py-2.5 max-sm:-mx-1 max-sm:px-1 sm:rounded-[10px] sm:px-2 hover:bg-[var(--hover)]">
+                <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" disabled={busy} onClick={event => { lastResult.current = event.currentTarget; setShowAll(false); setReport(null); setChosen(result); }}>
                   <span className="min-w-0 flex-1">
                     <span className="line-clamp-2 [overflow-wrap:anywhere] text-[14px] font-medium">{result.name}</span>
                     {result.video && result.video !== result.name && <span className="block truncate text-[12px] text-faint">{result.video}</span>}
                   </span>
-                  <span className="flex max-w-[38%] flex-col items-end break-all gap-1 text-xs text-muted">
+                  <span className="flex max-w-[40%] flex-col items-end break-all gap-1 text-xs text-muted">
                     <span className="flex flex-wrap justify-end gap-1">
+                      {result.provider && <span className="rounded-[6px] bg-accent-soft px-1.5 py-0.5 font-medium text-accent-text">{result.provider}</span>}
                       {result.lang && <span className="rounded-[6px] px-1.5 py-0.5 hairline">{result.lang}</span>}
                       {result.type && <span className="rounded-[6px] px-1.5 py-0.5 font-mono hairline">{result.type}</span>}
                     </span>
                     {!season && <span className="text-accent-text">匹配 {subtitleFit(activeVideoName,result)} 分</span>}
                     {result.score ? <span className="inline-flex items-center gap-0.5 tabular"><StarIcon size={10} weight="fill" className="text-accent-text" />{result.score}</span> : null}
                   </span>
-                  <CaretRightIcon size={15} className="shrink-0 text-muted" />
                 </button>
+                {!season && result.direct_file && writable ? (
+                  <button
+                    type="button"
+                    disabled={busy || !listing.isSuccess}
+                    className="btn btn-primary h-9 shrink-0 px-3 text-[12.5px]"
+                    onClick={() => void save(result, { name: result.direct_file! })}
+                  >
+                    <ArrowDownIcon size={13} />
+                    {saving === result.direct_file ? "保存中…" : "保存"}
+                  </button>
+                ) : (
+                  <CaretRightIcon size={15} className="shrink-0 text-muted" aria-hidden />
+                )}
               </li>
             ))}
           </ul>

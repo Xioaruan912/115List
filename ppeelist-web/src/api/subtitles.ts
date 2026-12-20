@@ -1,7 +1,28 @@
 import { get, post } from "../lib/api";
 
-export interface SubtitleResult { id: number; name: string; video?: string; lang?: string; type?: string; score?: number; uploaded?: string }
+export interface SubtitleResult {
+  id: number;
+  name: string;
+  video?: string;
+  lang?: string;
+  type?: string;
+  score?: number;
+  uploaded?: string;
+  provider?: string;
+  ref?: string;
+  direct_file?: string;
+}
 export interface SubtitleFile { name: string; size?: string }
+export interface EmbeddedSubtitleStream {
+  index: number;
+  codec: string;
+  lang?: string;
+  title?: string;
+  label: string;
+  bitmap: boolean;
+  format?: string;
+  extractable: boolean;
+}
 
 export interface SubtitleBatchSaved { video: string; name: string }
 export interface SubtitleBatchResult { saved: SubtitleBatchSaved[]; skipped: number; errors?: string[] }
@@ -14,9 +35,9 @@ export interface SubtitleAutoSeasonResult extends SubtitleBatchResult {
   total_videos: number;
 }
 
-/** Subtitles from 射手网 (assrt.net) or local uploads for a video (`path`, as the user sees it). */
+/** Subtitles from Assrt, Xunlei, 115 Cloud, optional SubDL, and embedded track extraction. */
 export const onlineSubtitles = {
-  status: () => get<{ enabled: boolean }>("/ppeelist/subtitles/status"),
+  status: () => get<{ enabled: boolean; assrt_enabled?: boolean }>("/ppeelist/subtitles/status"),
   search: (path: string, password: string, q = "") => post<{ items: SubtitleResult[] }>("/ppeelist/subtitles/search", { path, password, q }),
   files: (id: number) => post<{ items: SubtitleFile[] | null }>("/ppeelist/subtitles/files", { id }),
   save: (path: string, password: string, id: number, file: string, lang = "", replace_existing = true) =>
@@ -27,6 +48,10 @@ export const onlineSubtitles = {
     post<SubtitleAutoSeasonResult>("/ppeelist/subtitles/auto-season", { dir, password, q, replace_existing }),
   upload: (path: string, password: string, filename: string, content: string, replace_existing = false) =>
     post<{ name: string }>("/ppeelist/subtitles/upload", { path, password, filename, content, replace_existing }),
+  embedded: (path: string, password: string) =>
+    post<{ streams: EmbeddedSubtitleStream[] }>("/ppeelist/subtitles/embedded", { path, password }),
+  extractEmbedded: (path: string, password: string, index: number, replace_existing = false) =>
+    post<{ name: string }>("/ppeelist/subtitles/extract-embedded", { path, password, index, replace_existing }),
 };
 
 const EP_SXXEYY = /s(\d{1,2})\s*e(\d{1,4})/i;
