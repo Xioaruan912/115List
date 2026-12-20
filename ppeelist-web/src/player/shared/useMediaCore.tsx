@@ -831,9 +831,20 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     liveSnapAttemptedRef.current = false;
   }, [path]);
 
-  const previewReady = playing && !waiting && !hidden && !seeking && !document.hidden &&
+  const cloudStoryboardReady = !hidden && !document.hidden && preloadLevel() !== "off" && (phase === "ready" || duration > 1);
+  const originSamplerReady = playing && !waiting && !hidden && !seeking && !document.hidden &&
     preloadLevel() === "full" && !!ref.current && bufferAhead(ref.current) >= Math.min(5, duration - time) && duration > 1;
-  useScrubPreview(previewReady, cloudInfo, space.incognito || (!!controls && (!cloudInfo || !previewReady || time<=0 || controls.shield)), url, duration, applyVideoStoryboard, preloadAndPinSprite, setActiveSpriteUrl, setPreviewFrames);
+  useScrubPreview(
+    cloudInfo?.ticket ? cloudStoryboardReady : originSamplerReady,
+    cloudInfo,
+    space.incognito || (!!controls && (!cloudInfo || !cloudStoryboardReady || controls.shield)),
+    url,
+    duration,
+    applyVideoStoryboard,
+    preloadAndPinSprite,
+    setActiveSpriteUrl,
+    setPreviewFrames,
+  );
 
   const effectivePreviewFrames = previewFrames.length > 0 ? previewFrames : (space.extraPreviewFrames ?? []);
 

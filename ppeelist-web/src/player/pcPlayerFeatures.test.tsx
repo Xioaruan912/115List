@@ -340,16 +340,18 @@ describe("PC player features (Tiers 1-3)", () => {
     await waitFor(() => expect(screen.queryByTestId("mini-video-player")).toBeNull());
   });
 
-  it("ignores wheel volume inside open danmaku popover and guards Web Audio on redirected/HLS sources", async () => {
+  it("adjusts PC stage wheel volume inside Viewer dialog, ignores wheel inside danmaku popover, and guards Web Audio", async () => {
     render(
-      <VideoPlayer
-        path="/tv/ep01.mp4"
-        src={playable}
-        fallback={playable}
-        thumb=""
-        onDownload={vi.fn()}
-        onCopy={vi.fn()}
-      />,
+      <div role="dialog" aria-label="ep01.mp4">
+        <VideoPlayer
+          path="/tv/ep01.mp4"
+          src={playable}
+          fallback={playable}
+          thumb=""
+          onDownload={vi.fn()}
+          onCopy={vi.fn()}
+        />
+      </div>,
     );
 
     const video = document.querySelector("video")!;
@@ -364,6 +366,10 @@ describe("PC player features (Tiers 1-3)", () => {
     playerRoot.appendChild(dmPanel);
     fireEvent.wheel(dmInner, { deltaY: 100 });
     expect(screen.queryByTestId("pc-volume-hud")).toBeNull();
+
+    // Wheel directly on the player stage inside role="dialog" MUST still adjust volume
+    fireEvent.wheel(playerRoot, { deltaY: 100 });
+    expect(await screen.findByTestId("pc-volume-hud")).toBeDefined();
 
     // Redirected /d/, /p/, and native .m3u8/hls URLs must be rejected by Web Audio CORS guard
     const makeVideo = (src: string) => ({ currentSrc: src, src, crossOrigin: null }) as unknown as HTMLVideoElement;

@@ -102,7 +102,7 @@ export function PcPlayerWorkspace({
   const onStageWheel = (event: WheelEvent<HTMLDivElement>): void => {
     if (core.locked || core.queueOpen || core.episodeDrawerOpen || core.transcriptOpen || shortcutsOpen || anyMenuOpen || !!contextMenu) return;
     const target = event.target as HTMLElement | null;
-    if (target?.closest(".transport-tools, .transport-captions, .transport-quality, .transport-rate, .transport-danmaku, .transport-volume, [role='dialog'], [role='menu'], [data-no-stage-wheel]")) return;
+    if (target?.closest(".transport-tools, .transport-captions, .transport-quality, .transport-rate, .transport-danmaku, .transport-volume, [data-no-stage-wheel]")) return;
     if (Math.abs(event.deltaY) < 4) return;
     audioBoost.stepPcVolume(event.deltaY < 0 ? 0.05 : -0.05);
   };
