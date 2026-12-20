@@ -50,6 +50,7 @@ const ticketTTL = 12 * time.Hour
 
 type videoTicket struct {
 	path      string
+	actual    string
 	sbKey     string
 	expires   time.Time
 	storage   driver.Driver
@@ -210,13 +211,22 @@ func PpeelistVideo(c *gin.Context) {
 		if err != nil {
 			reason = err.Error()
 		}
-		common.SuccessResp(c, gin.H{"qualities": []ppeelist.CloudQuality{}, "reason": reason, "private": priv})
+		ticket := issueTicket(real)
+		sbKey := ppeelist.ThumbKey(storage.GetStorage().ID, utils.FixAndCleanPath(actual), obj.GetSize(), obj.ModTime())
+		videoTickets.Lock()
+		videoTickets.m[ticket].storage, videoTickets.m[ticket].obj, videoTickets.m[ticket].actual, videoTickets.m[ticket].sbKey = storage, obj, actual, sbKey
+		videoTickets.Unlock()
+		reply := gin.H{"qualities": []ppeelist.CloudQuality{}, "ticket": ticket, "reason": reason, "private": priv}
+		if cached, ok := ppeelist.VideoStoryboards(flags.DataDir).Get(sbKey); ok && !cached.Partial {
+			reply["storyboard"] = buildStoryboardPayload(ticket, cached, false)
+		}
+		common.SuccessResp(c, reply)
 		return
 	}
 	ticket := issueTicket(real)
 	sbKey := ppeelist.ThumbKey(storage.GetStorage().ID, utils.FixAndCleanPath(actual), obj.GetSize(), obj.ModTime())
 	videoTickets.Lock()
-	videoTickets.m[ticket].storage, videoTickets.m[ticket].obj, videoTickets.m[ticket].qualities, videoTickets.m[ticket].cloudSubs, videoTickets.m[ticket].sbKey = storage, obj, qualities, cloudSubs, sbKey
+	videoTickets.m[ticket].storage, videoTickets.m[ticket].obj, videoTickets.m[ticket].actual, videoTickets.m[ticket].qualities, videoTickets.m[ticket].cloudSubs, videoTickets.m[ticket].sbKey = storage, obj, actual, qualities, cloudSubs, sbKey
 	videoTickets.Unlock()
 	if req.Prewarm && req.Quality != "origin" {
 		ns := hlsSegmentNamespace(hlsObjectRevision(storage.GetStorage().ID, real, obj), ticket)
@@ -978,14 +988,26 @@ func PpeelistVideoStoryboard(c *gin.Context) {
 		return
 	}
 	videoTickets.Lock()
-	storage, obj, sbKey := ticket.storage, ticket.obj, ticket.sbKey
+	storage, obj, actual, sbKey := ticket.storage, ticket.obj, ticket.actual, ticket.sbKey
 	videoTickets.Unlock()
-	cloud, isCloud := storage.(ppeelist.CloudVideo)
-	if !isCloud || obj == nil || sbKey == "" {
+	if storage == nil || obj == nil || sbKey == "" {
 		common.SuccessResp(c, buildStoryboardPayload(ticketID, nil, false))
 		return
 	}
-	meta, pending := ppeelist.VideoStoryboards(flags.DataDir).Want(sbKey, cloud, obj)
+	cloud, _ := storage.(ppeelist.CloudVideo)
+	clientIP := c.ClientIP()
+	reqHeader := c.Request.Header.Clone()
+	var directFn ppeelist.DirectLinkFn
+	if actual != "" {
+		directFn = func(ctx context.Context) (string, http.Header, error) {
+			link, _, err := op.Link(ctx, storage, actual, model.LinkArgs{IP: clientIP, Header: reqHeader})
+			if err != nil || link == nil || strings.TrimSpace(link.URL) == "" {
+				return "", nil, err
+			}
+			return link.URL, link.Header, nil
+		}
+	}
+	meta, pending := ppeelist.VideoStoryboards(flags.DataDir).WantWithDirect(sbKey, cloud, obj, directFn)
 	common.SuccessResp(c, buildStoryboardPayload(ticketID, meta, pending))
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/draw"
 	"image/jpeg"
@@ -14,6 +15,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -56,10 +59,15 @@ type StoryboardSpriteMeta struct {
 	Frames     []StoryboardTile `json:"frames"`
 }
 
+// DirectLinkFn resolves a direct playable URL and optional HTTP headers for
+// origin-only videos that lack cloud HLS transcoding.
+type DirectLinkFn func(ctx context.Context) (rawURL string, headers http.Header, err error)
+
 type vsbJob struct {
-	key   string
-	cloud CloudVideo
-	file  any
+	key    string
+	cloud  CloudVideo
+	file   any
+	direct DirectLinkFn
 }
 
 // VideoStoryboardStore generates and caches progressive JPEG sprite sheets for cloud videos.
@@ -161,6 +169,12 @@ func (s *VideoStoryboardStore) Trigger(key string, cloud CloudVideo, file any, h
 
 // Want returns cached storyboard metadata if ready, and whether background generation/upgrade is pending.
 func (s *VideoStoryboardStore) Want(key string, cloud CloudVideo, file any) (*StoryboardSpriteMeta, bool) {
+	return s.WantWithDirect(key, cloud, file, nil)
+}
+
+// WantWithDirect returns cached storyboard metadata if ready, otherwise queues
+// generation via cloud HLS or direct HTTP range seeking fallback.
+func (s *VideoStoryboardStore) WantWithDirect(key string, cloud CloudVideo, file any, direct DirectLinkFn) (*StoryboardSpriteMeta, bool) {
 	if key == "" {
 		return nil, false
 	}
@@ -171,8 +185,8 @@ func (s *VideoStoryboardStore) Want(key string, cloud CloudVideo, file any) (*St
 	if s.hasNone(key) {
 		return m, false
 	}
-	if cloud != nil && file != nil && !DriveBusy() {
-		s.enqueue(key, cloud, file, true)
+	if ((cloud != nil && file != nil) || direct != nil) && !DriveBusy() {
+		s.enqueueJob(vsbJob{key: key, cloud: cloud, file: file, direct: direct}, true)
 	}
 	s.mu.Lock()
 	busy := s.queued[key] || s.inflight[key]
@@ -181,23 +195,26 @@ func (s *VideoStoryboardStore) Want(key string, cloud CloudVideo, file any) (*St
 }
 
 func (s *VideoStoryboardStore) enqueue(key string, cloud CloudVideo, file any, highPriority bool) {
+	s.enqueueJob(vsbJob{key: key, cloud: cloud, file: file}, highPriority)
+}
+
+func (s *VideoStoryboardStore) enqueueJob(job vsbJob, highPriority bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.queued[key] || s.inflight[key] {
+	if s.queued[job.key] || s.inflight[job.key] {
 		return
 	}
-	job := vsbJob{key: key, cloud: cloud, file: file}
 	if highPriority {
 		select {
 		case s.hiQueue <- job:
-			s.queued[key] = true
+			s.queued[job.key] = true
 			return
 		default:
 		}
 	}
 	select {
 	case s.loQueue <- job:
-		s.queued[key] = true
+		s.queued[job.key] = true
 	default:
 	}
 }
@@ -290,6 +307,22 @@ func pickAnchorIndices(targets []int) (anchors []int, rest []int) {
 }
 
 func (s *VideoStoryboardStore) build(ctx context.Context, job vsbJob) error {
+	if job.cloud != nil && job.file != nil {
+		err := s.buildCloud(ctx, job)
+		if err == nil || job.direct == nil {
+			return err
+		}
+		if !errors.Is(err, errNoTranscode) {
+			return err
+		}
+	}
+	if job.direct != nil {
+		return s.buildDirect(ctx, job)
+	}
+	return errNoTranscode
+}
+
+func (s *VideoStoryboardStore) buildCloud(ctx context.Context, job vsbJob) error {
 	qualities, err := job.cloud.CloudQualities(ctx, job.file)
 	if err != nil {
 		return err
@@ -348,6 +381,157 @@ func (s *VideoStoryboardStore) build(ctx context.Context, job vsbJob) error {
 	}
 
 	stage2Extra := s.fetchFrames(ctx, job.cloud, playlist.Segments, starts, rest, outDir)
+	combined := append(stage1Frames, stage2Extra...)
+	sort.Slice(combined, func(i, j int) bool { return combined[i].at < combined[j].at })
+	return writeSpriteMeta(outDir, job.key, total, false, sbFullCols, "sprite.jpg", combined)
+}
+
+func formatFFmpegHeaders(h http.Header) string {
+	if len(h) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for k, vals := range h {
+		for _, v := range vals {
+			k = strings.TrimSpace(k)
+			v = strings.TrimSpace(v)
+			if k == "" || v == "" || strings.ContainsAny(k+v, "\r\n") {
+				continue
+			}
+			b.WriteString(k)
+			b.WriteString(": ")
+			b.WriteString(v)
+			b.WriteString("\r\n")
+		}
+	}
+	return b.String()
+}
+
+func probeDirectDuration(ctx context.Context, rawURL, hdrStr string) (float64, error) {
+	pCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	args := []string{"-v", "error"}
+	if hdrStr != "" {
+		args = append(args, "-headers", hdrStr)
+	}
+	args = append(args, "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", rawURL)
+	out, err := exec.CommandContext(pCtx, "ffprobe", args...).Output()
+	if err != nil {
+		return 0, err
+	}
+	dur, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if err != nil || dur <= 1 {
+		return 0, errors.New("invalid duration")
+	}
+	return dur, nil
+}
+
+func fetchDirectFrames(ctx context.Context, rawURL, hdrStr string, times []float64) []extractedFrame {
+	if len(times) == 0 {
+		return nil
+	}
+	vf := "scale=240:135:force_original_aspect_ratio=increase,crop=240:135"
+	var (
+		wg  sync.WaitGroup
+		mu  sync.Mutex
+		sem = make(chan struct{}, sbFetchConc)
+		out = make([]extractedFrame, 0, len(times))
+	)
+	for i, at := range times {
+		if ctx.Err() != nil {
+			break
+		}
+		idx, ts := i, at
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			fCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			args := []string{"-hide_banner", "-loglevel", "error"}
+			if hdrStr != "" {
+				args = append(args, "-headers", hdrStr)
+			}
+			args = append(args,
+				"-ss", fmt.Sprintf("%.2f", ts),
+				"-i", rawURL,
+				"-frames:v", "1",
+				"-vf", vf,
+				"-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "5", "pipe:1",
+			)
+			jpg, err := exec.CommandContext(fCtx, "ffmpeg", args...).Output()
+			if err != nil || len(jpg) == 0 {
+				return
+			}
+			img, err := jpeg.Decode(bytes.NewReader(jpg))
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			out = append(out, extractedFrame{segIdx: idx, at: ts, img: img})
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	sort.Slice(out, func(i, j int) bool { return out[i].at < out[j].at })
+	return out
+}
+
+func (s *VideoStoryboardStore) buildDirect(ctx context.Context, job vsbJob) error {
+	rawURL, hdrs, err := job.direct(ctx)
+	if err != nil || strings.TrimSpace(rawURL) == "" {
+		return errors.New("direct video link unavailable")
+	}
+	hdrStr := formatFFmpegHeaders(hdrs)
+	total, err := probeDirectDuration(ctx, rawURL, hdrStr)
+	if err != nil || total <= 1 {
+		return errors.New("direct video duration probe failed")
+	}
+	want := sbTargetTotal
+	if total < 60 {
+		want = sbAnchorCount
+	}
+	allTimes := make([]float64, 0, want)
+	for i := 0; i < want; i++ {
+		frac := 0.02
+		if want > 1 {
+			frac = 0.02 + 0.95*float64(i)/float64(want-1)
+		}
+		allTimes = append(allTimes, total*frac)
+	}
+	indices := make([]int, len(allTimes))
+	for i := range allTimes {
+		indices[i] = i
+	}
+	anchorIdx, restIdx := pickAnchorIndices(indices)
+	anchorTimes := make([]float64, 0, len(anchorIdx))
+	for _, i := range anchorIdx {
+		anchorTimes = append(anchorTimes, allTimes[i])
+	}
+	restTimes := make([]float64, 0, len(restIdx))
+	for _, i := range restIdx {
+		restTimes = append(restTimes, allTimes[i])
+	}
+	outDir := s.folder(job.key)
+	if err := os.MkdirAll(outDir, 0o700); err != nil {
+		return err
+	}
+	stage1Frames := fetchDirectFrames(ctx, rawURL, hdrStr, anchorTimes)
+	if len(stage1Frames) == 0 {
+		return errors.New("direct preview frames unavailable")
+	}
+	if err := writeSpriteMeta(outDir, job.key, total, len(restTimes) > 0, sbCoarseCols, "sprite_coarse.jpg", stage1Frames); err != nil {
+		return err
+	}
+	if len(restTimes) == 0 {
+		return writeSpriteMeta(outDir, job.key, total, false, sbFullCols, "sprite.jpg", stage1Frames)
+	}
+	stage2Extra := fetchDirectFrames(ctx, rawURL, hdrStr, restTimes)
 	combined := append(stage1Frames, stage2Extra...)
 	sort.Slice(combined, func(i, j int) bool { return combined[i].at < combined[j].at })
 	return writeSpriteMeta(outDir, job.key, total, false, sbFullCols, "sprite.jpg", combined)

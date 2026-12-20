@@ -254,7 +254,7 @@ export function PlaybackErrorCard({
                 ? waitForNetwork ? "网络已断开，恢复连接后会自动重试。" : source && source.kind !== "origin" ? "云端视频未能播放，可以重新获取播放地址或切换原画。" : "原画未能播放，可以重试或用外部播放器打开。"
                 : "可以继续等，也可以重试或换个播放器。"}
             </p>
-            {cloudInfo && source?.kind === "origin" && (
+            {cloudInfo && cloudInfo.qualities.length > 0 && source?.kind === "origin" && (
               <button className="btn btn-primary mt-4 w-full" onClick={() => onSwitchTo({ kind: "cloud", quality: bestCloudFn(cloudInfo.qualities) })}>
                 <PlayIcon size={15} weight="fill" />用网盘云端 {bestCloudFn(cloudInfo.qualities).name} 播放
               </button>

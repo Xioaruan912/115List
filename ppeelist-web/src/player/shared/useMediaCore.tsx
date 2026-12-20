@@ -44,7 +44,7 @@ export function bestCloud(qualities: CloudQuality[]): CloudQuality {
 
 function firstSource(info: CloudVideo | null, scope: string): Source {
   const preferred = preferredQualityFor(scope);
-  if (!info || preferred === "origin") return { kind: "origin" };
+  if (!info || !info.qualities.length || preferred === "origin") return { kind: "origin" };
   if (!preferred || preferred === "auto") {
     const abrCandidates = info.qualities.filter(q => qualityShortSide(q) <= 1080);
     if (abrCandidates.length > 1) return { kind: "abr", seed: bestCloud(info.qualities) };
@@ -381,7 +381,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     void (async () => {
       try {
         const info = await cloud(load.signal);
-        if (!load.signal.aborted) setCloudInfo(info.qualities.length && info.ticket ? info : null);
+        if (!load.signal.aborted) setCloudInfo(info.ticket ? info : null);
       } catch {
         if (!load.signal.aborted) setCloudInfo(null);
       } finally {
@@ -534,7 +534,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
       showFailure();
       return;
     }
-    if (cloudInfo && !attemptedCloud.current) {
+    if (cloudInfo && cloudInfo.qualities.length > 0 && !attemptedCloud.current) {
       const quality = bestCloud(cloudInfo.qualities);
       switchTo({ kind: "cloud", quality }, `原画未能播放，正在尝试云端 ${quality.name}`, false);
     } else if (url !== fallback) {

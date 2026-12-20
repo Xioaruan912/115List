@@ -184,6 +184,7 @@ export function useKeyboardShortcuts(
     };
 
     const onKeyUp = (event: KeyboardEvent): void => {
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
       if (event.key.toLowerCase() === "arrowright") endArrowBoost(true);
     };
     const onBlur = (): void => endArrowBoost(false);

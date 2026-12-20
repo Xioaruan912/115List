@@ -69,7 +69,7 @@ export function QualityMenuControl({
   onSwitchTo: (next: Source) => void;
   bestCloudFn: (qs: CloudQuality[]) => CloudQuality;
 }) {
-  if (!cloudInfo) {
+  if (!cloudInfo || cloudInfo.qualities.length === 0) {
     return size ? <span className="mr-1 rounded-md bg-white/10 px-1.5 py-0.5 font-mono text-[10.5px] text-white/70 max-sm:hidden">{size.split("×")[1]}p</span> : null;
   }
   const body = (
