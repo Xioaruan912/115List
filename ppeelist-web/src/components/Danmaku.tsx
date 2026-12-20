@@ -507,7 +507,7 @@ export function DanmakuMenu({
   horrorMode?: boolean;
   highEnergyCount?: number;
   onSearch: (q: string) => Promise<DanmakuAnime[]>;
-  onSelectEpisode: (key: string) => Promise<void>;
+  onSelectEpisode: (key: string | string[]) => Promise<void>;
   onImportLocal: (file: File) => void;
   onSend?: (req: { text: string; m: 1 | 4 | 5; c: number }) => Promise<boolean>;
 }) {
@@ -516,8 +516,17 @@ export function DanmakuMenu({
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
   const [animes, setAnimes] = useState<DanmakuAnime[]>([]);
+  const [pickedKeys, setPickedKeys] = useState<string[]>([]);
   const [searchErr, setSearchErr] = useState("");
   const [wordDraft, setWordDraft] = useState("");
+
+  const togglePickedKey = (key: string) => {
+    setPickedKeys(prev => {
+      if (prev.includes(key)) return prev.filter(k => k !== key);
+      if (prev.length >= 4) return [...prev.slice(1), key];
+      return [...prev, key];
+    });
+  };
 
   const runSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -620,30 +629,73 @@ export function DanmakuMenu({
             </form>
             {searchErr && <p className="text-[11.5px] text-white/60">{searchErr}</p>}
             {animes.length > 0 && (
-              <div className="max-h-40 space-y-2 overflow-y-auto pr-0.5">
-                {animes.slice(0, 5).map((anime, aIdx) => (
-                  <div key={`${anime.source}-${aIdx}`} className="space-y-1">
-                    <p className="truncate text-[11.5px] font-medium text-white/80">
-                      <span className="mr-1.5 rounded bg-white/12 px-1.5 py-0.5 font-mono text-[10px] text-accent">
-                        {formatDanmakuSource(anime.source)}
-                      </span>
-                      {anime.title}
-                    </p>
-                    <div className="flex flex-wrap gap-1">
-                      {anime.episodes.slice(0, 24).map(ep => (
-                        <button
-                          key={ep.key}
-                          type="button"
-                          onClick={() => { void onSelectEpisode(ep.key); setSearchOpen(false); }}
-                          className={`max-w-[140px] truncate rounded-[7px] px-2 py-1 text-[11px] transition-colors ${matched?.key === ep.key.split("|")[0] ? "bg-accent font-medium text-accent-ink" : "bg-white/8 text-white/80 hover:bg-white/16"}`}
-                          title={ep.title}
-                        >
-                          {ep.title}
-                        </button>
-                      ))}
+              <div className="space-y-2">
+                <div className="max-h-48 space-y-2 overflow-y-auto pr-0.5">
+                  {animes.slice(0, 12).map((anime, aIdx) => (
+                    <div key={`${anime.source}-${aIdx}`} className="space-y-1">
+                      <p className="truncate text-[11.5px] font-medium text-white/80">
+                        <span className="mr-1.5 rounded bg-white/12 px-1.5 py-0.5 font-mono text-[10px] text-accent">
+                          {formatDanmakuSource(anime.source)}
+                        </span>
+                        {anime.title}
+                      </p>
+                      <div className="flex flex-wrap gap-1">
+                        {anime.episodes.slice(0, 24).map(ep => {
+                          const picked = pickedKeys.includes(ep.key);
+                          const isCurrent = matched?.key === ep.key.split("|")[0];
+                          const extra = ep.danmaku_count && ep.danmaku_count > 0
+                            ? ` · ${ep.danmaku_count >= 1000 ? `${(ep.danmaku_count / 1000).toFixed(1)}k` : ep.danmaku_count}`
+                            : ep.duration_sec && ep.duration_sec >= 60
+                              ? ` · ${Math.round(ep.duration_sec / 60)}m`
+                              : "";
+                          return (
+                            <button
+                              key={ep.key}
+                              type="button"
+                              aria-pressed={picked}
+                              onClick={() => togglePickedKey(ep.key)}
+                              className={`inline-flex max-w-[168px] items-center gap-1 truncate rounded-[7px] px-2 py-1 text-[11px] transition-colors ${picked ? "bg-accent font-medium text-accent-ink" : isCurrent ? "bg-accent/20 text-accent ring-1 ring-inset ring-accent/45" : "bg-white/8 text-white/80 hover:bg-white/16"}`}
+                              title={`${ep.title}${extra}`}
+                            >
+                              {picked && <CheckIcon size={10} weight="bold" className="shrink-0" />}
+                              <span className="truncate">{ep.title}{extra}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2">
+                  <span className="text-[11px] text-white/55">
+                    {pickedKeys.length > 0 ? `已选 ${pickedKeys.length}/4 个源` : "可多选最多 4 个源合并"}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {pickedKeys.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setPickedKeys([])}
+                        className="rounded-[7px] px-2 py-1 text-[11px] text-white/65 hover:bg-white/10 hover:text-white"
+                      >
+                        清空
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={pickedKeys.length === 0 || loading}
+                      onClick={() => {
+                        const target = pickedKeys.length > 1 ? pickedKeys : pickedKeys[0];
+                        if (!target) return;
+                        void onSelectEpisode(target);
+                        setPickedKeys([]);
+                        setSearchOpen(false);
+                      }}
+                      className="rounded-[7px] bg-accent px-2.5 py-1 text-[11px] font-medium text-accent-ink disabled:opacity-40"
+                    >
+                      {pickedKeys.length > 1 ? `合并加载 (${pickedKeys.length})` : "加载所选"}
+                    </button>
                   </div>
-                ))}
+                </div>
               </div>
             )}
           </div>

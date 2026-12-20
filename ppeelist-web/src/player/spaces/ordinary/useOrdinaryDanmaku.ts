@@ -150,17 +150,23 @@ export function useOrdinaryDanmaku({
   );
 
   const onSelectEpisode = useCallback(
-    async (key: string) => {
+    async (key: string | string[]) => {
       if (!remote) return;
+      const list = Array.isArray(key) ? key.filter(Boolean) : [key].filter(Boolean);
+      if (!list.length) return;
       setLoading(true);
       try {
-        const res = await remote.bind(key);
+        const res = await remote.bind(list.length > 1 ? list : list[0]);
         const loaded = res.comments ?? [];
         setRawComments(loaded);
         setMatched(res.matched ?? null);
         setHorrorMode(!!res.horror_mode);
         setAllHighEnergy(res.high_energy?.length ? res.high_energy : detectClientHighEnergy(loaded));
-        onNotice(`已切换弹幕：${res.matched?.episode_title || res.matched?.anime || "已绑定"}`);
+        onNotice(
+          list.length > 1
+            ? `已合并 ${list.length} 个弹幕源（共 ${loaded.length} 条）`
+            : `已切换弹幕：${res.matched?.episode_title || res.matched?.anime || "已绑定"}`,
+        );
       } catch {
         onNotice("切换弹幕源失败");
       } finally {

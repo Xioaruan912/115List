@@ -93,7 +93,7 @@ export interface DanmakuIntegration {
   allHighEnergyCount?: number;
   audioLimiterActive?: boolean;
   onSearch: (q: string) => Promise<DanmakuAnime[]>;
-  onSelectEpisode: (key: string) => Promise<void>;
+  onSelectEpisode: (key: string | string[]) => Promise<void>;
   onImportLocal: (file: File) => void;
   onSend?: (req: { text: string; m: 1 | 4 | 5; c: number }) => Promise<boolean>;
 }

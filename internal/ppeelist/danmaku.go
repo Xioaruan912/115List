@@ -122,11 +122,12 @@ type DanmakuIdentity struct {
 }
 
 type danmakuBinding struct {
-	Key          string `json:"key"`
-	Anime        string `json:"anime"`
-	EpisodeTitle string `json:"episode_title"`
-	Source       string `json:"source"`
-	UpdatedAt    int64  `json:"at"`
+	Key          string   `json:"key"`
+	Keys         []string `json:"keys,omitempty"`
+	Anime        string   `json:"anime"`
+	EpisodeTitle string   `json:"episode_title"`
+	Source       string   `json:"source"`
+	UpdatedAt    int64    `json:"at"`
 }
 
 type danmakuDiskCache struct {
@@ -581,7 +582,18 @@ func (s *DanmakuStore) MatchWithDuration(ctx context.Context, realPath string, p
 	s.mu.Lock()
 	bound, hasBinding := s.bindings[realPath]
 	s.mu.Unlock()
-	if hasBinding && bound.Key != "" {
+	if hasBinding && len(bound.Keys) > 1 {
+		items, meta, err := s.CommentsByKeys(ctx, realPath, bound.Keys, false)
+		if err == nil {
+			if meta.Anime == "" {
+				meta.Anime = bound.Anime
+			}
+			if meta.EpisodeTitle == "" {
+				meta.EpisodeTitle = bound.EpisodeTitle
+			}
+			return meta, items, nil
+		}
+	} else if hasBinding && bound.Key != "" {
 		items, meta, err := s.CommentsByKey(ctx, realPath, bound.Key, false)
 		if err == nil {
 			if meta.Anime == "" {
@@ -1020,6 +1032,10 @@ func (s *DanmakuStore) searchInternal(ctx context.Context, query string, tmdbID,
 		}
 		if includeUGC {
 			launch(8, func(c context.Context) ([]DanmakuAnime, error) {
+				longList, err := s.searchBiliUGCWithOptions(c, q, true)
+				if len(longList) > 0 {
+					return longList, err
+				}
 				return s.searchBiliUGC(c, q)
 			})
 		}
@@ -1141,6 +1157,104 @@ func (s *DanmakuStore) CommentsByKey(ctx context.Context, realPath, key string, 
 		Source:       provider,
 		Count:        len(merged),
 	}, nil
+}
+
+// CommentsByKeys fetches and merges up to 4 manually selected danmaku sources.
+func (s *DanmakuStore) CommentsByKeys(ctx context.Context, realPath string, keys []string, bind bool) ([]DanmakuItem, DanmakuMatch, error) {
+	seen := map[string]bool{}
+	var clean []string
+	for _, k := range keys {
+		k = strings.TrimSpace(k)
+		if k == "" || seen[k] {
+			continue
+		}
+		seen[k] = true
+		clean = append(clean, k)
+		if len(clean) >= 4 {
+			break
+		}
+	}
+	if len(clean) == 0 {
+		room := s.LoadRoom(realPath)
+		return room, DanmakuMatch{Count: len(room)}, errors.New("未选择弹幕源")
+	}
+	if len(clean) == 1 {
+		return s.CommentsByKey(ctx, realPath, clean[0], bind)
+	}
+	room := s.LoadRoom(realPath)
+	type part struct {
+		ext  []DanmakuItem
+		meta DanmakuMatch
+		err  error
+	}
+	parts := make([]part, len(clean))
+	var wg sync.WaitGroup
+	for i, k := range clean {
+		wg.Add(1)
+		go func(idx int, key string) {
+			defer wg.Done()
+			items, meta, err := s.CommentsByKey(ctx, realPath, key, false)
+			if err != nil {
+				parts[idx] = part{err: err}
+				return
+			}
+			ext := make([]DanmakuItem, 0, len(items))
+			for _, it := range items {
+				if it.Source != "room" {
+					ext = append(ext, it)
+				}
+			}
+			parts[idx] = part{ext: ext, meta: meta}
+		}(i, k)
+	}
+	wg.Wait()
+
+	var tracks [][]DanmakuItem
+	var sources []string
+	var usedKeys []string
+	var primary DanmakuMatch
+	var lastErr error
+	for i, p := range parts {
+		if p.err != nil {
+			lastErr = p.err
+			continue
+		}
+		if len(p.ext) == 0 {
+			continue
+		}
+		if len(tracks) == 0 {
+			primary = p.meta
+		}
+		tracks = append(tracks, p.ext)
+		if p.meta.Source != "" {
+			sources = append(sources, p.meta.Source)
+		}
+		usedKeys = append(usedKeys, clean[i])
+	}
+	if len(tracks) == 0 {
+		if lastErr != nil {
+			return room, DanmakuMatch{Count: len(room)}, lastErr
+		}
+		return room, DanmakuMatch{Count: len(room)}, errors.New("所选弹幕源均无弹幕")
+	}
+	merged := mergeMultiSourceDanmaku(tracks, room)
+	primary.Source = strings.Join(sources, "+")
+	primary.Count = len(merged)
+	if bind && realPath != "" {
+		s.mu.Lock()
+		s.bindings[realPath] = danmakuBinding{
+			Key:          usedKeys[0],
+			Keys:         usedKeys,
+			Anime:        primary.Anime,
+			EpisodeTitle: primary.EpisodeTitle,
+			Source:       primary.Source,
+			UpdatedAt:    time.Now().Unix(),
+		}
+		raw, _ := json.MarshalIndent(s.bindings, "", "  ")
+		s.mu.Unlock()
+		_ = writeAtomic(s.bindPath, raw)
+	}
+	return merged, primary, nil
 }
 
 func splitDanmakuKey(key string) (provider, id, anime, ep string) {
@@ -2221,15 +2335,22 @@ func (s *DanmakuStore) fetchBiliSegComments(ctx context.Context, cid string) ([]
 }
 
 func (s *DanmakuStore) fetchBiliComments(ctx context.Context, cid string) ([]DanmakuItem, error) {
-	if segItems, ok := s.fetchBiliSegComments(ctx, cid); ok {
+	segItems, segOK := s.fetchBiliSegComments(ctx, cid)
+	if segOK && len(segItems) >= 3000 {
 		return segItems, nil
 	}
+	// seg.so can be rate-limited after a few segments from datacenter IPs;
+	// list.so returns up to ~8,500+ comments across the full timeline in one request.
 	raw, err := s.biliGet(ctx, s.biliBase+"/x/v1/dm/list.so?oid="+url.QueryEscape(cid), "https://www.bilibili.com/")
-	if err != nil {
-		return nil, err
+	if err == nil {
+		if xmlItems, parseErr := parseBilibiliXML(decompressDanmakuBytes(raw), "bili"); parseErr == nil && len(xmlItems) > len(segItems) {
+			return xmlItems, nil
+		}
 	}
-	xmlBytes := decompressDanmakuBytes(raw)
-	return parseBilibiliXML(xmlBytes, "bili")
+	if segOK {
+		return segItems, nil
+	}
+	return nil, err
 }
 
 // --- Renren (人人美剧) Client ---

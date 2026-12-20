@@ -495,6 +495,17 @@ func TestJumpScareDetectionAndNotScareParser(t *testing.T) {
 	if len(detected) != 1 || detected[0].At > 102 || detected[0].At < 96 {
 		t.Fatalf("expected shifted spike around 98-100s (skipping intro <35s), got %+v", detected)
 	}
+
+	// Verify wheresthejump.com <p>00:14:29 <span class="spoilerdescription">...</span></p> parsing.
+	wtjHTML := `<div>
+		<p>00:14:29 <span class="spoilerdescription">– A bird flies into the window.</span></p>
+		<p><strong>01:27:58</strong> <span class="spoilerdescription">– Sudden arm grab in the corner.</span></p>
+		<p>01:53:22 <span class="spoilerdescription">– Annie rushes from the ceiling.</span></p>
+	</div>`
+	wtjMarkers := parseJumpScareHTML(strings.NewReader(wtjHTML), "wheresthejump")
+	if len(wtjMarkers) != 3 || wtjMarkers[0].At != 869 || wtjMarkers[1].Intensity != "major" || wtjMarkers[2].At != 6802 {
+		t.Fatalf("unexpected wheresthejump markers: %+v", wtjMarkers)
+	}
 }
 
 func TestBiliUGCPaddedMovieRecallAndTailTrim(t *testing.T) {

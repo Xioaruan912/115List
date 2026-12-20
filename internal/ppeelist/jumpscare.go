@@ -20,8 +20,9 @@ import (
 )
 
 const (
-	notScareHitTTL  = 30 * 24 * time.Hour
-	notScareMissTTL = 7 * 24 * time.Hour
+	notScareHitTTL       = 30 * 24 * time.Hour
+	notScareMissTTL      = 7 * 24 * time.Hour
+	jumpscareCacheVer    = 2
 )
 
 // HighEnergyMarker denotes a jump-scare or high-intensity moment along a video timeline.
@@ -33,6 +34,7 @@ type HighEnergyMarker struct {
 }
 
 type notScareCacheEntry struct {
+	Version int                `json:"v,omitempty"`
 	At      int64              `json:"at"`
 	Markers []HighEnergyMarker `json:"markers"`
 }
@@ -124,7 +126,7 @@ func parseClockToSeconds(match []string) (float64, bool) {
 	return float64(a*60 + b), true
 }
 
-func parseNotScareHTML(body io.Reader) []HighEnergyMarker {
+func parseJumpScareHTML(body io.Reader, source string) []HighEnergyMarker {
 	doc, err := goquery.NewDocumentFromReader(io.LimitReader(body, 2<<20))
 	if err != nil {
 		return nil
@@ -136,13 +138,14 @@ func parseNotScareHTML(body io.Reader) []HighEnergyMarker {
 			return
 		}
 		text := strings.TrimSpace(sel.Text())
-		if text == "" || len(text) > 400 {
+		if text == "" || len(text) > 900 {
 			return
 		}
-		m := reNotScareClock.FindStringSubmatch(text)
-		if m == nil {
+		loc := reNotScareClock.FindStringSubmatchIndex(text)
+		if loc == nil || loc[0] > 32 {
 			return
 		}
+		m := reNotScareClock.FindStringSubmatch(text[loc[0]:loc[1]])
 		sec, ok := parseClockToSeconds(m)
 		if !ok || sec <= 10 || sec > 6*3600 {
 			return
@@ -165,7 +168,7 @@ func parseNotScareHTML(body io.Reader) []HighEnergyMarker {
 		out = append(out, HighEnergyMarker{
 			At:        sec,
 			Intensity: intensity,
-			Source:    "notscare",
+			Source:    source,
 			Label:     label,
 		})
 	})
@@ -173,7 +176,12 @@ func parseNotScareHTML(body io.Reader) []HighEnergyMarker {
 	return out
 }
 
-// FetchNotScareMarkers fetches and caches movie jump-scare timestamps from notscare.me.
+func parseNotScareHTML(body io.Reader) []HighEnergyMarker {
+	return parseJumpScareHTML(body, "notscare")
+}
+
+// FetchNotScareMarkers fetches and caches movie jump-scare timestamps from
+// wheresthejump.com (primary) and notscare.me (fallback).
 func FetchNotScareMarkers(ctx context.Context, dataDir string, httpClient *http.Client, poster *Poster) []HighEnergyMarker {
 	if poster == nil || poster.Kind != "movie" || !IsHorrorOrThriller(poster) || poster.ID <= 0 || poster.Year <= 0 {
 		return nil
@@ -181,7 +189,7 @@ func FetchNotScareMarkers(ctx context.Context, dataDir string, httpClient *http.
 	cacheFile := DataDir(dataDir, "jumpscares", fmt.Sprintf("%d.json", poster.ID))
 	if raw, err := os.ReadFile(cacheFile); err == nil {
 		var cached notScareCacheEntry
-		if json.Unmarshal(raw, &cached) == nil && cached.At > 0 {
+		if json.Unmarshal(raw, &cached) == nil && cached.At > 0 && cached.Version >= jumpscareCacheVer {
 			ttl := notScareMissTTL
 			if len(cached.Markers) > 0 {
 				ttl = notScareHitTTL
@@ -196,34 +204,49 @@ func FetchNotScareMarkers(ctx context.Context, dataDir string, httpClient *http.
 		return nil
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 3500 * time.Millisecond}
+		httpClient = &http.Client{Timeout: 4500 * time.Millisecond}
+	}
+	type sourceSpec struct {
+		name string
+		url  func(slug string) string
+	}
+	sources := []sourceSpec{
+		{name: "wheresthejump", url: func(slug string) string { return "https://wheresthejump.com/jump-scares-in-" + slug + "/" }},
+		{name: "notscare", url: func(slug string) string { return "https://notscare.me/movies/jump-scares-in-" + slug }},
 	}
 	var markers []HighEnergyMarker
-	for _, slug := range slugs {
-		qCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
-		u := "https://notscare.me/movies/jump-scares-in-" + slug
-		req, err := http.NewRequestWithContext(qCtx, http.MethodGet, u, nil)
-		if err != nil {
-			cancel()
-			continue
-		}
-		req.Header.Set("User-Agent", danmakuDefaultUA)
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			cancel()
-			continue
-		}
-		if resp.StatusCode == http.StatusOK {
-			markers = parseNotScareHTML(resp.Body)
+	for _, src := range sources {
+		for _, slug := range slugs {
+			qCtx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
+			req, err := http.NewRequestWithContext(qCtx, http.MethodGet, src.url(slug), nil)
+			if err != nil {
+				cancel()
+				continue
+			}
+			req.Header.Set("User-Agent", danmakuDefaultUA)
+			resp, err := httpClient.Do(req)
+			if err != nil {
+				cancel()
+				continue
+			}
+			if resp.StatusCode == http.StatusOK {
+				markers = parseJumpScareHTML(resp.Body, src.name)
+				resp.Body.Close()
+				cancel()
+				if len(markers) > 0 {
+					break
+				}
+				continue
+			}
 			resp.Body.Close()
 			cancel()
+		}
+		if len(markers) > 0 {
 			break
 		}
-		resp.Body.Close()
-		cancel()
 	}
 	if err := os.MkdirAll(filepath.Dir(cacheFile), 0o700); err == nil {
-		entry := notScareCacheEntry{At: time.Now().Unix(), Markers: markers}
+		entry := notScareCacheEntry{Version: jumpscareCacheVer, At: time.Now().Unix(), Markers: markers}
 		if data, mErr := json.Marshal(entry); mErr == nil {
 			_ = writeAtomic(cacheFile, data)
 		}

@@ -28,12 +28,13 @@ func danmakuStore() *ppeelist.DanmakuStore {
 }
 
 type danmakuPathReq struct {
-	Path     string  `json:"path"`
-	Password string  `json:"password"`
-	Query    string  `json:"q"`
-	Key      string  `json:"key"`
-	Bind     bool    `json:"bind"`
-	Duration float64 `json:"duration"`
+	Path     string   `json:"path"`
+	Password string   `json:"password"`
+	Query    string   `json:"q"`
+	Key      string   `json:"key"`
+	Keys     []string `json:"keys"`
+	Bind     bool     `json:"bind"`
+	Duration float64  `json:"duration"`
 }
 
 type danmakuSendReq struct {
@@ -180,7 +181,16 @@ func PpeelistDanmakuComments(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 	poster := posters().CachedPosterForPath(realPath)
-	items, meta, err := danmakuStore().CommentsByKey(ctx, realPath, req.Key, req.Bind)
+	var (
+		items []ppeelist.DanmakuItem
+		meta  ppeelist.DanmakuMatch
+		err   error
+	)
+	if len(req.Keys) > 0 {
+		items, meta, err = danmakuStore().CommentsByKeys(ctx, realPath, req.Keys, req.Bind)
+	} else {
+		items, meta, err = danmakuStore().CommentsByKey(ctx, realPath, req.Key, req.Bind)
+	}
 	if err != nil {
 		common.ErrorResp(c, err, 502)
 		return

@@ -29,6 +29,8 @@ export interface DanmakuEpisode {
   key: string;
   title: string;
   episode?: number;
+  duration_sec?: number;
+  danmaku_count?: number;
 }
 
 export interface DanmakuAnime {
@@ -74,7 +76,7 @@ export const danmakuApi = {
     ),
   search: (path: string, password = "", q = "") =>
     post<{ animes: DanmakuAnime[] }>("/ppeelist/danmaku/search", { path, password, q }),
-  comments: (path: string, password = "", key: string, bind = true) =>
+  comments: (path: string, password = "", key: string, bind = true, keys?: string[]) =>
     post<{
       matched: DanmakuMatch;
       comments: DanmakuComment[];
@@ -82,7 +84,7 @@ export const danmakuApi = {
       high_energy?: HighEnergyMarker[];
     }>(
       "/ppeelist/danmaku/comments",
-      { path, password, key, bind },
+      keys && keys.length > 0 ? { path, password, keys, bind } : { path, password, key, bind },
     ),
   send: (req: { path: string; password?: string; t: number; m: number; c: number; text: string }) =>
     post<{ item: DanmakuComment }>("/ppeelist/danmaku/send", req),

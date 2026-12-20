@@ -26,6 +26,9 @@ export function remoteDanmaku(path: string, password: string, sensitive: boolean
   return {
     match: (signal: AbortSignal, duration?: number) => danmakuApi.match(path, password, signal, duration),
     search: (query: string) => danmakuApi.search(path, password, query.trim()),
-    bind: (key: string) => danmakuApi.comments(path, password, key, true),
+    bind: (key: string | string[]) =>
+      Array.isArray(key)
+        ? danmakuApi.comments(path, password, key[0] ?? "", true, key)
+        : danmakuApi.comments(path, password, key, true),
   };
 }
