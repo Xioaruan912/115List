@@ -54,9 +54,11 @@ func IsHorrorOrThriller(poster *Poster) bool {
 
 var (
 	reNotScareClock = regexp.MustCompile(`\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b`)
-	scareKeywords   = []string{
+	scareKeywords = []string{
 		"前方高能", "高能预警", "高能", "弹幕护体", "护体",
-		"吓死", "吓一跳", "闭眼", "静音", "护驾", "核能", "突脸", "回头杀",
+		"吓死", "吓一跳", "吓了我", "吓到", "吓哭",
+		"闭眼", "静音", "护驾", "核能", "突脸", "回头杀",
+		"头皮发麻", "注意前方", "快跑",
 	}
 )
 
@@ -264,13 +266,13 @@ func DetectDanmakuHighEnergy(items []DanmakuItem, isHorror bool) []HighEnergyMar
 	sort.Slice(events, func(i, j int) bool { return events[i].t < events[j].t })
 
 	minCount := 8
-	if isHorror && len(items) < 1200 {
+	if isHorror && len(items) < 2500 {
 		minCount = 3
 	} else if isHorror {
 		minCount = 5
 	}
 
-	const win = 10.0
+	const win = 12.0
 	const step = 2.0
 	var counts []int
 	for start := 0.0; start <= maxT; start += step {
@@ -319,6 +321,10 @@ func DetectDanmakuHighEnergy(items []DanmakuItem, isHorror bool) []HighEnergyMar
 			shift = 1.5
 		}
 		at := math.Max(0, sumT/float64(total)-shift)
+		// Skip opening-credits chatter ("弹幕护体", "有高能君吗") in the first 35s.
+		if at < 35 {
+			continue
+		}
 		peaks = append(peaks, peak{at: math.Round(at*10) / 10, score: total})
 	}
 	if len(peaks) == 0 {

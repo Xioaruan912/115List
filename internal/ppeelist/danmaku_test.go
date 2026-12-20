@@ -481,6 +481,10 @@ func TestJumpScareDetectionAndNotScareParser(t *testing.T) {
 	}
 
 	comments := []DanmakuItem{
+		{Time: 10, Text: "弹幕护体"},
+		{Time: 12, Text: "有高能君吗"},
+		{Time: 14, Text: "弹幕护体"},
+		{Time: 16, Text: "高能预警"},
 		{Time: 100, Text: "前方高能预警"},
 		{Time: 101, Text: "弹幕护体"},
 		{Time: 102, Text: "吓死我了"},
@@ -489,7 +493,7 @@ func TestJumpScareDetectionAndNotScareParser(t *testing.T) {
 	}
 	detected := DetectDanmakuHighEnergy(comments, true)
 	if len(detected) != 1 || detected[0].At > 102 || detected[0].At < 96 {
-		t.Fatalf("expected shifted spike around 98-100s, got %+v", detected)
+		t.Fatalf("expected shifted spike around 98-100s (skipping intro <35s), got %+v", detected)
 	}
 }
 
