@@ -57,10 +57,9 @@ func IsHorrorOrThriller(poster *Poster) bool {
 var (
 	reNotScareClock = regexp.MustCompile(`\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b`)
 	scareKeywords = []string{
-		"前方高能", "高能预警", "高能", "弹幕护体", "护体",
+		"前方高能", "高能预警", "弹幕护体",
 		"吓死", "吓一跳", "吓了我", "吓到", "吓哭",
-		"闭眼", "静音", "护驾", "核能", "突脸", "回头杀",
-		"头皮发麻", "注意前方", "快跑",
+		"核能", "突脸", "回头杀",
 	}
 )
 
@@ -301,10 +300,16 @@ func DetectDanmakuHighEnergy(items []DanmakuItem, isHorror bool) []HighEnergyMar
 	if isHorror && len(items) < 2500 {
 		minCount = 3
 	} else if isHorror {
-		minCount = 5
+		scaled := len(items) / 700
+		if scaled < 6 {
+			scaled = 6
+		}
+		minCount = scaled
+	} else if scaled := len(items) / 500; scaled > minCount {
+		minCount = scaled
 	}
 
-	const win = 12.0
+	const win = 10.0
 	const step = 2.0
 	var counts []int
 	for start := 0.0; start <= maxT; start += step {
@@ -411,6 +416,7 @@ func BuildHighEnergyTimeline(ctx context.Context, dataDir string, httpClient *ht
 		return nil
 	}
 	out := append([]HighEnergyMarker(nil), notScare...)
+	hasCurated := len(notScare) > 0
 	for _, dm := range fromDM {
 		near := false
 		for i := range out {
@@ -423,7 +429,9 @@ func BuildHighEnergyTimeline(ctx context.Context, dataDir string, httpClient *ht
 				break
 			}
 		}
-		if !near {
+		// When authoritative human-curated timestamps exist, only append extra
+		// danmaku markers if they represent an overwhelming consensus ("major").
+		if !near && (!hasCurated || dm.Intensity == "major") {
 			out = append(out, dm)
 		}
 	}

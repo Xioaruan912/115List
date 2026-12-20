@@ -996,15 +996,26 @@ func PpeelistVideoStoryboard(c *gin.Context) {
 	}
 	cloud, _ := storage.(ppeelist.CloudVideo)
 	clientIP := c.ClientIP()
-	reqHeader := c.Request.Header.Clone()
+	reqUA := strings.TrimSpace(c.GetHeader("User-Agent"))
+	if reqUA == "" {
+		reqUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	}
+	linkHdr := http.Header{"User-Agent": {reqUA}}
 	var directFn ppeelist.DirectLinkFn
 	if actual != "" {
 		directFn = func(ctx context.Context) (string, http.Header, error) {
-			link, _, err := op.Link(ctx, storage, actual, model.LinkArgs{IP: clientIP, Header: reqHeader})
+			link, _, err := op.Link(ctx, storage, actual, model.LinkArgs{IP: clientIP, Header: linkHdr})
 			if err != nil || link == nil || strings.TrimSpace(link.URL) == "" {
 				return "", nil, err
 			}
-			return link.URL, link.Header, nil
+			mergedHdr := http.Header{}
+			for k, vals := range link.Header {
+				mergedHdr[k] = append([]string(nil), vals...)
+			}
+			if mergedHdr.Get("User-Agent") == "" {
+				mergedHdr.Set("User-Agent", reqUA)
+			}
+			return link.URL, mergedHdr, nil
 		}
 	}
 	meta, pending := ppeelist.VideoStoryboards(flags.DataDir).WantWithDirect(sbKey, cloud, obj, directFn)

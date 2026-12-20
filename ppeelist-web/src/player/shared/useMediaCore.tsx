@@ -742,15 +742,27 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     return () => document.removeEventListener("visibilitychange", change);
   }, [space.kind]);
 
-  // Flush final position on unmount
+  // Flush final position on unmount, tab hide, or page close so last seconds are never lost
   const flushRef = useRef(space.flushOnUnmount);
   flushRef.current = space.flushOnUnmount;
   const incognitoRef = useRef(space.incognito);
   incognitoRef.current = space.incognito;
-  useLayoutEffect(() => () => {
-    const v = ref.current;
-    if (incognitoRef.current || !v || !(v.currentTime > 0) || outroTriggeredRef.current) return;
-    flushRef.current(path, v.currentTime, v.duration);
+  useLayoutEffect(() => {
+    const flushNow = () => {
+      const v = ref.current;
+      if (incognitoRef.current || !v || !(v.currentTime > 0) || outroTriggeredRef.current) return;
+      flushRef.current(path, v.currentTime, v.duration);
+    };
+    const onVisibility = () => {
+      if (document.hidden) flushNow();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flushNow);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flushNow);
+      flushNow();
+    };
   }, [path]);
 
   useEffect(() => {
@@ -1258,9 +1270,22 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     if (!v) return;
     const factor = computeHighEnergyDuckFactor(audioLimiterActive, time, highEnergyMarkers);
     const target = Math.max(0, Math.min(1, volume * factor));
-    if (Math.abs(v.volume - target) > 0.005) {
+    const startVol = v.volume;
+    if (Math.abs(startVol - target) <= 0.005) return;
+    if (typeof requestAnimationFrame !== "function") {
       v.volume = target;
+      return;
     }
+    let raf = 0;
+    const started = performance.now();
+    const dur = target < startVol ? 160 : 320;
+    const step = (now: number) => {
+      const t = Math.min(1, (now - started) / dur);
+      v.volume = Math.max(0, Math.min(1, startVol + (target - startVol) * t));
+      if (t < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
   }, [audioLimiterActive, highEnergyMarkers, time, volume, url]);
 
   return {

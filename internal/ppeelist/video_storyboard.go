@@ -10,6 +10,7 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -312,9 +313,7 @@ func (s *VideoStoryboardStore) build(ctx context.Context, job vsbJob) error {
 		if err == nil || job.direct == nil {
 			return err
 		}
-		if !errors.Is(err, errNoTranscode) {
-			return err
-		}
+		log.Printf("[storyboard] cloud build fallback to direct key=%s err=%v", job.key[:min(12, len(job.key))], err)
 	}
 	if job.direct != nil {
 		return s.buildDirect(ctx, job)
@@ -386,12 +385,22 @@ func (s *VideoStoryboardStore) buildCloud(ctx context.Context, job vsbJob) error
 	return writeSpriteMeta(outDir, job.key, total, false, sbFullCols, "sprite.jpg", combined)
 }
 
+func extractFFmpegUA(h http.Header) string {
+	if ua := strings.TrimSpace(h.Get("User-Agent")); ua != "" {
+		return ua
+	}
+	return danmakuDefaultUA
+}
+
 func formatFFmpegHeaders(h http.Header) string {
 	if len(h) == 0 {
 		return ""
 	}
 	var b strings.Builder
 	for k, vals := range h {
+		if strings.EqualFold(k, "User-Agent") {
+			continue
+		}
 		for _, v := range vals {
 			k = strings.TrimSpace(k)
 			v = strings.TrimSpace(v)
@@ -407,10 +416,10 @@ func formatFFmpegHeaders(h http.Header) string {
 	return b.String()
 }
 
-func probeDirectDuration(ctx context.Context, rawURL, hdrStr string) (float64, error) {
-	pCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+func probeDirectDuration(ctx context.Context, rawURL, ua, hdrStr string) (float64, error) {
+	pCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	args := []string{"-v", "error"}
+	args := []string{"-v", "error", "-user_agent", ua}
 	if hdrStr != "" {
 		args = append(args, "-headers", hdrStr)
 	}
@@ -426,7 +435,7 @@ func probeDirectDuration(ctx context.Context, rawURL, hdrStr string) (float64, e
 	return dur, nil
 }
 
-func fetchDirectFrames(ctx context.Context, rawURL, hdrStr string, times []float64) []extractedFrame {
+func fetchDirectFrames(ctx context.Context, rawURL, ua, hdrStr string, times []float64) []extractedFrame {
 	if len(times) == 0 {
 		return nil
 	}
@@ -453,7 +462,7 @@ func fetchDirectFrames(ctx context.Context, rawURL, hdrStr string, times []float
 			}
 			fCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
-			args := []string{"-hide_banner", "-loglevel", "error"}
+			args := []string{"-hide_banner", "-loglevel", "error", "-user_agent", ua}
 			if hdrStr != "" {
 				args = append(args, "-headers", hdrStr)
 			}
@@ -485,11 +494,14 @@ func fetchDirectFrames(ctx context.Context, rawURL, hdrStr string, times []float
 func (s *VideoStoryboardStore) buildDirect(ctx context.Context, job vsbJob) error {
 	rawURL, hdrs, err := job.direct(ctx)
 	if err != nil || strings.TrimSpace(rawURL) == "" {
+		log.Printf("[storyboard] direct link failed key=%s err=%v", job.key[:min(12, len(job.key))], err)
 		return errors.New("direct video link unavailable")
 	}
+	ua := extractFFmpegUA(hdrs)
 	hdrStr := formatFFmpegHeaders(hdrs)
-	total, err := probeDirectDuration(ctx, rawURL, hdrStr)
+	total, err := probeDirectDuration(ctx, rawURL, ua, hdrStr)
 	if err != nil || total <= 1 {
+		log.Printf("[storyboard] direct ffprobe failed key=%s err=%v", job.key[:min(12, len(job.key))], err)
 		return errors.New("direct video duration probe failed")
 	}
 	want := sbTargetTotal
@@ -521,8 +533,9 @@ func (s *VideoStoryboardStore) buildDirect(ctx context.Context, job vsbJob) erro
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
 		return err
 	}
-	stage1Frames := fetchDirectFrames(ctx, rawURL, hdrStr, anchorTimes)
+	stage1Frames := fetchDirectFrames(ctx, rawURL, ua, hdrStr, anchorTimes)
 	if len(stage1Frames) == 0 {
+		log.Printf("[storyboard] direct stage1 extracted 0 frames key=%s dur=%.1f", job.key[:min(12, len(job.key))], total)
 		return errors.New("direct preview frames unavailable")
 	}
 	if err := writeSpriteMeta(outDir, job.key, total, len(restTimes) > 0, sbCoarseCols, "sprite_coarse.jpg", stage1Frames); err != nil {
@@ -531,7 +544,7 @@ func (s *VideoStoryboardStore) buildDirect(ctx context.Context, job vsbJob) erro
 	if len(restTimes) == 0 {
 		return writeSpriteMeta(outDir, job.key, total, false, sbFullCols, "sprite.jpg", stage1Frames)
 	}
-	stage2Extra := fetchDirectFrames(ctx, rawURL, hdrStr, restTimes)
+	stage2Extra := fetchDirectFrames(ctx, rawURL, ua, hdrStr, restTimes)
 	combined := append(stage1Frames, stage2Extra...)
 	sort.Slice(combined, func(i, j int) bool { return combined[i].at < combined[j].at })
 	return writeSpriteMeta(outDir, job.key, total, false, sbFullCols, "sprite.jpg", combined)

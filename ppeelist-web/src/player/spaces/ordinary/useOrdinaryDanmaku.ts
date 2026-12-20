@@ -45,6 +45,7 @@ export function useOrdinaryDanmaku({
   const [delay, setDelay] = useState<number>(() => loadDanmakuDelay(path));
   const [duration, setDuration] = useState(0);
   const durationRef = useRef(0);
+  const matchedPathRef = useRef("");
 
   const updateDuration = useCallback((dur: number) => {
     if (Number.isFinite(dur) && dur > 0) {
@@ -54,6 +55,7 @@ export function useOrdinaryDanmaku({
   }, []);
 
   useEffect(() => {
+    matchedPathRef.current = "";
     setRawComments([]);
     setMatched(null);
     setHorrorMode(false);
@@ -66,7 +68,7 @@ export function useOrdinaryDanmaku({
       setLoading(false);
       return;
     }
-    if (rawComments.length > 0) {
+    if (matchedPathRef.current === path) {
       setLoading(false);
       return;
     }
@@ -74,6 +76,7 @@ export function useOrdinaryDanmaku({
 
     const ctrl = new AbortController();
     if (sidecarXmlUrl) {
+      matchedPathRef.current = path;
       setLoading(true);
       void fetch(sidecarXmlUrl, { signal: ctrl.signal })
         .then(r => (r.ok ? r.text() : ""))
@@ -83,14 +86,20 @@ export function useOrdinaryDanmaku({
           setRawComments(parsed);
           setAllHighEnergy(detectClientHighEnergy(parsed));
         })
-        .catch(() => undefined)
+        .catch(() => {
+          if (!ctrl.signal.aborted) matchedPathRef.current = "";
+        })
         .finally(() => {
           if (!ctrl.signal.aborted) setLoading(false);
         });
-      return () => ctrl.abort();
+      return () => {
+        ctrl.abort();
+        if (matchedPathRef.current === path) matchedPathRef.current = "";
+      };
     }
 
     if (!remote) return;
+    matchedPathRef.current = path;
     setLoading(true);
     const durHint = durationRef.current > 0 ? durationRef.current : undefined;
     void remote.match(ctrl.signal, durHint)
@@ -102,12 +111,16 @@ export function useOrdinaryDanmaku({
         setHorrorMode(!!res.horror_mode);
         setAllHighEnergy(res.high_energy?.length ? res.high_energy : detectClientHighEnergy(loaded));
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!ctrl.signal.aborted) matchedPathRef.current = "";
+      })
       .finally(() => {
         if (!ctrl.signal.aborted) setLoading(false);
       });
-    return () => ctrl.abort();
-  }, [path, remote, sidecarXmlUrl, cloudReady, prefs.enabled, rawComments.length]);
+    return () => {
+      ctrl.abort();
+    };
+  }, [path, remote, sidecarXmlUrl, cloudReady, prefs.enabled]);
 
   const comments = useMemo(() => {
     if (!prefs.enabled || !prefs.danmakuShield || !allHighEnergy.length) {

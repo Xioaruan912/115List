@@ -82,6 +82,11 @@ export function useKeyboardShortcuts(
         opts.onCloseContextMenu?.();
         return;
       }
+      if (key === "escape" && (c.speedMenu || c.qualityMenu || c.subMenu || c.danmakuMenu || c.toolsMenu || c.volumeMenu || c.transcriptOpen)) {
+        handled();
+        c.closeAllMenus();
+        return;
+      }
       if (c.locked) {
         handled();
         if (key === "escape") { c.setLocked(false); c.setLockHint(false); c.setNotice("已解锁屏幕"); }

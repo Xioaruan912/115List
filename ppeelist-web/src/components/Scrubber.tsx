@@ -1,4 +1,4 @@
-import {useRef,useState,type PointerEvent as ReactPointerEvent} from "react";
+import {useMemo,useRef,useState,type PointerEvent as ReactPointerEvent} from "react";
 import {AnimatePresence,motion} from "motion/react";
 import type {AdultBookmark} from "../api/adult";
 import type {HighEnergyMarker} from "../api/danmaku";
@@ -51,6 +51,57 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, segments 
   const heatmapClipId = "dm-hm-clip";
   const loopStart = loopRange?.a !== null && loopRange?.a !== undefined && duration > 0 ? Math.min(100, Math.max(0, (loopRange.a / duration) * 100)) : null;
   const loopEnd = loopRange?.b !== null && loopRange?.b !== undefined && duration > 0 ? Math.min(100, Math.max(0, (loopRange.b / duration) * 100)) : null;
+  const highEnergyTicks = useMemo(() => {
+    if (duration <= 0 || !highEnergy.length) return null;
+    return highEnergy.map((m, idx) => {
+      if (m.at <= 0 || m.at >= duration) return null;
+      const left = Math.min(100, Math.max(0, (m.at / duration) * 100));
+      const major = m.intensity === "major";
+      return (
+        <span
+          key={`${m.source}-${m.at}-${idx}`}
+          title={`${m.label || "高能预警"} ${formatClock(m.at)}`}
+          aria-hidden
+          style={{ left: `${left}%` }}
+          className={`pointer-events-none absolute top-1/2 z-[1] -translate-x-1/2 -translate-y-1/2 rounded-full ring-1 ring-black/65 ${major ? "h-3 w-[3px] bg-[#ff6b57]" : "h-2.5 w-[2.5px] bg-[#ffb347]"}`}
+        />
+      );
+    });
+  }, [duration, highEnergy]);
+  const segmentTicks = useMemo(() => {
+    if (duration <= 0 || !segments.length) return null;
+    return segments.map(seg => {
+      if (seg.at <= 0 || seg.at >= duration) return null;
+      const left = Math.min(100, Math.max(0, (seg.at / duration) * 100));
+      return (
+        <span
+          key={`${seg.label}-${seg.at}`}
+          title={`${seg.label} ${formatClock(seg.at)}`}
+          aria-hidden
+          style={{ left: `${left}%` }}
+          className="pointer-events-none absolute top-1/2 z-[1] h-2.5 w-[2px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80 ring-1 ring-black/65"
+        />
+      );
+    });
+  }, [duration, segments]);
+  const bookmarkTicks = useMemo(() => {
+    if (duration <= 0 || !bookmarks.length) return null;
+    return bookmarks.map(bm => {
+      const left = Math.min(100, Math.max(0, (bm.at / duration) * 100));
+      return (
+        <button
+          key={bm.at}
+          type="button"
+          title={`跳转书签 ${bm.label || formatClock(bm.at)}`}
+          aria-label={`跳转书签 ${bm.label || formatClock(bm.at)}`}
+          onPointerDown={e => e.stopPropagation()}
+          onClick={e => { e.stopPropagation(); onSeek(bm.at); }}
+          style={{ left: `${left}%` }}
+          className="absolute top-1/2 z-[1] size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white ring-2 ring-black/60 transition-transform hover:scale-150 hover:bg-accent"
+        />
+      );
+    });
+  }, [duration, bookmarks, onSeek]);
   return (
     <div
       ref={track}
@@ -127,49 +178,10 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, segments 
         <span className="pointer-events-none absolute top-1/2 z-[1] h-3 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow" style={{ left: `${loopEnd}%` }} />
       )}
       {/* High-energy jump-scare ticks */}
-      {duration > 0 && highEnergy.map((m, idx) => {
-        if (m.at <= 0 || m.at >= duration) return null;
-        const left = Math.min(100, Math.max(0, (m.at / duration) * 100));
-        const major = m.intensity === "major";
-        return (
-          <span
-            key={`${m.source}-${m.at}-${idx}`}
-            title={`${m.label || "高能预警"} ${formatClock(m.at)}`}
-            aria-hidden
-            style={{ left: `${left}%` }}
-            className={`pointer-events-none absolute top-1/2 z-[1] -translate-x-1/2 -translate-y-1/2 rounded-full ring-1 ring-black/65 ${major ? "h-3 w-[3px] bg-[#ff6b57]" : "h-2.5 w-[2.5px] bg-[#ffb347]"}`}
-          />
-        );
-      })}
+      {highEnergyTicks}
       {/* Saved bookmark ticks */}
-      {duration > 0 && segments.map(seg => {
-        if (seg.at <= 0 || seg.at >= duration) return null;
-        const left = Math.min(100, Math.max(0, (seg.at / duration) * 100));
-        return (
-          <span
-            key={`${seg.label}-${seg.at}`}
-            title={`${seg.label} ${formatClock(seg.at)}`}
-            aria-hidden
-            style={{ left: `${left}%` }}
-            className="pointer-events-none absolute top-1/2 z-[1] h-2.5 w-[2px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80 ring-1 ring-black/65"
-          />
-        );
-      })}
-      {duration > 0 && bookmarks.map(bm => {
-        const left = Math.min(100, Math.max(0, (bm.at / duration) * 100));
-        return (
-          <button
-            key={bm.at}
-            type="button"
-            title={`跳转书签 ${bm.label || formatClock(bm.at)}`}
-            aria-label={`跳转书签 ${bm.label || formatClock(bm.at)}`}
-            onPointerDown={e => e.stopPropagation()}
-            onClick={e => { e.stopPropagation(); onSeek(bm.at); }}
-            style={{ left: `${left}%` }}
-            className="absolute top-1/2 z-[1] size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white ring-2 ring-black/60 transition-transform hover:scale-150 hover:bg-accent"
-          />
-        );
-      })}
+      {segmentTicks}
+      {bookmarkTicks}
       {duration > 0 && (
         <span className={`pointer-events-none absolute top-1/2 player-head size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent shadow-[0_0_0_4px_rgb(196_236_92/0.25)] transition-transform duration-200 ${drag !== null ? "scale-115" : "scale-0 group-hover/scrub:scale-100"}`}
           style={{ left: `${shown * 100}%` }} />
