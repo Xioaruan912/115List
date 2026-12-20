@@ -20,9 +20,9 @@ import (
 )
 
 const (
-	notScareHitTTL       = 30 * 24 * time.Hour
-	notScareMissTTL      = 7 * 24 * time.Hour
-	jumpscareCacheVer    = 2
+	notScareHitTTL    = 30 * 24 * time.Hour
+	notScareMissTTL   = 7 * 24 * time.Hour
+	jumpscareCacheVer = 3
 )
 
 // HighEnergyMarker denotes a jump-scare or high-intensity moment along a video timeline.
@@ -215,15 +215,18 @@ func FetchNotScareMarkers(ctx context.Context, dataDir string, httpClient *http.
 		{name: "notscare", url: func(slug string) string { return "https://notscare.me/movies/jump-scares-in-" + slug }},
 	}
 	var markers []HighEnergyMarker
+	authoritativeMiss := false
 	for _, src := range sources {
 		for _, slug := range slugs {
-			qCtx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
+			qCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			req, err := http.NewRequestWithContext(qCtx, http.MethodGet, src.url(slug), nil)
 			if err != nil {
 				cancel()
 				continue
 			}
 			req.Header.Set("User-Agent", danmakuDefaultUA)
+			req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+			req.Header.Set("Accept-Language", "en-US,en;q=0.9")
 			resp, err := httpClient.Do(req)
 			if err != nil {
 				cancel()
@@ -236,7 +239,11 @@ func FetchNotScareMarkers(ctx context.Context, dataDir string, httpClient *http.
 				if len(markers) > 0 {
 					break
 				}
+				authoritativeMiss = true
 				continue
+			}
+			if resp.StatusCode == http.StatusNotFound {
+				authoritativeMiss = true
 			}
 			resp.Body.Close()
 			cancel()
@@ -245,10 +252,12 @@ func FetchNotScareMarkers(ctx context.Context, dataDir string, httpClient *http.
 			break
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(cacheFile), 0o700); err == nil {
-		entry := notScareCacheEntry{Version: jumpscareCacheVer, At: time.Now().Unix(), Markers: markers}
-		if data, mErr := json.Marshal(entry); mErr == nil {
-			_ = writeAtomic(cacheFile, data)
+	if len(markers) > 0 || authoritativeMiss {
+		if err := os.MkdirAll(filepath.Dir(cacheFile), 0o700); err == nil {
+			entry := notScareCacheEntry{Version: jumpscareCacheVer, At: time.Now().Unix(), Markers: markers}
+			if data, mErr := json.Marshal(entry); mErr == nil {
+				_ = writeAtomic(cacheFile, data)
+			}
 		}
 	}
 	return markers

@@ -120,6 +120,7 @@ func PpeelistDanmakuMatch(c *gin.Context) {
 	if highEnergy == nil {
 		highEnergy = []ppeelist.HighEnergyMarker{}
 	}
+	log.Infof("[danmaku] high_energy title=%q horror=%v markers=%d", id.Title, horrorMode, len(highEnergy))
 	common.SuccessResp(c, gin.H{
 		"enabled":     true,
 		"matched":     meta,
@@ -203,6 +204,7 @@ func PpeelistDanmakuComments(c *gin.Context) {
 	if highEnergy == nil {
 		highEnergy = []ppeelist.HighEnergyMarker{}
 	}
+	log.Infof("[danmaku] comments source=%s anime=%q count=%d horror=%v markers=%d", meta.Source, meta.Anime, len(items), horrorMode, len(highEnergy))
 	common.SuccessResp(c, gin.H{
 		"matched":     meta,
 		"comments":    items,

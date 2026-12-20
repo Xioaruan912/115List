@@ -2335,22 +2335,28 @@ func (s *DanmakuStore) fetchBiliSegComments(ctx context.Context, cid string) ([]
 }
 
 func (s *DanmakuStore) fetchBiliComments(ctx context.Context, cid string) ([]DanmakuItem, error) {
-	segItems, segOK := s.fetchBiliSegComments(ctx, cid)
-	if segOK && len(segItems) >= 3000 {
-		return segItems, nil
-	}
-	// seg.so can be rate-limited after a few segments from datacenter IPs;
-	// list.so returns up to ~8,500+ comments across the full timeline in one request.
-	raw, err := s.biliGet(ctx, s.biliBase+"/x/v1/dm/list.so?oid="+url.QueryEscape(cid), "https://www.bilibili.com/")
-	if err == nil {
-		if xmlItems, parseErr := parseBilibiliXML(decompressDanmakuBytes(raw), "bili"); parseErr == nil && len(xmlItems) > len(segItems) {
-			return xmlItems, nil
+	// Fetch single-request full XML first (~8,500+ comments in one request) to avoid
+	// triggering Bilibili per-IP rate limits with 20+ concurrent seg.so requests.
+	raw, xmlErr := s.biliGet(ctx, s.biliBase+"/x/v1/dm/list.so?oid="+url.QueryEscape(cid), "https://www.bilibili.com/")
+	var xmlItems []DanmakuItem
+	if xmlErr == nil {
+		if parsed, parseErr := parseBilibiliXML(decompressDanmakuBytes(raw), "bili"); parseErr == nil {
+			xmlItems = parsed
 		}
 	}
-	if segOK {
+	if len(xmlItems) >= 500 {
+		return xmlItems, nil
+	}
+	if segItems, segOK := s.fetchBiliSegComments(ctx, cid); segOK && len(segItems) > len(xmlItems) {
 		return segItems, nil
 	}
-	return nil, err
+	if len(xmlItems) > 0 {
+		return xmlItems, nil
+	}
+	if xmlErr != nil {
+		return nil, xmlErr
+	}
+	return nil, nil
 }
 
 // --- Renren (人人美剧) Client ---
