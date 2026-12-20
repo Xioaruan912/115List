@@ -1,7 +1,7 @@
 import type { ReactNode, RefObject } from "react";
 import type { AdultBookmark } from "../../api/adult";
 import type { CloudQuality, CloudVideo } from "../../api/fs";
-import type { DanmakuAnime, DanmakuComment, DanmakuMatch } from "../../api/danmaku";
+import type { DanmakuAnime, DanmakuComment, DanmakuMatch, HighEnergyMarker } from "../../api/danmaku";
 import type { DanmakuHeatmap } from "../../lib/danmaku";
 import type { DanmakuPrefs, PreviewFrame } from "../../lib/playerPrefs";
 import type { SessionMeta } from "../../hooks/useMediaSession";
@@ -83,10 +83,15 @@ export interface DanmakuIntegration {
   delay: number;
   onDelay: (sec: number) => void;
   comments: DanmakuComment[];
+  rawCount?: number;
   matched: DanmakuMatch | null;
   loading: boolean;
   heatmap: DanmakuHeatmap | null;
   privateMode: boolean;
+  horrorMode?: boolean;
+  highEnergy?: HighEnergyMarker[];
+  allHighEnergyCount?: number;
+  audioLimiterActive?: boolean;
   onSearch: (q: string) => Promise<DanmakuAnime[]>;
   onSelectEpisode: (key: string) => Promise<void>;
   onImportLocal: (file: File) => void;

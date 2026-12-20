@@ -322,6 +322,9 @@ export interface DanmakuPrefs {
   blockBottom: boolean;
   blockColor: boolean;
   blockWords: string[];
+  highEnergyWarn: boolean;
+  danmakuShield: boolean;
+  audioLimiter: boolean;
 }
 
 export const DEFAULT_DANMAKU_PREFS: DanmakuPrefs = {
@@ -337,6 +340,9 @@ export const DEFAULT_DANMAKU_PREFS: DanmakuPrefs = {
   blockBottom: false,
   blockColor: false,
   blockWords: [],
+  highEnergyWarn: true,
+  danmakuShield: false,
+  audioLimiter: false,
 };
 
 export function loadDanmakuPrefs(): DanmakuPrefs {
@@ -360,6 +366,9 @@ export function loadDanmakuPrefs(): DanmakuPrefs {
       blockBottom: !!raw.blockBottom,
       blockColor: !!raw.blockColor,
       blockWords: Array.isArray(raw.blockWords) ? raw.blockWords.filter((w): w is string => typeof w === "string" && !!w.trim()).slice(0, 30) : [],
+      highEnergyWarn: raw.highEnergyWarn !== false,
+      danmakuShield: !!raw.danmakuShield,
+      audioLimiter: !!raw.audioLimiter,
     };
   } catch {
     return { ...DEFAULT_DANMAKU_PREFS, blockWords: [] };

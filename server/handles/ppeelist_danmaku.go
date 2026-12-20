@@ -28,11 +28,12 @@ func danmakuStore() *ppeelist.DanmakuStore {
 }
 
 type danmakuPathReq struct {
-	Path     string `json:"path"`
-	Password string `json:"password"`
-	Query    string `json:"q"`
-	Key      string `json:"key"`
-	Bind     bool   `json:"bind"`
+	Path     string  `json:"path"`
+	Password string  `json:"password"`
+	Query    string  `json:"q"`
+	Key      string  `json:"key"`
+	Bind     bool    `json:"bind"`
+	Duration float64 `json:"duration"`
 }
 
 type danmakuSendReq struct {
@@ -102,7 +103,7 @@ func PpeelistDanmakuMatch(c *gin.Context) {
 	defer cancel()
 	poster := posters().CachedPosterForPath(realPath)
 	id := ppeelist.ParseDanmakuIdentity(realPath, poster)
-	meta, items, err := store.Match(ctx, realPath, poster)
+	meta, items, err := store.MatchWithDuration(ctx, realPath, poster, req.Duration)
 	if err != nil {
 		log.Warnf("[danmaku] match title=%q S%02dE%02d movie=%v -> source=%s anime=%q ep=%q count=%d err=%v",
 			id.Title, id.Season, id.Episode, id.IsMovie, meta.Source, meta.Anime, meta.EpisodeTitle, len(items), err)
@@ -113,10 +114,17 @@ func PpeelistDanmakuMatch(c *gin.Context) {
 	if items == nil {
 		items = []ppeelist.DanmakuItem{}
 	}
+	horrorMode := ppeelist.IsHorrorOrThriller(poster)
+	highEnergy := ppeelist.BuildHighEnergyTimeline(ctx, flags.DataDir, nil, poster, items)
+	if highEnergy == nil {
+		highEnergy = []ppeelist.HighEnergyMarker{}
+	}
 	common.SuccessResp(c, gin.H{
-		"enabled":  true,
-		"matched":  meta,
-		"comments": items,
+		"enabled":     true,
+		"matched":     meta,
+		"comments":    items,
+		"horror_mode": horrorMode,
+		"high_energy": highEnergy,
 	})
 }
 
@@ -171,6 +179,7 @@ func PpeelistDanmakuComments(c *gin.Context) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
+	poster := posters().CachedPosterForPath(realPath)
 	items, meta, err := danmakuStore().CommentsByKey(ctx, realPath, req.Key, req.Bind)
 	if err != nil {
 		common.ErrorResp(c, err, 502)
@@ -179,9 +188,16 @@ func PpeelistDanmakuComments(c *gin.Context) {
 	if items == nil {
 		items = []ppeelist.DanmakuItem{}
 	}
+	horrorMode := ppeelist.IsHorrorOrThriller(poster)
+	highEnergy := ppeelist.BuildHighEnergyTimeline(ctx, flags.DataDir, nil, poster, items)
+	if highEnergy == nil {
+		highEnergy = []ppeelist.HighEnergyMarker{}
+	}
 	common.SuccessResp(c, gin.H{
-		"matched":  meta,
-		"comments": items,
+		"matched":     meta,
+		"comments":    items,
+		"horror_mode": horrorMode,
+		"high_energy": highEnergy,
 	})
 }
 

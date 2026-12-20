@@ -1,7 +1,7 @@
 import { remoteDanmaku } from "../../../media/services/danmakuQuery";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { danmakuApi, type DanmakuComment, type DanmakuMatch } from "../../../api/danmaku";
-import { computeDanmakuHeatmap, parseDanmakuFile } from "../../../lib/danmaku";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { danmakuApi, type DanmakuComment, type DanmakuMatch, type HighEnergyMarker } from "../../../api/danmaku";
+import { buildShieldDanmaku, computeDanmakuHeatmap, detectClientHighEnergy, parseDanmakuFile } from "../../../lib/danmaku";
 import {
   loadDanmakuDelay,
   loadDanmakuPrefs,
@@ -37,15 +37,27 @@ export function useOrdinaryDanmaku({
 } {
   const remote = useMemo(() => remoteDanmaku(path, password ?? "", sensitiveMedia), [path, password, sensitiveMedia]);
   const [prefs, setPrefs] = useState<DanmakuPrefs>(() => loadDanmakuPrefs());
-  const [comments, setComments] = useState<DanmakuComment[]>([]);
+  const [rawComments, setRawComments] = useState<DanmakuComment[]>([]);
   const [matched, setMatched] = useState<DanmakuMatch | null>(null);
+  const [horrorMode, setHorrorMode] = useState(false);
+  const [allHighEnergy, setAllHighEnergy] = useState<HighEnergyMarker[]>([]);
   const [loading, setLoading] = useState(false);
   const [delay, setDelay] = useState<number>(() => loadDanmakuDelay(path));
   const [duration, setDuration] = useState(0);
+  const durationRef = useRef(0);
+
+  const updateDuration = useCallback((dur: number) => {
+    if (Number.isFinite(dur) && dur > 0) {
+      durationRef.current = dur;
+    }
+    setDuration(dur);
+  }, []);
 
   useEffect(() => {
-    setComments([]);
+    setRawComments([]);
     setMatched(null);
+    setHorrorMode(false);
+    setAllHighEnergy([]);
     setDelay(loadDanmakuDelay(path));
   }, [path]);
 
@@ -54,7 +66,7 @@ export function useOrdinaryDanmaku({
       setLoading(false);
       return;
     }
-    if (comments.length > 0) {
+    if (rawComments.length > 0) {
       setLoading(false);
       return;
     }
@@ -67,7 +79,9 @@ export function useOrdinaryDanmaku({
         .then(r => (r.ok ? r.text() : ""))
         .then(xml => {
           if (ctrl.signal.aborted || !xml) return;
-          setComments(parseDanmakuFile(xml, "sidecar.xml"));
+          const parsed = parseDanmakuFile(xml, "sidecar.xml");
+          setRawComments(parsed);
+          setAllHighEnergy(detectClientHighEnergy(parsed));
         })
         .catch(() => undefined)
         .finally(() => {
@@ -78,22 +92,38 @@ export function useOrdinaryDanmaku({
 
     if (!remote) return;
     setLoading(true);
-    void remote.match(ctrl.signal)
+    const durHint = durationRef.current > 0 ? durationRef.current : undefined;
+    void remote.match(ctrl.signal, durHint)
       .then(res => {
         if (ctrl.signal.aborted || !res.enabled || res.private) return;
-        setComments(res.comments ?? []);
+        const loaded = res.comments ?? [];
+        setRawComments(loaded);
         setMatched(res.matched ?? null);
+        setHorrorMode(!!res.horror_mode);
+        setAllHighEnergy(res.high_energy?.length ? res.high_energy : detectClientHighEnergy(loaded));
       })
       .catch(() => undefined)
       .finally(() => {
         if (!ctrl.signal.aborted) setLoading(false);
       });
     return () => ctrl.abort();
-  }, [path, remote, sidecarXmlUrl, cloudReady, prefs.enabled, comments.length]);
+  }, [path, remote, sidecarXmlUrl, cloudReady, prefs.enabled, rawComments.length]);
+
+  const comments = useMemo(() => {
+    if (!prefs.enabled || !prefs.danmakuShield || !allHighEnergy.length) {
+      return rawComments;
+    }
+    return [...rawComments, ...buildShieldDanmaku(allHighEnergy)].sort((a, b) => a.t - b.t);
+  }, [prefs.enabled, prefs.danmakuShield, allHighEnergy, rawComments]);
 
   const heatmap = useMemo(
-    () => (prefs.enabled ? computeDanmakuHeatmap(comments, duration) : null),
-    [prefs.enabled, comments, duration],
+    () => (prefs.enabled ? computeDanmakuHeatmap(rawComments, duration) : null),
+    [prefs.enabled, rawComments, duration],
+  );
+
+  const visibleHighEnergy = useMemo(
+    () => (prefs.highEnergyWarn ? allHighEnergy : []),
+    [prefs.highEnergyWarn, allHighEnergy],
   );
 
   const onPrefs = useCallback((next: DanmakuPrefs) => {
@@ -125,8 +155,11 @@ export function useOrdinaryDanmaku({
       setLoading(true);
       try {
         const res = await remote.bind(key);
-        setComments(res.comments ?? []);
+        const loaded = res.comments ?? [];
+        setRawComments(loaded);
         setMatched(res.matched ?? null);
+        setHorrorMode(!!res.horror_mode);
+        setAllHighEnergy(res.high_energy?.length ? res.high_energy : detectClientHighEnergy(loaded));
         onNotice(`已切换弹幕：${res.matched?.episode_title || res.matched?.anime || "已绑定"}`);
       } catch {
         onNotice("切换弹幕源失败");
@@ -151,7 +184,8 @@ export function useOrdinaryDanmaku({
             onNotice("未在文件中识别到有效弹幕");
             return;
           }
-          setComments(parsed);
+          setRawComments(parsed);
+          setAllHighEnergy(detectClientHighEnergy(parsed));
           setMatched({
             key: "local:" + file.name,
             anime: file.name,
@@ -180,7 +214,7 @@ export function useOrdinaryDanmaku({
           text: req.text,
         });
         const item: DanmakuComment = { ...res.item, self: true };
-        setComments(prev => [...prev, item].sort((a, b) => a.t - b.t));
+        setRawComments(prev => [...prev, item].sort((a, b) => a.t - b.t));
         if (!prefs.enabled) {
           onPrefs({ ...prefs, enabled: true });
         }
@@ -200,15 +234,20 @@ export function useOrdinaryDanmaku({
     delay,
     onDelay,
     comments,
+    rawCount: rawComments.length,
     matched,
     loading,
     heatmap,
     privateMode: sensitiveMedia,
+    horrorMode,
+    highEnergy: visibleHighEnergy,
+    allHighEnergyCount: allHighEnergy.length,
+    audioLimiterActive: !sensitiveMedia && prefs.audioLimiter,
     onSearch,
     onSelectEpisode,
     onImportLocal,
     onSend: !sensitiveMedia ? onSend : undefined,
     toggleEnabled,
-    updateDuration: setDuration,
+    updateDuration,
   };
 }

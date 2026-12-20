@@ -1,18 +1,20 @@
 import {useRef,useState,type PointerEvent as ReactPointerEvent} from "react";
 import {AnimatePresence,motion} from "motion/react";
 import type {AdultBookmark} from "../api/adult";
+import type {HighEnergyMarker} from "../api/danmaku";
 import type {DanmakuHeatmap} from "../lib/danmaku";
 import {nearestPreviewFrame,type PreviewFrame} from "../lib/playerPrefs";
 import {formatClock} from "../lib/progress";
 import {PreviewThumb} from "./SceneStrip";
 
-export function Scrubber({ video, time, duration, buffered, bookmarks, segments = [], previewFrames = [], heatmap = null, loopRange, rotated = false, enableWheelSeek = false, onWheelSeek, onSeek, onScrub, onPreview }: {
+export function Scrubber({ video, time, duration, buffered, bookmarks, segments = [], highEnergy = [], previewFrames = [], heatmap = null, loopRange, rotated = false, enableWheelSeek = false, onWheelSeek, onSeek, onScrub, onPreview }: {
   video: HTMLVideoElement | null;
   time: number;
   duration: number;
   buffered: [number, number][];
   bookmarks: AdultBookmark[];
   segments?: Array<{ at: number; label: string }>;
+  highEnergy?: HighEnergyMarker[];
   previewFrames?: PreviewFrame[];
   heatmap?: DanmakuHeatmap | null;
   loopRange?: { a: number | null; b: number | null };
@@ -42,6 +44,9 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, segments 
     : false;
   const hoverSegment = tip !== null && duration > 0 && segments.length > 0
     ? segments.find(seg => Math.abs(seg.at - hoverTarget) <= Math.max(4, duration * 0.015))
+    : undefined;
+  const hoverMarker = tip !== null && duration > 0 && highEnergy.length > 0
+    ? highEnergy.find(m => Math.abs(m.at - hoverTarget) <= Math.max(6, duration * 0.015))
     : undefined;
   const heatmapClipId = "dm-hm-clip";
   const loopStart = loopRange?.a !== null && loopRange?.a !== undefined && duration > 0 ? Math.min(100, Math.max(0, (loopRange.a / duration) * 100)) : null;
@@ -121,6 +126,21 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, segments 
       {loopEnd !== null && (
         <span className="pointer-events-none absolute top-1/2 z-[1] h-3 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow" style={{ left: `${loopEnd}%` }} />
       )}
+      {/* High-energy jump-scare ticks */}
+      {duration > 0 && highEnergy.map((m, idx) => {
+        if (m.at <= 0 || m.at >= duration) return null;
+        const left = Math.min(100, Math.max(0, (m.at / duration) * 100));
+        const major = m.intensity === "major";
+        return (
+          <span
+            key={`${m.source}-${m.at}-${idx}`}
+            title={`${m.label || "高能预警"} ${formatClock(m.at)}`}
+            aria-hidden
+            style={{ left: `${left}%` }}
+            className={`pointer-events-none absolute top-1/2 z-[1] -translate-x-1/2 -translate-y-1/2 rounded-full ring-1 ring-black/65 ${major ? "h-3 w-[3px] bg-[#ff6b57]" : "h-2.5 w-[2.5px] bg-[#ffb347]"}`}
+          />
+        );
+      })}
       {/* Saved bookmark ticks */}
       {duration > 0 && segments.map(seg => {
         if (seg.at <= 0 || seg.at >= duration) return null;
@@ -169,7 +189,13 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, segments 
               <div className="mt-1 flex items-center justify-center gap-1.5">
                 <span className="font-mono text-[11px] font-medium text-white tabular">{formatClock(hoverTarget)}</span>
                 {hoverSegment && <span className="rounded bg-white/15 px-1.5 py-px font-sans text-[10px] font-medium text-white/95">{hoverSegment.label}</span>}
-                {peakAtHover && <span className="rounded bg-accent px-1 py-px text-[9.5px] font-semibold text-accent-ink">高能</span>}
+                {hoverMarker ? (
+                  <span className={`rounded px-1.5 py-px font-sans text-[10px] font-semibold text-[#141518] ${hoverMarker.intensity === "major" ? "bg-[#ff6b57]" : "bg-[#ffb347]"}`}>
+                    {hoverMarker.intensity === "major" ? "强高能" : "高能预警"}
+                  </span>
+                ) : peakAtHover ? (
+                  <span className="rounded bg-accent px-1 py-px text-[9.5px] font-semibold text-accent-ink">高能</span>
+                ) : null}
               </div>
             </motion.div>
           ) : (
@@ -177,7 +203,13 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, segments 
               style={{ left: `${Math.min(95, Math.max(5, tip * 100))}%` }} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.12 }}>
               {formatClock(hoverTarget)}
               {hoverSegment && <span className="rounded bg-white/15 px-1.5 py-px font-sans text-[10px] font-medium text-white/95">{hoverSegment.label}</span>}
-              {peakAtHover && <span className="rounded bg-accent px-1 py-px text-[9.5px] font-semibold text-accent-ink">高能</span>}
+              {hoverMarker ? (
+                <span className={`rounded px-1.5 py-px font-sans text-[10px] font-semibold text-[#141518] ${hoverMarker.intensity === "major" ? "bg-[#ff6b57]" : "bg-[#ffb347]"}`}>
+                  {hoverMarker.intensity === "major" ? "强高能" : "高能预警"}
+                </span>
+              ) : peakAtHover ? (
+                <span className="rounded bg-accent px-1 py-px text-[9.5px] font-semibold text-accent-ink">高能</span>
+              ) : null}
             </motion.span>
           )
         )}

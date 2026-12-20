@@ -1,4 +1,4 @@
-import type { DanmakuComment } from "../api/danmaku";
+import type { DanmakuComment, HighEnergyMarker } from "../api/danmaku";
 import type { DanmakuPrefs } from "./playerPrefs";
 
 export interface RenderDanmaku {
@@ -209,4 +209,78 @@ export function computeDanmakuHeatmap(raw: DanmakuComment[], duration: number, b
   line += ` L ${last[0]} ${last[1]}`;
   const fillPath = `${line} L ${w} ${h} L 0 ${h} Z`;
   return { values, fillPath, linePath: line, peak };
+}
+
+const SCARE_KEYWORDS = [
+  "前方高能", "高能预警", "高能", "弹幕护体", "护体",
+  "吓死", "吓一跳", "闭眼", "静音", "护驾", "核能", "突脸", "回头杀",
+];
+
+/** Lightweight client-side jump-scare peak detector for locally imported danmaku files. */
+export function detectClientHighEnergy(comments: DanmakuComment[]): HighEnergyMarker[] {
+  if (!comments.length) return [];
+  const hits: Array<{ t: number; ahead: boolean }> = [];
+  let maxT = 0;
+  for (const c of comments) {
+    if (c.t > maxT) maxT = c.t;
+    if (SCARE_KEYWORDS.some(kw => c.text.includes(kw))) {
+      hits.push({ t: c.t, ahead: c.text.includes("前方") || c.text.includes("预警") });
+    }
+  }
+  if (!hits.length || maxT <= 0) return [];
+  hits.sort((a, b) => a.t - b.t);
+  const minCount = comments.length < 1200 ? 3 : 5;
+  const peaks: Array<{ at: number; score: number }> = [];
+  for (let start = 0; start <= maxT; start += 2) {
+    const winHits = hits.filter(h => h.t >= start && h.t < start + 10);
+    if (winHits.length < minCount) continue;
+    const aheadCount = winHits.filter(h => h.ahead).length;
+    const shift = aheadCount * 2 >= winHits.length ? 1.5 : 3.0;
+    const mean = winHits.reduce((sum, h) => sum + h.t, 0) / winHits.length;
+    peaks.push({ at: Math.max(0, Math.round((mean - shift) * 10) / 10), score: winHits.length });
+  }
+  peaks.sort((a, b) => b.score - a.score);
+  const merged: Array<{ at: number; score: number }> = [];
+  for (const p of peaks) {
+    if (merged.some(m => Math.abs(m.at - p.at) < 20)) continue;
+    merged.push(p);
+    if (merged.length >= 18) break;
+  }
+  merged.sort((a, b) => a.at - b.at);
+  return merged.map(m => ({
+    at: m.at,
+    intensity: m.score >= minCount * 2 ? "major" : "minor",
+    source: "danmaku",
+    label: m.score >= minCount * 2 ? "强高能" : "高能预警",
+  }));
+}
+
+const SHIELD_PHRASES = [
+  "前方高能 弹幕护体",
+  "护体屏风已展开",
+  "别怕 弹幕陪你看",
+  "深呼吸 马上过去",
+  "高能预警 注意音量",
+  "一起捂眼 弹幕护体",
+];
+
+/** Generates virtual client-only protective shield danmaku around high-energy moments. */
+export function buildShieldDanmaku(markers: HighEnergyMarker[]): DanmakuComment[] {
+  if (!markers.length) return [];
+  const out: DanmakuComment[] = [];
+  for (const m of markers) {
+    const count = m.intensity === "major" ? 10 : 6;
+    for (let i = 0; i < count; i++) {
+      const offset = -2.8 + (i / Math.max(1, count - 1)) * 6.3;
+      const t = Math.max(0, Math.round((m.at + offset) * 10) / 10);
+      out.push({
+        t,
+        m: i % 4 === 0 ? 5 : 1,
+        c: i % 2 === 0 ? 0xc4ec5c : 0xffe599,
+        text: SHIELD_PHRASES[(i + Math.round(m.at)) % SHIELD_PHRASES.length],
+        src: "shield",
+      });
+    }
+  }
+  return out;
 }

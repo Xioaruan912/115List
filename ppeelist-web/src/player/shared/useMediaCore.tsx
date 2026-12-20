@@ -17,6 +17,7 @@ import {
 import { formatClock } from "../../lib/progress";
 import { decodeSubtitle, rememberSubtitleTrack, rememberedSubtitleTrack, setSubtitlesOff, shiftSubtitleContent, subtitlesOff, takePreferred, type SubtitleTrack } from "../../lib/subtitles";
 import type { AudioTrackOption, Phase, SleepMode, Source, SpaceAdapter, VideoPlayerProps } from "./types";
+import { syncVideoScreamLimiter } from "./videoAudioGraph";
 
 export function externalPlayers(url: string, subUrl?: string, title?: string): { label: string; href: string }[] {
   return buildExternalPlayers({ streamUrl: url, subUrl, title }).filter(p => p.kind !== "connector");
@@ -1221,6 +1222,11 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     setNotice,
     getTime: () => ref.current?.currentTime ?? time,
   });
+
+  const audioLimiterActive = !!space.danmaku?.audioLimiterActive;
+  useEffect(() => {
+    syncVideoScreamLimiter(ref.current, audioLimiterActive);
+  }, [url, playing, audioLimiterActive]);
 
   return {
     root, dock, ref, clock,

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { ArrowClockwiseIcon, CaretLeftIcon, FastForwardIcon, LockOpenIcon, MoonIcon, PauseIcon, PlayIcon, SunDimIcon, SunIcon, XIcon } from "@phosphor-icons/react";
+import { ArrowClockwiseIcon, CaretLeftIcon, FastForwardIcon, LockOpenIcon, MoonIcon, PauseIcon, PlayIcon, ShieldCheckIcon, SunDimIcon, SunIcon, WarningIcon, XIcon } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { PreviewThumb } from "../../components/SceneStrip";
 import { ShortPreview } from "../../components/ShortPreview";
@@ -10,6 +10,7 @@ import { nearestPreviewFrame, type PreviewFrame } from "../../lib/playerPrefs";
 import { formatClock } from "../../lib/progress";
 import { watched } from "../../lib/progress";
 import type { CloudQuality, CloudVideo } from "../../api/fs";
+import type { HighEnergyMarker } from "../../api/danmaku";
 import type { Phase, SleepMode, Source } from "./types";
 
 export function IconButton({ label, onClick, children, active = false }: { label: string; onClick: () => void; children: ReactNode; active?: boolean }) {
@@ -512,6 +513,76 @@ export function EpisodeDrawer({
             })}
           </div>
         </motion.aside>
+      )}
+    </AnimatePresence>
+  );
+}
+
+/** Non-intrusive jump-scare countdown pill displayed in ordinary space before high-energy moments. */
+export function HighEnergyWarningPill({
+  show,
+  time,
+  markers,
+  shieldEnabled,
+  onEnableShield,
+  onSkip,
+}: {
+  show: boolean;
+  time: number;
+  markers: HighEnergyMarker[];
+  shieldEnabled: boolean;
+  onEnableShield: () => void;
+  onSkip: (targetSec: number) => void;
+}) {
+  const active = show
+    ? markers.find(m => time >= m.at - 5.5 && time <= m.at + 0.8)
+    : undefined;
+  const remain = active ? Math.max(0, Math.ceil(active.at - time)) : 0;
+  return (
+    <AnimatePresence>
+      {active && (
+        <motion.div
+          key={`he-${active.at}`}
+          role="status"
+          data-testid="high-energy-pill"
+          initial={{ opacity: 0, y: -10, scale: 0.96 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: -8, scale: 0.96 }}
+          transition={spring.snappy}
+          className="absolute left-1/2 top-14 z-[6] flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full bg-[#141518]/88 px-3.5 py-2 text-[12.5px] text-white backdrop-blur-xl sm:top-16"
+          style={{
+            boxShadow: active.intensity === "major"
+              ? "inset 0 0 0 1px rgb(255 107 87 / 0.55), 0 14px 32px -10px rgb(0 0 0 / 0.78)"
+              : "inset 0 0 0 1px rgb(255 179 71 / 0.5), 0 14px 32px -10px rgb(0 0 0 / 0.78)",
+          }}
+          onClick={e => e.stopPropagation()}
+        >
+          <WarningIcon
+            size={15}
+            weight="fill"
+            className={active.intensity === "major" ? "shrink-0 text-[#ff6b57]" : "shrink-0 text-[#ffb347]"}
+          />
+          <span className="font-medium tabular">
+            {remain > 0 ? `前方 ${remain}s 高能预警` : (active.intensity === "major" ? "强高能片段" : "高能片段")}
+          </span>
+          {!shieldEnabled && (
+            <button
+              type="button"
+              onClick={onEnableShield}
+              className="inline-flex h-7 items-center gap-1 rounded-full bg-white/12 px-2.5 text-[11.5px] font-medium text-accent transition-colors hover:bg-white/20"
+            >
+              <ShieldCheckIcon size={13} weight="fill" />
+              开启护体
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onSkip(active.at + 4)}
+            className="inline-flex h-7 items-center rounded-full bg-accent px-2.5 text-[11.5px] font-semibold text-accent-ink transition-opacity hover:opacity-90"
+          >
+            跳过
+          </button>
+        </motion.div>
       )}
     </AnimatePresence>
   );

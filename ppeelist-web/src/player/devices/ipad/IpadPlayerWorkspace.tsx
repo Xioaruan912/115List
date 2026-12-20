@@ -4,7 +4,7 @@ import { DanmakuLayer } from "../../../components/Danmaku";
 import { SubtitleLayer, TranscriptDrawer } from "../../../components/Subtitles";
 import "../../../styles/playback.css";
 import {
-  BrightnessHud, BufferingCapsule, EpisodeDrawer, Flash, FullscreenTopBar, HoldSpeedBadge, LockShield, MicroProgressLine, PausedPlayOrbit, PlaybackErrorCard, SeekPreviewHud, SkipIntroOutroPills, SkipRipple, TopToastPills,
+  BrightnessHud, BufferingCapsule, EpisodeDrawer, Flash, FullscreenTopBar, HighEnergyWarningPill, HoldSpeedBadge, LockShield, MicroProgressLine, PausedPlayOrbit, PlaybackErrorCard, SeekPreviewHud, SkipIntroOutroPills, SkipRipple, TopToastPills,
 } from "../../shared/Overlays";
 import { TouchStage } from "../../shared/TouchStage";
 import { bestCloud, useMediaCore } from "../../shared/useMediaCore";
@@ -165,6 +165,17 @@ export function IpadPlayerWorkspace({
       <BrightnessHud brightnessHud={touchBrightness.brightnessHud} />
 
       <HoldSpeedBadge hold2x={core.hold2x} holdArrow3x={core.holdArrow3x} speed={core.speed} />
+
+      {space.danmaku && (
+        <HighEnergyWarningPill
+          show={!hidePills && !core.locked && core.phase === "ready" && !!space.danmaku.prefs.highEnergyWarn}
+          time={core.time}
+          markers={space.danmaku.highEnergy ?? []}
+          shieldEnabled={space.danmaku.prefs.danmakuShield}
+          onEnableShield={() => space.danmaku!.onPrefs({ ...space.danmaku!.prefs, enabled: true, danmakuShield: true })}
+          onSkip={target => core.seekTo(target)}
+        />
+      )}
 
       <BufferingCapsule
         show={showBuffering}

@@ -451,6 +451,10 @@ export function DanmakuSendBox({ disabled, onSend, compact = false }: {
 }
 
 function formatDanmakuSource(src?: string): string {
+  if (!src) return "";
+  if (src.includes("+")) {
+    return src.split("+").map(part => formatDanmakuSource(part.trim())).filter(Boolean).join(" + ");
+  }
   switch (src) {
     case "bili": return "B站";
     case "bili_ugc":
@@ -464,7 +468,8 @@ function formatDanmakuSource(src?: string): string {
     case "local_api": return "聚合源";
     case "local": return "本地文件";
     case "room": return "家庭弹幕";
-    default: return src || "";
+    case "shield": return "护体弹幕";
+    default: return src;
   }
 }
 
@@ -481,6 +486,8 @@ export function DanmakuMenu({
   privateMode,
   loading,
   mobileSheet,
+  horrorMode = false,
+  highEnergyCount = 0,
   onSearch,
   onSelectEpisode,
   onImportLocal,
@@ -497,6 +504,8 @@ export function DanmakuMenu({
   privateMode: boolean;
   loading: boolean;
   mobileSheet: boolean;
+  horrorMode?: boolean;
+  highEnergyCount?: number;
   onSearch: (q: string) => Promise<DanmakuAnime[]>;
   onSelectEpisode: (key: string) => Promise<void>;
   onImportLocal: (file: File) => void;
@@ -725,6 +734,36 @@ export function DanmakuMenu({
           {([["low", "精简"], ["medium", "适中"], ["high", "热闹"], ["all", "不限"]] as [DanmakuDensity, string][]).map(([val, label]) => (
             <button key={val} type="button" onClick={() => onPrefs({ ...prefs, density: val })}
               className={`rounded-full px-2 py-0.5 transition-colors ${prefs.density === val ? "bg-accent font-medium text-accent-ink" : "text-white/75 hover:text-white"}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* High-energy warning & protection */}
+      <div className={`space-y-1.5 rounded-[10px] border px-2 py-2 ${horrorMode || highEnergyCount > 0 ? "border-[#ff6b57]/35 bg-[#ff6b57]/[0.06]" : "border-white/10 bg-white/[0.03]"}`}>
+        <div className="flex items-center justify-between gap-2 px-0.5">
+          <span className="text-[12px] font-medium text-white/90">高能预警与护体</span>
+          {highEnergyCount > 0 ? (
+            <span className="font-mono text-[11px] text-[#ffb347] tabular">已识别 {highEnergyCount} 处高能点</span>
+          ) : horrorMode ? (
+            <span className="text-[11px] text-[#ff6b57]">恐怖/惊悚保护</span>
+          ) : null}
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {([
+            ["highEnergyWarn", "高能预警", prefs.highEnergyWarn],
+            ["danmakuShield", "弹幕护体", prefs.danmakuShield],
+            ["audioLimiter", "护耳压限", prefs.audioLimiter],
+          ] as const).map(([key, label, active]) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={active}
+              onClick={() => onPrefs({ ...prefs, [key]: !active })}
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] transition-colors ${active ? "bg-[#ff6b57]/20 text-[#ffb347] ring-1 ring-inset ring-[#ff6b57]/45" : "bg-white/8 text-white/75 hover:bg-white/14"}`}
+            >
+              {active && <CheckIcon size={11} weight="bold" />}
               {label}
             </button>
           ))}

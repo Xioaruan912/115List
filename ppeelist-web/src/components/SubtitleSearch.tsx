@@ -393,35 +393,41 @@ export function SubtitleSearch({
           {results.data && !results.data.items.some(result => result.id > 0) && <p className="py-10 text-center text-[13.5px] text-muted">没有找到，换个关键词试试</p>}
           <ul className="divide-y divide-line">
             {results.data?.items.filter(result => result.id > 0).sort((a,b)=>season?0:subtitleFit(activeVideoName,b)-subtitleFit(activeVideoName,a)).map(result => (
-              <li key={result.id} className="flex items-center gap-2 py-2.5 max-sm:-mx-1 max-sm:px-1 sm:rounded-[10px] sm:px-2 hover:bg-[var(--hover)]">
-                <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" disabled={busy} onClick={event => { lastResult.current = event.currentTarget; setShowAll(false); setReport(null); setChosen(result); }}>
-                  <span className="min-w-0 flex-1">
-                    <span className="line-clamp-2 [overflow-wrap:anywhere] text-[14px] font-medium">{result.name}</span>
-                    {result.video && result.video !== result.name && <span className="block truncate text-[12px] text-faint">{result.video}</span>}
-                  </span>
-                  <span className="flex max-w-[40%] flex-col items-end break-all gap-1 text-xs text-muted">
-                    <span className="flex flex-wrap justify-end gap-1">
-                      {result.provider && <span className="rounded-[6px] bg-accent-soft px-1.5 py-0.5 font-medium text-accent-text">{result.provider}</span>}
-                      {result.lang && <span className="rounded-[6px] px-1.5 py-0.5 hairline">{result.lang}</span>}
-                      {result.type && <span className="rounded-[6px] px-1.5 py-0.5 font-mono hairline">{result.type}</span>}
-                    </span>
-                    {!season && <span className="text-accent-text">匹配 {subtitleFit(activeVideoName,result)} 分</span>}
+              <li key={result.id} className="flex items-center gap-3 py-3 max-sm:-mx-1 max-sm:px-1 sm:rounded-[10px] sm:px-2 hover:bg-[var(--hover)]">
+                <button type="button" className="min-w-0 flex-1 text-left" disabled={busy} onClick={event => { lastResult.current = event.currentTarget; setShowAll(false); setReport(null); setChosen(result); }}>
+                  <span className="line-clamp-2 [overflow-wrap:anywhere] text-[14px] font-medium leading-snug">{result.name}</span>
+                  {result.video && result.video !== result.name && <span className="mt-0.5 block truncate text-[12px] text-faint">{result.video}</span>}
+                  <span className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted">
+                    {result.provider && <span className="rounded-[6px] bg-accent-soft px-1.5 py-0.5 font-medium text-accent-text">{result.provider}</span>}
+                    {result.lang && <span className="rounded-[6px] px-1.5 py-0.5 hairline">{result.lang}</span>}
+                    {result.type && <span className="rounded-[6px] px-1.5 py-0.5 font-mono hairline">{result.type}</span>}
+                    {!season && <span className="text-accent-text tabular">匹配 {subtitleFit(activeVideoName,result)} 分</span>}
                     {result.score ? <span className="inline-flex items-center gap-0.5 tabular"><StarIcon size={10} weight="fill" className="text-accent-text" />{result.score}</span> : null}
                   </span>
                 </button>
-                {!season && result.direct_file && writable ? (
-                  <button
-                    type="button"
-                    disabled={busy || !listing.isSuccess}
-                    className="btn btn-primary h-9 shrink-0 px-3 text-[12.5px]"
-                    onClick={() => void save(result, { name: result.direct_file! })}
-                  >
-                    <ArrowDownIcon size={13} />
-                    {saving === result.direct_file ? "保存中…" : "保存"}
-                  </button>
-                ) : (
-                  <CaretRightIcon size={15} className="shrink-0 text-muted" aria-hidden />
-                )}
+                <span className="flex shrink-0 items-center justify-end">
+                  {!season && result.direct_file && writable ? (
+                    <button
+                      type="button"
+                      disabled={busy || !listing.isSuccess}
+                      className="btn btn-primary h-9 px-3 text-[12.5px]"
+                      onClick={() => void save(result, { name: result.direct_file! })}
+                    >
+                      <ArrowDownIcon size={13} />
+                      {saving === result.direct_file ? "保存中…" : "保存"}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label={`查看 ${result.name}`}
+                      disabled={busy}
+                      className="grid size-9 place-items-center rounded-[10px] text-muted hover:bg-[var(--hover)] hover:text-ink"
+                      onClick={event => { lastResult.current = event.currentTarget; setShowAll(false); setReport(null); setChosen(result); }}
+                    >
+                      <CaretRightIcon size={16} aria-hidden />
+                    </button>
+                  )}
+                </span>
               </li>
             ))}
           </ul>

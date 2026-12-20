@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -304,5 +305,190 @@ func TestMultiPlatformRenrenAnd360KanBiliAndIqiyiAndFallback(t *testing.T) {
 	)
 	if err != nil || metaIqiyi.Source != "iqiyi" || len(itemsIqiyi) != 1 || itemsIqiyi[0].Text != "爱奇艺沙丘2弹幕" {
 		t.Fatalf("expected iQiyi zlib match, got meta=%+v items=%+v err=%v", metaIqiyi, itemsIqiyi, err)
+	}
+}
+
+func encodeTestProtoVarint(v uint64) []byte {
+	var buf [binary.MaxVarintLen64]byte
+	n := binary.PutUvarint(buf[:], v)
+	return buf[:n]
+}
+
+func encodeTestDanmakuElem(ms uint64, mode uint64, color uint64, text string) []byte {
+	var elem bytes.Buffer
+	elem.Write(encodeTestProtoVarint((2 << 3) | 0))
+	elem.Write(encodeTestProtoVarint(ms))
+	elem.Write(encodeTestProtoVarint((3 << 3) | 0))
+	elem.Write(encodeTestProtoVarint(mode))
+	elem.Write(encodeTestProtoVarint((5 << 3) | 0))
+	elem.Write(encodeTestProtoVarint(color))
+	elem.Write(encodeTestProtoVarint((7 << 3) | 2))
+	elem.Write(encodeTestProtoVarint(uint64(len(text))))
+	elem.WriteString(text)
+	var out bytes.Buffer
+	out.Write(encodeTestProtoVarint((1 << 3) | 2))
+	out.Write(encodeTestProtoVarint(uint64(elem.Len())))
+	out.Write(elem.Bytes())
+	return out.Bytes()
+}
+
+func TestBiliSegProtobufAndMultiSourceMergeAndUGCFallback(t *testing.T) {
+	seg1 := append(encodeTestDanmakuElem(10500, 1, 0xFFFFFF, "高能预警"), encodeTestDanmakuElem(20000, 5, 0xFF0000, "顶部弹幕")...)
+	seg2 := encodeTestDanmakuElem(370000, 1, 0xC4EC5C, "第二段弹幕")
+
+	parsed := parseBiliSegProtobuf(seg1)
+	if len(parsed) != 2 || parsed[0].Time != 10.5 || parsed[1].Mode != 5 || parsed[1].Color != 0xFF0000 {
+		t.Fatalf("unexpected protobuf parse: %+v", parsed)
+	}
+
+	var iqiyiZ bytes.Buffer
+	zw := zlib.NewWriter(&iqiyiZ)
+	_, _ = zw.Write([]byte(`<?xml version="1.0"?><danmu><data><entry><list><bulletInfo><content>高能预警</content><showTime>11</showTime><color>ffffff</color><position>0</position></bulletInfo><bulletInfo><content>爱奇艺独有弹幕</content><showTime>25</showTime><color>ffffff</color><position>0</position></bulletInfo></list></entry></data></danmu>`))
+	_ = zw.Close()
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/x/frontend/finger/spi":
+			_, _ = w.Write([]byte(`{"data":{"b_3":"b3","b_4":"b4"}}`))
+		case r.URL.Path == "/index":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"longData": map[string]any{"rows": []map[string]any{
+					{"titleTxt": "恐怖测试片", "playlinks": map[string]string{"bilibili1": "https://www.bilibili.com/bangumi/play/ep12345"}},
+				}}},
+			})
+		case r.URL.Path == "/pgc/view/web/season":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"result": map[string]any{
+					"title":    "恐怖测试片",
+					"episodes": []map[string]any{{"id": 12345, "cid": 556677, "title": "正片"}},
+				},
+			})
+		case r.URL.Path == "/x/v2/dm/web/seg.so":
+			switch r.URL.Query().Get("segment_index") {
+			case "1":
+				_, _ = w.Write(seg1)
+			case "2":
+				_, _ = w.Write(seg2)
+			default:
+				http.NotFound(w, r)
+			}
+		case r.URL.Path == "/portal/lw/search/homePageV3":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"templates": []map[string]any{{
+					"albumInfo": map[string]any{"title": "恐怖测试片", "qipuId": 1904040912269601, "siteId": "iqiyi"},
+				}}},
+			})
+		case r.URL.Path == "/bullet/96/01/1904040912269601_300_1.z":
+			_, _ = w.Write(iqiyiZ.Bytes())
+		case r.URL.Path == "/x/web-interface/search/type" || r.URL.Path == "/x/web-interface/wbi/search/type":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"result": []map[string]any{
+					{"bvid": "BV1RECAP", "title": "5分钟解说恐怖测试片", "duration": "120:00"},
+					{"bvid": "BV1FULL", "title": "恐怖测试片 完整版", "duration": "120:10"},
+				}},
+			})
+		case r.URL.Path == "/x/player/pagelist":
+			if r.URL.Query().Get("bvid") == "BV1FULL" {
+				_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"cid": 889900}}})
+				return
+			}
+			t.Fatalf("must reject recap video BV1RECAP")
+		case r.URL.Path == "/x/v2/dm/web/seg.so" && r.URL.Query().Get("oid") == "889900":
+			_, _ = w.Write(encodeTestDanmakuElem(50000, 1, 0xFFFFFF, "UGC独有全片弹幕"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+
+	// Note: go's switch hits the first /x/v2/dm/web/seg.so case above, so handle oid 889900 cleanly via separate server for UGC test.
+	ugcTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/x/frontend/finger/spi":
+			_, _ = w.Write([]byte(`{"data":{"b_3":"b3","b_4":"b4"}}`))
+		case r.URL.Path == "/x/web-interface/search/type" || r.URL.Path == "/x/web-interface/wbi/search/type":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{"result": []map[string]any{
+					{"bvid": "BV1RECAP", "title": "恐怖片解说 恐怖测试片", "duration": "120:00"},
+					{"bvid": "BV1SHORT", "title": "恐怖测试片", "duration": "45:00"},
+					{"bvid": "BV1FULL", "title": "恐怖测试片 完整版", "duration": "120:10"},
+				}},
+			})
+		case r.URL.Path == "/x/player/pagelist":
+			if r.URL.Query().Get("bvid") != "BV1FULL" {
+				t.Fatalf("unexpected bvid %q", r.URL.Query().Get("bvid"))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{"cid": 889900}}})
+		case r.URL.Path == "/x/v2/dm/web/seg.so" && r.URL.Query().Get("oid") == "889900" && r.URL.Query().Get("segment_index") == "1":
+			_, _ = w.Write(encodeTestDanmakuElem(50000, 1, 0xFFFFFF, "UGC独有全片弹幕"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ugcTS.Close()
+
+	store := NewDanmakuStore(t.TempDir(), ts.Client())
+	store.biliBase = ts.URL
+	store.kan360Base = ts.URL
+	store.iqiyiSearchBase = ts.URL
+	store.iqiyiAlbumBase = ts.URL
+	store.iqiyiBulletBase = ts.URL
+	meta, items, err := store.MatchWithDuration(
+		context.Background(),
+		"/115/影视库/恐怖测试片 (2024)/恐怖测试片.mkv",
+		&Poster{Kind: "movie", ID: 910001, Title: "恐怖测试片", Genres: []string{"恐怖"}},
+		7200,
+	)
+	if err != nil {
+		t.Fatalf("multi-source match failed: %v", err)
+	}
+	if !strings.Contains(meta.Source, "bili") || !strings.Contains(meta.Source, "iqiyi") {
+		t.Fatalf("expected merged bili+iqiyi source, got %q", meta.Source)
+	}
+	// Duplicate "高能预警" at 10.5s and 11s (both bucket 3) must deduplicate to 1.
+	dupCount := 0
+	for _, it := range items {
+		if it.Text == "高能预警" {
+			dupCount++
+		}
+	}
+	if dupCount != 1 || len(items) != 4 {
+		t.Fatalf("expected 4 deduplicated comments (1x 高能预警), got dup=%d items=%+v", dupCount, items)
+	}
+
+	// Verify duration-matched bili_ugc fallback skips recaps and short clips.
+	ugcStore := NewDanmakuStore(t.TempDir(), ugcTS.Client())
+	ugcStore.biliBase = ugcTS.URL
+	ugcMeta, ugcItems, err := ugcStore.MatchWithDuration(
+		context.Background(),
+		"/115/影视库/恐怖测试片 (2024)/恐怖测试片.mkv",
+		&Poster{Kind: "movie", ID: 910002, Title: "恐怖测试片", Runtime: 120},
+		7200,
+	)
+	if err != nil || ugcMeta.Source != "bili_ugc" || len(ugcItems) != 1 || ugcItems[0].Text != "UGC独有全片弹幕" {
+		t.Fatalf("unexpected ugc fallback: meta=%+v items=%+v err=%v", ugcMeta, ugcItems, err)
+	}
+}
+
+func TestJumpScareDetectionAndNotScareParser(t *testing.T) {
+	html := `<ul><li><strong>00:14:29</strong> - Major jump scare in hallway</li><li>00:37:50 - Minor creak</li><li>00:00:05 - Intro title</li></ul>`
+	markers := parseNotScareHTML(strings.NewReader(html))
+	if len(markers) != 2 {
+		t.Fatalf("expected 2 valid notscare markers, got %+v", markers)
+	}
+	if markers[0].At != 869 || markers[0].Intensity != "major" || markers[1].At != 2270 || markers[1].Intensity != "minor" {
+		t.Fatalf("unexpected markers: %+v", markers)
+	}
+
+	comments := []DanmakuItem{
+		{Time: 100, Text: "前方高能预警"},
+		{Time: 101, Text: "弹幕护体"},
+		{Time: 102, Text: "吓死我了"},
+		{Time: 103, Text: "闭眼静音"},
+		{Time: 500, Text: "普通评论"},
+	}
+	detected := DetectDanmakuHighEnergy(comments, true)
+	if len(detected) != 1 || detected[0].At > 102 || detected[0].At < 96 {
+		t.Fatalf("expected shifted spike around 98-100s, got %+v", detected)
 	}
 }

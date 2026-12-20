@@ -109,6 +109,7 @@ export function PcTransportBar({
           buffered={core.buffered}
           bookmarks={space.bookmarks}
           segments={segments}
+          highEnergy={space.danmaku?.highEnergy}
           previewFrames={core.previewFrames}
           heatmap={space.danmaku?.enabled ? space.danmaku.heatmap : null}
           loopRange={core.loopRange}
@@ -169,11 +170,13 @@ export function PcTransportBar({
               onPrefs={space.danmaku.onPrefs}
               delay={space.danmaku.delay}
               onDelay={space.danmaku.onDelay}
-              count={space.danmaku.comments.length}
+              count={space.danmaku.rawCount ?? space.danmaku.comments.length}
               matched={space.danmaku.matched}
               privateMode={space.danmaku.privateMode}
               loading={space.danmaku.loading}
               mobileSheet={isNarrow}
+              horrorMode={space.danmaku.horrorMode}
+              highEnergyCount={space.danmaku.allHighEnergyCount ?? space.danmaku.highEnergy?.length ?? 0}
               onSearch={space.danmaku.onSearch}
               onSelectEpisode={space.danmaku.onSelectEpisode}
               onImportLocal={space.danmaku.onImportLocal}

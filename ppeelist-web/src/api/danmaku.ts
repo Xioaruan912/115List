@@ -10,6 +10,13 @@ export interface DanmakuComment {
   self?: boolean;
 }
 
+export interface HighEnergyMarker {
+  at: number;
+  intensity: "major" | "minor";
+  source: string;
+  label: string;
+}
+
 export interface DanmakuMatch {
   key: string;
   anime: string;
@@ -51,17 +58,29 @@ export interface DanmakuPatch {
 
 export const danmakuApi = {
   status: () => get<{ enabled: boolean }>("/ppeelist/danmaku/status"),
-  match: (path: string, password = "", signal?: AbortSignal) =>
-    post<{ enabled: boolean; private?: boolean; matched?: DanmakuMatch; comments: DanmakuComment[] }>(
+  match: (path: string, password = "", signal?: AbortSignal, duration?: number) =>
+    post<{
+      enabled: boolean;
+      private?: boolean;
+      matched?: DanmakuMatch;
+      comments: DanmakuComment[];
+      horror_mode?: boolean;
+      high_energy?: HighEnergyMarker[];
+    }>(
       "/ppeelist/danmaku/match",
-      { path, password },
+      duration && duration > 0 ? { path, password, duration } : { path, password },
       undefined,
       signal,
     ),
   search: (path: string, password = "", q = "") =>
     post<{ animes: DanmakuAnime[] }>("/ppeelist/danmaku/search", { path, password, q }),
   comments: (path: string, password = "", key: string, bind = true) =>
-    post<{ matched: DanmakuMatch; comments: DanmakuComment[] }>(
+    post<{
+      matched: DanmakuMatch;
+      comments: DanmakuComment[];
+      horror_mode?: boolean;
+      high_energy?: HighEnergyMarker[];
+    }>(
       "/ppeelist/danmaku/comments",
       { path, password, key, bind },
     ),

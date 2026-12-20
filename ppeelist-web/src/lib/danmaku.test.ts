@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeDanmakuHeatmap, parseBilibiliXml, parseDanmakuFile, prepareDanmaku } from "./danmaku";
+import { buildShieldDanmaku, computeDanmakuHeatmap, detectClientHighEnergy, parseBilibiliXml, parseDanmakuFile, prepareDanmaku } from "./danmaku";
 import { DEFAULT_DANMAKU_PREFS } from "./playerPrefs";
 
 describe("danmaku parser, filter, and heatmap", () => {
@@ -46,5 +46,22 @@ describe("danmaku parser, filter, and heatmap", () => {
     expect(Math.max(...hm!.values)).toBe(1);
     expect(hm!.fillPath).toContain("M 0");
     expect(hm!.linePath).toContain("Q ");
+  });
+
+  it("detects client-side high-energy spikes and generates shield danmaku", () => {
+    const raw = [
+      { t: 100, m: 1, c: 0xffffff, text: "前方高能预警" },
+      { t: 101, m: 1, c: 0xffffff, text: "弹幕护体" },
+      { t: 102, m: 1, c: 0xffffff, text: "闭眼静音" },
+      { t: 300, m: 1, c: 0xffffff, text: "普通对话" },
+    ];
+    const markers = detectClientHighEnergy(raw);
+    expect(markers).toHaveLength(1);
+    expect(markers[0].at).toBeGreaterThanOrEqual(96);
+    expect(markers[0].at).toBeLessThanOrEqual(102);
+
+    const shield = buildShieldDanmaku(markers);
+    expect(shield.length).toBeGreaterThanOrEqual(6);
+    expect(shield.every(c => c.src === "shield" && c.t >= 0)).toBe(true);
   });
 });

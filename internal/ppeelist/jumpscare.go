@@ -1,0 +1,397 @@
+package ppeelist
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/PuerkitoBio/goquery"
+)
+
+const (
+	notScareHitTTL  = 30 * 24 * time.Hour
+	notScareMissTTL = 7 * 24 * time.Hour
+)
+
+// HighEnergyMarker denotes a jump-scare or high-intensity moment along a video timeline.
+type HighEnergyMarker struct {
+	At        float64 `json:"at"`
+	Intensity string  `json:"intensity"` // "major" | "minor"
+	Source    string  `json:"source"`    // "notscare" | "danmaku"
+	Label     string  `json:"label"`
+}
+
+type notScareCacheEntry struct {
+	At      int64              `json:"at"`
+	Markers []HighEnergyMarker `json:"markers"`
+}
+
+// IsHorrorOrThriller reports whether a poster's genres classify it as horror or thriller.
+func IsHorrorOrThriller(poster *Poster) bool {
+	if poster == nil {
+		return false
+	}
+	for _, g := range poster.Genres {
+		low := strings.ToLower(strings.TrimSpace(g))
+		switch low {
+		case "恐怖", "惊悚", "horror", "thriller":
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	reNotScareClock = regexp.MustCompile(`\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b`)
+	scareKeywords   = []string{
+		"前方高能", "高能预警", "高能", "弹幕护体", "护体",
+		"吓死", "吓一跳", "闭眼", "静音", "护驾", "核能", "突脸", "回头杀",
+	}
+)
+
+func buildNotScareSlugs(original, title string, year int) []string {
+	if year <= 0 {
+		return nil
+	}
+	raw := strings.TrimSpace(original)
+	if !isASCIIAlphaTitle(raw) {
+		raw = strings.TrimSpace(title)
+	}
+	if !isASCIIAlphaTitle(raw) {
+		return nil
+	}
+	var parts []string
+	var cur strings.Builder
+	for _, r := range strings.ToLower(raw) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			cur.WriteRune(r)
+		} else if unicode.IsSpace(r) || r == '-' || r == '_' || r == ':' || r == '/' || r == '.' {
+			if cur.Len() > 0 {
+				parts = append(parts, cur.String())
+				cur.Reset()
+			}
+		}
+	}
+	if cur.Len() > 0 {
+		parts = append(parts, cur.String())
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	full := fmt.Sprintf("%s-%d", strings.Join(parts, "-"), year)
+	out := []string{full}
+	if len(parts) > 1 && (parts[0] == "the" || parts[0] == "a" || parts[0] == "an") {
+		short := fmt.Sprintf("%s-%d", strings.Join(parts[1:], "-"), year)
+		if short != full {
+			out = append(out, short)
+		}
+	}
+	return out
+}
+
+func parseClockToSeconds(match []string) (float64, bool) {
+	if len(match) < 4 {
+		return 0, false
+	}
+	a, err1 := strconv.Atoi(match[1])
+	b, err2 := strconv.Atoi(match[2])
+	if err1 != nil || err2 != nil {
+		return 0, false
+	}
+	if match[3] != "" {
+		c, err3 := strconv.Atoi(match[3])
+		if err3 != nil || b >= 60 || c >= 60 {
+			return 0, false
+		}
+		return float64(a*3600 + b*60 + c), true
+	}
+	if b >= 60 {
+		return 0, false
+	}
+	return float64(a*60 + b), true
+}
+
+func parseNotScareHTML(body io.Reader) []HighEnergyMarker {
+	doc, err := goquery.NewDocumentFromReader(io.LimitReader(body, 2<<20))
+	if err != nil {
+		return nil
+	}
+	seen := map[int]bool{}
+	var out []HighEnergyMarker
+	doc.Find("li, p, tr, div.jump-scare, div.scare").Each(func(_ int, sel *goquery.Selection) {
+		if sel.Children().Filter("li, p, tr").Length() > 0 {
+			return
+		}
+		text := strings.TrimSpace(sel.Text())
+		if text == "" || len(text) > 400 {
+			return
+		}
+		m := reNotScareClock.FindStringSubmatch(text)
+		if m == nil {
+			return
+		}
+		sec, ok := parseClockToSeconds(m)
+		if !ok || sec <= 10 || sec > 6*3600 {
+			return
+		}
+		bucket := int(sec)
+		if seen[bucket] {
+			return
+		}
+		low := strings.ToLower(text)
+		isMajor := sel.Find("strong, b").Length() > 0 ||
+			strings.Contains(low, "major") ||
+			strings.Contains(low, "big jump")
+		seen[bucket] = true
+		intensity := "minor"
+		label := "高能点"
+		if isMajor {
+			intensity = "major"
+			label = "强高能"
+		}
+		out = append(out, HighEnergyMarker{
+			At:        sec,
+			Intensity: intensity,
+			Source:    "notscare",
+			Label:     label,
+		})
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].At < out[j].At })
+	return out
+}
+
+// FetchNotScareMarkers fetches and caches movie jump-scare timestamps from notscare.me.
+func FetchNotScareMarkers(ctx context.Context, dataDir string, httpClient *http.Client, poster *Poster) []HighEnergyMarker {
+	if poster == nil || poster.Kind != "movie" || !IsHorrorOrThriller(poster) || poster.ID <= 0 || poster.Year <= 0 {
+		return nil
+	}
+	cacheFile := DataDir(dataDir, "jumpscares", fmt.Sprintf("%d.json", poster.ID))
+	if raw, err := os.ReadFile(cacheFile); err == nil {
+		var cached notScareCacheEntry
+		if json.Unmarshal(raw, &cached) == nil && cached.At > 0 {
+			ttl := notScareMissTTL
+			if len(cached.Markers) > 0 {
+				ttl = notScareHitTTL
+			}
+			if time.Since(time.Unix(cached.At, 0)) < ttl {
+				return cached.Markers
+			}
+		}
+	}
+	slugs := buildNotScareSlugs(poster.Original, poster.Title, poster.Year)
+	if len(slugs) == 0 {
+		return nil
+	}
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 3500 * time.Millisecond}
+	}
+	var markers []HighEnergyMarker
+	for _, slug := range slugs {
+		qCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+		u := "https://notscare.me/movies/jump-scares-in-" + slug
+		req, err := http.NewRequestWithContext(qCtx, http.MethodGet, u, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		req.Header.Set("User-Agent", danmakuDefaultUA)
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			cancel()
+			continue
+		}
+		if resp.StatusCode == http.StatusOK {
+			markers = parseNotScareHTML(resp.Body)
+			resp.Body.Close()
+			cancel()
+			break
+		}
+		resp.Body.Close()
+		cancel()
+	}
+	if err := os.MkdirAll(filepath.Dir(cacheFile), 0o700); err == nil {
+		entry := notScareCacheEntry{At: time.Now().Unix(), Markers: markers}
+		if data, mErr := json.Marshal(entry); mErr == nil {
+			_ = writeAtomic(cacheFile, data)
+		}
+	}
+	return markers
+}
+
+func isScareDanmaku(text string) (hit bool, ahead bool) {
+	for _, kw := range scareKeywords {
+		if strings.Contains(text, kw) {
+			return true, strings.Contains(text, "前方") || strings.Contains(text, "预警")
+		}
+	}
+	return false, false
+}
+
+// DetectDanmakuHighEnergy scans loaded danmaku in sliding 10s windows (2s step)
+// for scare-keyword surges and shifts reaction peaks slightly earlier.
+func DetectDanmakuHighEnergy(items []DanmakuItem, isHorror bool) []HighEnergyMarker {
+	if len(items) == 0 {
+		return nil
+	}
+	type scareEvent struct {
+		t     float64
+		ahead bool
+	}
+	var events []scareEvent
+	maxT := 0.0
+	for _, it := range items {
+		if it.Time > maxT {
+			maxT = it.Time
+		}
+		if ok, ahead := isScareDanmaku(it.Text); ok {
+			events = append(events, scareEvent{t: it.Time, ahead: ahead})
+		}
+	}
+	if len(events) == 0 || maxT <= 0 {
+		return nil
+	}
+	sort.Slice(events, func(i, j int) bool { return events[i].t < events[j].t })
+
+	minCount := 8
+	if isHorror && len(items) < 1200 {
+		minCount = 3
+	} else if isHorror {
+		minCount = 5
+	}
+
+	const win = 10.0
+	const step = 2.0
+	var counts []int
+	for start := 0.0; start <= maxT; start += step {
+		c := 0
+		for _, ev := range events {
+			if ev.t >= start && ev.t < start+win {
+				c++
+			}
+		}
+		counts = append(counts, c)
+	}
+	sortedCounts := append([]int(nil), counts...)
+	sort.Ints(sortedCounts)
+	median := float64(sortedCounts[len(sortedCounts)/2])
+	surgeFloor := math.Max(float64(minCount), median*2.2+1.0)
+
+	type peak struct {
+		at    float64
+		score int
+	}
+	var peaks []peak
+	left := 0
+	for i := range counts {
+		if float64(counts[i]) < surgeFloor {
+			continue
+		}
+		start := float64(i) * step
+		for left < len(events) && events[left].t < start {
+			left++
+		}
+		aheadN := 0
+		total := 0
+		sumT := 0.0
+		for j := left; j < len(events) && events[j].t < start+win; j++ {
+			total++
+			sumT += events[j].t
+			if events[j].ahead {
+				aheadN++
+			}
+		}
+		if total == 0 {
+			continue
+		}
+		shift := 3.0
+		if aheadN*2 >= total {
+			shift = 1.5
+		}
+		at := math.Max(0, sumT/float64(total)-shift)
+		peaks = append(peaks, peak{at: math.Round(at*10) / 10, score: total})
+	}
+	if len(peaks) == 0 {
+		return nil
+	}
+	sort.Slice(peaks, func(i, j int) bool { return peaks[i].score > peaks[j].score })
+
+	var merged []peak
+	for _, p := range peaks {
+		dup := false
+		for _, m := range merged {
+			if math.Abs(m.at-p.at) < 20.0 {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		merged = append(merged, p)
+		if len(merged) >= 18 {
+			break
+		}
+	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].at < merged[j].at })
+
+	out := make([]HighEnergyMarker, 0, len(merged))
+	for _, m := range merged {
+		intensity := "minor"
+		label := "高能预警"
+		if m.score >= minCount*2 {
+			intensity = "major"
+			label = "强高能"
+		}
+		out = append(out, HighEnergyMarker{
+			At:        m.at,
+			Intensity: intensity,
+			Source:    "danmaku",
+			Label:     label,
+		})
+	}
+	return out
+}
+
+// BuildHighEnergyTimeline fuses external jump-scare markers with danmaku spike
+// detections, deduplicating within +/-15s and preferring exact NotScare timestamps.
+func BuildHighEnergyTimeline(ctx context.Context, dataDir string, httpClient *http.Client, poster *Poster, items []DanmakuItem) []HighEnergyMarker {
+	isHorror := IsHorrorOrThriller(poster)
+	notScare := FetchNotScareMarkers(ctx, dataDir, httpClient, poster)
+	fromDM := DetectDanmakuHighEnergy(items, isHorror)
+	if len(notScare) == 0 && len(fromDM) == 0 {
+		return nil
+	}
+	out := append([]HighEnergyMarker(nil), notScare...)
+	for _, dm := range fromDM {
+		near := false
+		for i := range out {
+			if math.Abs(out[i].At-dm.At) <= 15.0 {
+				if dm.Intensity == "major" {
+					out[i].Intensity = "major"
+					out[i].Label = "强高能"
+				}
+				near = true
+				break
+			}
+		}
+		if !near {
+			out = append(out, dm)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].At < out[j].At })
+	if len(out) > 30 {
+		out = out[:30]
+	}
+	return out
+}

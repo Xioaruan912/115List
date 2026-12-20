@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net"
 	"net/http"
@@ -87,9 +88,10 @@ type DanmakuItem struct {
 
 // DanmakuEpisode is one selectable episode returned by a provider search.
 type DanmakuEpisode struct {
-	Key     string `json:"key"`
-	Title   string `json:"title"`
-	Episode int    `json:"episode,omitempty"`
+	Key         string `json:"key"`
+	Title       string `json:"title"`
+	Episode     int    `json:"episode,omitempty"`
+	DurationSec int    `json:"duration_sec,omitempty"`
 }
 
 // DanmakuAnime is a title match with its episodes.
@@ -484,6 +486,77 @@ func ParseDanmakuIdentity(realPath string, poster *Poster) DanmakuIdentity {
 
 // Match resolves danmaku for realPath using bindings, enabled providers, and local room comments.
 func (s *DanmakuStore) Match(ctx context.Context, realPath string, poster *Poster) (DanmakuMatch, []DanmakuItem, error) {
+	return s.MatchWithDuration(ctx, realPath, poster, 0)
+}
+
+func normDanmakuDedupText(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func mergeMultiSourceDanmaku(tracks [][]DanmakuItem, room []DanmakuItem) []DanmakuItem {
+	seen := make(map[string]bool, danmakuMaxExternal)
+	out := make([]DanmakuItem, 0, danmakuMaxExternal)
+	for _, list := range tracks {
+		for _, item := range list {
+			norm := normDanmakuDedupText(item.Text)
+			if norm == "" {
+				continue
+			}
+			bucket := int(item.Time / 3)
+			key := strconv.Itoa(bucket) + ":" + norm
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, item)
+			if len(out) >= danmakuMaxExternal {
+				break
+			}
+		}
+		if len(out) >= danmakuMaxExternal {
+			break
+		}
+	}
+	out = append(out, room...)
+	sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
+	return out
+}
+
+func isRecapOrClipTitle(title string) bool {
+	for _, bad := range []string{"解说", "分钟", "速看", "预告", "混剪", "剪辑", "盘点", "拉片", "影评"} {
+		if strings.Contains(title, bad) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseBiliDurationSec(raw string) int {
+	parts := strings.Split(strings.TrimSpace(raw), ":")
+	if len(parts) < 2 || len(parts) > 3 {
+		return 0
+	}
+	total := 0
+	for _, p := range parts {
+		n, err := strconv.Atoi(strings.TrimSpace(p))
+		if err != nil || n < 0 {
+			return 0
+		}
+		total = total*60 + n
+	}
+	return total
+}
+
+// MatchWithDuration merges top matching candidates across distinct providers
+// and optionally augments sparse official tracks with a duration-matched
+// full-length Bilibili UGC upload.
+func (s *DanmakuStore) MatchWithDuration(ctx context.Context, realPath string, poster *Poster, durationSec float64) (DanmakuMatch, []DanmakuItem, error) {
 	room := s.LoadRoom(realPath)
 	cfg := s.Config()
 	if !cfg.Enabled {
@@ -524,37 +597,154 @@ func (s *DanmakuStore) Match(ctx context.Context, realPath string, poster *Poste
 			err = altErr
 		}
 	}
-	if len(candidates) == 0 {
-		return DanmakuMatch{Count: len(room)}, room, err
+
+	var picked []scoredCandidate
+	usedProv := map[string]bool{}
+	if len(candidates) > 0 {
+		minScore := candidates[0].score - 25
+		for _, cand := range candidates {
+			if cand.score < minScore || usedProv[cand.anime.Source] {
+				continue
+			}
+			usedProv[cand.anime.Source] = true
+			picked = append(picked, cand)
+			if len(picked) >= 3 {
+				break
+			}
+		}
 	}
 
+	type fetchRes struct {
+		idx   int
+		cand  scoredCandidate
+		ext   []DanmakuItem
+		meta  DanmakuMatch
+		err   error
+	}
+	results := make([]fetchRes, len(picked))
+	if len(picked) > 0 {
+		var wg sync.WaitGroup
+		for i, cand := range picked {
+			wg.Add(1)
+			go func(idx int, c scoredCandidate) {
+				defer wg.Done()
+				items, meta, cErr := s.CommentsByKey(ctx, realPath, c.ep.Key, false)
+				if cErr != nil {
+					results[idx] = fetchRes{idx: idx, cand: c, err: cErr}
+					return
+				}
+				// Strip room items so deduplication operates only on external sources.
+				ext := make([]DanmakuItem, 0, len(items))
+				for _, it := range items {
+					if it.Source != "room" {
+						ext = append(ext, it)
+					}
+				}
+				results[idx] = fetchRes{idx: idx, cand: c, ext: ext, meta: meta}
+			}(i, cand)
+		}
+		wg.Wait()
+	}
+
+	var extTracks [][]DanmakuItem
+	var usedSources []string
+	var primaryMeta DanmakuMatch
+	var primaryCand scoredCandidate
 	var lastErr error
-	limit := len(candidates)
-	if limit > 3 {
-		limit = 3
-	}
-	for i := 0; i < limit; i++ {
-		cand := candidates[i]
-		items, meta, cErr := s.CommentsByKey(ctx, realPath, cand.ep.Key, false)
-		if cErr != nil {
-			lastErr = cErr
+	totalExt := 0
+	for _, r := range results {
+		if r.err != nil {
+			lastErr = r.err
 			continue
 		}
-		if len(items) <= len(room) {
+		if len(r.ext) == 0 {
 			continue
 		}
-		if meta.Anime == "" {
-			meta.Anime = cand.anime.Title
+		if len(extTracks) == 0 {
+			primaryMeta = r.meta
+			primaryCand = r.cand
 		}
-		if meta.EpisodeTitle == "" {
-			meta.EpisodeTitle = cand.ep.Title
+		extTracks = append(extTracks, r.ext)
+		usedSources = append(usedSources, r.cand.anime.Source)
+		totalExt += len(r.ext)
+	}
+
+	// 3. Duration-matched bili_ugc full-length fallback when official tracks are sparse.
+	expectedDur := durationSec
+	if expectedDur < 1200 && poster != nil && poster.Runtime >= 20 {
+		expectedDur = float64(poster.Runtime * 60)
+	}
+	if cfg.BilibiliEnabled && totalExt < 2500 && expectedDur >= 1200 && id.IsMovie {
+		tol := math.Max(45, expectedDur*0.025)
+		targets := []string{normDanmakuTitle(id.Title)}
+		if alt := normDanmakuTitle(id.AltTitle); alt != "" && alt != targets[0] {
+			targets = append(targets, alt)
 		}
-		return meta, items, nil
+		uCtx, uCancel := context.WithTimeout(ctx, 4*time.Second)
+		ugcList, uErr := s.searchBiliUGC(uCtx, id.Title)
+		uCancel()
+		if uErr == nil {
+			for _, u := range ugcList {
+				if len(u.Episodes) == 0 || isRecapOrClipTitle(u.Title) {
+					continue
+				}
+				ep := u.Episodes[0]
+				if ep.DurationSec <= 0 || math.Abs(float64(ep.DurationSec)-expectedDur) > tol {
+					continue
+				}
+				if titleOverlapScore(normDanmakuTitle(u.Title), targets) < 40 {
+					continue
+				}
+				items, uMeta, cErr := s.CommentsByKey(ctx, realPath, ep.Key, false)
+				if cErr != nil {
+					continue
+				}
+				ext := make([]DanmakuItem, 0, len(items))
+				for _, it := range items {
+					if it.Source != "room" {
+						ext = append(ext, it)
+					}
+				}
+				if len(ext) == 0 {
+					continue
+				}
+				if len(extTracks) == 0 {
+					primaryMeta = uMeta
+					primaryCand = scoredCandidate{anime: u, ep: ep}
+				}
+				extTracks = append(extTracks, ext)
+				usedSources = append(usedSources, "bili_ugc")
+				totalExt += len(ext)
+				break
+			}
+		}
 	}
-	if lastErr != nil {
-		return DanmakuMatch{Count: len(room)}, room, lastErr
+
+	if len(extTracks) == 0 {
+		if lastErr != nil {
+			return DanmakuMatch{Count: len(room)}, room, lastErr
+		}
+		return DanmakuMatch{Count: len(room)}, room, err
 	}
-	return DanmakuMatch{Count: len(room)}, room, err
+	if primaryMeta.Anime == "" {
+		primaryMeta.Anime = primaryCand.anime.Title
+	}
+	if primaryMeta.EpisodeTitle == "" {
+		primaryMeta.EpisodeTitle = primaryCand.ep.Title
+	}
+	if len(extTracks) == 1 {
+		merged := make([]DanmakuItem, 0, len(extTracks[0])+len(room))
+		merged = append(merged, extTracks[0]...)
+		merged = append(merged, room...)
+		sort.Slice(merged, func(i, j int) bool { return merged[i].Time < merged[j].Time })
+		primaryMeta.Source = usedSources[0]
+		primaryMeta.Count = len(merged)
+		return primaryMeta, merged, nil
+	}
+	merged := mergeMultiSourceDanmaku(extTracks, room)
+	primaryMeta.Source = strings.Join(usedSources, "+")
+	primaryMeta.Count = len(merged)
+	return primaryMeta, merged, nil
 }
 
 type scoredCandidate struct {
@@ -1712,8 +1902,9 @@ func (s *DanmakuStore) searchBiliUGC(ctx context.Context, query string) ([]Danma
 	var parsed struct {
 		Data struct {
 			Result []struct {
-				BVID  string `json:"bvid"`
-				Title string `json:"title"`
+				BVID     string `json:"bvid"`
+				Title    string `json:"title"`
+				Duration string `json:"duration"`
 			} `json:"result"`
 		} `json:"data"`
 	}
@@ -1737,9 +1928,10 @@ func (s *DanmakuStore) searchBiliUGC(ctx context.Context, query string) ([]Danma
 			Title:  cleanTitle,
 			Source: "bili_ugc",
 			Episodes: []DanmakuEpisode{{
-				Key:     fmt.Sprintf("bili_bv:%s|%s|视频弹幕", bvid, sanitizePipe(cleanTitle)),
-				Title:   "视频弹幕",
-				Episode: 1,
+				Key:         fmt.Sprintf("bili_bv:%s|%s|视频弹幕", bvid, sanitizePipe(cleanTitle)),
+				Title:       "视频弹幕",
+				Episode:     1,
+				DurationSec: parseBiliDurationSec(item.Duration),
 			}},
 		})
 	}
@@ -1767,7 +1959,211 @@ func (s *DanmakuStore) fetchBiliBVComments(ctx context.Context, bvid string) ([]
 	return nil, errors.New("未找到该 B 站视频的分P CID")
 }
 
+func readProtoVarint(data []byte, pos int) (uint64, int, bool) {
+	var val uint64
+	var shift uint
+	for pos < len(data) {
+		b := data[pos]
+		pos++
+		val |= uint64(b&0x7f) << shift
+		if b < 0x80 {
+			return val, pos, true
+		}
+		shift += 7
+		if shift >= 64 {
+			return 0, pos, false
+		}
+	}
+	return 0, pos, false
+}
+
+func skipProtoField(data []byte, pos int, wire uint64) (int, bool) {
+	switch wire {
+	case 0:
+		_, next, ok := readProtoVarint(data, pos)
+		return next, ok
+	case 1:
+		if pos+8 > len(data) {
+			return pos, false
+		}
+		return pos + 8, true
+	case 2:
+		n, next, ok := readProtoVarint(data, pos)
+		if !ok || n > uint64(len(data)-next) {
+			return pos, false
+		}
+		return next + int(n), true
+	case 5:
+		if pos+4 > len(data) {
+			return pos, false
+		}
+		return pos + 4, true
+	default:
+		return pos, false
+	}
+}
+
+func parseBiliDanmakuElem(raw []byte) (DanmakuItem, bool) {
+	pos := 0
+	var progressMS uint64
+	mode := 1
+	color := 0xFFFFFF
+	text := ""
+	for pos < len(raw) {
+		tag, next, ok := readProtoVarint(raw, pos)
+		if !ok {
+			return DanmakuItem{}, false
+		}
+		pos = next
+		field := tag >> 3
+		wire := tag & 7
+		switch {
+		case field == 2 && wire == 0:
+			v, np, ok := readProtoVarint(raw, pos)
+			if !ok {
+				return DanmakuItem{}, false
+			}
+			progressMS = v
+			pos = np
+		case field == 3 && wire == 0:
+			v, np, ok := readProtoVarint(raw, pos)
+			if !ok {
+				return DanmakuItem{}, false
+			}
+			mode = int(v)
+			pos = np
+		case field == 5 && wire == 0:
+			v, np, ok := readProtoVarint(raw, pos)
+			if !ok {
+				return DanmakuItem{}, false
+			}
+			color = int(v) & 0xFFFFFF
+			pos = np
+		case field == 7 && wire == 2:
+			n, np, ok := readProtoVarint(raw, pos)
+			if !ok || n > uint64(len(raw)-np) {
+				return DanmakuItem{}, false
+			}
+			text = strings.TrimSpace(string(raw[np : np+int(n)]))
+			pos = np + int(n)
+		default:
+			np, ok := skipProtoField(raw, pos, wire)
+			if !ok {
+				return DanmakuItem{}, false
+			}
+			pos = np
+		}
+	}
+	if text == "" {
+		return DanmakuItem{}, false
+	}
+	if mode != 4 && mode != 5 {
+		mode = 1
+	}
+	return DanmakuItem{
+		Time:   float64(progressMS) / 1000.0,
+		Mode:   mode,
+		Color:  color,
+		Text:   text,
+		Source: "bili",
+	}, true
+}
+
+// parseBiliSegProtobuf decodes Bilibili DmSegMobileReply (repeated DanmakuElem field 1).
+func parseBiliSegProtobuf(raw []byte) []DanmakuItem {
+	pos := 0
+	var out []DanmakuItem
+	for pos < len(raw) {
+		tag, next, ok := readProtoVarint(raw, pos)
+		if !ok {
+			break
+		}
+		pos = next
+		field := tag >> 3
+		wire := tag & 7
+		if field == 1 && wire == 2 {
+			n, np, ok := readProtoVarint(raw, pos)
+			if !ok || n > uint64(len(raw)-np) {
+				break
+			}
+			if item, valid := parseBiliDanmakuElem(raw[np : np+int(n)]); valid {
+				out = append(out, item)
+			}
+			pos = np + int(n)
+			continue
+		}
+		np, ok := skipProtoField(raw, pos, wire)
+		if !ok {
+			break
+		}
+		pos = np
+	}
+	return out
+}
+
+func (s *DanmakuStore) fetchBiliSegComments(ctx context.Context, cid string) ([]DanmakuItem, bool) {
+	firstURL := s.biliBase + "/x/v2/dm/web/seg.so?type=1&oid=" + url.QueryEscape(cid) + "&segment_index=1"
+	firstRaw, err := s.biliGet(ctx, firstURL, "https://www.bilibili.com/")
+	if err != nil || len(firstRaw) == 0 {
+		return nil, false
+	}
+	first := parseBiliSegProtobuf(firstRaw)
+	if len(first) == 0 {
+		return nil, false
+	}
+	out := make([]DanmakuItem, 0, danmakuMaxExternal)
+	out = append(out, first...)
+
+	const maxSeg = 24
+	const workers = 4
+	for start := 2; start <= maxSeg && len(out) < danmakuMaxExternal; start += workers {
+		end := start + workers - 1
+		if end > maxSeg {
+			end = maxSeg
+		}
+		batch := make([][]DanmakuItem, end-start+1)
+		var wg sync.WaitGroup
+		for idx := start; idx <= end; idx++ {
+			wg.Add(1)
+			go func(seg int) {
+				defer wg.Done()
+				segURL := fmt.Sprintf("%s/x/v2/dm/web/seg.so?type=1&oid=%s&segment_index=%d", s.biliBase, url.QueryEscape(cid), seg)
+				raw, gErr := s.biliGet(ctx, segURL, "https://www.bilibili.com/")
+				if gErr != nil || len(raw) == 0 {
+					return
+				}
+				batch[seg-start] = parseBiliSegProtobuf(raw)
+			}(idx)
+		}
+		wg.Wait()
+		emptyCount := 0
+		for _, segItems := range batch {
+			if len(segItems) == 0 {
+				emptyCount++
+				continue
+			}
+			for _, it := range segItems {
+				out = append(out, it)
+				if len(out) >= danmakuMaxExternal {
+					break
+				}
+			}
+			if len(out) >= danmakuMaxExternal {
+				break
+			}
+		}
+		if emptyCount == len(batch) {
+			break
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Time < out[j].Time })
+	return out, true
+}
+
 func (s *DanmakuStore) fetchBiliComments(ctx context.Context, cid string) ([]DanmakuItem, error) {
+	if segItems, ok := s.fetchBiliSegComments(ctx, cid); ok {
+		return segItems, nil
+	}
 	raw, err := s.biliGet(ctx, s.biliBase+"/x/v1/dm/list.so?oid="+url.QueryEscape(cid), "https://www.bilibili.com/")
 	if err != nil {
 		return nil, err

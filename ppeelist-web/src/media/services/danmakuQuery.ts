@@ -24,7 +24,7 @@ export function buildDanmakuParams(params: DanmakuMatchParams): DanmakuMatchPara
 export function remoteDanmaku(path: string, password: string, sensitive: boolean) {
   if (sensitive || !path) return null;
   return {
-    match: (signal: AbortSignal) => danmakuApi.match(path, password, signal),
+    match: (signal: AbortSignal, duration?: number) => danmakuApi.match(path, password, signal, duration),
     search: (query: string) => danmakuApi.search(path, password, query.trim()),
     bind: (key: string) => danmakuApi.comments(path, password, key, true),
   };
