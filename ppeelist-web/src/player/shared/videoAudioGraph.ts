@@ -11,12 +11,20 @@ const audioGraphs = new WeakMap<HTMLVideoElement, VideoAudioGraph>();
 
 export function isCrossOriginWithoutCors(v: HTMLVideoElement): boolean {
   const raw = v.currentSrc || v.src;
-  if (!raw || raw.startsWith("blob:") || raw.startsWith("data:")) return false;
+  if (!raw) return true;
+  if (raw.startsWith("blob:") || raw.startsWith("data:")) return false;
   try {
     const resolved = new URL(raw, window.location.href);
-    return resolved.origin !== window.location.origin && !v.crossOrigin;
-  } catch {
+    if (resolved.origin !== window.location.origin && !v.crossOrigin) return true;
+    // OpenList /d/ and /p/ download endpoints 302-redirect to 115 CDN without CORS headers,
+    // and Safari native HLS (.m3u8) outputs pure silence when attached to MediaElementAudioSourceNode.
+    const path = resolved.pathname.toLowerCase();
+    if (path.startsWith("/d/") || path.startsWith("/p/") || path.endsWith(".m3u8") || path.includes("/hls/")) {
+      return true;
+    }
     return false;
+  } catch {
+    return true;
   }
 }
 

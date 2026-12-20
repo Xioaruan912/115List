@@ -492,3 +492,79 @@ func TestJumpScareDetectionAndNotScareParser(t *testing.T) {
 		t.Fatalf("expected shifted spike around 98-100s, got %+v", detected)
 	}
 }
+
+func TestBiliUGCPaddedMovieRecallAndTailTrim(t *testing.T) {
+	var sawDuration4 bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/x/frontend/finger/spi"):
+			_, _ = w.Write([]byte(`{"code":0,"data":{"b_3":"test_b3"}}`))
+		case strings.HasPrefix(r.URL.Path, "/x/web-interface/nav"):
+			_, _ = w.Write([]byte(`{"code":0,"data":{"wbi_img":{"img_url":"","sub_url":""}}}`))
+		case strings.Contains(r.URL.Path, "/search/type"):
+			if r.URL.Query().Get("search_type") != "video" {
+				_, _ = w.Write([]byte(`{"code":0,"data":{"result":[]}}`))
+				return
+			}
+			if r.URL.Query().Get("duration") == "4" {
+				sawDuration4 = true
+			}
+			_, _ = w.Write([]byte(`{"code":0,"data":{"result":[
+				{"bvid":"BVdouble","title":"恐怖样本+续集双片合集","duration":"250:00","video_review":50000},
+				{"bvid":"BVreact","title":"恐怖样本 reaction 反应","duration":"130:00","video_review":20000},
+				{"bvid":"BVlow","title":"恐怖样本 2018 4K","duration":"150:00","video_review":120},
+				{"bvid":"BVhigh","title":"高清《恐怖样本》2018 中英双字","duration":"169:54","video_review":9356}
+			]}}`))
+		case strings.HasPrefix(r.URL.Path, "/x/player/pagelist"):
+			if r.URL.Query().Get("bvid") == "BVhigh" {
+				_, _ = w.Write([]byte(`{"code":0,"data":[{"cid":88801}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"code":0,"data":[{"cid":88802}]}`))
+		case strings.HasPrefix(r.URL.Path, "/x/v2/dm/web/seg.so"):
+			if r.URL.Query().Get("segment_index") == "1" {
+				var buf []byte
+				buf = append(buf, encodeTestDanmakuElem(120000, 1, 0xffffff, "正片开场弹幕")...)
+				buf = append(buf, encodeTestDanmakuElem(7500000, 1, 0xffffff, "正片结尾弹幕")...)
+				buf = append(buf, encodeTestDanmakuElem(8500000, 1, 0xffffff, "片尾防版权填充弹幕")...)
+				_, _ = w.Write(buf)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer ts.Close()
+
+	store := NewDanmakuStore(t.TempDir(), ts.Client())
+	store.biliBase = ts.URL
+	store.kan360Base = ts.URL
+	store.renrenSearchBase = ts.URL
+	store.iqiyiSearchBase = ts.URL
+	store.tencentSearchBase = ts.URL
+	store.dandanBase = ts.URL
+	store.dandanMirrorBase = ts.URL
+
+	meta, items, err := store.MatchWithDuration(
+		context.Background(),
+		"/115/影视库/恐怖样本 (2018)/恐怖样本.mkv",
+		&Poster{Kind: "movie", ID: 920001, Title: "恐怖样本", Runtime: 127},
+		7645,
+	)
+	if err != nil {
+		t.Fatalf("MatchWithDuration error: %v", err)
+	}
+	if !sawDuration4 {
+		t.Fatalf("expected movie fallback search to include duration=4")
+	}
+	if meta.Source != "bili_ugc" {
+		t.Fatalf("expected bili_ugc source, got %q", meta.Source)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 trimmed movie items (excluding trailing padding at 8500s), got %+v", items)
+	}
+	for _, it := range items {
+		if strings.Contains(it.Text, "填充") {
+			t.Fatalf("trailing padding comment should be trimmed: %+v", it)
+		}
+	}
+}

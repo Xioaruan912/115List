@@ -88,10 +88,11 @@ type DanmakuItem struct {
 
 // DanmakuEpisode is one selectable episode returned by a provider search.
 type DanmakuEpisode struct {
-	Key         string `json:"key"`
-	Title       string `json:"title"`
-	Episode     int    `json:"episode,omitempty"`
-	DurationSec int    `json:"duration_sec,omitempty"`
+	Key          string `json:"key"`
+	Title        string `json:"title"`
+	Episode      int    `json:"episode,omitempty"`
+	DurationSec  int    `json:"duration_sec,omitempty"`
+	DanmakuCount int    `json:"danmaku_count,omitempty"`
 }
 
 // DanmakuAnime is a title match with its episodes.
@@ -528,9 +529,22 @@ func mergeMultiSourceDanmaku(tracks [][]DanmakuItem, room []DanmakuItem) []Danma
 	return out
 }
 
+func ugcTitleMatches(candNorm string, targets []string) bool {
+	if titleOverlapScore(candNorm, targets) >= 40 {
+		return true
+	}
+	for _, tgt := range targets {
+		if utf8.RuneCountInString(tgt) >= 2 && strings.Contains(candNorm, tgt) {
+			return true
+		}
+	}
+	return false
+}
+
 func isRecapOrClipTitle(title string) bool {
-	for _, bad := range []string{"解说", "分钟", "速看", "预告", "混剪", "剪辑", "盘点", "拉片", "影评"} {
-		if strings.Contains(title, bad) {
+	lower := strings.ToLower(title)
+	for _, bad := range []string{"解说", "分钟", "速看", "预告", "混剪", "剪辑", "盘点", "拉片", "影评", "reaction", "反应", "合集", "联播", "连看", "串烧", "全集", "+"} {
+		if strings.Contains(lower, bad) {
 			return true
 		}
 	}
@@ -676,41 +690,74 @@ func (s *DanmakuStore) MatchWithDuration(ctx context.Context, realPath string, p
 	}
 	if cfg.BilibiliEnabled && totalExt < 2500 && expectedDur >= 1200 && id.IsMovie {
 		tol := math.Max(45, expectedDur*0.025)
+		minDur := expectedDur * 0.94
+		maxDur := expectedDur * 1.65
 		targets := []string{normDanmakuTitle(id.Title)}
 		if alt := normDanmakuTitle(id.AltTitle); alt != "" && alt != targets[0] {
 			targets = append(targets, alt)
 		}
-		uCtx, uCancel := context.WithTimeout(ctx, 4*time.Second)
-		ugcList, uErr := s.searchBiliUGC(uCtx, id.Title)
+		uCtx, uCancel := context.WithTimeout(ctx, 5*time.Second)
+		ugcList, uErr := s.searchBiliUGCWithOptions(uCtx, id.Title, true)
 		uCancel()
 		if uErr == nil {
+			type ugcCandidate struct {
+				anime DanmakuAnime
+				ep    DanmakuEpisode
+				exact bool
+				dm    int
+			}
+			var eligible []ugcCandidate
 			for _, u := range ugcList {
 				if len(u.Episodes) == 0 || isRecapOrClipTitle(u.Title) {
 					continue
 				}
 				ep := u.Episodes[0]
-				if ep.DurationSec <= 0 || math.Abs(float64(ep.DurationSec)-expectedDur) > tol {
+				dur := float64(ep.DurationSec)
+				if dur < minDur || dur > maxDur {
 					continue
 				}
-				if titleOverlapScore(normDanmakuTitle(u.Title), targets) < 40 {
+				if !ugcTitleMatches(normDanmakuTitle(u.Title), targets) {
 					continue
 				}
-				items, uMeta, cErr := s.CommentsByKey(ctx, realPath, ep.Key, false)
+				eligible = append(eligible, ugcCandidate{
+					anime: u,
+					ep:    ep,
+					exact: math.Abs(dur-expectedDur) <= tol,
+					dm:    ep.DanmakuCount,
+				})
+			}
+			sort.SliceStable(eligible, func(i, j int) bool {
+				// Strongly prefer high-danmaku full-length uploads; break ties by exact duration.
+				if eligible[i].dm != eligible[j].dm {
+					return eligible[i].dm > eligible[j].dm
+				}
+				if eligible[i].exact != eligible[j].exact {
+					return eligible[i].exact
+				}
+				return math.Abs(float64(eligible[i].ep.DurationSec)-expectedDur) < math.Abs(float64(eligible[j].ep.DurationSec)-expectedDur)
+			})
+			for _, cand := range eligible {
+				items, uMeta, cErr := s.CommentsByKey(ctx, realPath, cand.ep.Key, false)
 				if cErr != nil {
 					continue
 				}
+				trimTail := float64(cand.ep.DurationSec) > expectedDur+60
 				ext := make([]DanmakuItem, 0, len(items))
 				for _, it := range items {
-					if it.Source != "room" {
-						ext = append(ext, it)
+					if it.Source == "room" {
+						continue
 					}
+					if trimTail && it.Time > expectedDur+15 {
+						continue
+					}
+					ext = append(ext, it)
 				}
 				if len(ext) == 0 {
 					continue
 				}
 				if len(extTracks) == 0 {
 					primaryMeta = uMeta
-					primaryCand = scoredCandidate{anime: u, ep: ep}
+					primaryCand = scoredCandidate{anime: cand.anime, ep: cand.ep}
 				}
 				extTracks = append(extTracks, ext)
 				usedSources = append(usedSources, "bili_ugc")
@@ -1885,10 +1932,21 @@ func (s *DanmakuStore) searchBiliKeyword(ctx context.Context, query string) ([]D
 }
 
 func (s *DanmakuStore) searchBiliUGC(ctx context.Context, query string) ([]DanmakuAnime, error) {
+	return s.searchBiliUGCWithOptions(ctx, query, false)
+}
+
+func (s *DanmakuStore) searchBiliUGCWithOptions(ctx context.Context, query string, longOnly bool) ([]DanmakuAnime, error) {
 	mixin := s.getBiliWBI(ctx)
 	v := url.Values{}
 	v.Set("search_type", "video")
 	v.Set("keyword", query)
+	maxItems := 5
+	if longOnly {
+		v.Set("duration", "4")
+		v.Set("page", "1")
+		v.Set("page_size", "15")
+		maxItems = 15
+	}
 	var u string
 	if mixin != "" {
 		u = s.biliBase + "/x/web-interface/wbi/search/type?" + signBiliWBI(v, mixin)
@@ -1902,9 +1960,10 @@ func (s *DanmakuStore) searchBiliUGC(ctx context.Context, query string) ([]Danma
 	var parsed struct {
 		Data struct {
 			Result []struct {
-				BVID     string `json:"bvid"`
-				Title    string `json:"title"`
-				Duration string `json:"duration"`
+				BVID        string `json:"bvid"`
+				Title       string `json:"title"`
+				Duration    string `json:"duration"`
+				VideoReview int    `json:"video_review"`
 			} `json:"result"`
 		} `json:"data"`
 	}
@@ -1913,7 +1972,7 @@ func (s *DanmakuStore) searchBiliUGC(ctx context.Context, query string) ([]Danma
 	}
 	var out []DanmakuAnime
 	for i, item := range parsed.Data.Result {
-		if i >= 5 {
+		if i >= maxItems {
 			break
 		}
 		bvid := strings.TrimSpace(item.BVID)
@@ -1928,10 +1987,11 @@ func (s *DanmakuStore) searchBiliUGC(ctx context.Context, query string) ([]Danma
 			Title:  cleanTitle,
 			Source: "bili_ugc",
 			Episodes: []DanmakuEpisode{{
-				Key:         fmt.Sprintf("bili_bv:%s|%s|视频弹幕", bvid, sanitizePipe(cleanTitle)),
-				Title:       "视频弹幕",
-				Episode:     1,
-				DurationSec: parseBiliDurationSec(item.Duration),
+				Key:          fmt.Sprintf("bili_bv:%s|%s|视频弹幕", bvid, sanitizePipe(cleanTitle)),
+				Title:        "视频弹幕",
+				Episode:      1,
+				DurationSec:  parseBiliDurationSec(item.Duration),
+				DanmakuCount: item.VideoReview,
 			}},
 		})
 	}

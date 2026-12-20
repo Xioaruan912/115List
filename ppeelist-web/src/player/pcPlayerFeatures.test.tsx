@@ -11,6 +11,8 @@ import { useMiniVideo } from "../stores/miniVideo";
 import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
 import { useUi } from "../stores/ui";
+import { computeHighEnergyDuckFactor } from "./shared/useMediaCore";
+import { isCrossOriginWithoutCors } from "./shared/videoAudioGraph";
 
 vi.mock("../lib/hlsPrewarm", async importOriginal => ({
   ...await importOriginal<typeof import("../lib/hlsPrewarm")>(),
@@ -336,5 +338,50 @@ describe("PC player features (Tiers 1-3)", () => {
       useProfiles.setState({ activeLocked: true });
     });
     await waitFor(() => expect(screen.queryByTestId("mini-video-player")).toBeNull());
+  });
+
+  it("ignores wheel volume inside open danmaku popover and guards Web Audio on redirected/HLS sources", async () => {
+    render(
+      <VideoPlayer
+        path="/tv/ep01.mp4"
+        src={playable}
+        fallback={playable}
+        thumb=""
+        onDownload={vi.fn()}
+        onCopy={vi.fn()}
+      />,
+    );
+
+    const video = document.querySelector("video")!;
+    fireEvent.loadedMetadata(video);
+
+    // Wheel inside a .transport-danmaku child must not trigger PC volume HUD
+    const playerRoot = document.querySelector(".video-player") as HTMLElement;
+    const dmPanel = document.createElement("div");
+    dmPanel.className = "transport-danmaku";
+    const dmInner = document.createElement("div");
+    dmPanel.appendChild(dmInner);
+    playerRoot.appendChild(dmPanel);
+    fireEvent.wheel(dmInner, { deltaY: 100 });
+    expect(screen.queryByTestId("pc-volume-hud")).toBeNull();
+
+    // Redirected /d/, /p/, and native .m3u8/hls URLs must be rejected by Web Audio CORS guard
+    const makeVideo = (src: string) => ({ currentSrc: src, src, crossOrigin: null }) as unknown as HTMLVideoElement;
+    expect(isCrossOriginWithoutCors(makeVideo("https://file.722225.xyz/d/115/movie.mkv"))).toBe(true);
+    expect(isCrossOriginWithoutCors(makeVideo("https://file.722225.xyz/p/115/movie.mkv"))).toBe(true);
+    expect(isCrossOriginWithoutCors(makeVideo("https://file.722225.xyz/api/ppeelist/hls/t1/HD/index.m3u8"))).toBe(true);
+    expect(isCrossOriginWithoutCors(makeVideo("blob:https://file.722225.xyz/abc-123"))).toBe(false);
+
+    // Native volume ducking factor drops smoothly inside [at-1.5, at+4.5] and restores outside
+    const markers = [
+      { at: 100, intensity: "major" as const },
+      { at: 200, intensity: "minor" as const },
+    ];
+    expect(computeHighEnergyDuckFactor(false, 100, markers)).toBe(1);
+    expect(computeHighEnergyDuckFactor(true, 95, markers)).toBe(1);
+    expect(computeHighEnergyDuckFactor(true, 100, markers)).toBe(0.35);
+    expect(computeHighEnergyDuckFactor(true, 104, markers)).toBe(0.35);
+    expect(computeHighEnergyDuckFactor(true, 106, markers)).toBe(1);
+    expect(computeHighEnergyDuckFactor(true, 200, markers)).toBe(0.55);
   });
 });

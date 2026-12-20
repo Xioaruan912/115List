@@ -95,17 +95,17 @@ export function PcPlayerWorkspace({
     onToggleMute: audioBoost.togglePcMute,
   });
 
-  const onStageWheel = (event: WheelEvent<HTMLDivElement>): void => {
-    if (core.locked || core.queueOpen || core.episodeDrawerOpen || core.transcriptOpen || shortcutsOpen) return;
-    const target = event.target as HTMLElement | null;
-    if (target?.closest(".transport-tools, .transport-captions, .transport-quality, .transport-rate")) return;
-    if (Math.abs(event.deltaY) < 4) return;
-    audioBoost.stepPcVolume(event.deltaY < 0 ? 0.05 : -0.05);
-  };
-
   const anyMenuOpen = core.speedMenu || core.qualityMenu || core.subMenu || core.danmakuMenu || core.toolsMenu || core.volumeMenu;
   const hidePills = core.toolsMenu || core.speedMenu || core.qualityMenu || core.subMenu;
   const showBuffering = core.phase !== "failed" && !core.stuck && core.phase !== "blocked" && !core.activePreview && (core.waiting || core.seeking || (core.phase === "loading" && !core.playing));
+
+  const onStageWheel = (event: WheelEvent<HTMLDivElement>): void => {
+    if (core.locked || core.queueOpen || core.episodeDrawerOpen || core.transcriptOpen || shortcutsOpen || anyMenuOpen || !!contextMenu) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest(".transport-tools, .transport-captions, .transport-quality, .transport-rate, .transport-danmaku, .transport-volume, [role='dialog'], [role='menu'], [data-no-stage-wheel]")) return;
+    if (Math.abs(event.deltaY) < 4) return;
+    audioBoost.stepPcVolume(event.deltaY < 0 ? 0.05 : -0.05);
+  };
 
   return (
     <div

@@ -17,7 +17,21 @@ import {
 import { formatClock } from "../../lib/progress";
 import { decodeSubtitle, rememberSubtitleTrack, rememberedSubtitleTrack, setSubtitlesOff, shiftSubtitleContent, subtitlesOff, takePreferred, type SubtitleTrack } from "../../lib/subtitles";
 import type { AudioTrackOption, Phase, SleepMode, Source, SpaceAdapter, VideoPlayerProps } from "./types";
-import { syncVideoScreamLimiter } from "./videoAudioGraph";
+
+export function computeHighEnergyDuckFactor(
+  active: boolean,
+  time: number,
+  markers: readonly { at: number; intensity: "major" | "minor" }[] | undefined,
+): number {
+  if (!active || !markers?.length) return 1;
+  let factor = 1;
+  for (const m of markers) {
+    if (time >= m.at - 1.5 && time <= m.at + 4.5) {
+      factor = Math.min(factor, m.intensity === "major" ? 0.35 : 0.55);
+    }
+  }
+  return factor;
+}
 
 export function externalPlayers(url: string, subUrl?: string, title?: string): { label: string; href: string }[] {
   return buildExternalPlayers({ streamUrl: url, subUrl, title }).filter(p => p.kind !== "connector");
@@ -1224,9 +1238,19 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   });
 
   const audioLimiterActive = !!space.danmaku?.audioLimiterActive;
+  const highEnergyMarkers = space.danmaku?.highEnergy;
+  // Pure native <video>.volume ducking during high-energy windows: works across all
+  // browsers, Safari native HLS, and 302-redirected 115 CDN streams without ever
+  // binding MediaElementAudioSourceNode (which silences non-CORS or WebKit HLS audio).
   useEffect(() => {
-    syncVideoScreamLimiter(ref.current, audioLimiterActive);
-  }, [url, playing, audioLimiterActive]);
+    const v = ref.current;
+    if (!v) return;
+    const factor = computeHighEnergyDuckFactor(audioLimiterActive, time, highEnergyMarkers);
+    const target = Math.max(0, Math.min(1, volume * factor));
+    if (Math.abs(v.volume - target) > 0.005) {
+      v.volume = target;
+    }
+  }, [audioLimiterActive, highEnergyMarkers, time, volume, url]);
 
   return {
     root, dock, ref, clock,
