@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/gin-gonic/gin"
 )
 
@@ -185,5 +187,78 @@ func TestTraktPushRefusesMissingEpisodeDetail(t *testing.T) {
 	})
 	if _, err := pushTraktHistory(context.Background(), map[traktWatchKey]int64{{show: 8, season: 1, episode: 1}: 1}); err == nil {
 		t.Fatal("absence of season data cannot be interpreted as unseen")
+	}
+}
+
+func TestFormatTraktPullSummaryReportsTotalsAndDelta(t *testing.T) {
+	got := formatTraktPullSummary(traktSyncOut{
+		Marked:          2,
+		InProgress:      1,
+		TotalMovies:     5,
+		TotalEpisodes:   12,
+		TotalInProgress: 3,
+	})
+	want := "本库已对齐：电影 5 部、剧集 12 集、进行中 3 个（本次新增 3 个）"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	empty := formatTraktPullSummary(traktSyncOut{})
+	if empty != "已同步 0 个已看、0 个进行中（本库暂无匹配记录）" {
+		t.Fatalf("unexpected empty summary: %q", empty)
+	}
+}
+
+func TestTraktScrobbleLifecyclePauseAndStatelessDone(t *testing.T) {
+	var calls []string
+	installTraktFixture(t, func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		switch r.Method + " " + r.URL.Path {
+		case "POST /scrobble/start", "POST /scrobble/pause", "POST /scrobble/stop":
+			return traktFixtureResponse(`{}`, 0, 0)
+		case "GET /sync/watched/movies":
+			return traktFixtureResponse(`[]`, 1, 0)
+		case "POST /sync/history":
+			return traktFixtureResponse(`{"added":{"movies":1,"episodes":0}}`, 0, 0)
+		default:
+			t.Fatalf("unexpected call %s %s", r.Method, r.URL.Path)
+			return nil, nil
+		}
+	})
+
+	parentDir := "/115/影视库"
+	folderName := "TraktFixtureFilm (2024)"
+	dir := parentDir + "/" + folderName
+	file := dir + "/TraktFixtureFilm (2024).mkv"
+	p := posters()
+	p.Set(folderName, parentDir, &ppeelist.Poster{Kind: "movie", ID: 777001, Title: "TraktFixtureFilm"})
+	traktWatchMu.Lock()
+	delete(traktStarted, file)
+	traktWatchMu.Unlock()
+	t.Cleanup(func() {
+		traktWatchMu.Lock()
+		delete(traktStarted, file)
+		traktWatchMu.Unlock()
+		p.Forget(dir)
+	})
+
+	now := time.Now().UnixMilli()
+	// 1. Start playback at 10%.
+	scrobbleProgress(context.Background(), file, ppeelist.WatchEntry{Time: 600, Duration: 6000, At: now})
+	// 2. Progress delta >= 3% triggers throttled pause.
+	scrobbleProgress(context.Background(), file, ppeelist.WatchEntry{Time: 900, Duration: 6000, At: now + 1000})
+	// 3. Finish triggers stop and clears active session.
+	scrobbleProgress(context.Background(), file, ppeelist.WatchEntry{Time: 5500, Duration: 6000, At: now + 2000, Done: true})
+	// 4. Stateless done without prior start calls /sync/history.
+	scrobbleProgress(context.Background(), file, ppeelist.WatchEntry{Time: 6000, Duration: 6000, At: now + 3000, Done: true})
+
+	want := []string{
+		"POST /scrobble/start",
+		"POST /scrobble/pause",
+		"POST /scrobble/stop",
+		"GET /sync/watched/movies",
+		"POST /sync/history",
+	}
+	if strings.Join(calls, ",") != strings.Join(want, ",") {
+		t.Fatalf("got calls %v, want %v", calls, want)
 	}
 }

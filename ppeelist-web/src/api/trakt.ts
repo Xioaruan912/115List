@@ -17,6 +17,10 @@ export interface TraktSync {
   episodes?: number;
   marked?: number;
   in_progress?: number;
+  total_movies?: number;
+  total_shows?: number;
+  total_episodes?: number;
+  total_in_progress?: number;
 }
 
 export const trakt = {
@@ -25,6 +29,6 @@ export const trakt = {
   setAutoSync: (auto_sync: boolean) => post<{ auto_sync: boolean }>("/admin/ppeelist/trakt", { auto_sync }),
   connect: () => post<{ url: string }>("/admin/ppeelist/trakt/connect"),
   disconnect: () => post<null>("/admin/ppeelist/trakt/disconnect"),
-  /** push: what is watched here goes to Trakt; pull: Trakt's watched & in-progress marks the files here. */
-  sync: (direction: "push" | "pull") => post<TraktSync>("/admin/ppeelist/trakt/sync", { direction }),
+  /** push: local watched to Trakt; pull: Trakt watched/in-progress to local; both: push then pull. */
+  sync: (direction: "push" | "pull" | "both") => post<TraktSync>("/admin/ppeelist/trakt/sync", { direction }),
 };

@@ -61,17 +61,22 @@ export function watched(path: string): number {
   return entry.duration > 0 ? Math.min(1, entry.time / entry.duration) : 0;
 }
 
+/** Whether a playback position counts as finished (final 25s or >= 90% on >= 5 min videos). */
+export function isPlaybackComplete(time: number, duration: number): boolean {
+  return Number.isFinite(duration) && duration > 0 && (duration - time < 25 || (duration >= 300 && time / duration >= 0.9));
+}
+
 /** A resume point worth offering: past the opening, not at the credits. */
 export function resumeAt(path: string): number {
   const entry = store[path];
-  if (!entry || entry.done || entry.time < 15 || entry.duration - entry.time < 25) return 0;
+  if (!entry || entry.done || entry.time < 15 || isPlaybackComplete(entry.time, entry.duration)) return 0;
   return entry.time;
 }
 
 export function saveProgress(path: string, time: number, duration: number): void {
   if (!Number.isFinite(duration) || duration < 60) return;
   if (isAdultPath(path)) return;
-  const done = duration - time < 25;
+  const done = isPlaybackComplete(time, duration);
   const entry: Progress = done
     ? { time: Math.round(duration), duration: Math.round(duration), at: Date.now(), done: true }
     : { time: Math.round(time), duration: Math.round(duration), at: Date.now() };
@@ -543,7 +548,7 @@ export function watchStatusMap(items: WatchTarget[]): Map<string, WatchInfo> {
   const series = new Map<string, Map<string, number>>();
   for (const [path, prog] of Object.entries(store)) {
     if (!path.startsWith("/")) continue;
-    const done = !!prog.done || (prog.duration > 0 && prog.duration - prog.time < 25);
+    const done = !!prog.done || isPlaybackComplete(prog.time, prog.duration);
     if (!done && prog.time < 15) continue;
     const ratio = done ? 1 : prog.duration > 0 ? Math.min(1, prog.time / prog.duration) : 0;
     for (let cur = path; cur; cur = cur.slice(0, cur.lastIndexOf("/"))) {

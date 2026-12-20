@@ -32,7 +32,7 @@ export default function Trakt() {
   const query = useQuery({ queryKey: ["trakt"], queryFn: api.get, staleTime: 30_000 });
   const [id, setId] = useState("");
   const [busy, setBusy] = useState(false);
-  const [syncing, setSyncing] = useState<"push" | "pull" | null>(null);
+  const [syncing, setSyncing] = useState<"push" | "pull" | "both" | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [syncResult, setSyncResult] = useState("");
   useEffect(() => {
@@ -69,14 +69,20 @@ export default function Trakt() {
     }
   };
 
-  const sync = async (direction: "push" | "pull"): Promise<void> => {
+  const sync = async (direction: "push" | "pull" | "both"): Promise<void> => {
     setSyncing(direction);
     try {
       const r = await api.sync(direction);
+      const hasTotals = (r.total_movies ?? 0) > 0 || (r.total_episodes ?? 0) > 0 || (r.total_in_progress ?? 0) > 0;
+      const pullText = hasTotals
+        ? `本库已对齐：电影 ${r.total_movies ?? 0} 部、剧集 ${r.total_episodes ?? 0} 集、进行中 ${r.total_in_progress ?? 0} 个${(r.marked ?? 0) + (r.in_progress ?? 0) > 0 ? `（本次新增 ${(r.marked ?? 0) + (r.in_progress ?? 0)} 个）` : ""}`
+        : `已从 Trakt 同步 ${r.marked ?? 0} 个已看、${r.in_progress ?? 0} 个进行中（电影 ${r.movies ?? 0} 部）`;
       setSyncResult(
         direction === "push"
           ? `已推送：电影 ${r.movies ?? 0} 部、剧集 ${r.episodes ?? 0} 集（${r.shows ?? 0} 部剧）`
-          : `已从 Trakt 同步 ${r.marked ?? 0} 个已看、${r.in_progress ?? 0} 个进行中（电影 ${r.movies ?? 0} 部）`,
+          : direction === "both"
+            ? `已推送电影 ${r.movies ?? 0} 部、剧集 ${r.episodes ?? 0} 集；${pullText}`
+            : pullText,
       );
       await query.refetch();
       toast.success("同步完成");
@@ -199,22 +205,26 @@ export default function Trakt() {
           </Panel>
           <Panel title="观看记录同步" icon={ArrowsClockwiseIcon}>
             <Row
-              title="自动拉取"
-              hint="每 10 分钟从 Trakt 同步观看进度。"
+              title="自动双向同步"
+              hint="每 10 分钟推送本库已看记录并从 Trakt 同步最新进度。"
               status={connected && status.last_sync_at ? "上次同步 " + dateTime(status.last_sync_at) : undefined}
             >
               <button
                 type="button"
                 role="switch"
                 aria-checked={status.auto_sync ?? true}
-                aria-label="自动拉取 Trakt 观看记录"
+                aria-label="自动双向同步 Trakt 观看记录"
                 className="switch"
                 disabled={locked}
                 onClick={() => void toggleAutoSync()}
               />
             </Row>
-            <Row title="手动同步" hint="推送本库已看记录，或从 Trakt 拉取已看记录和播放进度。">
+            <Row title="手动同步" hint="立即双向对齐，或单独推送/拉取观看记录和播放进度。">
               <div className="flex flex-wrap gap-2">
+                <button className="btn btn-primary" disabled={!connected || locked} onClick={() => sync("both")}>
+                  <ArrowsClockwiseIcon size={16} />
+                  {syncing === "both" ? "同步中…" : "双向同步"}
+                </button>
                 <button className="btn btn-line" disabled={!connected || locked} onClick={() => sync("push")}>
                   <ArrowUpIcon size={16} />
                   {syncing === "push" ? "推送中…" : "推送已看"}

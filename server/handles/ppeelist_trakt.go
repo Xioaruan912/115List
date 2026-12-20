@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -406,48 +407,94 @@ func traktRequest(ctx context.Context, method, path string, body, out any) (http
 	return resp.Header, err
 }
 
-// traktIdentity: what a playing file is on Trakt (a film, or a series' episode).
-func traktIdentity(ctx context.Context, path string) (movie int, series, season, episode int) {
-	dir, name := stdpath.Dir(path), stdpath.Base(path)
-	if found, _ := posters().Lookup(dir, []string{name}); found[name] != nil {
-		p := found[name]
-		if !p.None && p.Kind == "movie" {
-			return p.ID, 0, 0, 0
-		}
-	}
-	up := stdpath.Dir(dir)
-	if up == "/" || up == "." {
-		return 0, 0, 0, 0
-	}
-	if found, _ := posters().Lookup(up, []string{stdpath.Base(dir)}); found[stdpath.Base(dir)] != nil {
-		fp := found[stdpath.Base(dir)]
-		if fp.None {
+// traktIdentity resolves what a playing file is on Trakt (a film, or a series' episode)
+// using the real storage path.
+func traktIdentity(ctx context.Context, realPath string) (movie int, series, season, episode int) {
+	_ = ctx
+	clean := stdpath.Clean(realPath)
+	fileName := stdpath.Base(clean)
+	dir := stdpath.Dir(clean)
+	resolvePoster := func(p *ppeelist.Poster) (int, int, int, int) {
+		if p == nil || p.None || p.ID <= 0 {
 			return 0, 0, 0, 0
 		}
-		if fp.Kind == "movie" {
-			return fp.ID, 0, 0, 0
+		if p.Kind == "movie" {
+			return p.ID, 0, 0, 0
 		}
-		if fp.Kind == "tv" {
-			s, ep := ppeelist.ParseEpisode(name)
+		if p.Kind == "tv" {
+			s, ep := ppeelist.ParseEpisode(fileName)
 			if s == 0 {
-				s = fp.Season
+				s = ppeelist.SeasonOf(stdpath.Base(dir))
 			}
-			if ep == 0 {
+			if s == 0 {
+				s = p.Season
+			}
+			if s == 0 && ep > 0 {
+				s = 1
+			}
+			if s <= 0 || ep <= 0 {
 				return 0, 0, 0, 0
 			}
-			return 0, fp.ID, s, ep
+			return 0, p.ID, s, ep
+		}
+		return 0, 0, 0, 0
+	}
+
+	if p := posters().CachedPosterForPath(clean); p != nil {
+		if m, sh, s, ep := resolvePoster(p); m > 0 || sh > 0 {
+			return m, sh, s, ep
+		}
+	}
+
+	// Fallback for unindexed files/folders: inspect file, parent dir, and grandparent dir.
+	isFile := false
+	isDir := true
+	candidates := []struct {
+		parent string
+		name   string
+		isDir  *bool
+	}{
+		{parent: dir, name: fileName, isDir: &isFile},
+	}
+	if dir != "/" && dir != "." {
+		grand := stdpath.Dir(dir)
+		candidates = append(candidates, struct {
+			parent string
+			name   string
+			isDir  *bool
+		}{parent: grand, name: stdpath.Base(dir), isDir: &isDir})
+		if grand != "/" && grand != "." {
+			candidates = append(candidates, struct {
+				parent string
+				name   string
+				isDir  *bool
+			}{parent: stdpath.Dir(grand), name: stdpath.Base(grand), isDir: &isDir})
+		}
+	}
+	for _, cand := range candidates {
+		found, _ := posters().LookupWithOptions(cand.parent, []ppeelist.PosterEntryInput{{Name: cand.name, IsDir: cand.isDir}}, ppeelist.LookupOptions{FullListing: false})
+		if m, sh, s, ep := resolvePoster(found[cand.name]); m > 0 || sh > 0 {
+			return m, sh, s, ep
 		}
 	}
 	return 0, 0, 0, 0
 }
 
+type traktSession struct {
+	startedAt   int64
+	lastPauseAt int64
+	lastPct     float64
+}
+
 var (
 	traktWatchMu sync.Mutex
-	traktStarted = map[string]int64{} // path -> started at
+	traktStarted = map[string]traktSession{} // realPath -> active scrobble session
 )
 
-// scrobbleProgress reports a play to Trakt: start once, stop when it is done.
-func scrobbleProgress(ctx context.Context, path string, entry ppeelist.WatchEntry) {
+// scrobbleProgress reports playback to Trakt: start once, throttled pause while
+// watching mid-stream, stop when finished, and stateless history push when a
+// completion arrives without an in-memory started session.
+func scrobbleProgress(ctx context.Context, realPath string, entry ppeelist.WatchEntry) {
 	s := trakt()
 	s.mu.Lock()
 	connected := s.cfg.AccessToken != ""
@@ -455,12 +502,13 @@ func scrobbleProgress(ctx context.Context, path string, entry ppeelist.WatchEntr
 	if !connected || entry.Duration <= 0 {
 		return
 	}
-	pct := entry.Time / entry.Duration
-	if pct < 0 || pct > 1 {
-		return
+	pct := math.Min(1, math.Max(0, entry.Time/entry.Duration))
+	if entry.Done && pct < 1 {
+		pct = 1.0
 	}
-	movie, series, season, episode := traktIdentity(ctx, path)
-	if movie == 0 && (series == 0 || episode == 0) {
+	done := entry.Done || pct >= 0.8
+	movie, series, season, episode := traktIdentity(ctx, realPath)
+	if movie == 0 && (series == 0 || season == 0 || episode == 0) {
 		return
 	}
 	body := map[string]any{"progress": pct * 100} // Trakt takes a percentage
@@ -472,28 +520,67 @@ func scrobbleProgress(ctx context.Context, path string, entry ppeelist.WatchEntr
 		body["show"] = map[string]any{"ids": map[string]int{"tmdb": series}}
 		body["episode"] = map[string]any{"season": season, "number": episode}
 	}
+	now := time.Now().Unix()
 	traktWatchMu.Lock()
-	_, started := traktStarted[path]
-	done := entry.Done || pct >= 0.8
+	sess, started := traktStarted[realPath]
 	traktWatchMu.Unlock()
+
+	if !done && entry.Time < 15 {
+		if started {
+			traktWatchMu.Lock()
+			delete(traktStarted, realPath)
+			traktWatchMu.Unlock()
+			if err := traktCall(ctx, "/scrobble/pause", body); err != nil {
+				log.Warnf("[ppeelist] trakt pause reset %s: %v", realPath, err)
+			}
+		}
+		return
+	}
+
 	switch {
 	case !started && !done:
 		if err := traktCall(ctx, "/scrobble/start", body); err == nil {
-			log.Infof("tgvio trakt: watching %s (%.0f%%)", path, pct*100)
+			log.Infof("[ppeelist] trakt watching %s (%.0f%%)", realPath, pct*100)
 			traktWatchMu.Lock()
-			traktStarted[path] = time.Now().Unix()
+			traktStarted[realPath] = traktSession{startedAt: now, lastPauseAt: now, lastPct: pct}
 			traktWatchMu.Unlock()
 		} else {
-			log.Warnf("tgvio trakt: start %s: %v", path, err)
+			log.Warnf("[ppeelist] trakt start %s: %v", realPath, err)
+		}
+	case started && !done:
+		if now-sess.lastPauseAt >= 45 || math.Abs(pct-sess.lastPct) >= 0.03 {
+			if err := traktCall(ctx, "/scrobble/pause", body); err == nil {
+				traktWatchMu.Lock()
+				if cur, ok := traktStarted[realPath]; ok {
+					cur.lastPauseAt = now
+					cur.lastPct = pct
+					traktStarted[realPath] = cur
+				}
+				traktWatchMu.Unlock()
+			} else {
+				log.Warnf("[ppeelist] trakt pause %s: %v", realPath, err)
+			}
 		}
 	case done && started:
+		body["progress"] = math.Max(80, pct*100)
 		if err := traktCall(ctx, "/scrobble/stop", body); err == nil {
-			log.Infof("tgvio trakt: watched %s", path)
+			log.Infof("[ppeelist] trakt watched %s", realPath)
 			traktWatchMu.Lock()
-			delete(traktStarted, path)
+			delete(traktStarted, realPath)
 			traktWatchMu.Unlock()
 		} else {
-			log.Warnf("tgvio trakt: stop %s: %v", path, err)
+			log.Warnf("[ppeelist] trakt stop %s: %v", realPath, err)
+		}
+	case done && !started:
+		at := entry.At
+		if at <= 0 {
+			at = time.Now().UnixMilli()
+		}
+		key := traktWatchKey{movie: movie, show: series, season: season, episode: episode}
+		if out, err := pushTraktHistory(ctx, map[traktWatchKey]int64{key: at}); err != nil {
+			log.Warnf("[ppeelist] trakt history %s: %v", realPath, err)
+		} else if out.Movies > 0 || out.Episodes > 0 {
+			log.Infof("[ppeelist] trakt marked watched %s", realPath)
 		}
 	}
 }
@@ -550,9 +637,8 @@ func (a traktLastActivities) watermark() string {
 	return a.Movies.WatchedAt + "|" + a.Movies.PausedAt + "|" + a.Episodes.WatchedAt + "|" + a.Episodes.PausedAt
 }
 
-// autoSyncTrakt polls Trakt's lightweight /sync/last_activities every 10 minutes
-// and pulls watched + in-progress playback whenever external players (VidHub,
-// SenPlayer, Infuse, etc.) update Trakt.
+// autoSyncTrakt runs a bidirectional sync every 10 minutes: push local watched
+// history first, then pull watched + in-progress updates whenever Trakt changes.
 func autoSyncTrakt() {
 	if time.Since(lastTraktAutoSync) < 10*time.Minute {
 		return
@@ -565,12 +651,17 @@ func autoSyncTrakt() {
 		return
 	}
 	lastTraktAutoSync = time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
+	if pushed, err := traktPush(ctx); err != nil {
+		log.Warnf("[ppeelist] trakt auto push: %v", err)
+	} else if pushed.Movies > 0 || pushed.Episodes > 0 {
+		log.Infof("[ppeelist] trakt auto push: movies=%d episodes=%d", pushed.Movies, pushed.Episodes)
+	}
 	if out, err := runTraktAutoPull(ctx, false); err != nil {
-		log.Warnf("tgvio trakt auto sync: %v", err)
+		log.Warnf("[ppeelist] trakt auto sync: %v", err)
 	} else if out.Marked > 0 || out.InProgress > 0 {
-		log.Infof("tgvio trakt auto sync: marked=%d in_progress=%d", out.Marked, out.InProgress)
+		log.Infof("[ppeelist] trakt auto sync: marked=%d in_progress=%d", out.Marked, out.InProgress)
 	}
 }
 
@@ -609,26 +700,37 @@ func runTraktAutoPull(ctx context.Context, force bool) (traktSyncOut, error) {
 }
 
 func formatTraktPullSummary(out traktSyncOut) string {
-	return fmt.Sprintf("已同步 %d 个已看、%d 个进行中（电影 %d 部）", out.Marked, out.InProgress, out.Movies)
+	if out.TotalMovies > 0 || out.TotalEpisodes > 0 || out.TotalInProgress > 0 {
+		base := fmt.Sprintf("本库已对齐：电影 %d 部、剧集 %d 集、进行中 %d 个", out.TotalMovies, out.TotalEpisodes, out.TotalInProgress)
+		if delta := out.Marked + out.InProgress; delta > 0 {
+			return fmt.Sprintf("%s（本次新增 %d 个）", base, delta)
+		}
+		return base
+	}
+	return "已同步 0 个已看、0 个进行中（本库暂无匹配记录）"
 }
 
 // ---------------------------------------------------------------- sync
 
 type traktSyncOut struct {
-	Movies     int `json:"movies,omitempty"`
-	Shows      int `json:"shows,omitempty"`
-	Episodes   int `json:"episodes,omitempty"`
-	Marked     int `json:"marked,omitempty"`
-	InProgress int `json:"in_progress,omitempty"`
+	Movies          int `json:"movies,omitempty"`
+	Shows           int `json:"shows,omitempty"`
+	Episodes        int `json:"episodes,omitempty"`
+	Marked          int `json:"marked,omitempty"`
+	InProgress      int `json:"in_progress,omitempty"`
+	TotalMovies     int `json:"total_movies,omitempty"`
+	TotalShows      int `json:"total_shows,omitempty"`
+	TotalEpisodes   int `json:"total_episodes,omitempty"`
+	TotalInProgress int `json:"total_in_progress,omitempty"`
 }
 
-// POST /api/admin/tgvio/trakt/sync {direction: push|pull}
+// POST /api/admin/ppeelist/trakt/sync {direction: push|pull|both}
 func PpeelistTraktSync(c *gin.Context) {
 	var req struct {
 		Direction string `json:"direction"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ErrorStrResp(c, "direction is push or pull", 400)
+		common.ErrorStrResp(c, "direction is push, pull or both", 400)
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 180*time.Second)
@@ -640,8 +742,18 @@ func PpeelistTraktSync(c *gin.Context) {
 		out, err = traktPush(ctx)
 	case "pull":
 		out, err = runTraktAutoPull(ctx, true)
+	case "both":
+		var pushOut, pullOut traktSyncOut
+		pushOut, err = traktPush(ctx)
+		if err == nil {
+			pullOut, err = runTraktAutoPull(ctx, true)
+			out = pullOut
+			out.Movies = pushOut.Movies
+			out.Shows = pushOut.Shows
+			out.Episodes = pushOut.Episodes
+		}
 	default:
-		common.ErrorStrResp(c, "direction is push or pull", 400)
+		common.ErrorStrResp(c, "direction is push, pull or both", 400)
 		return
 	}
 	if err != nil {
@@ -653,6 +765,13 @@ func PpeelistTraktSync(c *gin.Context) {
 		s.mu.Lock()
 		s.cfg.LastSyncAt = time.Now().Unix()
 		s.cfg.LastSyncDetail = fmt.Sprintf("已推送电影 %d 部、剧集 %d 集（%d 部剧）", out.Movies, out.Episodes, out.Shows)
+		s.saveLocked()
+		s.mu.Unlock()
+	} else if req.Direction == "both" {
+		s := trakt()
+		s.mu.Lock()
+		s.cfg.LastSyncAt = time.Now().Unix()
+		s.cfg.LastSyncDetail = fmt.Sprintf("已推送电影 %d 部、剧集 %d 集；%s", out.Movies, out.Episodes, formatTraktPullSummary(out))
 		s.saveLocked()
 		s.mu.Unlock()
 	}
@@ -1018,29 +1137,58 @@ func traktPull(ctx context.Context) (traktSyncOut, error) {
 		return ppeelist.WatchEntry{Time: t, Duration: dur, At: at, Done: false}
 	}
 
-	putMark := func(filePath string, entry ppeelist.WatchEntry) {
-		if cur, ok := existing[filePath]; ok && cur.At >= entry.At {
-			return
+	putMark := func(shownPath string, entry ppeelist.WatchEntry) {
+		if cur, ok := existing[shownPath]; ok {
+			if cur.Done && !entry.Done {
+				return
+			}
+			if !cur.Done && entry.Done {
+				if entry.At <= cur.At {
+					entry.At = cur.At + 1
+				}
+			} else if cur.At >= entry.At {
+				return
+			}
 		}
-		if prev, ok := mark[filePath]; ok && prev.At >= entry.At {
-			return
+		if prev, ok := mark[shownPath]; ok {
+			if prev.Done && !entry.Done {
+				return
+			}
+			if prev.Done == entry.Done && prev.At >= entry.At {
+				return
+			}
 		}
-		mark[filePath] = entry
+		mark[shownPath] = entry
 	}
 
-	// scanShowDir checks video files in dir (and 1 level of season subfolders) against watched + playback maps.
-	scanShowDir := func(dir string, folderSeason int, watched map[int]map[int]int64, playing map[int]map[int]traktPlayState) {
+	isAuxTraktDir := func(name string) bool {
+		switch strings.ToLower(strings.TrimSpace(name)) {
+		case "subs", "subtitles", "字幕", "extras", "sample", "bonus", "featurettes", "screenshots":
+			return true
+		}
+		return false
+	}
+
+	totalMovieSet := map[int]bool{}
+	totalShowSet := map[int]bool{}
+	totalEpisodeSet := map[string]bool{}
+	totalInProgressSet := map[string]bool{}
+
+	// scanShowDir checks video files in dir (up to 2 levels of season subfolders) against watched + playback maps.
+	scanShowDir := func(showID int, dir string, folderSeason int, watched map[int]map[int]int64, playing map[int]map[int]traktPlayState) {
 		var walk func(d string, hintSeason int, depth int)
 		walk = func(d string, hintSeason int, depth int) {
 			for _, o := range listCached(d) {
 				name := o.GetName()
 				if o.IsDir() {
-					if depth == 0 {
+					if depth < 2 && !isAuxTraktDir(name) {
 						subSeason := hintSeason
-						if s, _ := ppeelist.ParseEpisode(name + " E01"); s > 0 {
+						if s := ppeelist.SeasonOf(name); s > 0 {
+							subSeason = s
+						} else if s, _ := ppeelist.ParseEpisode(name + " E01"); s > 0 {
 							subSeason = s
 						}
-						walk(stdpath.Join(d, name), subSeason, 1)
+						walk(stdpath.Join(d, name), subSeason, depth+1)
 					}
 					continue
 				}
@@ -1054,15 +1202,30 @@ func traktPull(ctx context.Context) (traktSyncOut, error) {
 				if s <= 0 || e <= 0 {
 					continue
 				}
-				filePath := stdpath.Join(d, name)
+				realFilePath := stdpath.Join(d, name)
+				if isPrivateOrLockedRealPath(realFilePath) {
+					continue
+				}
+				shownPath, ok := admin.ShowPath(realFilePath)
+				if !ok || shownPath == "" {
+					continue
+				}
 				if watched != nil && watched[s] != nil {
 					if wat, ok := watched[s][e]; ok {
-						putMark(filePath, buildEntry(filePath, true, wat, nil, false))
+						putMark(shownPath, buildEntry(shownPath, true, wat, nil, false))
+						totalShowSet[showID] = true
+						totalEpisodeSet[fmt.Sprintf("%d/%d/%d", showID, s, e)] = true
 					}
 				}
 				if playing != nil && playing[s] != nil {
 					if st, ok := playing[s][e]; ok {
-						putMark(filePath, buildEntry(filePath, false, st.At, &st, false))
+						putMark(shownPath, buildEntry(shownPath, false, st.At, &st, false))
+						totalShowSet[showID] = true
+						if st.Pct >= 80 {
+							totalEpisodeSet[fmt.Sprintf("%d/%d/%d", showID, s, e)] = true
+						} else {
+							totalInProgressSet[shownPath] = true
+						}
 					}
 				}
 			}
@@ -1073,6 +1236,9 @@ func traktPull(ctx context.Context) (traktSyncOut, error) {
 	movieSet := map[int]bool{}
 	for _, entry := range posters().Library() {
 		real := stdpath.Join(entry.Dir, entry.Name)
+		if isPrivateOrLockedRealPath(real) {
+			continue
+		}
 		switch entry.Kind {
 		case "movie":
 			wat, isWatched := wantMovies[entry.ID]
@@ -1080,12 +1246,25 @@ func traktPull(ctx context.Context) (traktSyncOut, error) {
 			if !isWatched && !isPlaying {
 				continue
 			}
-			applyMovie := func(filePath string) {
+			applyMovie := func(realFilePath string) {
+				if isPrivateOrLockedRealPath(realFilePath) {
+					return
+				}
+				shownPath, ok := admin.ShowPath(realFilePath)
+				if !ok || shownPath == "" {
+					return
+				}
 				if isWatched {
-					putMark(filePath, buildEntry(filePath, true, wat, nil, true))
+					putMark(shownPath, buildEntry(shownPath, true, wat, nil, true))
+					totalMovieSet[entry.ID] = true
 				}
 				if isPlaying {
-					putMark(filePath, buildEntry(filePath, false, pb.At, &pb, true))
+					putMark(shownPath, buildEntry(shownPath, false, pb.At, &pb, true))
+					if pb.Pct >= 80 {
+						totalMovieSet[entry.ID] = true
+					} else {
+						totalInProgressSet[shownPath] = true
+					}
 				}
 				movieSet[entry.ID] = true
 			}
@@ -1104,11 +1283,15 @@ func traktPull(ctx context.Context) (traktSyncOut, error) {
 			if w == nil && p == nil {
 				continue
 			}
-			scanShowDir(real, entry.Season, w, p)
+			scanShowDir(entry.ID, real, entry.Season, w, p)
 		}
 	}
 
 	out.Movies = len(movieSet)
+	out.TotalMovies = len(totalMovieSet)
+	out.TotalShows = len(totalShowSet)
+	out.TotalEpisodes = len(totalEpisodeSet)
+	out.TotalInProgress = len(totalInProgressSet)
 	for _, e := range mark {
 		if e.Done {
 			out.Marked++

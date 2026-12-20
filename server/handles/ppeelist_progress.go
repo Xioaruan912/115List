@@ -159,7 +159,17 @@ func PpeelistProgressMerge(c *gin.Context) {
 		// Keep automatic and manual Trakt sync scoped to the same local owner.
 		// Family profiles, other accounts and retry batches remain local.
 		if owner, err := op.GetAdmin(); err == nil && owner != nil && owner.ID == user.ID {
-			go traktOnProgress(context.WithoutCancel(c.Request.Context()), accepted)
+			realAccepted := make(map[string]ppeelist.WatchEntry, len(accepted))
+			for shownPath, entry := range accepted {
+				real, err := user.JoinPath(shownPath)
+				if err != nil || isPrivateOrLockedRealPath(real) {
+					continue
+				}
+				realAccepted[real] = entry
+			}
+			if len(realAccepted) > 0 {
+				go traktOnProgress(context.WithoutCancel(c.Request.Context()), realAccepted)
+			}
 		}
 	}
 	common.SuccessResp(c, gin.H{

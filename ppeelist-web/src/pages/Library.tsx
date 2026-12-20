@@ -38,7 +38,7 @@ import { formatBytes } from "../lib/format";
 import { can, hasBit, isAdmin, isGuest, Perm } from "../lib/perm";
 import { spring } from "../lib/motion";
 import { basename, encodePath, parent } from "../lib/path";
-import { clearProgress, continueGroupKey, dedupeContinueEntries, extractEpisodeLabel, formatClock, recentCompletedSeriesEntries, recentProgress, subscribeProgress, watched, watchStatusMap, type WatchStatus } from "../lib/progress";
+import { clearProgress, continueGroupKey, dedupeContinueEntries, extractEpisodeLabel, formatClock, markPathsWatched, recentCompletedSeriesEntries, recentProgress, subscribeProgress, watched, watchStatusMap, type WatchStatus } from "../lib/progress";
 import { toast, useToasts } from "../stores/toast";
 import { usePrefs } from "../stores/prefs";
 import { activeProfileOf, useProfiles } from "../stores/profiles";
@@ -416,6 +416,10 @@ function ContinueRow({ items, scopePaths, watchMap, onPlay, onOpenItem }: {
     const undo = clearProgress(paths);
     useToasts.getState().push({ tone: "info", title, action: { label: "撤销", run: undo } }, 6000);
   };
+  const markWatched = (paths: string[], title: string): void => {
+    const undo = markPathsWatched(paths);
+    useToasts.getState().push({ tone: "success", title, action: { label: "撤销", run: undo } }, 6000);
+  };
   return (
     <section className="mt-8">
       <div className="mb-3 flex items-center justify-between px-2 sm:px-0">
@@ -429,11 +433,20 @@ function ContinueRow({ items, scopePaths, watchMap, onPlay, onOpenItem }: {
             <motion.div key={path} role="button" tabIndex={0} className="tile group/cont relative w-[min(72vw,300px)] shrink-0 cursor-pointer snap-start text-left" onClick={() => (completed && owner ? onOpenItem(owner) : onPlay(path))}
               onKeyDown={event => { if (event.key === "Enter") { if (completed && owner) onOpenItem(owner); else onPlay(path); } }}
               initial={{ opacity: 0, x: 30 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.soft, delay: index * 0.04 }}>
-              <button aria-label="从继续观看里移除" title="移除"
-                className="absolute right-2 top-2 z-[1] grid size-7 place-items-center rounded-full bg-black/55 text-white opacity-0 backdrop-blur-md transition-opacity hover:bg-black/75 group-hover/cont:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
-                onClick={event => { event.stopPropagation(); clear(allPaths, `已移除「${owner?.title ?? basename(path)}」`, owner?.path, completed); }}>
-                <XIcon size={13} weight="bold" />
-              </button>
+              <div className="absolute right-2 top-2 z-[1] flex items-center gap-1 opacity-0 transition-opacity group-hover/cont:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+                {!completed && (
+                  <button type="button" aria-label="标为已看" title="标为已看"
+                    className="grid size-7 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md transition-colors hover:bg-accent hover:text-accent-ink focus-visible:opacity-100"
+                    onClick={event => { event.stopPropagation(); markWatched(allPaths, `已将「${owner?.title ?? basename(path)}」标为已看`); }}>
+                    <CheckIcon size={13} weight="bold" />
+                  </button>
+                )}
+                <button type="button" aria-label="从继续观看里移除" title="移除"
+                  className="grid size-7 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md transition-colors hover:bg-black/75 focus-visible:opacity-100"
+                  onClick={event => { event.stopPropagation(); clear(allPaths, `已移除「${owner?.title ?? basename(path)}」`, owner?.path, completed); }}>
+                  <XIcon size={13} weight="bold" />
+                </button>
+              </div>
               <div className="relative aspect-video overflow-hidden rounded-[12px] bg-surface" style={{ boxShadow: "inset 0 0 0 1px var(--line)" }}>
                 {art ? <img src={posterSrc(art, owner?.backdrop ? "w780" : "w342")} alt="" loading="lazy" className="thumb size-full object-cover transition-transform duration-700 ease-[var(--ease-expo)] group-hover/cont:scale-105" />
                   : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={28} /></span>}

@@ -1,4 +1,4 @@
-import { CheckIcon, FolderSimpleIcon, InfoIcon, PlayIcon, ShuffleIcon, StarIcon } from "@phosphor-icons/react";
+import { CheckIcon, FolderSimpleIcon, InfoIcon, PlayIcon, ShuffleIcon, StarIcon, XIcon } from "@phosphor-icons/react";
 import { posterSrc, type Poster as Art } from "../api/posters";
 import { AnimatePresence, motion, useMotionTemplate, useMotionValue, useReducedMotionConfig, useSpring, useTransform } from "motion/react";
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent } from "react";
@@ -7,7 +7,7 @@ import { formatBytes, formatDate } from "../lib/format";
 import { kindOf } from "../lib/kind";
 import { spring } from "../lib/motion";
 import { extname, join } from "../lib/path";
-import { clearProgress, continueGroupKey, dedupeContinueEntries, formatClock, getProgress, inProgress, subscribeProgress, watched } from "../lib/progress";
+import { clearProgress, continueGroupKey, dedupeContinueEntries, formatClock, getProgress, inProgress, markPathsWatched, subscribeProgress, watched } from "../lib/progress";
 import { useToasts } from "../stores/toast";
 import type { Obj } from "../lib/types";
 import { useUi } from "../stores/ui";
@@ -258,10 +258,31 @@ function ContinueRow({ dir, items, handlers }: { dir: string; items: Obj[]; hand
         }}>清空</button>
       </div>
       <div className="-mx-3 flex snap-x snap-mandatory gap-3 overflow-x-auto px-3 pb-2 [scrollbar-width:none]">
-        {rows.map(({ obj, progress }, index) => (
-          <motion.button key={obj.name} data-name={obj.name} className="group/cont relative w-[min(72vw,300px)] shrink-0 snap-start text-left"
+        {rows.map(({ obj, allPaths, progress }, index) => (
+          <motion.div key={obj.name} role="button" tabIndex={0} data-name={obj.name} className="group/cont relative w-[min(72vw,300px)] shrink-0 cursor-pointer snap-start text-left"
             initial={{ opacity: 0, x: 40 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.soft, delay: index * 0.06 }}
-            onClick={event => handlers.onActivate(obj, event, event.currentTarget)}>
+            onClick={event => handlers.onActivate(obj, event, event.currentTarget)}
+            onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); handlers.onActivate(obj, event as unknown as MouseEvent, event.currentTarget); } }}>
+            <div className="absolute right-2 top-2 z-[1] flex items-center gap-1 opacity-0 transition-opacity group-hover/cont:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
+              <button type="button" aria-label="标为已看" title="标为已看"
+                className="grid size-7 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md transition-colors hover:bg-accent hover:text-accent-ink"
+                onClick={event => {
+                  event.stopPropagation();
+                  const undo = markPathsWatched(allPaths);
+                  useToasts.getState().push({ tone: "success", title: `已将「${titleOf(obj)}」标为已看`, action: { label: "撤销", run: undo } }, 6000);
+                }}>
+                <CheckIcon size={13} weight="bold" />
+              </button>
+              <button type="button" aria-label="从继续观看里移除" title="移除"
+                className="grid size-7 place-items-center rounded-full bg-black/55 text-white backdrop-blur-md transition-colors hover:bg-black/75"
+                onClick={event => {
+                  event.stopPropagation();
+                  const undo = clearProgress(allPaths);
+                  useToasts.getState().push({ tone: "info", title: `已移除「${titleOf(obj)}」`, action: { label: "撤销", run: undo } }, 6000);
+                }}>
+                <XIcon size={13} weight="bold" />
+              </button>
+            </div>
             <div data-thumb className="relative aspect-video overflow-hidden rounded-[12px] bg-surface" style={{ boxShadow: "inset 0 0 0 1px var(--line)" }}>
               {obj.thumb ? <img src={obj.thumb} alt="" loading="lazy" referrerPolicy="no-referrer" className="size-full object-cover transition-transform duration-700 ease-[var(--ease-expo)] group-hover/cont:scale-105" />
                 : <NamedPoster title={titleOf(obj)} caption="" />}
@@ -274,7 +295,7 @@ function ContinueRow({ dir, items, handlers }: { dir: string; items: Obj[]; hand
             </div>
             <p className="mt-2 truncate text-[13px] font-medium">{titleOf(obj)}</p>
             <p className="text-[12px] text-muted tabular">还剩 {formatClock(progress.duration - progress.time)}</p>
-          </motion.button>
+          </motion.div>
         ))}
       </div>
     </section>

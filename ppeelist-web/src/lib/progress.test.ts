@@ -342,4 +342,14 @@ describe("continue watching series merge", () => {
     undo();
     expect(progress.recentProgress()).toHaveLength(2);
   });
+
+  it("marks videos complete at 90% when duration is at least 5 minutes", () => {
+    expect(progress.isPlaybackComplete(5400, 6000)).toBe(true);
+    expect(progress.isPlaybackComplete(5300, 6000)).toBe(false);
+    expect(progress.isPlaybackComplete(180, 200)).toBe(true);
+    expect(progress.isPlaybackComplete(170, 200)).toBe(false);
+    progress.saveProgress("/movie.mkv", 5450, 6000);
+    expect(progress.watched("/movie.mkv")).toBe(1);
+    expect(progress.resumeAt("/movie.mkv")).toBe(0);
+  });
 });
