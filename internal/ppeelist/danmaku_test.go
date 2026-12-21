@@ -536,9 +536,28 @@ func TestJumpScareDetectionAndNotScareParser(t *testing.T) {
 			secondary = append(secondary, DanmakuItem{Time: b - 48 + float64(k%3), Text: "高潮B"})
 		}
 	}
-	shift, _, ok := estimateDanmakuShift(anchor, secondary)
+	shift, _, _, ok := estimateDanmakuShift(anchor, secondary)
 	if !ok || math.Abs(shift-48) > 4 {
 		t.Fatalf("expected +48s shift to align secondary onto anchor, got shift=%.1f ok=%v", shift, ok)
+	}
+
+	// Verify auto-merge policy drops a completely uncorrelated wrong-cut track (len >= 150).
+	// Anchor has bursts at [300, 900, 1500, 2400, 3600, 4800]; wrongCut has bursts at
+	// completely unrelated timestamps (>150s away from every anchor burst).
+	var wrongCut []DanmakuItem
+	for i := 0; i < 120; i++ {
+		wrongCut = append(wrongCut, DanmakuItem{Time: float64(50 + i*37), Text: "错版背景"})
+	}
+	for _, b := range []float64{610, 1210, 1950, 2950, 4150, 5250} {
+		for k := 0; k < 12; k++ {
+			wrongCut = append(wrongCut, DanmakuItem{Time: b + float64(k%3), Text: "错版弹幕"})
+		}
+	}
+	autoMerged := mergeMultiSourceDanmakuWithPolicy([][]DanmakuItem{anchor, wrongCut}, nil, true)
+	for _, it := range autoMerged {
+		if it.Text == "错版弹幕" {
+			t.Fatalf("expected uncorrelated wrong-cut track to be dropped during auto-merge")
+		}
 	}
 }
 

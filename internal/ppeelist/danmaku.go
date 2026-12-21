@@ -503,26 +503,21 @@ func normDanmakuDedupText(s string) string {
 
 // estimateDanmakuShift computes the constant offset (in seconds) to add to
 // secondary track B so its audience reaction bursts align with anchor track A.
-// Returns (shiftSec, ratioOverMean, confident).
-func estimateDanmakuShift(anchor, secondary []DanmakuItem) (float64, float64, bool) {
+// Returns (shiftSec, bestRatio, bestCorr, confident).
+func estimateDanmakuShift(anchor, secondary []DanmakuItem) (float64, float64, float64, bool) {
 	if len(anchor) < 80 || len(secondary) < 80 {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
-	maxT := 0.0
+	anchorMaxT := 0.0
 	for _, it := range anchor {
-		if it.Time > maxT && it.Time <= 14400 {
-			maxT = it.Time
-		}
-	}
-	for _, it := range secondary {
-		if it.Time > maxT && it.Time <= 14400 {
-			maxT = it.Time
+		if it.Time > anchorMaxT && it.Time <= 14400 {
+			anchorMaxT = it.Time
 		}
 	}
 	const binSec = 2.0
-	nb := int(maxT/binSec) + 2
+	nb := int((anchorMaxT+120)/binSec) + 2
 	if nb < 40 {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	if nb > 7200 {
 		nb = 7200
@@ -566,6 +561,15 @@ func estimateDanmakuShift(anchor, secondary []DanmakuItem) (float64, float64, bo
 	}
 	fa := highPass(ha)
 	fb := highPass(hb)
+	normA, normB := 0.0, 0.0
+	for i := range fa {
+		normA += fa[i] * fa[i]
+		normB += fb[i] * fb[i]
+	}
+	denom := math.Sqrt(normA * normB)
+	if denom <= 1e-6 {
+		return 0, 0, 0, false
+	}
 
 	// Search shift s in [-120s, +120s] (bins -60..+60): B_aligned(t) = B(t + s*binSec),
 	// so anchor[i] matches secondary[i - s].
@@ -599,22 +603,35 @@ func estimateDanmakuShift(anchor, secondary []DanmakuItem) (float64, float64, bo
 		count++
 	}
 	if count == 0 || bestScore <= 0 {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	meanScore := sumScore / float64(count)
-	ratio := bestScore / math.Max(1e-6, meanScore)
+	bestRatio := bestScore / math.Max(1e-6, meanScore)
+	bestCorr := bestScore / denom
 	shiftSec := float64(bestS) * binSec
-	confident := ratio >= 1.30 && bestScore >= zeroScore*1.15 && math.Abs(shiftSec) >= 4
-	return shiftSec, ratio, confident
+	confident := bestCorr >= 0.08 && bestRatio >= 1.30 && bestScore >= zeroScore*1.15 && math.Abs(shiftSec) >= 4
+	return shiftSec, bestRatio, bestCorr, confident
 }
 
 func mergeMultiSourceDanmaku(tracks [][]DanmakuItem, room []DanmakuItem) []DanmakuItem {
+	return mergeMultiSourceDanmakuWithPolicy(tracks, room, false)
+}
+
+func mergeMultiSourceDanmakuWithPolicy(tracks [][]DanmakuItem, room []DanmakuItem, dropUncorrelated bool) []DanmakuItem {
 	// Pick the richest track as the anchor timeline so sparse secondary tracks
 	// align to the primary cut instead of vice versa.
 	anchorIdx := 0
 	for i := 1; i < len(tracks); i++ {
 		if len(tracks[i]) > len(tracks[anchorIdx]) {
 			anchorIdx = i
+		}
+	}
+	anchorMaxT := 0.0
+	if len(tracks) > 0 {
+		for _, it := range tracks[anchorIdx] {
+			if it.Time > anchorMaxT {
+				anchorMaxT = it.Time
+			}
 		}
 	}
 	ordered := make([][]DanmakuItem, 0, len(tracks))
@@ -624,12 +641,17 @@ func mergeMultiSourceDanmaku(tracks [][]DanmakuItem, room []DanmakuItem) []Danma
 			if i == anchorIdx {
 				continue
 			}
-			shiftSec, _, confident := estimateDanmakuShift(tracks[anchorIdx], tr)
+			shiftSec, _, bestCorr, confident := estimateDanmakuShift(tracks[anchorIdx], tr)
+			// In auto-merge, drop dense secondary tracks whose reaction bursts do not
+			// correlate with the anchor at any shift (wrong episode, different cut, or PAL speedup).
+			if dropUncorrelated && len(tracks[anchorIdx]) >= 150 && len(tr) >= 150 && bestCorr < 0.08 {
+				continue
+			}
 			if confident {
 				shifted := make([]DanmakuItem, 0, len(tr))
 				for _, it := range tr {
 					nt := it.Time + shiftSec
-					if nt < 0 {
+					if nt < 0 || (anchorMaxT > 60 && nt > anchorMaxT+30) {
 						continue
 					}
 					it.Time = math.Round(nt*1000) / 1000
@@ -940,7 +962,7 @@ func (s *DanmakuStore) MatchWithDuration(ctx context.Context, realPath string, p
 		primaryMeta.Count = len(merged)
 		return primaryMeta, merged, nil
 	}
-	merged := mergeMultiSourceDanmaku(extTracks, room)
+	merged := mergeMultiSourceDanmakuWithPolicy(extTracks, room, true)
 	primaryMeta.Source = strings.Join(usedSources, "+")
 	primaryMeta.Count = len(merged)
 	return primaryMeta, merged, nil

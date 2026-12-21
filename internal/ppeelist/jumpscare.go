@@ -472,7 +472,7 @@ func alignCuratedMarkers(curated []HighEnergyMarker, items []DanmakuItem) []High
 		return curated
 	}
 	meanHits := float64(sumHits) / float64(steps)
-	if bestHits < zeroHits*2 || float64(bestHits) < meanHits*2.0 {
+	if bestHits < zeroHits+4 || float64(bestHits) < float64(zeroHits)*1.6 || float64(bestHits) < meanHits*1.8 {
 		return curated
 	}
 	shifted := make([]HighEnergyMarker, 0, len(curated))
