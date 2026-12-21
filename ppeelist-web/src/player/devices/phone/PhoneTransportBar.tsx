@@ -145,7 +145,6 @@ export function PhoneTransportBar({
               onSearch={space.danmaku.onSearch}
               onSelectEpisode={space.danmaku.onSelectEpisode}
               onImportLocal={space.danmaku.onImportLocal}
-              onSend={space.danmaku.onSend}
             />
           )}
 

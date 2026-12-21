@@ -1177,7 +1177,16 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
       onCanPlayThrough={() => { setWaiting(false); setSeeking(false); }}
       onProgress={event => {
         const ranges = event.currentTarget.buffered;
-        setBuffered(Array.from({ length: ranges.length }, (_, i) => [ranges.start(i), ranges.end(i)] as [number, number]));
+        const next = Array.from({ length: ranges.length }, (_, i) => [ranges.start(i), ranges.end(i)] as [number, number]);
+        setBuffered(prev => {
+          if (
+            prev.length === next.length &&
+            prev.every((pair, i) => Math.abs(pair[0] - next[i][0]) < 0.5 && Math.abs(pair[1] - next[i][1]) < 0.5)
+          ) {
+            return prev;
+          }
+          return next;
+        });
       }}
       onTimeUpdate={event => {
         const v = event.currentTarget;
@@ -1231,7 +1240,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
         saved.current = v.currentTime;
         space.writeProgress(path, v.currentTime, v.duration);
       }}
-      onRateChange={event => { if (!hold2x) setSpeed(event.currentTarget.playbackRate); }}
+      onRateChange={event => { if (!hold2x && !holdArrow3x) setSpeed(event.currentTarget.playbackRate); }}
       onEnded={event => {
         setPlaying(false);
         setSeeking(false);

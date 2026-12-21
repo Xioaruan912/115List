@@ -73,7 +73,7 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveT
   onFailed: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  const instance = useRef<{ delay: number; destroy: () => void } | null>(null);
+  const instance = useRef<{ delay: number; resize?: () => void; destroy: () => void } | null>(null);
   const previewCues = useMemo(() => parseAssPreviewCues(content), [content]);
   useEffect(() => {
     let live = true;
@@ -101,8 +101,13 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveT
     }, onFailed);
     video.addEventListener("seeked", resync);
     video.addEventListener("canplay", resync);
+    const resizeObserver = typeof ResizeObserver !== "undefined" && box.current
+      ? new ResizeObserver(() => { instance.current?.resize?.(); })
+      : null;
+    if (resizeObserver && box.current) resizeObserver.observe(box.current);
     return () => {
       live = false;
+      resizeObserver?.disconnect();
       video.removeEventListener("seeked", resync);
       video.removeEventListener("canplay", resync);
       instance.current?.destroy();

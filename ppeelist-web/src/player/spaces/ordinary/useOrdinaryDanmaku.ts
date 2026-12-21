@@ -1,6 +1,6 @@
 import { remoteDanmaku } from "../../../media/services/danmakuQuery";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { danmakuApi, type DanmakuComment, type DanmakuMatch, type HighEnergyMarker } from "../../../api/danmaku";
+import type { DanmakuComment, DanmakuMatch, HighEnergyMarker } from "../../../api/danmaku";
 import { buildShieldDanmaku, computeDanmakuHeatmap, detectClientHighEnergy, parseDanmakuFile } from "../../../lib/danmaku";
 import {
   loadDanmakuDelay,
@@ -19,7 +19,7 @@ interface UseOrdinaryDanmakuArgs {
   sensitiveMedia: boolean;
   rememberTrack: boolean;
   onNotice: (msg: string) => void;
-  getTime: () => number;
+  getTime?: () => number;
 }
 
 export function useOrdinaryDanmaku({
@@ -30,7 +30,6 @@ export function useOrdinaryDanmaku({
   sensitiveMedia,
   rememberTrack,
   onNotice,
-  getTime,
 }: UseOrdinaryDanmakuArgs): DanmakuIntegration & {
   toggleEnabled: () => void;
   updateDuration: (dur: number) => void;
@@ -219,33 +218,6 @@ export function useOrdinaryDanmaku({
     [onNotice],
   );
 
-  const onSend = useCallback(
-    async (req: { text: string; m: 1 | 4 | 5; c: number }): Promise<boolean> => {
-      if (sensitiveMedia) return false;
-      const at = Math.max(0, getTime());
-      try {
-        const res = await danmakuApi.send({
-          path,
-          password: password ?? "",
-          t: at,
-          m: req.m,
-          c: req.c,
-          text: req.text,
-        });
-        const item: DanmakuComment = { ...res.item, self: true };
-        setRawComments(prev => [...prev, item].sort((a, b) => a.t - b.t));
-        if (!prefs.enabled) {
-          onPrefs({ ...prefs, enabled: true });
-        }
-        return true;
-      } catch {
-        onNotice("发送弹幕失败");
-        return false;
-      }
-    },
-    [sensitiveMedia, getTime, path, password, prefs, onPrefs, onNotice],
-  );
-
   return {
     enabled: !sensitiveMedia || !!sidecarXmlUrl,
     prefs,
@@ -265,7 +237,6 @@ export function useOrdinaryDanmaku({
     onSearch,
     onSelectEpisode,
     onImportLocal,
-    onSend: !sensitiveMedia ? onSend : undefined,
     toggleEnabled,
     updateDuration,
   };

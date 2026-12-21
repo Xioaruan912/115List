@@ -91,6 +91,8 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
   prefsRef.current = prefs;
   const delayRef = useRef(delay);
   delayRef.current = delay;
+  const drawFrameRef = useRef<(() => void) | null>(null);
+  const reIndexRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -102,35 +104,6 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
     let cssW = canvas.clientWidth || 640;
     let cssH = canvas.clientHeight || 360;
     let dpr = Math.min(2, window.devicePixelRatio || 1);
-
-    const resize = () => {
-      dpr = Math.min(2, window.devicePixelRatio || 1);
-      cssW = canvas.clientWidth || 640;
-      cssH = canvas.clientHeight || 360;
-      canvas.width = Math.max(1, Math.floor(cssW * dpr));
-      canvas.height = Math.max(1, Math.floor(cssH * dpr));
-    };
-    resize();
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
-    observer?.observe(canvas);
-
-    const sprites = new Map<string, { canvas: HTMLCanvasElement; w: number; h: number }>();
-    const getSprite = (item: RenderDanmaku, fontPx: number) => {
-      const key = `${fontPx}|${item.colorHex}|${item.self ? 1 : 0}|${item.repeatCount}|${item.text}`;
-      let hit = sprites.get(key);
-      if (hit) {
-        sprites.delete(key);
-        sprites.set(key, hit);
-        return hit;
-      }
-      hit = makeSprite(item, fontPx, dpr);
-      if (sprites.size >= MAX_SPRITES) {
-        const oldest = sprites.keys().next().value;
-        if (oldest !== undefined) sprites.delete(oldest);
-      }
-      sprites.set(key, hit);
-      return hit;
-    };
 
     let active: ActiveSprite[] = [];
     let scrollTracks: Array<ActiveSprite | null> = [];
@@ -157,6 +130,37 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
       bottomTracks = [];
       nextIdx = findStartIndex(Math.max(0, sec - 0.15));
     };
+
+    const sprites = new Map<string, { canvas: HTMLCanvasElement; w: number; h: number }>();
+    const getSprite = (item: RenderDanmaku, fontPx: number) => {
+      const key = `${fontPx}|${item.colorHex}|${item.self ? 1 : 0}|${item.repeatCount}|${item.text}`;
+      let hit = sprites.get(key);
+      if (hit) {
+        sprites.delete(key);
+        sprites.set(key, hit);
+        return hit;
+      }
+      hit = makeSprite(item, fontPx, dpr);
+      if (sprites.size >= MAX_SPRITES) {
+        const oldest = sprites.keys().next().value;
+        if (oldest !== undefined) sprites.delete(oldest);
+      }
+      sprites.set(key, hit);
+      return hit;
+    };
+
+    const resize = () => {
+      dpr = Math.min(2, window.devicePixelRatio || 1);
+      cssW = canvas.clientWidth || 640;
+      cssH = canvas.clientHeight || 360;
+      canvas.width = Math.max(1, Math.floor(cssW * dpr));
+      canvas.height = Math.max(1, Math.floor(cssH * dpr));
+      // Immediately repaint after canvas buffer reset so paused danmaku never vanish on fullscreen/resize.
+      drawFrameRef.current?.();
+    };
+    resize();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
+    observer?.observe(canvas);
 
     resetAt(video.currentTime || 0);
 
@@ -323,10 +327,18 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
     video.addEventListener("pause", onPause);
     video.addEventListener("ended", onPause);
 
+    drawFrameRef.current = drawFrame;
+    reIndexRef.current = () => {
+      nextIdx = findStartIndex(Math.max(0, (video.currentTime || 0) - 0.15));
+      drawFrame();
+    };
+
     drawFrame();
     if (!video.paused && !video.ended) startLoop();
 
     return () => {
+      drawFrameRef.current = null;
+      reIndexRef.current = null;
       cancelAnimationFrame(rafId);
       observer?.disconnect();
       video.removeEventListener("seeked", onSeeked);
@@ -336,7 +348,20 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
     };
-  }, [video, prefs.enabled, prefs.fontSize, prefs.speed, prefs.area, prefs.avoidSubtitles, prepared, reduced]);
+  }, [video, prefs.enabled, prefs.fontSize, prefs.speed, prefs.area, prefs.avoidSubtitles, reduced]);
+
+  useEffect(() => {
+    preparedRef.current = prepared;
+    reIndexRef.current?.();
+  }, [prepared]);
+
+  useEffect(() => {
+    reIndexRef.current?.();
+  }, [delay]);
+
+  useEffect(() => {
+    drawFrameRef.current?.();
+  }, [prefs.opacity]);
 
   if (!prefs.enabled) return null;
   return <canvas ref={canvasRef} className="pointer-events-none absolute inset-0 z-[1] size-full" aria-hidden />;
@@ -491,7 +516,6 @@ export function DanmakuMenu({
   onSearch,
   onSelectEpisode,
   onImportLocal,
-  onSend,
 }: {
   open: boolean;
   onOpen: (v: boolean) => void;
@@ -509,7 +533,6 @@ export function DanmakuMenu({
   onSearch: (q: string) => Promise<DanmakuAnime[]>;
   onSelectEpisode: (key: string | string[]) => Promise<void>;
   onImportLocal: (file: File) => void;
-  onSend?: (req: { text: string; m: 1 | 4 | 5; c: number }) => Promise<boolean>;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -701,12 +724,6 @@ export function DanmakuMenu({
           </div>
         )}
       </div>
-
-      {onSend && (
-        <div className={mobileSheet ? "" : "danmaku-sheet-box"}>
-          <DanmakuSendBox compact disabled={privateMode} onSend={onSend} />
-        </div>
-      )}
 
       {/* Timeline calibration */}
       <div className="flex items-center justify-between gap-2 px-1">

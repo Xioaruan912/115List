@@ -3,7 +3,7 @@ import {
   AppWindowIcon, ArrowClockwiseIcon, ArrowCounterClockwiseIcon, BookmarkSimpleIcon, CornersInIcon, CornersOutIcon, FrameCornersIcon, KeyboardIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, ScreencastIcon, SkipForwardIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
-import { DanmakuMenu, DanmakuSendBox } from "../../../components/Danmaku";
+import { DanmakuMenu } from "../../../components/Danmaku";
 import { Scrubber } from "../../../components/Scrubber";
 import { SubtitleMenu } from "../../../components/Subtitles";
 import { spring } from "../../../lib/motion";
@@ -159,9 +159,6 @@ export function PcTransportBar({
 
           <span className="transport-space flex-1" />
 
-          {space.danmaku && !space.danmaku.privateMode && space.danmaku.onSend && (
-            <DanmakuSendBox onSend={space.danmaku.onSend} />
-          )}
           {space.danmaku && (
             <DanmakuMenu
               open={core.danmakuMenu}
@@ -180,7 +177,6 @@ export function PcTransportBar({
               onSearch={space.danmaku.onSearch}
               onSelectEpisode={space.danmaku.onSelectEpisode}
               onImportLocal={space.danmaku.onImportLocal}
-              onSend={space.danmaku.onSend}
             />
           )}
 
