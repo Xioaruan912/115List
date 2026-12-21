@@ -300,9 +300,12 @@ func DetectDanmakuHighEnergy(items []DanmakuItem, isHorror bool) []HighEnergyMar
 	if isHorror && len(items) < 2500 {
 		minCount = 3
 	} else if isHorror {
-		scaled := len(items) / 700
+		scaled := len(items) / 900
 		if scaled < 6 {
 			scaled = 6
+		}
+		if scaled > 10 {
+			scaled = 10
 		}
 		minCount = scaled
 	} else if scaled := len(items) / 500; scaled > minCount {

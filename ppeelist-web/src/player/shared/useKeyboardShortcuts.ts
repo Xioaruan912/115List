@@ -65,9 +65,6 @@ export function useKeyboardShortcuts(
         return;
       }
       if (useUi.getState().dialog || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
-      const v = c.ref.current;
-      if (!v) return;
       const key = event.key.toLowerCase();
       const handled = () => { event.preventDefault(); event.stopImmediatePropagation(); };
       if (opts.shortcutsOpen) {
@@ -87,6 +84,9 @@ export function useKeyboardShortcuts(
         c.closeAllMenus();
         return;
       }
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      const v = c.ref.current;
+      if (!v) return;
       if (c.locked) {
         handled();
         if (key === "escape") { c.setLocked(false); c.setLockHint(false); c.setNotice("已解锁屏幕"); }

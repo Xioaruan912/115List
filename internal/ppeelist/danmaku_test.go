@@ -658,3 +658,104 @@ func TestBiliUGCPaddedMovieRecallAndTailTrim(t *testing.T) {
 		}
 	}
 }
+
+func TestRankDanmakuMovieSequelGuard(t *testing.T) {
+	animes := []DanmakuAnime{
+		{Title: "死神", Source: "dandan_mirror", Episodes: []DanmakuEpisode{
+			{Key: "dm:1", Title: "第1集", Episode: 1},
+			{Key: "dm:2", Title: "第2集", Episode: 2},
+			{Key: "dm:3", Title: "第3集", Episode: 3},
+			{Key: "dm:4", Title: "第4集", Episode: 4},
+		}},
+		{Title: "死神", Source: "bili", Episodes: []DanmakuEpisode{{Key: "bili:bleach", Title: "正片", Episode: 1}}},
+		{Title: "死神来了3", Source: "renren", Episodes: []DanmakuEpisode{{Key: "renren:3", Title: "正片", Episode: 1}}},
+		{Title: "死神来了：血脉诅咒", Source: "iqiyi", Episodes: []DanmakuEpisode{{Key: "iqiyi:6", Title: "正片", Episode: 1}}},
+		{Title: "死神来了2", Source: "iqiyi", Episodes: []DanmakuEpisode{{Key: "iqiyi:2", Title: "正片", Episode: 1}}},
+		{Title: "死神来了", Source: "tencent", Episodes: []DanmakuEpisode{{Key: "tencent:1", Title: "正片", Episode: 1}}},
+		{Title: "招魂2", Source: "bili", Episodes: []DanmakuEpisode{{Key: "bili:2", Title: "正片", Episode: 1}}},
+		{Title: "变形金刚", Source: "bili", Episodes: []DanmakuEpisode{{Key: "bili:tf1", Title: "正片", Episode: 1}}},
+		{Title: "变形金刚4", Source: "iqiyi", Episodes: []DanmakuEpisode{{Key: "iqiyi:tf4", Title: "正片", Episode: 1}}},
+	}
+
+	got1 := rankDanmakuCandidates(animes, DanmakuIdentity{Title: "死神来了", AltTitle: "Final Destination", IsMovie: true, Episode: 1})
+	if len(got1) != 1 || got1[0].anime.Title != "死神来了" {
+		t.Fatalf("expected only 死神来了 for movie #1, got %+v", got1)
+	}
+
+	if movieSequelConflict("死神来了：导演剪辑版", "死神来了") {
+		t.Fatalf("harmless edition suffix should not conflict with base movie")
+	}
+	if !movieSequelConflict("死神来了：血脉诅咒", "死神来了") {
+		t.Fatalf("subtitled sequel should conflict with base movie")
+	}
+	if !isRecapOrClipTitle("一口气看完《死神来了》1-6部") {
+		t.Fatalf("multi-movie marathon recap should be rejected by isRecapOrClipTitle")
+	}
+
+	got2 := rankDanmakuCandidates(animes, DanmakuIdentity{Title: "死神来了2", AltTitle: "Final Destination 2", IsMovie: true, Episode: 1})
+	if len(got2) != 1 || got2[0].anime.Title != "死神来了2" {
+		t.Fatalf("expected only 死神来了2 for sequel #2, got %+v", got2)
+	}
+
+	gotConj := rankDanmakuCandidates(animes, DanmakuIdentity{Title: "招魂", AltTitle: "The Conjuring", IsMovie: true, Episode: 1})
+	if len(gotConj) != 0 {
+		t.Fatalf("expected 招魂 to reject 招魂2, got %+v", gotConj)
+	}
+
+	gotTF4 := rankDanmakuCandidates(animes, DanmakuIdentity{Title: "变形金刚4：绝迹重生", AltTitle: "Transformers: Age of Extinction", IsMovie: true, Episode: 1})
+	if len(gotTF4) != 1 || gotTF4[0].anime.Title != "变形金刚4" {
+		t.Fatalf("expected 变形金刚4：绝迹重生 to match 变形金刚4 and reject 变形金刚, got %+v", gotTF4)
+	}
+
+	if movieSequelConflict("死神来了1", "死神来了") {
+		t.Fatalf("part 1 explicit suffix should match part 1 without suffix")
+	}
+	if !movieSequelConflict("【4K修复】死神来了3 (2006) 完整版", "死神来了") {
+		t.Fatalf("UGC sequel #3 should conflict with movie #1")
+	}
+	if movieSequelConflict("Blade Runner 2049", "Blade Runner 2049") {
+		t.Fatalf("4-digit year in title should not cause false conflict")
+	}
+}
+
+func TestSearch360KanEmptyArrayLongData(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"longData":[]}}`))
+	}))
+	defer ts.Close()
+
+	store := NewDanmakuStore(t.TempDir(), ts.Client())
+	store.kan360Base = ts.URL
+	got, err := store.search360KanBili(context.Background(), "美国恐怖故事")
+	if err != nil {
+		t.Fatalf("expected nil error for empty longData array, got %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected 0 animes, got %d", len(got))
+	}
+}
+
+func TestDetectDanmakuHighEnergyHorror15kCap(t *testing.T) {
+	items := make([]DanmakuItem, 0, 15000)
+	for i := 0; i < 14990; i++ {
+		items = append(items, DanmakuItem{
+			Time: float64(i) * 0.4,
+			Text: "普通剧情讨论",
+		})
+	}
+	for i := 0; i < 10; i++ {
+		items = append(items, DanmakuItem{
+			Time: 600.0 + float64(i)*0.5,
+			Text: "吓死我了前方高能",
+		})
+	}
+	horrorMarkers := DetectDanmakuHighEnergy(items, true)
+	if len(horrorMarkers) == 0 {
+		t.Fatalf("expected 15k-comment horror movie with 10 scare hits to detect high-energy marker")
+	}
+	nonHorrorMarkers := DetectDanmakuHighEnergy(items, false)
+	if len(nonHorrorMarkers) != 0 {
+		t.Fatalf("expected 15k-comment non-horror movie with 10 scare hits to remain 0 false positives, got %+v", nonHorrorMarkers)
+	}
+}
+

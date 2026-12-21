@@ -343,9 +343,15 @@ var (
 	reSeasonCNTail = regexp.MustCompile(`[\s·:：\-]*第\s*([0-9]+|[一二三四五六七八九十百]+)\s*[季部]\s*$`)
 	reSeasonENTail = regexp.MustCompile(`(?i)[\s·:：\-]*(?:season|s)\s*0?(\d{1,2})\s*$`)
 	reBracketHead  = regexp.MustCompile(`^\s*【[^】]{1,20}】\s*`)
-	reBracketTail  = regexp.MustCompile(`\s*【[^】]{1,24}】\s*from\s+\w+\s*$`)
-	reYearParen    = regexp.MustCompile(`\s*[（(](?:19|20)\d{2}[)）]\s*$`)
-	reDubSuffix    = regexp.MustCompile(`\s*(?:[（(]?(?:普通话|国语|粤语|中配|原声|日配|英文|英语)(?:版)?[)）]?)\s*$`)
+	reBracketTail   = regexp.MustCompile(`\s*【[^】]{1,24}】\s*from\s+\w+\s*$`)
+	reYearParen     = regexp.MustCompile(`\s*[（(](?:19|20)\d{2}[)）]\s*$`)
+	reDubSuffix     = regexp.MustCompile(`\s*(?:[（(]?(?:普通话|国语|粤语|中配|原声|日配|英文|英语)(?:版)?[)）]?)\s*$`)
+	reSeqTechToken   = regexp.MustCompile(`(?i)\b(?:4k|2k|8k|1080p|720p|2160p|480p|60fps|120fps|10bit|8bit|5\.1|7\.1|h264|h265|x264|x265|hevc|avc|hdr10|dts|aac|bd|hd|uhd)\b`)
+	reEditionSuffix  = regexp.MustCompile(`(?i)[\s:：·\-]*(?:(?:4k)?(?:导演剪辑|导剪|加长|未删减|重映|修复|剧场|蓝光|完整|高清|中字|重制|纪念|终极|特别)版|director'?s\s*cut|extended(?:\s+edition)?|unrated|remastered)\s*$`)
+	reSeqCNPart      = regexp.MustCompile(`第\s*([0-9]{1,2}|[一二三四五六七八九十])\s*部`)
+	reSeqCJKArabic  = regexp.MustCompile(`[\p{Han}]([1-9]|1[0-9])(?:$|[\s:：·\-/(_（\[【])`)
+	reSeqWordArabic = regexp.MustCompile(`(?i)[\s:：·\-]+(?:part|vol\.?|chapter)?\s*([1-9]|1[0-9])(?:$|[\s:：·\-/(_（\[【])`)
+	reSeqRomanASCII = regexp.MustCompile(`[\s:：·\-]+(?:[Pp]art\s+)?(II|III|IV|V|VI|VII|VIII|IX|X)(?:$|[\s:：·\-/(_（\[【])`)
 )
 
 func parseCNNumber(s string) int {
@@ -735,7 +741,14 @@ func ugcTitleMatches(candNorm string, targets []string) bool {
 
 func isRecapOrClipTitle(title string) bool {
 	lower := strings.ToLower(title)
-	for _, bad := range []string{"解说", "分钟", "速看", "预告", "混剪", "剪辑", "盘点", "拉片", "影评", "reaction", "反应", "合集", "联播", "连看", "串烧", "全集", "+"} {
+	for _, bad := range []string{
+		"解说", "分钟", "速看", "一口气", "看完", "全系列", "系列", "部曲",
+		"白噪音", "助眠", "asmr", "bgm", "ost", "原声带", "纯音乐", "配乐",
+		"预告", "混剪", "剪辑", "盘点", "拉片", "影评", "reaction", "反应",
+		"合集", "联播", "连看", "串烧", "全集", "+",
+		"1-2", "1-3", "1-4", "1-5", "1-6", "1-7", "1-8", "1-9",
+		"1~2", "1~3", "1~4", "1~5", "1~6", "1至", "1到",
+	} {
 		if strings.Contains(lower, bad) {
 			return true
 		}
@@ -922,6 +935,12 @@ func (s *DanmakuStore) MatchWithDuration(ctx context.Context, realPath string, p
 				if !ugcTitleMatches(normDanmakuTitle(u.Title), targets) {
 					continue
 				}
+				if movieSequelConflictAny(u.Title, []string{id.Title, id.AltTitle}) {
+					continue
+				}
+				if ep.DanmakuCount > 0 && ep.DanmakuCount < 30 {
+					continue
+				}
 				eligible = append(eligible, ugcCandidate{
 					anime: u,
 					ep:    ep,
@@ -1041,6 +1060,131 @@ func providerMatchBonus(src string) int {
 	}
 }
 
+func extractMovieSequelNum(title string) int {
+	s := reStripTag.ReplaceAllString(title, "")
+	s = reBracketHead.ReplaceAllString(s, "")
+	s = reBracketTail.ReplaceAllString(s, "")
+	s = reYearParen.ReplaceAllString(s, "")
+	s = reDubSuffix.ReplaceAllString(s, "")
+	s = reSeqTechToken.ReplaceAllString(s, " ")
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	if m := reSeqCNPart.FindStringSubmatch(s); m != nil {
+		if n := parseCNNumber(m[1]); n >= 1 && n <= 19 {
+			return n
+		}
+	}
+	if m := reSeqCJKArabic.FindStringSubmatch(s); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil && n >= 1 && n <= 19 {
+			return n
+		}
+	}
+	if m := reSeqWordArabic.FindStringSubmatchIndex(s); m != nil && m[0] >= 2 {
+		if n, err := strconv.Atoi(s[m[2]:m[3]]); err == nil && n >= 1 && n <= 19 {
+			return n
+		}
+	}
+	if m := reSeqRomanASCII.FindStringSubmatchIndex(s); m != nil && m[0] >= 2 {
+		switch s[m[2]:m[3]] {
+		case "II":
+			return 2
+		case "III":
+			return 3
+		case "IV":
+			return 4
+		case "V":
+			return 5
+		case "VI":
+			return 6
+		case "VII":
+			return 7
+		case "VIII":
+			return 8
+		case "IX":
+			return 9
+		case "X":
+			return 10
+		}
+	}
+	for _, r := range s {
+		if r >= 'Ⅱ' && r <= 'Ⅹ' {
+			return int(r-'Ⅰ') + 1
+		}
+	}
+	return 0
+}
+
+func effectiveMovieSequel(n int) int {
+	if n <= 1 {
+		return 1
+	}
+	return n
+}
+
+func cleanMovieTitleForCompare(title string) string {
+	s := reStripTag.ReplaceAllString(title, "")
+	s = reBracketHead.ReplaceAllString(s, "")
+	s = reBracketTail.ReplaceAllString(s, "")
+	s = reYearParen.ReplaceAllString(s, "")
+	s = reDubSuffix.ReplaceAllString(s, "")
+	s = reEditionSuffix.ReplaceAllString(s, "")
+	return strings.TrimSpace(s)
+}
+
+func extractMovieSubtitle(title string) string {
+	s := cleanMovieTitleForCompare(title)
+	idx := strings.IndexAny(s, ":：")
+	if idx < 0 {
+		return ""
+	}
+	sub := strings.TrimSpace(s[idx+len(":"):])
+	if strings.HasPrefix(s[idx:], "：") {
+		sub = strings.TrimSpace(s[idx+len("："):])
+	}
+	return normDanmakuTitle(sub)
+}
+
+func movieSequelConflict(candTitle, targetTitle string) bool {
+	if strings.TrimSpace(candTitle) == "" || strings.TrimSpace(targetTitle) == "" {
+		return false
+	}
+	candSeq := extractMovieSequelNum(candTitle)
+	targetSeq := extractMovieSequelNum(targetTitle)
+	if effectiveMovieSequel(candSeq) != effectiveMovieSequel(targetSeq) {
+		return true
+	}
+	// Reject subtitled spinoffs/sequels when matching an unsubtitled base title
+	// (e.g. "死神来了" vs "死神来了：血脉诅咒", "异形" vs "异形：契约"), unless both
+	// sides already carry the same explicit sequel number (e.g. "变形金刚4：绝迹重生" vs "变形金刚4").
+	candSub := extractMovieSubtitle(candTitle)
+	targetSub := extractMovieSubtitle(targetTitle)
+	if (candSub == "") != (targetSub == "") && (candSeq == 0 || targetSeq == 0) {
+		return true
+	}
+	return false
+}
+
+func movieSequelConflictAny(candTitle string, rawTargets []string) bool {
+	candNorm := normDanmakuTitle(candTitle)
+	for _, rt := range rawTargets {
+		tn := normDanmakuTitle(rt)
+		if tn == "" {
+			continue
+		}
+		if candNorm == tn {
+			return false
+		}
+		if strings.Contains(candNorm, tn) || strings.Contains(tn, candNorm) {
+			if !movieSequelConflict(candTitle, rt) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func titleOverlapScore(candNorm string, targets []string) int {
 	if candNorm == "" {
 		return 0
@@ -1063,7 +1207,12 @@ func titleOverlapScore(candNorm string, targets []string) int {
 			}
 			shortLen := utf8.RuneCountInString(shortStr)
 			longLen := utf8.RuneCountInString(longStr)
-			if shortLen >= 2 && longLen > 0 && float64(shortLen)/float64(longLen) >= 0.5 {
+			candIsShorter := utf8.RuneCountInString(candNorm) < utf8.RuneCountInString(tgt)
+			minRatio := 0.5
+			if candIsShorter && shortLen <= 2 {
+				minRatio = 0.7
+			}
+			if shortLen >= 2 && longLen > 0 && float64(shortLen)/float64(longLen) >= minRatio {
 				if 40 > best {
 					best = 40
 				}
@@ -1074,15 +1223,23 @@ func titleOverlapScore(candNorm string, targets []string) int {
 }
 
 func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCandidate {
-	var targets []string
+	type targetEntry struct {
+		raw  string
+		norm string
+	}
+	var targetEntries []targetEntry
 	if t := normDanmakuTitle(id.Title); t != "" {
-		targets = append(targets, t)
+		targetEntries = append(targetEntries, targetEntry{raw: id.Title, norm: t})
 	}
-	if t := normDanmakuTitle(id.AltTitle); t != "" && (len(targets) == 0 || t != targets[0]) {
-		targets = append(targets, t)
+	if t := normDanmakuTitle(id.AltTitle); t != "" && (len(targetEntries) == 0 || t != targetEntries[0].norm) {
+		targetEntries = append(targetEntries, targetEntry{raw: id.AltTitle, norm: t})
 	}
-	if len(targets) == 0 {
+	if len(targetEntries) == 0 {
 		return nil
+	}
+	targets := make([]string, 0, len(targetEntries))
+	for _, te := range targetEntries {
+		targets = append(targets, te.norm)
 	}
 
 	var out []scoredCandidate
@@ -1091,7 +1248,23 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 			continue
 		}
 		candNorm := normDanmakuTitle(anime.Title)
-		score := titleOverlapScore(candNorm, targets)
+		score := 0
+		if id.IsMovie {
+			for _, te := range targetEntries {
+				s := titleOverlapScore(candNorm, []string{te.norm})
+				if s == 0 {
+					continue
+				}
+				if s < 80 && movieSequelConflict(anime.Title, te.raw) {
+					continue
+				}
+				if s > score {
+					score = s
+				}
+			}
+		} else {
+			score = titleOverlapScore(candNorm, targets)
+		}
 		if score == 0 {
 			continue
 		}
@@ -1112,7 +1285,7 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 				score += 25
 			}
 		} else {
-			if candSeason > 1 {
+			if candSeason > 1 || len(anime.Episodes) > 3 {
 				continue
 			}
 			score += 20
@@ -2135,20 +2308,28 @@ func (s *DanmakuStore) search360KanBili(ctx context.Context, query string) ([]Da
 	}
 	var parsed struct {
 		Data struct {
-			LongData struct {
-				Rows []struct {
-					TitleTxt  string            `json:"titleTxt"`
-					Playlinks map[string]string `json:"playlinks"`
-				} `json:"rows"`
-			} `json:"longData"`
+			LongData json.RawMessage `json:"longData"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, err
 	}
+	trimmedLong := bytes.TrimSpace(parsed.Data.LongData)
+	if len(trimmedLong) == 0 || trimmedLong[0] != '{' {
+		return nil, nil
+	}
+	var longData struct {
+		Rows []struct {
+			TitleTxt  string            `json:"titleTxt"`
+			Playlinks map[string]string `json:"playlinks"`
+		} `json:"rows"`
+	}
+	if err := json.Unmarshal(trimmedLong, &longData); err != nil {
+		return nil, err
+	}
 	var out []DanmakuAnime
 	seenSeason := map[string]bool{}
-	for i, row := range parsed.Data.LongData.Rows {
+	for i, row := range longData.Rows {
 		if i >= 5 {
 			break
 		}

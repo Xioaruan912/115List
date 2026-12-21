@@ -556,7 +556,8 @@ export function DanmakuMenu({
     setSearching(true);
     setSearchErr("");
     try {
-      const list = await onSearch(query.trim());
+      const raw = await onSearch(query.trim());
+      const list = Array.isArray(raw) ? raw : [];
       setAnimes(list);
       if (!list.length) setSearchErr("未找到匹配弹幕，可尝试更换片名或粘贴 B站 BV/ep 链接");
     } catch {

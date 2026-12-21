@@ -561,6 +561,7 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
         if (effectiveWebFullscreen) { toggleWebFullscreen(); return; }
         close();
       }
+      else if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
       else if (event.key === "ArrowRight" && !(event.target instanceof HTMLMediaElement)) go(1);
       else if (event.key === "ArrowLeft" && !(event.target instanceof HTMLMediaElement)) go(-1);
     };

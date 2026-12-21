@@ -131,3 +131,30 @@ it("defaults to fullscreen on iPad and rotated landscape on portrait phone only 
   expect(document.querySelector('[data-landscape="true"]')).toBeNull();
   view2.unmount();
 }, 15000);
+
+it("closes danmaku menu without closing player on Escape from search input and ignores ArrowRight in input", async () => {
+  stubMediaQueries({ coarse: false, fineHover: true, mobile: false });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Viewer />
+    </QueryClientProvider>,
+  );
+  act(() => useUi.getState().openViewer("/tv", "ep01.mp4", null));
+  await screen.findByRole("dialog", { name: "ep01.mp4" });
+
+  const dmSettingsBtn = await screen.findByRole("button", { name: "弹幕设置" });
+  fireEvent.click(dmSettingsBtn);
+  const switchBtn = await screen.findByRole("button", { name: "换源" });
+  fireEvent.click(switchBtn);
+  const input = await screen.findByPlaceholderText(/片名/) as HTMLInputElement;
+  input.focus();
+
+  // ArrowRight inside search input must not navigate Viewer to another item.
+  fireEvent.keyDown(input, { key: "ArrowRight" });
+  expect(useUi.getState().viewer?.name).toBe("ep01.mp4");
+
+  // Escape inside search input closes the danmaku menu first without closing the player.
+  fireEvent.keyDown(input, { key: "Escape" });
+  await waitFor(() => expect(document.querySelector(".transport-danmaku")).toBeNull());
+  expect(useUi.getState().viewer?.name).toBe("ep01.mp4");
+});
