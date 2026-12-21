@@ -553,11 +553,33 @@ func TestJumpScareDetectionAndNotScareParser(t *testing.T) {
 			wrongCut = append(wrongCut, DanmakuItem{Time: b + float64(k%3), Text: "错版弹幕"})
 		}
 	}
-	autoMerged := mergeMultiSourceDanmakuWithPolicy([][]DanmakuItem{anchor, wrongCut}, nil, true)
+	autoMerged := mergeMultiSourceDanmakuWithPolicy([][]DanmakuItem{anchor, wrongCut}, []string{"renren", "bili_bv"}, nil, true)
 	for _, it := range autoMerged {
 		if it.Text == "错版弹幕" {
 			t.Fatalf("expected uncorrelated wrong-cut track to be dropped during auto-merge")
 		}
+	}
+
+	// Verify official release track (renren, 192 items) is preferred as anchor over a
+	// larger shifted UGC track (bili_bv, 300 items shifted -48s), shifting UGC by +48s.
+	var bigUGC []DanmakuItem
+	for i := 0; i < 180; i++ {
+		bigUGC = append(bigUGC, DanmakuItem{Time: float64(40 + i*30), Text: "UGC背景"})
+	}
+	for _, b := range bursts {
+		for k := 0; k < 20; k++ {
+			bigUGC = append(bigUGC, DanmakuItem{Time: b - 48 + float64(k%3), Text: "UGC高潮"})
+		}
+	}
+	ugcAligned := mergeMultiSourceDanmakuWithPolicy([][]DanmakuItem{bigUGC, anchor}, []string{"bili_bv", "renren"}, nil, false)
+	near300 := 0
+	for _, it := range ugcAligned {
+		if it.Text == "UGC高潮" && math.Abs(it.Time-300) <= 6 {
+			near300++
+		}
+	}
+	if near300 == 0 {
+		t.Fatalf("expected larger bili_bv UGC track to shift +48s onto official renren anchor around 300s")
 	}
 }
 

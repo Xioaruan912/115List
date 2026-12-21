@@ -613,16 +613,45 @@ func estimateDanmakuShift(anchor, secondary []DanmakuItem) (float64, float64, fl
 	return shiftSec, bestRatio, bestCorr, confident
 }
 
-func mergeMultiSourceDanmaku(tracks [][]DanmakuItem, room []DanmakuItem) []DanmakuItem {
-	return mergeMultiSourceDanmakuWithPolicy(tracks, room, false)
+func isOfficialDanmakuSource(src string) bool {
+	switch strings.ToLower(strings.TrimSpace(src)) {
+	case "", "bili_ugc", "bili_bv", "room":
+		return false
+	default:
+		return true
+	}
 }
 
-func mergeMultiSourceDanmakuWithPolicy(tracks [][]DanmakuItem, room []DanmakuItem, dropUncorrelated bool) []DanmakuItem {
-	// Pick the richest track as the anchor timeline so sparse secondary tracks
-	// align to the primary cut instead of vice versa.
+func mergeMultiSourceDanmaku(tracks [][]DanmakuItem, room []DanmakuItem) []DanmakuItem {
+	return mergeMultiSourceDanmakuWithPolicy(tracks, nil, room, false)
+}
+
+func mergeMultiSourceDanmakuWithPolicy(tracks [][]DanmakuItem, sources []string, room []DanmakuItem, dropUncorrelated bool) []DanmakuItem {
+	// Always prefer an official/standard release track (bili bangumi, renren, iqiyi,
+	// tencent, dandan) as the anchor timeline over user-uploaded UGC (bili_bv/bili_ugc),
+	// because UGC uploads frequently trim opening studio logos by 30-60s.
 	anchorIdx := 0
-	for i := 1; i < len(tracks); i++ {
-		if len(tracks[i]) > len(tracks[anchorIdx]) {
+	bestOfficial := false
+	for i := 0; i < len(tracks); i++ {
+		if len(tracks[i]) == 0 {
+			continue
+		}
+		src := ""
+		if i < len(sources) {
+			src = sources[i]
+		} else {
+			src = tracks[i][0].Source
+		}
+		official := isOfficialDanmakuSource(src)
+		if i == 0 {
+			anchorIdx = 0
+			bestOfficial = official
+			continue
+		}
+		if official && !bestOfficial {
+			anchorIdx = i
+			bestOfficial = true
+		} else if official == bestOfficial && len(tracks[i]) > len(tracks[anchorIdx]) {
 			anchorIdx = i
 		}
 	}
@@ -962,7 +991,7 @@ func (s *DanmakuStore) MatchWithDuration(ctx context.Context, realPath string, p
 		primaryMeta.Count = len(merged)
 		return primaryMeta, merged, nil
 	}
-	merged := mergeMultiSourceDanmakuWithPolicy(extTracks, room, true)
+	merged := mergeMultiSourceDanmakuWithPolicy(extTracks, usedSources, room, true)
 	primaryMeta.Source = strings.Join(usedSources, "+")
 	primaryMeta.Count = len(merged)
 	return primaryMeta, merged, nil
@@ -1399,7 +1428,7 @@ func (s *DanmakuStore) CommentsByKeys(ctx context.Context, realPath string, keys
 		}
 		return room, DanmakuMatch{Count: len(room)}, errors.New("所选弹幕源均无弹幕")
 	}
-	merged := mergeMultiSourceDanmaku(tracks, room)
+	merged := mergeMultiSourceDanmakuWithPolicy(tracks, sources, room, false)
 	primary.Source = strings.Join(sources, "+")
 	primary.Count = len(merged)
 	if bind && realPath != "" {
