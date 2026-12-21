@@ -121,6 +121,11 @@ export function useOrdinaryDanmaku({
     };
   }, [path, remote, sidecarXmlUrl, cloudReady, prefs.enabled]);
 
+  const shiftedHighEnergy = useMemo(
+    () => (delay === 0 ? allHighEnergy : allHighEnergy.map(m => ({ ...m, at: Math.max(0, m.at + delay) }))),
+    [allHighEnergy, delay],
+  );
+
   const comments = useMemo(() => {
     if (!prefs.enabled || !prefs.danmakuShield || !allHighEnergy.length) {
       return rawComments;
@@ -134,8 +139,8 @@ export function useOrdinaryDanmaku({
   );
 
   const visibleHighEnergy = useMemo(
-    () => (prefs.highEnergyWarn ? allHighEnergy : []),
-    [prefs.highEnergyWarn, allHighEnergy],
+    () => (prefs.highEnergyWarn ? shiftedHighEnergy : []),
+    [prefs.highEnergyWarn, shiftedHighEnergy],
   );
 
   const onPrefs = useCallback((next: DanmakuPrefs) => {

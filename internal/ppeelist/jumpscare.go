@@ -406,11 +406,88 @@ func DetectDanmakuHighEnergy(items []DanmakuItem, isHorror bool) []HighEnergyMar
 	return out
 }
 
+var alignReactionKeywords = []string{
+	"吓", "高能", "预警", "突脸", "卧槽", "我靠", "妈呀", "啊啊", "护体", "核能", "回头杀",
+}
+
+func isAlignReactionDanmaku(text string) bool {
+	for _, kw := range alignReactionKeywords {
+		if strings.Contains(text, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+// alignCuratedMarkers detects a constant opening-logo/cut offset (in [-90s, +90s])
+// between external curated jump-scare timestamps (e.g. wheresthejump.com) and the
+// aligned danmaku track, snapping all curated markers when a sharp consensus peak exists.
+func alignCuratedMarkers(curated []HighEnergyMarker, items []DanmakuItem) []HighEnergyMarker {
+	if len(curated) < 2 || len(items) < 200 {
+		return curated
+	}
+	var reactT []float64
+	for _, it := range items {
+		if it.Time > 20 && isAlignReactionDanmaku(it.Text) {
+			reactT = append(reactT, it.Time)
+		}
+	}
+	if len(reactT) < 12 {
+		return curated
+	}
+	sort.Float64s(reactT)
+
+	countRange := func(lo, hi float64) int {
+		i := sort.SearchFloat64s(reactT, lo)
+		j := sort.SearchFloat64s(reactT, hi)
+		return j - i
+	}
+
+	bestS := 0
+	bestHits := -1
+	zeroHits := 0
+	sumHits := 0
+	steps := 0
+	for s := -90; s <= 90; s += 2 {
+		hits := 0
+		sf := float64(s)
+		for _, m := range curated {
+			at := m.At + sf
+			if at < 10 {
+				continue
+			}
+			hits += countRange(at-2.0, at+8.0)
+		}
+		if s == 0 {
+			zeroHits = hits
+		}
+		if hits > bestHits {
+			bestHits = hits
+			bestS = s
+		}
+		sumHits += hits
+		steps++
+	}
+	if steps == 0 || bestHits < 6 || math.Abs(float64(bestS)) < 4 {
+		return curated
+	}
+	meanHits := float64(sumHits) / float64(steps)
+	if bestHits < zeroHits*2 || float64(bestHits) < meanHits*2.0 {
+		return curated
+	}
+	shifted := make([]HighEnergyMarker, 0, len(curated))
+	for _, m := range curated {
+		m.At = math.Max(10, m.At+float64(bestS))
+		shifted = append(shifted, m)
+	}
+	return shifted
+}
+
 // BuildHighEnergyTimeline fuses external jump-scare markers with danmaku spike
 // detections, deduplicating within +/-15s and preferring exact NotScare timestamps.
 func BuildHighEnergyTimeline(ctx context.Context, dataDir string, httpClient *http.Client, poster *Poster, items []DanmakuItem) []HighEnergyMarker {
 	isHorror := IsHorrorOrThriller(poster)
-	notScare := FetchNotScareMarkers(ctx, dataDir, httpClient, poster)
+	notScare := alignCuratedMarkers(FetchNotScareMarkers(ctx, dataDir, httpClient, poster), items)
 	fromDM := DetectDanmakuHighEnergy(items, isHorror)
 	if len(notScare) == 0 && len(fromDM) == 0 {
 		return nil

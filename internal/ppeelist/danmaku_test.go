@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -505,6 +506,39 @@ func TestJumpScareDetectionAndNotScareParser(t *testing.T) {
 	wtjMarkers := parseJumpScareHTML(strings.NewReader(wtjHTML), "wheresthejump")
 	if len(wtjMarkers) != 3 || wtjMarkers[0].At != 869 || wtjMarkers[1].Intensity != "major" || wtjMarkers[2].At != 6802 {
 		t.Fatalf("unexpected wheresthejump markers: %+v", wtjMarkers)
+	}
+
+	// Verify alignCuratedMarkers snaps a constant -60s opening-logo offset using danmaku reactions.
+	var dm []DanmakuItem
+	for i := 0; i < 220; i++ {
+		dm = append(dm, DanmakuItem{Time: float64(50 + i*30), Text: "普通讨论"})
+	}
+	for _, base := range []float64{809, 5218, 6742} {
+		for k := 0; k < 5; k++ {
+			dm = append(dm, DanmakuItem{Time: base + float64(k), Text: "吓死我了前方高能"})
+		}
+	}
+	aligned := alignCuratedMarkers(wtjMarkers, dm)
+	if math.Abs(aligned[0].At-809) > 4 || math.Abs(aligned[2].At-6742) > 4 {
+		t.Fatalf("expected curated markers snapped by ~-60s, got %+v", aligned)
+	}
+
+	// Verify cross-source danmaku alignment aligns a -48s shifted secondary track onto the anchor.
+	var anchor, secondary []DanmakuItem
+	bursts := []float64{300, 900, 1500, 2400, 3600, 4800}
+	for i := 0; i < 120; i++ {
+		anchor = append(anchor, DanmakuItem{Time: float64(40 + i*45), Text: "背景弹幕A"})
+		secondary = append(secondary, DanmakuItem{Time: float64(40 + i*45), Text: "背景弹幕B"})
+	}
+	for _, b := range bursts {
+		for k := 0; k < 12; k++ {
+			anchor = append(anchor, DanmakuItem{Time: b + float64(k%3), Text: "高潮A"})
+			secondary = append(secondary, DanmakuItem{Time: b - 48 + float64(k%3), Text: "高潮B"})
+		}
+	}
+	shift, _, ok := estimateDanmakuShift(anchor, secondary)
+	if !ok || math.Abs(shift-48) > 4 {
+		t.Fatalf("expected +48s shift to align secondary onto anchor, got shift=%.1f ok=%v", shift, ok)
 	}
 }
 

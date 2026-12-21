@@ -501,10 +501,150 @@ func normDanmakuDedupText(s string) string {
 	return b.String()
 }
 
+// estimateDanmakuShift computes the constant offset (in seconds) to add to
+// secondary track B so its audience reaction bursts align with anchor track A.
+// Returns (shiftSec, ratioOverMean, confident).
+func estimateDanmakuShift(anchor, secondary []DanmakuItem) (float64, float64, bool) {
+	if len(anchor) < 80 || len(secondary) < 80 {
+		return 0, 0, false
+	}
+	maxT := 0.0
+	for _, it := range anchor {
+		if it.Time > maxT && it.Time <= 14400 {
+			maxT = it.Time
+		}
+	}
+	for _, it := range secondary {
+		if it.Time > maxT && it.Time <= 14400 {
+			maxT = it.Time
+		}
+	}
+	const binSec = 2.0
+	nb := int(maxT/binSec) + 2
+	if nb < 40 {
+		return 0, 0, false
+	}
+	if nb > 7200 {
+		nb = 7200
+	}
+	ha := make([]float64, nb)
+	hb := make([]float64, nb)
+	for _, it := range anchor {
+		idx := int(it.Time / binSec)
+		if idx >= 0 && idx < nb {
+			ha[idx]++
+		}
+	}
+	for _, it := range secondary {
+		idx := int(it.Time / binSec)
+		if idx >= 0 && idx < nb {
+			hb[idx]++
+		}
+	}
+	highPass := func(h []float64) []float64 {
+		out := make([]float64, len(h))
+		const w = 15 // +/-30s local baseline
+		prefix := make([]float64, len(h)+1)
+		for i, v := range h {
+			prefix[i+1] = prefix[i] + v
+		}
+		for i := range h {
+			lo := i - w
+			if lo < 0 {
+				lo = 0
+			}
+			hi := i + w + 1
+			if hi > len(h) {
+				hi = len(h)
+			}
+			avg := (prefix[hi] - prefix[lo]) / float64(hi-lo)
+			if d := h[i] - avg; d > 0 {
+				out[i] = d
+			}
+		}
+		return out
+	}
+	fa := highPass(ha)
+	fb := highPass(hb)
+
+	// Search shift s in [-120s, +120s] (bins -60..+60): B_aligned(t) = B(t + s*binSec),
+	// so anchor[i] matches secondary[i - s].
+	const maxBins = 60
+	bestS := 0
+	bestScore := -1.0
+	zeroScore := 0.0
+	sumScore := 0.0
+	count := 0
+	for s := -maxBins; s <= maxBins; s++ {
+		iStart := 0
+		if s > 0 {
+			iStart = s
+		}
+		iEnd := nb
+		if s < 0 {
+			iEnd = nb + s
+		}
+		dot := 0.0
+		for i := iStart; i < iEnd; i++ {
+			dot += fa[i] * fb[i-s]
+		}
+		if s == 0 {
+			zeroScore = dot
+		}
+		if dot > bestScore {
+			bestScore = dot
+			bestS = s
+		}
+		sumScore += dot
+		count++
+	}
+	if count == 0 || bestScore <= 0 {
+		return 0, 0, false
+	}
+	meanScore := sumScore / float64(count)
+	ratio := bestScore / math.Max(1e-6, meanScore)
+	shiftSec := float64(bestS) * binSec
+	confident := ratio >= 1.30 && bestScore >= zeroScore*1.15 && math.Abs(shiftSec) >= 4
+	return shiftSec, ratio, confident
+}
+
 func mergeMultiSourceDanmaku(tracks [][]DanmakuItem, room []DanmakuItem) []DanmakuItem {
+	// Pick the richest track as the anchor timeline so sparse secondary tracks
+	// align to the primary cut instead of vice versa.
+	anchorIdx := 0
+	for i := 1; i < len(tracks); i++ {
+		if len(tracks[i]) > len(tracks[anchorIdx]) {
+			anchorIdx = i
+		}
+	}
+	ordered := make([][]DanmakuItem, 0, len(tracks))
+	if len(tracks) > 0 {
+		ordered = append(ordered, tracks[anchorIdx])
+		for i, tr := range tracks {
+			if i == anchorIdx {
+				continue
+			}
+			shiftSec, _, confident := estimateDanmakuShift(tracks[anchorIdx], tr)
+			if confident {
+				shifted := make([]DanmakuItem, 0, len(tr))
+				for _, it := range tr {
+					nt := it.Time + shiftSec
+					if nt < 0 {
+						continue
+					}
+					it.Time = math.Round(nt*1000) / 1000
+					shifted = append(shifted, it)
+				}
+				ordered = append(ordered, shifted)
+			} else {
+				ordered = append(ordered, tr)
+			}
+		}
+	}
+
 	seen := make(map[string]bool, danmakuMaxExternal)
 	out := make([]DanmakuItem, 0, danmakuMaxExternal)
-	for _, list := range tracks {
+	for _, list := range ordered {
 		for _, item := range list {
 			norm := normDanmakuDedupText(item.Text)
 			if norm == "" {
