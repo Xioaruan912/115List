@@ -103,6 +103,7 @@ func StartPpeelistAutoOrganize() {
 	autoOrganizeOnce.Do(func() {
 		followPaths()
 		go warmLibraryCalendars()
+		go completionWorker()
 		if raw, err := os.ReadFile(autoRecentFile()); err == nil {
 			_ = json.Unmarshal(raw, &autoRecent)
 		}

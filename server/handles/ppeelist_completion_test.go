@@ -1,0 +1,224 @@
+package handles
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
+	_115 "github.com/OpenListTeam/OpenList/v4/drivers/115"
+	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/organize"
+	"github.com/gin-gonic/gin"
+)
+
+func TestFillAdminAndDurability(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("GET", "/api/admin/tgvio/completion", nil)
+	PpeelistCompletion(c)
+	if !strings.Contains(w.Body.String(), "403") {
+		t.Fatal(w.Body.String())
+	}
+	file := filepath.Join(t.TempDir(), "completion.json")
+	s := fillStore{file: file}
+	limit := 0
+	if _, err := s.update(fillPatch{Limit: &limit}.apply); err == nil {
+		t.Fatal("limit accepted")
+	}
+	var wg sync.WaitGroup
+	for i := 1; i <= 12; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			enabled := false
+			if _, err := s.update(fillPatch{ID: id, Enabled: &enabled}.apply); err != nil {
+				t.Error(err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	restart := fillStore{file: file}
+	snapshot, err := restart.update(nil)
+	if err != nil || len(snapshot.Paused) != 12 {
+		t.Fatal(snapshot, err)
+	}
+	if err := os.WriteFile(file, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restart.update(nil); err == nil {
+		t.Fatal("corrupt queue must stop admission")
+	}
+}
+func TestFillPackSelection(t *testing.T) {
+	p := ppeelist.Poster{ID: 9, Kind: "tv", Title: "River"}
+	j := organize.FillJob{EpisodeKey: organize.EpisodeKey{ID: 9, Season: 2, Episode: 5}}
+	snap := &_115.ShareSnapshot{Items: []_115.ShareItem{
+		{ID: "a", Name: "River.S02E05.2160p.mkv"}, {ID: "b", Name: "River.S02E05.1080p.mkv"},
+		{ID: "c", Name: "River.S02E05.1080p.chs.srt"}, {ID: "d", Name: "River.S02E06.1080p.mkv"},
+		{ID: "e", Name: "River.Blood.S02E05.1080p.mkv"}, {ID: "f", Name: "River.S02E05.1080p.exe"},
+	}}
+	ids := shareEpisode(snap, p, j, ppeelist.ReleaseAffinity([]string{"River.S02E04.1080p.mkv"}))
+	if strings.Join(ids, ",") != "b,c" {
+		t.Fatal(ids)
+	}
+}
+func TestFillCandidates(t *testing.T) {
+	p := ppeelist.Poster{Kind: "tv", ID: 42, Title: "River"}
+	j := organize.FillJob{EpisodeKey: organize.EpisodeKey{ID: 42, Season: 1, Episode: 3}}
+	hits := []ppeelist.ResourceHit{
+		{Kind: "magnet", URL: "magnet:?xt=urn:btih:abc", Title: "River.S01E03.2160p-GRP"},
+		{Kind: "magnet", URL: "magnet:?xt=urn:btih:def", Title: "River.S01E03.1080p.CHS-GRP"},
+		{Kind: "magnet", URL: "magnet:?xt=urn:btih:zzz", Title: "River.Blood.S01E03"},
+		{Kind: "115", URL: "https://115.com/s/abcdefghijk#AbCd", Title: "River season 1"},
+	}
+	got := fillCandidates(p, j, hits, []string{"River.S01E01.1080p.CHS-GRP.mkv"}, "")
+	if len(got) != 3 || got[0].Kind != "115" || got[1].URL != hits[1].URL {
+		t.Fatal(got)
+	}
+	if len(fillCandidates(p, j, hits, nil, "CHS")) != 1 {
+		t.Fatal("follow filter ignored")
+	}
+}
+
+type calendarTransport struct{}
+
+func (calendarTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host != "api.themoviedb.org" {
+		return nil, fmt.Errorf("unexpected test host")
+	}
+	body := `{"id":42,"name":"River","original_name":"River","first_air_date":"2020-01-01","seasons":[{"season_number":1,"episode_count":1,"air_date":"2020-01-01"},{"season_number":2,"episode_count":2,"air_date":"2021-01-01"}],"results":[]}`
+	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: r}, nil
+}
+func TestFillLanding(t *testing.T) {
+	// Isolate process-wide memo singletons, hooks and local driver registration.
+	if os.Getenv("PPEELIST_FILL_FIXTURE") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestFillLanding$", "-test.v")
+		cmd.Env = append(os.Environ(), "PPEELIST_FILL_FIXTURE=1", "HTTPS_PROXY=http://127.0.0.1:1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		return
+	}
+	http.DefaultTransport = calendarTransport{}
+	// The isolated process owns these globals for its lifetime. Listing hooks can finish after the last assertion.
+	flags.DataDir = t.TempDir()
+	op.Cache = op.NewCacheManager()
+	disk := t.TempDir()
+	base := filepath.Join(disk, "team", "a")
+	user := setupBackslashTraversalTest(t, disk, 1<<3|1<<4|1<<5|1<<7)
+	ctx := context.WithValue(context.Background(), conf.UserKey, user)
+	dir := ppeelist.DataDir(flags.DataDir)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	memo := fmt.Sprintf(`{"seasons2":{"42":{"at":"%[1]s","v":[{"season":1,"episodes":1,"year":2020},{"season":2,"episodes":2,"year":2021}]}},"episodes":{"42/1/zh-CN":{"at":"%[1]s","v":[{"episode_number":1,"air_date":"2020-01-01"}]},"42/2/zh-CN":{"at":"%[1]s","v":[{"episode_number":1,"air_date":"2021-01-01"},{"episode_number":2,"air_date":"2999-01-01"}]}}}`, now)
+	writeUndoFile(t, filepath.Join(dir, "tmdb-cache.json"), memo)
+	if err := posters().SetToken("unused-isolated-test-token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := posters().SetConfig(ppeelist.PosterConfig{Enabled: true, Language: "zh-CN", Paths: []string{"/team/a"}}); err != nil {
+		t.Fatal(err)
+	}
+	p := ppeelist.Poster{Dir: "/team/a", Name: "River (2020)", Title: "River", Year: 2020, Kind: "tv", ID: 42}
+	root := p.Dir + "/" + p.Name
+	posters().Set(p.Name, p.Dir, &p)
+	s1 := p.SeasonDirectory(1)
+	if err := os.MkdirAll(filepath.Join(base, p.Name, s1), 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeUndoFile(t, filepath.Join(base, p.Name, s1, "River.S01E01.mkv"), "old")
+	for _, d := range []string{root, root + "/" + s1} {
+		if _, err := fillList(ctx, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cat := fillLibrary()
+	gaps := cat.missing()
+	if len(gaps) != 1 || gaps[0].Episode != 1 || gaps[0].Season != 2 {
+		t.Fatalf("gaps %v shows %v counts %v dates %v", gaps, len(cat.shows), ppeelist.CachedEpisodeCounts(42), posters().CachedAirDates(42, 2))
+	}
+	j := organize.FillJob{EpisodeKey: gaps[0], Stage: root + "/.ppeelist-fill-test", Started: time.Now().Unix(), State: organize.Downloading, Source: "magnet"}
+	l, err := locateFill(ctx, p, j)
+	if err != nil || !l.create || l.have {
+		t.Fatal("destination", l, err)
+	}
+	stage := filepath.Join(base, p.Name, ".ppeelist-fill-test", "release")
+	if err := os.MkdirAll(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := "River.S02E01.1080p.mkv"
+	writeUndoFile(t, filepath.Join(stage, file), "new episode")
+	writeUndoFile(t, filepath.Join(stage, "River.S02E01.1080p.chs.srt"), "subtitle")
+	if err := saveFill(j); err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{organize.Downloading, organize.Organizing} {
+		if err := finishFill(ctx, p, j, l); err != nil {
+			t.Fatal(err)
+		}
+		c, err := completionLedger.update(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j = c.Jobs[j.Key()]
+		if j.State != state {
+			t.Fatalf("expected %s got %+v", state, j)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(base, p.Name, p.SeasonDirectory(2), file)); err != nil || string(data) != "new episode" {
+		t.Fatal(err)
+	}
+	l, err = locateFill(ctx, p, j)
+	if err != nil || !l.have || l.create {
+		t.Fatal(l, err)
+	}
+	if err := finishFill(ctx, p, j, l); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := completionLedger.update(nil)
+	if c.Jobs[j.Key()].State == organize.Verified {
+		t.Fatal("premature success")
+	}
+	done, final, why, err := autoOrganize(ctx, l.dir)
+	if err != nil || !done {
+		t.Fatalf("organizer: %t %s %v", done, why.need, err)
+	}
+	l, err = locateFill(ctx, p, j)
+	if err != nil || !l.have || final != l.dir {
+		t.Fatal("post-rename audit failed", final, l, err)
+	}
+	if err := organizeStore().CompleteAuto(final); err != nil {
+		t.Fatal(err)
+	}
+	if err := finishFill(ctx, p, j, l); err != nil {
+		t.Fatal(err)
+	}
+	if gaps := fillLibrary().missing(); len(gaps) != 0 {
+		t.Fatal("stale gaps after placement", gaps)
+	}
+	if files, err := os.ReadDir(filepath.Join(base, p.Name, filepath.Base(l.dir))); err != nil || len(files) != 2 {
+		t.Fatal("missing video or subtitle", err, files)
+	}
+	c, _ = completionLedger.update(nil)
+	if c.Jobs[j.Key()].State != organize.Verified {
+		t.Fatal(c)
+	}
+	data, _ := json.Marshal(fillRules(cat, c))
+	if strings.Contains(string(data), root) {
+		t.Fatal("internal path leak")
+	}
+}

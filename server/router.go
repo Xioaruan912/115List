@@ -310,6 +310,8 @@ func admin(g *gin.RouterGroup) {
 		ppeelistAdmin.POST("/recycle/clean", handles.PpeelistRecycleClean)
 		ppeelistAdmin.GET("/cache", handles.PpeelistCacheStatus)
 		ppeelistAdmin.GET("/inbox", handles.PpeelistInbox)
+		ppeelistAdmin.GET("/completion", handles.PpeelistCompletion)
+		ppeelistAdmin.POST("/completion", handles.PpeelistCompletion)
 		ppeelistAdmin.POST("/cache/prune", handles.PpeelistCachePrune)
 		ppeelistAdmin.Any("/folder_lock", handles.PpeelistFolderLock)
 		ppeelistAdmin.GET("/activity", handles.PpeelistActivity)

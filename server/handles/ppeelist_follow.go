@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	stdpath "path"
 	"regexp"
@@ -22,6 +23,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/offline_download/tool"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/organize"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/OpenListTeam/tache"
 	"github.com/gin-gonic/gin"
@@ -89,6 +91,17 @@ func (s *followStore) find(path string) int {
 		}
 	}
 	return -1
+}
+
+func (s *followStore) snapshot() []followEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	items := make([]followEntry, len(s.items))
+	copy(items, s.items)
+	for i := range items {
+		items[i].Requested = maps.Clone(items[i].Requested)
+	}
+	return items
 }
 
 func (s *followStore) list() []followEntry {
@@ -578,10 +591,21 @@ func checkFollows(ctx context.Context, force bool) ([]string, error) {
 		return nil, nil
 	}
 	s := follows()
-	s.mu.Lock()
-	items := make([]followEntry, len(s.items))
-	copy(items, s.items)
-	s.mu.Unlock()
+	acquisitionMu.Lock()
+	defer acquisitionMu.Unlock()
+	items := s.snapshot()
+	ledger, err := completionLedger.update(nil)
+	if err != nil {
+		return nil, err
+	}
+	reserved := func(id, s, e int) bool {
+		key := organize.EpisodeKey{ID: id, Season: s, Episode: e}
+		job, exists := ledger.Jobs[key.Key()]
+		if !exists {
+			return false
+		}
+		return job.State != organize.Waiting || ledger.Enabled && !ledger.Paused[id] && !cfg.ManualOrganize
+	}
 	if len(items) == 0 {
 		return nil, nil
 	}
@@ -630,6 +654,9 @@ func checkFollows(ctx context.Context, force bool) ([]string, error) {
 			}
 			picks := pickFollowCandidates(res.Items, it.Season, counts, have, it.Requested, it.Filter, now, force)
 			for _, pick := range picks {
+				if reserved(it.TMDb, pick.Season, pick.Episode) {
+					continue
+				}
 				epTag := fmt.Sprintf("S%02dE%02d", pick.Season, pick.Episode)
 				saved := false
 				if pick.Best115 != nil {
@@ -700,7 +727,7 @@ func checkFollows(ctx context.Context, force bool) ([]string, error) {
 			if it.Season > 0 && season != it.Season {
 				continue
 			}
-			if have[[2]int{season, ep}] {
+			if have[[2]int{season, ep}] || reserved(it.TMDb, season, ep) {
 				continue
 			}
 			epTag := fmt.Sprintf("S%02dE%02d", season, ep)

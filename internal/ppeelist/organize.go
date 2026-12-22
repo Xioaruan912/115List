@@ -438,3 +438,15 @@ func (o *Organize) WasRestored(file string, size int64) bool {
 	e := o.at[organizeKey(file)]
 	return e.RestoredSize > 0 && e.RestoredSize == size
 }
+
+// FillAllowed never overwrites a manual decision or a pending organizer batch.
+func (o *Organize) FillAllowed(dirs ...string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, dir := range dirs {
+		if e, ok := o.at[organizeKey(dir)]; ok && (!e.Done || e.Manual || e.Failure != "") {
+			return false
+		}
+	}
+	return true
+}

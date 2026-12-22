@@ -301,7 +301,7 @@ func (t *TMDB) planSeriesVideos(ctx context.Context, b videoBatch, folder string
 		item := RenameItem{Old: f.old, New: f.name + extOf(f.old), Kind: "video", Season: f.s, Episode: f.ep}
 		if gather && f.s > 0 {
 			// By the name its season's folder takes (整理 renames that folder first, deepest first).
-			item.Into = titleYear(title+" 第"+cnNumeral(f.s)+"季", firstYear(years[f.s], base.Year))
+			item.Into = SeasonDirectory(title, f.s, firstYear(years[f.s], base.Year))
 			into[stem] = item.Into
 		}
 		if f.version != "" && f.version != "curated" && (item.New != item.Old || item.Into != "") {

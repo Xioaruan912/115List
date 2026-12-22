@@ -2,6 +2,7 @@ package ppeelist
 
 import (
 	"path"
+	"strconv"
 	"strings"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/classifier"
@@ -205,4 +206,30 @@ func AuditEpisodes(name string, folder int, counts []int, add func(int, int)) bo
 		add(s, e)
 	}
 	return true
+}
+
+// CompletionCandidates is the series policy facade for ordinary library workers.
+func (p Poster) MatchesRelease(name string, season, ep int) bool {
+	return p.Kind == "tv" && p.ID > 0 && series.MatchesRelease(name, p.ID, p.Year, p.Title, p.Original, p.Aliases, season, ep)
+}
+func ReleaseAffinity(names []string) func(string) int {
+	var local []series.Traits
+	for _, n := range names {
+		if IsVideo(n) || IsCompanion(n) {
+			local = append(local, series.ReleaseTraits(n))
+		}
+	}
+	return func(n string) int { return series.Affinity(local, n) }
+}
+func SeasonDirectory(title string, s, year int) string {
+	return titleYear(title+" 第"+cnNumeral(s)+"季", year)
+}
+func (p Poster) SeasonDirectory(s int) string {
+	seasons, _, _ := seasonsMemo.get(strconv.Itoa(p.ID))
+	for _, item := range seasons {
+		if item.Season == s {
+			return SeasonDirectory(p.Title, s, firstYear(item.Year, p.Year))
+		}
+	}
+	return SeasonDirectory(p.Title, s, p.Year)
 }

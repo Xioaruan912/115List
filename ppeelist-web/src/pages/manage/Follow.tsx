@@ -1,3 +1,4 @@
+import { Completion } from "./Completion";
 import {
   ArrowsClockwiseIcon,
   CheckIcon,
@@ -93,12 +94,13 @@ export default function Follow() {
   const name = (item: FollowEntry) => item.title + (item.season > 0 ? " · 第 " + item.season + " 季" : "");
   return (
     <div className="records-page">
-      <PageHeader title="追番" detail="每 6 小时检查新集">
+      <PageHeader title="追番" detail="每 6 小时检查订阅">
         <button type="button" className="btn btn-line" disabled={!!busy || !items.length} onClick={check}>
           <ArrowsClockwiseIcon size={17} className={busy === "check" ? "spin" : ""} />
-          {busy === "check" ? "检查中…" : "立即检查"}
+          {busy === "check" ? "检查中…" : "检查订阅"}
         </button>
       </PageHeader>
+      <Completion />
       <Records
         items={items}
         query={query}

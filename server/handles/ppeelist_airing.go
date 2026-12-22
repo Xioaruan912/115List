@@ -218,3 +218,54 @@ func warmLibraryCalendars() {
 		time.Sleep(6 * time.Hour)
 	}
 }
+
+func indexedAudit(foldersByReal map[string]ppeelist.Poster, mayOpen func(string) bool, show func(string) (string, bool)) *libraryAudit {
+	audit := newLibraryAudit()
+	names().Walk(func(dir string, entries []ppeelist.NameEntry) {
+		tvPoster, hasDirPoster := foldersByReal[dir]
+		if !hasDirPoster {
+			tvPoster = foldersByReal[path.Dir(dir)]
+		}
+		if tvPoster.Kind != "tv" || tvPoster.ID <= 0 {
+			return
+		}
+		if !posters().InLibrary(dir) || ppeelist.HasAuxPath(dir) || isPrivateOrLockedRealPath(dir) || !mayOpen(dir) {
+			return
+		}
+		if seasonZeroDirRe.MatchString(path.Base(dir)) {
+			return
+		}
+		dirSeason := ppeelist.SeasonOf(path.Base(dir))
+		if !hasDirPoster && (dirSeason <= 0 || !posters().AcceptSeasonChild(tvPoster, path.Base(dir), dirSeason)) {
+			return
+		}
+		shownDir, okShown := show(dir)
+		if !okShown {
+			return
+		}
+		audit.observe(tvPoster, shownDir, entries)
+		counts := ppeelist.CachedEpisodeCounts(tvPoster.ID)
+		if dirSeason == 0 {
+			dirSeason = tvPoster.Season
+		}
+		bySeason := map[int]map[int]bool{}
+		for _, e := range entries {
+			if e.Dir || !ppeelist.IsVideo(e.Name) || ppeelist.IsExplicitSpecialEpisode(e.Name) || ppeelist.IsSeriesBonus(e.Name) {
+				continue
+			}
+			if !ppeelist.AuditEpisodes(e.Name, dirSeason, counts, func(s, ep int) {
+				if bySeason[s] == nil {
+					bySeason[s] = map[int]bool{}
+				}
+				bySeason[s][ep] = true
+			}) {
+				audit.unparsed[tvPoster.ID] = true
+			}
+		}
+		for season, eps := range bySeason {
+			audit.include(tvPoster, shownDir, season, eps)
+		}
+	})
+
+	return audit
+}

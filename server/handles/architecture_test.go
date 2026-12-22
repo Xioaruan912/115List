@@ -47,6 +47,7 @@ func TestServerAndDriverMediaBoundaries(t *testing.T) {
 		"ppeelist_poster.go",
 		"ppeelist_series.go",
 		"ppeelist_autoorganize.go",
+		"ppeelist_completion.go", "ppeelist_completion_layout.go", "ppeelist_completion_source.go", "ppeelist_completion_api.go",
 		"ppeelist_airing.go", "ppeelist_organize_repair.go",
 		"ppeelist_organize_discovery.go", "ppeelist_organize_execution.go", "ppeelist_organize_verification.go", "ppeelist_organize_planning.go", "ppeelist_organize_api.go", "ppeelist_organize_history.go",
 	} {

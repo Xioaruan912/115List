@@ -829,52 +829,7 @@ func PpeelistLibraryDuplicates(c *gin.Context) {
 		misplaced = []MisplacedItem{}
 	}
 
-	audit := newLibraryAudit()
-	names().Walk(func(dir string, entries []ppeelist.NameEntry) {
-		if !posters().InLibrary(dir) || isPrivateOrLockedRealPath(dir) || !mayOpen(dir) || ppeelist.HasAuxPath(dir) {
-			return
-		}
-		if seasonZeroDirRe.MatchString(stdpath.Base(dir)) {
-			return
-		}
-		tvPoster, hasDirPoster := foldersByReal[dir]
-		if !hasDirPoster {
-			tvPoster = foldersByReal[stdpath.Dir(dir)]
-		}
-		if tvPoster.Kind != "tv" || tvPoster.ID <= 0 {
-			return
-		}
-		dirSeason := ppeelist.SeasonOf(stdpath.Base(dir))
-		if !hasDirPoster && (dirSeason <= 0 || !posters().AcceptSeasonChild(tvPoster, stdpath.Base(dir), dirSeason)) {
-			return
-		}
-		shownDir, okShown := user.ShowPath(dir)
-		if !okShown {
-			return
-		}
-		audit.observe(tvPoster, shownDir, entries)
-		counts := ppeelist.CachedEpisodeCounts(tvPoster.ID)
-		if dirSeason == 0 {
-			dirSeason = tvPoster.Season
-		}
-		bySeason := map[int]map[int]bool{}
-		for _, e := range entries {
-			if e.Dir || !ppeelist.IsVideo(e.Name) || ppeelist.IsExplicitSpecialEpisode(e.Name) || ppeelist.IsSeriesBonus(e.Name) {
-				continue
-			}
-			if !ppeelist.AuditEpisodes(e.Name, dirSeason, counts, func(s, ep int) {
-				if bySeason[s] == nil {
-					bySeason[s] = map[int]bool{}
-				}
-				bySeason[s][ep] = true
-			}) {
-				audit.unparsed[tvPoster.ID] = true
-			}
-		}
-		for season, eps := range bySeason {
-			audit.include(tvPoster, shownDir, season, eps)
-		}
-	})
+	audit := indexedAudit(foldersByReal, mayOpen, user.ShowPath)
 	missingGaps, coverage, checked := audit.results(posters().CachedAirDates, time.Now())
 	sort.Slice(missingGaps, func(i, j int) bool {
 		if missingGaps[i].Title != missingGaps[j].Title {

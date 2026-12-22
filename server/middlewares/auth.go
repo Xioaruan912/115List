@@ -70,7 +70,7 @@ func isProfileExemptPath(reqPath string) bool {
 // OpenList or 115 integration clients. Scope proof to family media/security.
 func familyProofRoute(path string) bool {
 	path = canonicalizeApiRoute(path)
-	if isAccountManagementRoute(path) || path == "/api/admin/ppeelist/inbox" {
+	if isAccountManagementRoute(path) || path == "/api/admin/ppeelist/inbox" || path == "/api/admin/ppeelist/completion" {
 		return true
 	}
 	for _, root := range []string{"/api/ppeelist/profiles", "/api/ppeelist/progress", "/api/ppeelist/watchlist", "/api/ppeelist/library", "/api/ppeelist/adult", "/api/ppeelist/shorts", "/api/ppeelist/rename/recovery"} {
