@@ -744,6 +744,7 @@ func isRecapOrClipTitle(title string) bool {
 	for _, bad := range []string{
 		"解说", "分钟", "速看", "一口气", "看完", "全系列", "系列", "部曲",
 		"白噪音", "助眠", "asmr", "bgm", "ost", "原声带", "纯音乐", "配乐",
+		"学英语", "看电视", "观影报道", "首映", "采访", "发布会", "幕后", "花絮", "预告片", "深度解析", "吐槽", "剧透",
 		"预告", "混剪", "剪辑", "盘点", "拉片", "影评", "reaction", "反应",
 		"合集", "联播", "连看", "串烧", "全集", "+",
 		"1-2", "1-3", "1-4", "1-5", "1-6", "1-7", "1-8", "1-9",
@@ -1133,17 +1134,40 @@ func cleanMovieTitleForCompare(title string) string {
 	return strings.TrimSpace(s)
 }
 
-func extractMovieSubtitle(title string) string {
+func splitMovieMainAndSub(title string) (string, string) {
 	s := cleanMovieTitleForCompare(title)
 	idx := strings.IndexAny(s, ":：")
 	if idx < 0 {
-		return ""
+		return normDanmakuTitle(s), ""
 	}
-	sub := strings.TrimSpace(s[idx+len(":"):])
+	mainPart := normDanmakuTitle(s[:idx])
+	rest := s[idx+len(":"):]
 	if strings.HasPrefix(s[idx:], "：") {
-		sub = strings.TrimSpace(s[idx+len("："):])
+		rest = s[idx+len("："):]
 	}
-	return normDanmakuTitle(sub)
+	return mainPart, normDanmakuTitle(rest)
+}
+
+func extractMovieSubtitle(title string) string {
+	_, sub := splitMovieMainAndSub(title)
+	return sub
+}
+
+func movieSubtitleAliasScore(candTitle, targetTitle string) int {
+	cMain, cSub := splitMovieMainAndSub(candTitle)
+	tMain, tSub := splitMovieMainAndSub(targetTitle)
+	if cSub == "" || tSub == "" {
+		return 0
+	}
+	// Same unique subtitle with overlapping franchise prefix (e.g. "星球大战外传2：游侠索罗" vs "星球大战外传：游侠索罗")
+	if cSub == tSub && utf8.RuneCountInString(tSub) >= 3 && (strings.Contains(cMain, tMain) || strings.Contains(tMain, cMain)) {
+		return 70
+	}
+	// Reversed main/subtitle order (e.g. "游侠索罗：星球大战外传" vs "星球大战外传2：游侠索罗")
+	if cMain == tSub && utf8.RuneCountInString(tSub) >= 3 && (strings.Contains(tMain, cSub) || strings.Contains(cSub, tMain)) {
+		return 70
+	}
+	return 0
 }
 
 func movieSequelConflict(candTitle, targetTitle string) bool {
@@ -1253,9 +1277,18 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 			for _, te := range targetEntries {
 				s := titleOverlapScore(candNorm, []string{te.norm})
 				if s == 0 {
+					s = movieSubtitleAliasScore(anime.Title, te.raw)
+				}
+				if s == 0 {
 					continue
 				}
-				if s < 80 && movieSequelConflict(anime.Title, te.raw) {
+				// Short 2-char movie titles (e.g. "潜伏", "招魂", "异形") must match
+				// exactly after normalization, never via substring into a different title
+				// like "潜伏者" or "招魂APP".
+				if s < 80 && utf8.RuneCountInString(te.norm) <= 2 {
+					continue
+				}
+				if s < 70 && movieSequelConflict(anime.Title, te.raw) {
 					continue
 				}
 				if s > score {
@@ -1266,6 +1299,10 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 			score = titleOverlapScore(candNorm, targets)
 		}
 		if score == 0 {
+			continue
+		}
+		// Reject clip/recap/lesson/promo UGC videos returned by any provider unless exact title match.
+		if score < 80 && isRecapOrClipTitle(anime.Title) {
 			continue
 		}
 		_, candSeason := StripSeasonSuffix(reBracketTail.ReplaceAllString(reYearParen.ReplaceAllString(anime.Title, ""), ""))
@@ -2320,8 +2357,8 @@ func (s *DanmakuStore) search360KanBili(ctx context.Context, query string) ([]Da
 	}
 	var longData struct {
 		Rows []struct {
-			TitleTxt  string            `json:"titleTxt"`
-			Playlinks map[string]string `json:"playlinks"`
+			TitleTxt  string                     `json:"titleTxt"`
+			Playlinks map[string]json.RawMessage `json:"playlinks"`
 		} `json:"rows"`
 	}
 	if err := json.Unmarshal(trimmedLong, &longData); err != nil {
@@ -2334,8 +2371,12 @@ func (s *DanmakuStore) search360KanBili(ctx context.Context, query string) ([]Da
 			break
 		}
 		var biliURL string
-		for k, v := range row.Playlinks {
-			if strings.HasPrefix(k, "bilibili") && v != "" {
+		for k, rawVal := range row.Playlinks {
+			if !strings.HasPrefix(k, "bilibili") {
+				continue
+			}
+			var v string
+			if json.Unmarshal(rawVal, &v) == nil && v != "" {
 				biliURL = v
 				break
 			}

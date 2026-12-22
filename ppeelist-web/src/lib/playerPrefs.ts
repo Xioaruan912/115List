@@ -227,8 +227,10 @@ export function saveSideGestures(enabled: boolean): void {
 
 export function loadSessionBrightness(): number {
   try {
-    const v = Number(sessionStorage.getItem(BRIGHTNESS_SESSION_KEY));
-    return Number.isFinite(v) ? Math.min(1, Math.max(0.2, v)) : 1;
+    const raw = sessionStorage.getItem(BRIGHTNESS_SESSION_KEY);
+    if (raw === null || raw.trim() === "") return 1;
+    const v = Number(raw);
+    return Number.isFinite(v) && v > 0 ? Math.min(1, Math.max(0.2, v)) : 1;
   } catch {
     return 1;
   }

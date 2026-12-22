@@ -4,6 +4,7 @@ import {
   LONG_SPEEDS,
   loadFit,
   loadPreferredExternal,
+  loadSessionBrightness,
   loadShortsCardAspect,
   loadShortsLoop,
   loadSkipIntro,
@@ -18,6 +19,7 @@ import {
   nearestPreviewFrame,
   saveFit,
   savePreferredExternal,
+  saveSessionBrightness,
   saveShortsCardAspect,
   saveShortsLoop,
   saveSkipIntro,
@@ -135,5 +137,23 @@ describe("playerPrefs", () => {
     expect(loadShortsCardAspect()).toBe("landscape");
     saveShortsCardAspect("portrait");
     expect(loadShortsCardAspect()).toBe("portrait");
+  });
+
+  it("defaults session brightness to 1 on empty or invalid sessionStorage instead of clamping null to 0.2", () => {
+    sessionStorage.clear();
+    expect(loadSessionBrightness()).toBe(1);
+    sessionStorage.setItem("ppeelist:video:brightness", "");
+    expect(loadSessionBrightness()).toBe(1);
+    sessionStorage.setItem("ppeelist:video:brightness", "0");
+    expect(loadSessionBrightness()).toBe(1);
+    sessionStorage.setItem("ppeelist:video:brightness", "NaN");
+    expect(loadSessionBrightness()).toBe(1);
+
+    expect(saveSessionBrightness(0.65)).toBe(0.65);
+    expect(loadSessionBrightness()).toBe(0.65);
+    expect(saveSessionBrightness(0.05)).toBe(0.2);
+    expect(loadSessionBrightness()).toBe(0.2);
+    expect(saveSessionBrightness(1.5)).toBe(1);
+    expect(loadSessionBrightness()).toBe(1);
   });
 });

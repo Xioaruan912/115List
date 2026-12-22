@@ -22,7 +22,7 @@ import (
 const (
 	notScareHitTTL    = 30 * 24 * time.Hour
 	notScareMissTTL   = 7 * 24 * time.Hour
-	jumpscareCacheVer = 3
+	jumpscareCacheVer = 4
 )
 
 // HighEnergyMarker denotes a jump-scare or high-intensity moment along a video timeline.
@@ -63,6 +63,30 @@ var (
 	}
 )
 
+func swapSlugSequelToken(parts []string) ([]string, bool) {
+	arabicToRoman := map[string]string{
+		"2": "ii", "3": "iii", "4": "iv", "5": "v",
+		"6": "vi", "7": "vii", "8": "viii", "9": "ix",
+	}
+	romanToArabic := map[string]string{
+		"ii": "2", "iii": "3", "iv": "4", "v": "5",
+		"vi": "6", "vii": "7", "viii": "8", "ix": "9",
+	}
+	for i := len(parts) - 1; i >= 1; i-- {
+		if r, ok := arabicToRoman[parts[i]]; ok {
+			alt := append([]string(nil), parts...)
+			alt[i] = r
+			return alt, true
+		}
+		if a, ok := romanToArabic[parts[i]]; ok {
+			alt := append([]string(nil), parts...)
+			alt[i] = a
+			return alt, true
+		}
+	}
+	return nil, false
+}
+
 func buildNotScareSlugs(original, title string, year int) []string {
 	if year <= 0 {
 		return nil
@@ -92,14 +116,49 @@ func buildNotScareSlugs(original, title string, year int) []string {
 	if len(parts) == 0 {
 		return nil
 	}
-	full := fmt.Sprintf("%s-%d", strings.Join(parts, "-"), year)
-	out := []string{full}
-	if len(parts) > 1 && (parts[0] == "the" || parts[0] == "a" || parts[0] == "an") {
-		short := fmt.Sprintf("%s-%d", strings.Join(parts[1:], "-"), year)
-		if short != full {
-			out = append(out, short)
+	var stems []string
+	seenStem := map[string]bool{}
+	addStem := func(p []string) {
+		if len(p) == 0 {
+			return
+		}
+		s := strings.Join(p, "-")
+		if !seenStem[s] {
+			seenStem[s] = true
+			stems = append(stems, s)
 		}
 	}
+	addStem(parts)
+	if swapped, ok := swapSlugSequelToken(parts); ok {
+		addStem(swapped)
+	}
+	if len(parts) > 1 && (parts[0] == "the" || parts[0] == "a" || parts[0] == "an") {
+		addStem(parts[1:])
+		if swapped, ok := swapSlugSequelToken(parts[1:]); ok {
+			addStem(swapped)
+		}
+	}
+
+	var out []string
+	seenSlug := map[string]bool{}
+	addSlug := func(stem string, y int) {
+		if y <= 1900 || len(out) >= 6 {
+			return
+		}
+		slug := fmt.Sprintf("%s-%d", stem, y)
+		if !seenSlug[slug] {
+			seenSlug[slug] = true
+			out = append(out, slug)
+		}
+	}
+	// Exact year first across all stems, then year-1 (festival premiere year, e.g. Insidious 2010 vs 2011) and year+1.
+	for _, stem := range stems {
+		addSlug(stem, year)
+	}
+	for i := 0; i < len(stems) && i < 2; i++ {
+		addSlug(stems[i], year-1)
+	}
+	addSlug(stems[0], year+1)
 	return out
 }
 

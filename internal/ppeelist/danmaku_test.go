@@ -716,6 +716,74 @@ func TestRankDanmakuMovieSequelGuard(t *testing.T) {
 	if movieSequelConflict("Blade Runner 2049", "Blade Runner 2049") {
 		t.Fatalf("4-digit year in title should not cause false conflict")
 	}
+
+	// Short 2-char movie titles must not match unrelated 3-char movies ("潜伏" vs "潜伏者")
+	insidious := rankDanmakuCandidates([]DanmakuAnime{
+		{Title: "潜伏者", Source: "renren", Episodes: []DanmakuEpisode{{Key: "r:1", Title: "AI中字", Episode: 1}}},
+		{Title: "潜伏", Source: "iqiyi", Episodes: []DanmakuEpisode{
+			{Key: "i:1", Title: "第1集", Episode: 1}, {Key: "i:2", Title: "第2集", Episode: 2},
+			{Key: "i:3", Title: "第3集", Episode: 3}, {Key: "i:4", Title: "第4集", Episode: 4},
+		}},
+	}, DanmakuIdentity{Title: "潜伏", AltTitle: "Insidious", IsMovie: true, Episode: 1})
+	if len(insidious) != 0 {
+		t.Fatalf("expected 潜伏 (movie) to reject 潜伏者 and 4-ep TV drama, got %+v", insidious)
+	}
+
+	// Reversed/shared subtitle matching ("星球大战外传2：游侠索罗" vs "游侠索罗：星球大战外传" / "星球大战外传：游侠索罗")
+	solo := rankDanmakuCandidates([]DanmakuAnime{
+		{Title: "游侠索罗：星球大战外传", Source: "bili", Episodes: []DanmakuEpisode{{Key: "b:1", Title: "正片", Episode: 1}}},
+		{Title: "星球大战外传：游侠索罗", Source: "tencent", Episodes: []DanmakuEpisode{{Key: "t:1", Title: "正片", Episode: 1}}},
+		{Title: "【游侠索罗：星球大战外传】超前观影报道", Source: "iqiyi", Episodes: []DanmakuEpisode{{Key: "i:1", Title: "正片", Episode: 1}}},
+	}, DanmakuIdentity{Title: "星球大战外传2：游侠索罗", AltTitle: "Solo: A Star Wars Story", IsMovie: true, Episode: 1})
+	if len(solo) != 2 {
+		t.Fatalf("expected Solo to match bili + tencent and reject iqiyi promo, got %+v", solo)
+	}
+
+	// Clip/lesson UGC from official providers must be rejected for TV too
+	rm := rankDanmakuCandidates([]DanmakuAnime{
+		{Title: "【看电视学英语】《瑞克和莫蒂》S2E2", Source: "iqiyi", Episodes: []DanmakuEpisode{{Key: "i:1", Title: "ep1", Episode: 1}}},
+	}, DanmakuIdentity{Title: "瑞克和莫蒂", AltTitle: "Rick and Morty", IsMovie: false, Season: 1, Episode: 1})
+	if len(rm) != 0 {
+		t.Fatalf("expected English-learning clip to be rejected, got %+v", rm)
+	}
+
+	// wheresthejump Roman numeral + festival year-1 slug generation
+	conj2Slugs := buildNotScareSlugs("The Conjuring 2", "招魂2", 2016)
+	hasRoman := false
+	for _, s := range conj2Slugs {
+		if s == "the-conjuring-ii-2016" {
+			hasRoman = true
+		}
+	}
+	if !hasRoman {
+		t.Fatalf("expected the-conjuring-ii-2016 in slugs, got %v", conj2Slugs)
+	}
+	insSlugs := buildNotScareSlugs("Insidious", "潜伏", 2011)
+	hasPrevYear := false
+	for _, s := range insSlugs {
+		if s == "insidious-2010" {
+			hasPrevYear = true
+		}
+	}
+	if !hasPrevYear {
+		t.Fatalf("expected insidious-2010 (year-1) in slugs, got %v", insSlugs)
+	}
+}
+
+func TestSearch360KanArrayPlaylinksField(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"longData":{"rows":[{"titleTxt":"潜伏","playlinks":{"douyin":[],"youku":"https://v.youku.com/x"}}]}}}`))
+	}))
+	defer ts.Close()
+	store := NewDanmakuStore(t.TempDir(), ts.Client())
+	store.kan360Base = ts.URL
+	got, err := store.search360KanBili(context.Background(), "潜伏")
+	if err != nil {
+		t.Fatalf("expected nil error when non-bilibili playlinks field is array, got %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("expected 0 animes, got %d", len(got))
+	}
 }
 
 func TestSearch360KanEmptyArrayLongData(t *testing.T) {
