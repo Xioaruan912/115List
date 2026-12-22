@@ -374,19 +374,23 @@ type seasonEpisodes struct {
 // stills on every folder visit.
 var episodesMemo = newMemo[[]tmdbEpisode]("episodes") // "id/season/language"
 
-func (t *TMDB) episodes(ctx context.Context, id, season int) *seasonEpisodes {
+func (t *TMDB) defaultEpisodes(ctx context.Context, id, season int) ([]tmdbEpisode, error) {
 	key := fmt.Sprintf("%d/%d/%s", id, season, t.Config().Language)
+	return episodesMemo.fetch(ctx, key, func(ctx context.Context) ([]tmdbEpisode, error) {
+		var s struct {
+			Episodes []tmdbEpisode `json:"episodes"`
+		}
+		err := t.get(ctx, "tv/"+strconv.Itoa(id)+"/season/"+strconv.Itoa(season), url.Values{}, &s)
+		return s.Episodes, err
+	})
+}
+
+func (t *TMDB) episodes(ctx context.Context, id, season int) *seasonEpisodes {
 	out := &seasonEpisodes{titles: map[int]string{}, stills: map[int]string{}}
 	list, ordered := t.orderedEpisodes(ctx, id, season)
 	var err error
 	if !ordered {
-		list, err = episodesMemo.fetch(ctx, key, func(ctx context.Context) ([]tmdbEpisode, error) {
-			var s struct {
-				Episodes []tmdbEpisode `json:"episodes"`
-			}
-			err := t.get(ctx, "tv/"+strconv.Itoa(id)+"/season/"+strconv.Itoa(season), url.Values{}, &s)
-			return s.Episodes, err
-		})
+		list, err = t.defaultEpisodes(ctx, id, season)
 	}
 	if err != nil {
 		return out // not kept: asked again next time

@@ -192,10 +192,6 @@ func processFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, sta
 		}
 		return finishFill(ctx, p, j, l)
 	}
-	dates := posters().CachedAirDates(j.ID, j.Season)
-	if organize.CheckAir(map[int]string{j.Episode: dates[j.Episode]}, nil, time.Now()).Aired != 1 {
-		return nil
-	}
 	filter := ""
 	for _, it := range follows().snapshot() {
 		if it.TMDb == p.ID && (it.Season == 0 || it.Season == j.Season) {
@@ -208,6 +204,10 @@ func processFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, sta
 	l, err := locateFill(ctx, p, j)
 	if err != nil {
 		return retryFill(j, "layout")
+	}
+	dates := posters().InventoryDates(j.ID, j.Season, l.highest)
+	if organize.CheckAir(map[int]string{j.Episode: dates[j.Episode]}, nil, time.Now()).Aired != 1 {
+		return nil
 	}
 	if l.have {
 		return verifyFill(j)

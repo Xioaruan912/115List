@@ -126,12 +126,44 @@ func TestFillLanding(t *testing.T) {
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	memo := fmt.Sprintf(`{"seasons2":{"42":{"at":"%[1]s","v":[{"season":1,"episodes":1,"year":2020},{"season":2,"episodes":2,"year":2021}]}},"episodes":{"42/1/zh-CN":{"at":"%[1]s","v":[{"episode_number":1,"air_date":"2020-01-01"}]},"42/2/zh-CN":{"at":"%[1]s","v":[{"episode_number":1,"air_date":"2021-01-01"},{"episode_number":2,"air_date":"2999-01-01"}]}}}`, now)
-	writeUndoFile(t, filepath.Join(dir, "tmdb-cache.json"), memo)
+	// A yearly broadcast order exists alongside a continuous local S01 archive.
+	var fixture map[string]map[string]any
+	if err := json.Unmarshal([]byte(memo), &fixture); err != nil {
+		t.Fatal(err)
+	}
+	table := []ppeelist.SeasonInfo{{Season: 1, Episodes: 2}, {Season: 2, Episodes: 3}}
+	fixture["seasons2"]["701"] = map[string]any{"at": now, "v": table}
+	fixture["order"] = map[string]any{"701/zh-CN": map[string]any{"at": now, "v": map[string]any{"applies": true, "seasons": table, "episodes": map[string]any{"1": []any{map[string]any{"episode_number": 1, "air_date": "2020-01-01"}, map[string]any{"episode_number": 2, "air_date": "2020-01-02"}}, "2": []any{map[string]any{"episode_number": 1, "air_date": "2021-01-01"}}}}}}
+	var continuous []any
+	for i := 1; i <= 5; i++ {
+		continuous = append(continuous, map[string]any{"episode_number": i, "air_date": "2021-01-01"})
+	}
+	fixture["episodes"]["701/1/zh-CN"] = map[string]any{"at": now, "v": continuous}
+	encoded, err := json.Marshal(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeUndoFile(t, filepath.Join(dir, "tmdb-cache.json"), string(encoded))
 	if err := posters().SetToken("unused-isolated-test-token"); err != nil {
 		t.Fatal(err)
 	}
 	if err := posters().SetConfig(ppeelist.PosterConfig{Enabled: true, Language: "zh-CN", Paths: []string{"/team/a"}}); err != nil {
 		t.Fatal(err)
+	}
+	audit := newLibraryAudit()
+	yearly := ppeelist.Poster{ID: 701, Kind: "tv", Title: "Yearly"}
+	audit.observe(yearly, "/team/a/Yearly", []ppeelist.NameEntry{{Name: "Season 1", Dir: true}})
+	audit.include(yearly, "/team/a/Yearly/Season 1", 1, map[int]bool{1: true, 2: true, 3: true, 4: true})
+	lost, _, _ := audit.results(posters().CachedAirDates, time.Now())
+	if len(lost) != 1 || lost[0].Season != 1 || len(lost[0].Missing) != 1 || lost[0].Missing[0] != 5 {
+		t.Fatal("invented missing years", lost)
+	}
+	if len(posters().InventoryDates(701, 1, 4)) != 5 || len(posters().InventoryDates(701, 1, 2)) != 2 {
+		t.Fatal("wrong task order")
+	}
+	audit.include(yearly, "/team/a/Yearly/Season 2", 2, map[int]bool{1: true})
+	if lost, _, _ := audit.results(posters().CachedAirDates, time.Now()); len(lost) > 0 {
+		t.Fatal("mixed numbering should not be admitted", lost)
 	}
 	p := ppeelist.Poster{Dir: "/team/a", Name: "River (2020)", Title: "River", Year: 2020, Kind: "tv", ID: 42}
 	root := p.Dir + "/" + p.Name

@@ -205,7 +205,7 @@ func autoOrganizePass(ctx context.Context, root string, run *autoRunState) (done
 		return false, root, autoWhy{need: "integrity"}, false, nil
 	}
 	changes := run.report.Changes
-	run.report = inventory.WithAirDates(store.CachedAirDates, time.Now())
+	run.report = inventory.WithLocalAirDates(store.InventoryDates, time.Now())
 	run.report.Changes = changes
 	run.before = &inventory
 	if videos == 0 {

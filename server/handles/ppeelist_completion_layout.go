@@ -19,6 +19,7 @@ import (
 var errUncertain = errors.New("ambiguous completion destination")
 
 type fillLayout struct {
+	highest      int
 	dir          string
 	create, have bool
 	local        []string
@@ -128,6 +129,9 @@ func locateFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob) (fil
 				continue
 			}
 			if !ppeelist.AuditEpisodes(e.Name, season, counts, func(s, n int) {
+				if s == j.Season {
+					l.highest = max(l.highest, n)
+				}
 				if s == j.Season && n == j.Episode {
 					l.have = true
 				}

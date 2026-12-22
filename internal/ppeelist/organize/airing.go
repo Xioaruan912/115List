@@ -41,6 +41,9 @@ func CheckAir(dates map[int]string, local map[int]bool, now time.Time) AirCheck 
 
 // Restrict a task report to the season(s) covered by this inventory.
 func (s Inventory) WithAirDates(dates func(int, int) map[int]string, now time.Time) Report {
+	return s.WithLocalAirDates(func(id, season, highest int) map[int]string { return dates(id, season) }, now)
+}
+func (s Inventory) WithLocalAirDates(dates func(int, int, int) map[int]string, now time.Time) Report {
 	r := s.Summary()
 	groups := map[[2]int]map[int]bool{}
 	ids := map[int]bool{}
@@ -62,7 +65,11 @@ func (s Inventory) WithAirDates(dates func(int, int) map[int]string, now time.Ti
 	}
 	complete := true
 	for key, local := range groups {
-		d := dates(key[0], key[1])
+		high := 0
+		for n := range local {
+			high = max(high, n)
+		}
+		d := dates(key[0], key[1], high)
 		if len(d) == 0 {
 			complete = false
 			continue

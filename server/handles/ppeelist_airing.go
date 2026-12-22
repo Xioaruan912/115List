@@ -88,8 +88,50 @@ func (a *libraryAudit) results(dates func(int, int) map[int]string, now time.Tim
 	coverage := map[string][]int{}
 	checked := []int{}
 	known := map[int]bool{}
+	// Choose the numbering from indexed files before synthesizing absent seasons.
+	continuous := map[int]map[int]string{}
+	multiple := map[int]bool{}
+	incomplete := map[int]bool{}
+	for key, row := range a.local {
+		if key[1] > 1 {
+			multiple[key[0]] = true
+		}
+		if row == nil {
+			incomplete[key[0]] = true
+		}
+	}
+	for key, row := range a.local {
+		id := key[0]
+		if key[1] != 1 || row == nil {
+			continue
+		}
+		counts := ppeelist.CachedEpisodeCounts(id)
+		if len(counts) == 0 {
+			continue
+		}
+		high := 0
+		for n := range row.have {
+			high = max(high, n)
+		}
+		if len(counts) == 1 && multiple[id] {
+			a.unparsed[id] = true
+			continue
+		}
+		if high <= counts[0] {
+			continue
+		}
+		if multiple[id] || len(counts) == 1 {
+			a.unparsed[id] = true
+			continue
+		}
+		continuous[id] = posters().ContinuousDates(id, high)
+		if len(continuous[id]) == 0 {
+			a.unparsed[id] = true
+		}
+	}
+
 	for id, root := range a.roots {
-		if a.ambiguous[id] {
+		if a.ambiguous[id] || incomplete[id] || a.unparsed[id] || continuous[id] != nil {
 			continue
 		}
 		counts := ppeelist.CachedEpisodeCounts(id)
@@ -115,6 +157,9 @@ func (a *libraryAudit) results(dates func(int, int) map[int]string, now time.Tim
 		}
 		sort.Ints(coverage[label])
 		d := dates(id, season)
+		if season == 1 && continuous[id] != nil {
+			d = continuous[id]
+		}
 		check := organize.CheckAir(d, row.have, now)
 		if a.unparsed[id] {
 			continue
@@ -146,6 +191,10 @@ func (a *libraryAudit) results(dates func(int, int) map[int]string, now time.Tim
 		}
 	}
 	for id := range known {
+		if continuous[id] != nil && !a.ambiguous[id] && !a.unparsed[id] {
+			checked = append(checked, id)
+			continue
+		}
 		counts := ppeelist.CachedEpisodeCounts(id)
 		if len(counts) == 0 || a.ambiguous[id] {
 			continue

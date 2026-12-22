@@ -25,6 +25,9 @@ func (t *TMDB) CachedAirDates(id, s int) map[int]string {
 	if !valid {
 		return nil
 	}
+	return calendarDates(eps)
+}
+func calendarDates(eps []tmdbEpisode) map[int]string {
 	dates := map[int]string{}
 	for _, e := range eps {
 		if e.EpisodeNumber <= 0 || e.EpisodeNumber > 2000 {
@@ -42,6 +45,12 @@ func (t *TMDB) WarmCalendar(ctx context.Context, id int) []SeasonInfo {
 	return t.cachedSeasons(ctx, id)
 }
 func (t *TMDB) WarmEpisodeDates(ctx context.Context, id, season int) bool {
+	if season == 1 {
+		if o, _, ok := cachedTVOrder(id, t.Config().Language); ok && o.Applies {
+			// Keep the default calendar available for single-season continuous archives.
+			_, _ = t.defaultEpisodes(ctx, id, 1)
+		}
+	}
 	return t.episodes(ctx, id, season).ok
 }
 
@@ -94,4 +103,30 @@ func localEpisodeNumbers(id, s int, eps []tmdbEpisode) ([]tmdbEpisode, bool) {
 		out[i].EpisodeNumber = i + 1
 	}
 	return out, true
+}
+
+// A local S01 archive may use continuous numbering across multiple TV groups.
+// Require a complete, consecutive raw calendar; never infer gaps from group totals.
+func (t *TMDB) ContinuousDates(id, highest int) map[int]string {
+	lang := t.Config().Language
+	order, _, ok := cachedTVOrder(id, lang)
+	if !ok || !order.Applies {
+		return nil
+	}
+	eps, at, ok := episodesMemo.get(fmt.Sprintf("%d/1/%s", id, lang))
+	if !ok || time.Since(at) > 2*memoFresh || len(eps) < highest || len(eps) > 2000 {
+		return nil
+	}
+	for i, e := range eps {
+		if e.EpisodeNumber != i+1 {
+			return nil
+		}
+	}
+	return calendarDates(eps)
+}
+func (t *TMDB) InventoryDates(id, season, highest int) map[int]string {
+	if counts := CachedEpisodeCounts(id); season == 1 && len(counts) > 1 && highest > counts[0] {
+		return t.ContinuousDates(id, highest)
+	}
+	return t.CachedAirDates(id, season)
 }
