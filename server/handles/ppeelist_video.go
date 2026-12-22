@@ -843,15 +843,27 @@ func PpeelistVideoStreams(c *gin.Context) {
 	realPath, storage, obj := ticket.path, ticket.storage, ticket.obj
 	videoTickets.Unlock()
 
+	isLocal := storage != nil && storage.Config().Name == "Local"
+	fileSize := int64(0)
+	if obj != nil {
+		fileSize = obj.GetSize()
+	}
+	canExtract := isLocal || (fileSize > 0 && fileSize <= 600<<20)
+
 	streamProbeCache.Lock()
 	cached := streamProbeCache.m[realPath]
 	streamProbeCache.Unlock()
 	if cached != nil && time.Since(cached.at) < 30*time.Minute {
-		common.SuccessResp(c, gin.H{"streams": cached.streams})
+		outStreams := make([]embeddedSubStream, len(cached.streams))
+		for i, s := range cached.streams {
+			s.Extractable = !s.Bitmap && s.Format != "" && canExtract
+			outStreams[i] = s
+		}
+		common.SuccessResp(c, gin.H{"streams": outStreams})
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 6*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 	defer cancel()
 	link, _, err := fs.Link(ctx, realPath, model.LinkArgs{IP: c.ClientIP(), Header: c.Request.Header})
 	if err != nil || link == nil || link.URL == "" {
@@ -860,7 +872,7 @@ func PpeelistVideoStreams(c *gin.Context) {
 	}
 
 	ua, hdrs := streamUserAgentAndHeaders(link.Header, c.Request.Header)
-	args := []string{"-v", "quiet", "-user_agent", ua, "-analyzeduration", "1500000", "-probesize", "2000000", "-select_streams", "s", "-print_format", "json", "-show_streams"}
+	args := []string{"-v", "quiet", "-rw_timeout", "10000000", "-user_agent", ua, "-analyzeduration", "1500000", "-probesize", "2000000", "-select_streams", "s", "-print_format", "json", "-show_streams"}
 	if hdrs != "" {
 		args = append(args, "-headers", hdrs)
 	}
@@ -884,12 +896,6 @@ func PpeelistVideoStreams(c *gin.Context) {
 		common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}})
 		return
 	}
-	isLocal := storage != nil && storage.Config().Name == "Local"
-	fileSize := int64(0)
-	if obj != nil {
-		fileSize = obj.GetSize()
-	}
-	canExtract := isLocal || (fileSize > 0 && fileSize <= 600<<20)
 
 	streams := make([]embeddedSubStream, 0, len(parsed.Streams))
 	for _, s := range parsed.Streams {
@@ -940,11 +946,14 @@ func PpeelistVideoEmbeddedSub(c *gin.Context) {
 	}
 
 	outFmt := "srt"
+	if qFmt := strings.ToLower(strings.TrimSpace(c.Query("fmt"))); qFmt == "ass" || qFmt == "srt" {
+		outFmt = qFmt
+	}
 	streamProbeCache.Lock()
 	if cached := streamProbeCache.m[realPath]; cached != nil {
 		for _, s := range cached.streams {
-			if s.Index == idx && s.Format == "ass" {
-				outFmt = "ass"
+			if s.Index == idx && (s.Format == "ass" || s.Format == "srt") {
+				outFmt = s.Format
 				break
 			}
 		}
@@ -954,11 +963,20 @@ func PpeelistVideoEmbeddedSub(c *gin.Context) {
 	cacheDir := ppeelist.DataDir(flags.DataDir, "embedded_subs")
 	_ = os.MkdirAll(cacheDir, 0o700)
 	sum := sha256.Sum256([]byte(realPath))
-	cacheFile := filepath.Join(cacheDir, fmt.Sprintf("%s_%d.%s", hex.EncodeToString(sum[:8]), idx, outFmt))
+	prefix := fmt.Sprintf("%s_%d", hex.EncodeToString(sum[:8]), idx)
+	cacheFile := filepath.Join(cacheDir, prefix+"."+outFmt)
 	if raw, rErr := os.ReadFile(cacheFile); rErr == nil && len(raw) > 0 {
 		c.Header("Cache-Control", "private, max-age=3600")
 		c.String(http.StatusOK, string(raw))
 		return
+	}
+	if outFmt == "srt" {
+		assFile := filepath.Join(cacheDir, prefix+".ass")
+		if raw, rErr := os.ReadFile(assFile); rErr == nil && len(raw) > 0 {
+			c.Header("Cache-Control", "private, max-age=3600")
+			c.String(http.StatusOK, string(raw))
+			return
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)

@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -872,5 +873,93 @@ func TestRankDanmakuTVSpinoffSeasonAndMovieGuards(t *testing.T) {
 		t.Fatalf("expected notscare single-clock shell page to yield 0 markers, got %+v", got)
 	}
 }
+
+func TestMultiSeasonIdentityAndRankingHardening(t *testing.T) {
+	// 1. CachedPosterForPath must not inherit a bogus poster matched to library root "影视库"
+	tm := &TMDB{entries: map[string]*Poster{
+		"影视库": {Kind: "movie", ID: 1160594, Title: "影视库", Name: "影视库", Dir: "/115"},
+	}}
+	if p := tm.CachedPosterForPath("/115/影视库/越狱兔 (2006) {tmdb-13961}/越狱兔 第一季 (2006)/越狱兔 - S01E01.mp4"); p != nil {
+		t.Fatalf("expected library root poster not to leak to child show, got %+v", p)
+	}
+
+	// 2. Movie without poster containing "(2002)" must stay IsMovie=true and not parse E2002
+	spidey := ParseDanmakuIdentity("/115/影视库/蜘蛛侠合集/蜘蛛侠 (2002)/蜘蛛侠 (2002).mkv", nil)
+	if !spidey.IsMovie || spidey.Episode != 1 {
+		t.Fatalf("expected posterless movie with (2002) to be movie ep=1, got %+v", spidey)
+	}
+
+	// 3. Explicit S01E01 must override mismatched movie poster and cut episode title
+	bakuman := ParseDanmakuIdentity("/115/影视库/爆漫王。/爆漫王。 (2010)/爆漫王。 第一季 (2010)/爆漫王。 - S01E10 - 10与2.mkv", nil)
+	if bakuman.IsMovie || bakuman.Season != 1 || bakuman.Episode != 10 || strings.Contains(bakuman.Title, "10与2") {
+		t.Fatalf("unexpected identity for posterless episode: %+v", bakuman)
+	}
+
+	// 4. S04E00 must stay Episode=0, and Blu-ray extras must set IsExtra=true
+	ep0 := ParseDanmakuIdentity("/115/影视库/东京喰种 (2014)/S04/东京喰种 - S04E00.mkv", &Poster{Kind: "tv", Title: "东京喰种"})
+	if ep0.Season != 4 || ep0.Episode != 0 {
+		t.Fatalf("expected S04E00 to parse season=4 ep=0, got %+v", ep0)
+	}
+	extra := ParseDanmakuIdentity("/115/影视库/黑色五叶草 (2017)/黑色五叶草 第一季 (2017)/特典/NCOP&NCED/[DBD-Raws][黑色五叶草][NCOP9].mkv", &Poster{Kind: "tv", Title: "黑色五叶草"})
+	if !extra.IsExtra || extra.Episode != 0 {
+		t.Fatalf("expected NCOP extra to set IsExtra=true ep=0, got %+v", extra)
+	}
+
+	// 5. Post-season subtitle "我独自升级 第二季 -起于暗影-" must match S02
+	sl := rankDanmakuCandidates([]DanmakuAnime{
+		{Title: "我独自升级 第二季 -起于暗影-", Source: "bili", Episodes: []DanmakuEpisode{{Key: "b:1", Title: "第1集", Episode: 1}, {Key: "b:2", Title: "第2集", Episode: 2}}},
+	}, DanmakuIdentity{Title: "我独自升级", Season: 2, Episode: 1})
+	if len(sl) == 0 {
+		t.Fatalf("expected Solo Leveling S02 to match post-season subtitled candidate")
+	}
+
+	// 6. Season-specific arc "鬼灭之刃 游郭篇" must match Bilibili "鬼灭之刃 游郭篇" for S03
+	ds := rankDanmakuCandidates([]DanmakuAnime{
+		{Title: "鬼灭之刃 游郭篇", Source: "bili", Episodes: []DanmakuEpisode{{Key: "b:1", Title: "第1集", Episode: 1}, {Key: "b:2", Title: "第2集", Episode: 2}}},
+	}, DanmakuIdentity{Title: "鬼灭之刃 游郭篇", SeriesTitle: "鬼灭之刃", Season: 3, Episode: 1})
+	if len(ds) == 0 {
+		t.Fatalf("expected Demon Slayer S03 arc title to match Bilibili arc title")
+	}
+
+	// 7. S02E25 must never fall back to Season 1 E25
+	s1eps := make([]DanmakuEpisode, 25)
+	for i := range s1eps {
+		s1eps[i] = DanmakuEpisode{Key: fmt.Sprintf("d:%d", i+1), Title: fmt.Sprintf("第%d话", i+1), Episode: i + 1}
+	}
+	bm := rankDanmakuCandidates([]DanmakuAnime{
+		{Title: "爆漫王", Source: "dandan_mirror", Episodes: s1eps},
+	}, DanmakuIdentity{Title: "爆漫王。", Season: 2, Episode: 25})
+	if len(bm) != 0 {
+		t.Fatalf("expected S02E25 not to match Season 1 E25, got %+v", bm)
+	}
+
+	// 8. Non-episode interview clip must be rejected
+	ahs := rankDanmakuCandidates([]DanmakuAnime{
+		{Title: "美国恐怖故事第四季", Source: "tencent", Episodes: []DanmakuEpisode{
+			{Key: "t:1", Title: "《美国恐怖故事第四季》-主角们的采访", Episode: 1},
+			{Key: "t:2", Title: "《美国恐怖故事第四季》-幕后花絮", Episode: 2},
+		}},
+	}, DanmakuIdentity{Title: "美国恐怖故事", Season: 4, Episode: 1})
+	if len(ahs) != 0 {
+		t.Fatalf("expected interview/BTS clip episodes to be rejected, got %+v", ahs)
+	}
+
+	// 9. Subtitle translation variant ("边缘行者" vs "边缘跑手 第一季") must match S01
+	edge := rankDanmakuCandidates([]DanmakuAnime{
+		{Title: "赛博朋克：边缘跑手 第一季", Source: "renren", Episodes: []DanmakuEpisode{{Key: "r:1", Title: "第1集", Episode: 1}, {Key: "r:2", Title: "第2集", Episode: 2}}},
+	}, DanmakuIdentity{Title: "赛博朋克：边缘行者", Season: 1, Episode: 1})
+	if len(edge) == 0 {
+		t.Fatalf("expected Edgerunners S01 to match translation variant 边缘跑手 第一季")
+	}
+
+	// 10. CJK bare season digit without space ("爱情公寓3") must match S03
+	ip := rankDanmakuCandidates([]DanmakuAnime{
+		{Title: "爱情公寓3", Source: "iqiyi", Episodes: []DanmakuEpisode{{Key: "i:1", Title: "爱情公寓3第1集", Episode: 1}, {Key: "i:2", Title: "爱情公寓3第2集", Episode: 2}}},
+	}, DanmakuIdentity{Title: "爱情公寓", Season: 3, Episode: 1})
+	if len(ip) == 0 {
+		t.Fatalf("expected 爱情公寓 S03 to match 爱情公寓3")
+	}
+}
+
 
 

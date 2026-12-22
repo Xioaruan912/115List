@@ -935,14 +935,14 @@ func probeTextSubtitleStreams(ctx context.Context, clientIP string, reqHeader ht
 	if cached != nil && time.Since(cached.at) < 30*time.Minute {
 		all = cached.streams
 	} else {
-		pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		pCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		link, _, err := fs.Link(pCtx, realPath, model.LinkArgs{IP: clientIP, Header: reqHeader})
 		if err != nil || link == nil || link.URL == "" {
 			return nil, errors.New("无法读取视频链接以探测内封字幕")
 		}
 		ua, hdrs := streamUserAgentAndHeaders(link.Header, reqHeader)
-		args := []string{"-v", "quiet", "-user_agent", ua, "-analyzeduration", "1500000", "-probesize", "2000000", "-select_streams", "s", "-print_format", "json", "-show_streams"}
+		args := []string{"-v", "quiet", "-rw_timeout", "10000000", "-user_agent", ua, "-analyzeduration", "1500000", "-probesize", "2000000", "-select_streams", "s", "-print_format", "json", "-show_streams"}
 		if hdrs != "" {
 			args = append(args, "-headers", hdrs)
 		}

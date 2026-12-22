@@ -696,27 +696,12 @@ func PpeelistShortsThumb(c *gin.Context) {
 	// Strategy B: Direct signed URL ffmpeg frame capture (handles all 2MB-20MB short clips without 115 HLS)
 	if !captured {
 		if link, _, err := op.Link(ctx, storage, actual, model.LinkArgs{}); err == nil && link != nil && link.URL != "" {
-			var hdrs strings.Builder
-			hasUA := false
-			for k, vals := range link.Header {
-				if strings.EqualFold(k, "User-Agent") {
-					hasUA = true
-				}
-				for _, v := range vals {
-					hdrs.WriteString(k)
-					hdrs.WriteString(": ")
-					hdrs.WriteString(v)
-					hdrs.WriteString("\r\n")
-				}
-			}
-			if !hasUA {
-				hdrs.WriteString("User-Agent: Mozilla/5.0\r\n")
-			}
+			ua, hdrs := streamUserAgentAndHeaders(link.Header, c.Request.Header)
 			tmp := outPath + ".tmp.jpg"
 			for _, seek := range []string{"1", "0"} {
-				args := []string{"-hide_banner", "-loglevel", "error", "-y"}
-				if hdrs.Len() > 0 {
-					args = append(args, "-headers", hdrs.String())
+				args := []string{"-hide_banner", "-loglevel", "error", "-y", "-user_agent", ua}
+				if hdrs != "" {
+					args = append(args, "-headers", hdrs)
 				}
 				args = append(args, "-ss", seek, "-i", link.URL, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", tmp)
 				cmd := exec.CommandContext(ctx, "ffmpeg", args...)
@@ -725,7 +710,7 @@ func PpeelistShortsThumb(c *gin.Context) {
 						if os.Rename(tmp, outPath) == nil {
 							captured = true
 							if it.Duration == 0 {
-								go probeShortDuration(it.Key, link.URL, hdrs.String())
+								go probeShortDuration(it.Key, link.URL, ua, hdrs)
 							}
 							break
 						}
@@ -749,10 +734,10 @@ func PpeelistShortsThumb(c *gin.Context) {
 	c.File(outPath)
 }
 
-func probeShortDuration(key, rawURL, headers string) {
+func probeShortDuration(key, rawURL, ua, headers string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	args := []string{"-v", "error"}
+	args := []string{"-v", "error", "-user_agent", ua}
 	if headers != "" {
 		args = append(args, "-headers", headers)
 	}
@@ -1153,27 +1138,12 @@ func warmCaptureOneShort(ctx context.Context, it ppeelist.ShortItem, dir string)
 	if err != nil || link == nil || link.URL == "" {
 		return false
 	}
-	var hdrs strings.Builder
-	hasUA := false
-	for k, vals := range link.Header {
-		if strings.EqualFold(k, "User-Agent") {
-			hasUA = true
-		}
-		for _, v := range vals {
-			hdrs.WriteString(k)
-			hdrs.WriteString(": ")
-			hdrs.WriteString(v)
-			hdrs.WriteString("\r\n")
-		}
-	}
-	if !hasUA {
-		hdrs.WriteString("User-Agent: Mozilla/5.0\r\n")
-	}
+	ua, hdrs := streamUserAgentAndHeaders(link.Header, nil)
 	tmp := outPath + ".wtmp.jpg"
 	for _, seek := range []string{"1", "0"} {
-		args := []string{"-hide_banner", "-loglevel", "error", "-y"}
-		if hdrs.Len() > 0 {
-			args = append(args, "-headers", hdrs.String())
+		args := []string{"-hide_banner", "-loglevel", "error", "-y", "-user_agent", ua}
+		if hdrs != "" {
+			args = append(args, "-headers", hdrs)
 		}
 		args = append(args, "-ss", seek, "-i", link.URL, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", tmp)
 		cmd := exec.CommandContext(ctx, "ffmpeg", args...)
@@ -1186,7 +1156,7 @@ func warmCaptureOneShort(ctx context.Context, it ppeelist.ShortItem, dir string)
 						}
 					}
 					if it.Duration == 0 {
-						go probeShortDuration(it.Key, link.URL, hdrs.String())
+						go probeShortDuration(it.Key, link.URL, ua, hdrs)
 					}
 					return true
 				}

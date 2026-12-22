@@ -2121,6 +2121,15 @@ func (t *TMDB) Library() []Poster {
 	return out
 }
 
+func isGenericLibraryContainerName(name string) bool {
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch n {
+	case "", "/", ".", "115", "影视库", "电影", "电视剧", "剧集", "美剧", "日剧", "韩剧", "国剧", "动漫", "番剧", "综艺", "纪录片", "合集", "电影合集", "视频", "资源", "media", "library", "movies", "movie", "tv", "series", "shows", "anime", "videos", "video", "collections", "collection":
+		return true
+	}
+	return false
+}
+
 // CachedPosterForPath returns a copy of the cached TMDB poster matching realPath
 // or its parent/grandparent series folder without initiating any network or storage calls.
 func (t *TMDB) CachedPosterForPath(realPath string) *Poster {
@@ -2132,6 +2141,9 @@ func (t *TMDB) CachedPosterForPath(realPath string) *Poster {
 		if parent == "/" || parent == "." || parent == cur {
 			break
 		}
+		if isGenericLibraryContainerName(stdpath.Base(parent)) {
+			break
+		}
 		candidates = append(candidates, parent)
 		cur = parent
 	}
@@ -2140,6 +2152,9 @@ func (t *TMDB) CachedPosterForPath(realPath string) *Poster {
 	for _, cand := range candidates {
 		dir := stdpath.Dir(cand)
 		base := stdpath.Base(cand)
+		if isGenericLibraryContainerName(base) {
+			continue
+		}
 		if entry := t.entryAtLocked(dir, base); entry != nil && !entry.None && entry.ID > 0 {
 			cp := *entry
 			return &cp

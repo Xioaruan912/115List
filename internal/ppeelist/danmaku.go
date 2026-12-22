@@ -113,12 +113,14 @@ type DanmakuMatch struct {
 
 // DanmakuIdentity describes the media inferred from path + cached TMDB poster.
 type DanmakuIdentity struct {
-	Title    string
-	AltTitle string
-	TMDBID   int
-	IsMovie  bool
-	Season   int
-	Episode  int
+	Title       string
+	SeriesTitle string
+	AltTitle    string
+	TMDBID      int
+	IsMovie     bool
+	IsExtra     bool
+	Season      int
+	Episode     int
 }
 
 type danmakuBinding struct {
@@ -340,8 +342,10 @@ var (
 	reBiliSS       = regexp.MustCompile(`(?i)\bss(\d{3,12})\b`)
 	reBiliCID      = regexp.MustCompile(`(?i)\bcid[:=](\d{4,14})\b`)
 	reStripTag     = regexp.MustCompile(`<[^>]+>`)
-	reSeasonCNTail = regexp.MustCompile(`[\s·:：\-]*第\s*([0-9]+|[一二三四五六七八九十百]+)\s*[季部]\s*$`)
-	reSeasonENTail = regexp.MustCompile(`(?i)[\s·:：\-]*(?:season|s)\s*0?(\d{1,2})\s*$`)
+	reSeasonCNTail = regexp.MustCompile(`[\s·:：\-]*第\s*([0-9]+|[一二三四五六七八九十百]+)\s*[季部](?:[\s·:：\-]+.*)?$`)
+	reSeasonENTail = regexp.MustCompile(`(?i)[\s·:：\-]*(?:season|s)\s*0?(\d{1,2})(?:[\s·:：\-]+.*)?$`)
+	reExtraDirOrFile = regexp.MustCompile(`(?i)(?:^|[\s/\\._\-\[\(【])(?:featurettes?|extras?|bonus|behind[\s._-]*the[\s._-]*scenes|menus?|ncop\d*|nced\d*|pv\d*|cm\d*|sp\d*|trailers?|samples?|特典|花絮|菜单|预告|特别篇)(?:$|[\s/\\._\-\]\)】])`)
+	reYearToken      = regexp.MustCompile(`^(?:19|20)\d{2}$`)
 	reBracketHead  = regexp.MustCompile(`^\s*【[^】]{1,20}】\s*`)
 	reBracketTail   = regexp.MustCompile(`\s*【[^】]{1,24}】\s*from\s+\w+\s*$`)
 	reYearParen     = regexp.MustCompile(`\s*[（(](?:19|20)\d{2}[)）]\s*$`)
@@ -420,6 +424,44 @@ func StripSeasonSuffix(title string) (string, int) {
 	return t, 0
 }
 
+func extractSeriesBaseFromPath(realPath string) string {
+	dir := stdpath.Dir(realPath)
+	for i := 0; i < 3 && dir != "/" && dir != "." && dir != ""; i++ {
+		base := stdpath.Base(dir)
+		if isGenericLibraryContainerName(base) {
+			break
+		}
+		if SeasonOf(base) == 0 && !reExtraDirOrFile.MatchString(base) {
+			q, _, _, _ := CleanName(base)
+			clean, _ := StripSeasonSuffix(strings.TrimSpace(q))
+			if clean != "" && !isGenericLibraryContainerName(clean) {
+				return clean
+			}
+		}
+		dir = stdpath.Dir(dir)
+	}
+	return ""
+}
+
+func isExtraMediaPath(realPath string) bool {
+	fileBase := strings.TrimSuffix(stdpath.Base(realPath), stdpath.Ext(realPath))
+	if reExtraDirOrFile.MatchString(fileBase) {
+		return true
+	}
+	dir := stdpath.Dir(realPath)
+	for i := 0; i < 2 && dir != "/" && dir != "." && dir != ""; i++ {
+		base := stdpath.Base(dir)
+		if isGenericLibraryContainerName(base) {
+			break
+		}
+		if reExtraDirOrFile.MatchString(base) {
+			return true
+		}
+		dir = stdpath.Dir(dir)
+	}
+	return false
+}
+
 // ParseDanmakuIdentity infers title, season, and episode from realPath + optional cached TMDB poster.
 func ParseDanmakuIdentity(realPath string, poster *Poster) DanmakuIdentity {
 	fileBase := strings.TrimSuffix(stdpath.Base(realPath), stdpath.Ext(realPath))
@@ -428,29 +470,44 @@ func ParseDanmakuIdentity(realPath string, poster *Poster) DanmakuIdentity {
 	grandDir := stdpath.Dir(parentDir)
 	grandBase := stdpath.Base(grandDir)
 	id := DanmakuIdentity{Season: 1, Episode: 1}
+	hasExplicitEp := epSxxEyy.MatchString(fileBase) || epSeasonNum.MatchString(fileBase)
 	if poster != nil {
 		baseTitle, titleSeason := StripSeasonSuffix(strings.TrimSpace(poster.Title))
 		altTitle, _ := StripSeasonSuffix(strings.TrimSpace(poster.Original))
 		id.Title = baseTitle
 		id.AltTitle = altTitle
 		id.TMDBID = poster.ID
-		id.IsMovie = poster.Kind == "movie"
+		id.IsMovie = poster.Kind == "movie" && !hasExplicitEp
 		if poster.Season > 0 {
 			id.Season = poster.Season
 		} else if titleSeason > 0 {
 			id.Season = titleSeason
 		}
 	}
-	if id.Title == "" {
-		q, _, _, _ := CleanName(fileBase)
-		if q == "" && parentBase != "" && parentBase != "/" {
+	if !id.IsMovie && isExtraMediaPath(realPath) && !hasExplicitEp {
+		id.IsExtra = true
+		id.Episode = 0
+		return id
+	}
+	if id.Title == "" || (poster != nil && poster.Kind == "movie" && hasExplicitEp) {
+		// Cut episode suffix before cleaning so episode names (e.g. "Show - S01E10 - EpName") never leak into Title.
+		srcName := fileBase
+		if loc := epSxxEyy.FindStringIndex(srcName); loc != nil && loc[0] > 0 {
+			srcName = strings.TrimRight(srcName[:loc[0]], " -._[(")
+		} else if loc := epSeasonNum.FindStringIndex(srcName); loc != nil && loc[0] > 0 {
+			srcName = strings.TrimRight(srcName[:loc[0]], " -._[(")
+		}
+		q, _, _, _ := CleanName(srcName)
+		if q == "" && parentBase != "" && parentBase != "/" && !isGenericLibraryContainerName(parentBase) {
 			q, _, _, _ = CleanName(parentBase)
 		}
-		if q == "" && grandBase != "" && grandBase != "/" {
+		if q == "" && grandBase != "" && grandBase != "/" && !isGenericLibraryContainerName(grandBase) {
 			q, _, _, _ = CleanName(grandBase)
 		}
 		baseTitle, titleSeason := StripSeasonSuffix(strings.TrimSpace(q))
-		id.Title = baseTitle
+		if baseTitle != "" {
+			id.Title = baseTitle
+		}
 		if titleSeason > 0 && id.Season == 1 {
 			id.Season = titleSeason
 		}
@@ -460,14 +517,18 @@ func ParseDanmakuIdentity(realPath string, poster *Poster) DanmakuIdentity {
 		id.Episode = 1
 		return id
 	}
-	if s := SeasonOf(parentBase); s > 0 {
-		id.Season = s
+	if sb := extractSeriesBaseFromPath(realPath); sb != "" && normDanmakuTitle(sb) != normDanmakuTitle(id.Title) {
+		id.SeriesTitle = sb
+	}
+	parentSeason := SeasonOf(parentBase)
+	if parentSeason > 0 {
+		id.Season = parentSeason
 	}
 	if m := epSxxEyy.FindStringSubmatch(fileBase); m != nil {
 		if sv, err := strconv.Atoi(m[1]); err == nil && sv >= 0 {
 			id.Season = sv
 		}
-		if ev, err := strconv.Atoi(m[2]); err == nil && ev > 0 {
+		if ev, err := strconv.Atoi(m[2]); err == nil && ev >= 0 {
 			id.Episode = ev
 		}
 		return id
@@ -476,18 +537,28 @@ func ParseDanmakuIdentity(realPath string, poster *Poster) DanmakuIdentity {
 		if sv, err := strconv.Atoi(m[1]); err == nil && sv >= 0 {
 			id.Season = sv
 		}
-		if ev, err := strconv.Atoi(m[2]); err == nil && ev > 0 {
+		if ev, err := strconv.Atoi(m[2]); err == nil && ev >= 0 {
 			id.Episode = ev
 		}
 		return id
 	}
 	for _, re := range []*regexp.Regexp{epCN, epTag, epBracket, epDash} {
 		if m := re.FindStringSubmatch(fileBase); m != nil {
-			if ev, err := strconv.Atoi(m[1]); err == nil && ev > 0 {
+			// Never treat a 4-digit release year like "(2002)" as an episode number.
+			if reYearToken.MatchString(strings.TrimSpace(m[1])) {
+				continue
+			}
+			if ev, err := strconv.Atoi(m[1]); err == nil && ev > 0 && ev < 1900 {
 				id.Episode = ev
 				return id
 			}
 		}
+	}
+	// If no cached poster and no season/episode marker anywhere, treat as a movie rather than TV S01E01.
+	if poster == nil && parentSeason == 0 {
+		id.IsMovie = true
+		id.Season = 1
+		id.Episode = 1
 	}
 	return id
 }
@@ -814,11 +885,24 @@ func (s *DanmakuStore) MatchWithDuration(ctx context.Context, realPath string, p
 
 	// 2. Auto-match from identity.
 	id := ParseDanmakuIdentity(realPath, poster)
-	if id.Title == "" {
+	if id.Title == "" || id.IsExtra || (!id.IsMovie && (id.Season == 0 || id.Episode == 0)) {
 		return DanmakuMatch{Count: len(room)}, room, nil
 	}
 	animes, err := s.searchInternal(ctx, id.Title, id.TMDBID, id.Season, false)
 	candidates := rankDanmakuCandidates(animes, id)
+	if len(candidates) == 0 && id.SeriesTitle != "" && !strings.EqualFold(id.SeriesTitle, id.Title) {
+		seriesAnimes, sErr := s.searchInternal(ctx, id.SeriesTitle, id.TMDBID, id.Season, false)
+		if len(seriesAnimes) > 0 {
+			seriesID := id
+			seriesID.Title = id.SeriesTitle
+			seriesID.SeriesTitle = ""
+			animes = seriesAnimes
+			candidates = rankDanmakuCandidates(animes, seriesID)
+		}
+		if err == nil {
+			err = sErr
+		}
+	}
 	if len(candidates) == 0 && id.AltTitle != "" && !strings.EqualFold(id.AltTitle, id.Title) {
 		altAnimes, altErr := s.searchInternal(ctx, id.AltTitle, id.TMDBID, id.Season, false)
 		if len(altAnimes) > 0 {
@@ -1274,6 +1358,71 @@ func tvSpinoffConflict(candTitle, targetTitle string) bool {
 	return false
 }
 
+func isNonEpisodeClipTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return false
+	}
+	for _, kw := range []string{"采访", "专访", "花絮", "预告", "幕后", "特辑", "混剪", "片花", "先导", "看点", "宣传片", "彩蛋", "拍摄花絮", "制作记录"} {
+		if strings.Contains(t, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func subtitleTranslationVariantScore(candTitle, targetTitle string) int {
+	cBase, _ := StripSeasonSuffix(cleanMovieTitleForCompare(candTitle))
+	tBase, _ := StripSeasonSuffix(cleanMovieTitleForCompare(targetTitle))
+	cMain, cSub := splitMovieMainAndSub(cBase)
+	tMain, tSub := splitMovieMainAndSub(tBase)
+	if cMain == "" || tMain == "" || cSub == "" || tSub == "" || cMain != tMain {
+		return 0
+	}
+	if utf8.RuneCountInString(cMain) < 3 {
+		return 0
+	}
+	for _, kw := range []string{"归来", "崛起", "前传", "外传", "续命", "新生", "剧场版", "电影", "ova", "sp", "特别篇", "制作", "纪录"} {
+		if strings.Contains(cSub, kw) != strings.Contains(tSub, kw) {
+			return 0
+		}
+	}
+	cRunes := []rune(cSub)
+	tRunes := []rune(tSub)
+	if len(cRunes) < 2 || len(tRunes) < 2 {
+		return 0
+	}
+	maxLen := len(cRunes)
+	if len(tRunes) > maxLen {
+		maxLen = len(tRunes)
+	}
+	if absInt(len(cRunes)-len(tRunes)) > 2 {
+		return 0
+	}
+	tSet := map[rune]int{}
+	for _, r := range tRunes {
+		tSet[r]++
+	}
+	common := 0
+	for _, r := range cRunes {
+		if tSet[r] > 0 {
+			common++
+			tSet[r]--
+		}
+	}
+	if float64(common)/float64(maxLen) >= 0.5 {
+		return 55
+	}
+	return 0
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
 func trailingBareSeasonNum(title string) int {
 	s := cleanMovieTitleForCompare(title)
 	s, existing := StripSeasonSuffix(s)
@@ -1281,15 +1430,30 @@ func trailingBareSeasonNum(title string) int {
 		return existing
 	}
 	s = strings.TrimSpace(s)
-	// Match trailing bare " 2".." 9" (e.g. "赛博朋克：边缘行者 2")
-	if len(s) >= 3 {
-		last := s[len(s)-1]
-		prev := s[len(s)-2]
-		if last >= '2' && last <= '9' && (prev == ' ' || prev == '\t') {
-			return int(last - '0')
-		}
+	runes := []rune(s)
+	if len(runes) < 3 {
+		return 0
+	}
+	last := runes[len(runes)-1]
+	prev := runes[len(runes)-2]
+	// Match trailing bare " 2".." 9" (e.g. "赛博朋克：边缘行者 2") or "<CJK>2".."<CJK>9" (e.g. "爱情公寓3").
+	if last >= '2' && last <= '9' && (prev == ' ' || prev == '\t' || unicode.Is(unicode.Han, prev)) {
+		return int(last - '0')
 	}
 	return 0
+}
+
+func stripTrailingBareSeasonNum(title string) string {
+	s := strings.TrimSpace(cleanMovieTitleForCompare(title))
+	runes := []rune(s)
+	if len(runes) >= 3 {
+		last := runes[len(runes)-1]
+		prev := runes[len(runes)-2]
+		if last >= '2' && last <= '9' && (prev == ' ' || prev == '\t' || unicode.Is(unicode.Han, prev)) {
+			return strings.TrimSpace(string(runes[:len(runes)-1]))
+		}
+	}
+	return s
 }
 
 func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCandidate {
@@ -1311,13 +1475,25 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 	for _, te := range targetEntries {
 		targets = append(targets, te.norm)
 	}
+	hasDistinctSeasonArc := id.SeriesTitle != "" && normDanmakuTitle(id.SeriesTitle) != normDanmakuTitle(id.Title)
 
 	var out []scoredCandidate
 	for _, anime := range animes {
 		if len(anime.Episodes) == 0 || anime.Source == "bili_ugc" {
 			continue
 		}
+		_, candSeason := StripSeasonSuffix(cleanMovieTitleForCompare(anime.Title))
+		bareSeason := 0
+		if !id.IsMovie && candSeason == 0 {
+			if bare := trailingBareSeasonNum(anime.Title); bare > 1 && bare != trailingBareSeasonNum(id.Title) {
+				candSeason = bare
+				bareSeason = bare
+			}
+		}
 		candNorm := normDanmakuTitle(anime.Title)
+		if bareSeason > 1 {
+			candNorm = normDanmakuTitle(stripTrailingBareSeasonNum(anime.Title))
+		}
 		score := 0
 		if id.IsMovie {
 			for _, te := range targetEntries {
@@ -1345,6 +1521,9 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 			for _, te := range targetEntries {
 				s := titleOverlapScore(candNorm, []string{te.norm})
 				if s == 0 {
+					s = subtitleTranslationVariantScore(anime.Title, te.raw)
+				}
+				if s == 0 {
 					continue
 				}
 				if s < 80 && tvSpinoffConflict(anime.Title, te.raw) {
@@ -1362,12 +1541,6 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 		if score < 80 && isRecapOrClipTitle(anime.Title) {
 			continue
 		}
-		_, candSeason := StripSeasonSuffix(reBracketTail.ReplaceAllString(reYearParen.ReplaceAllString(anime.Title, ""), ""))
-		if !id.IsMovie && candSeason == 0 {
-			if bare := trailingBareSeasonNum(anime.Title); bare > 1 && bare != trailingBareSeasonNum(id.Title) {
-				candSeason = bare
-			}
-		}
 		if !id.IsMovie {
 			// Reject 1-episode movie entries when matching a TV series.
 			if len(anime.Episodes) == 1 && (id.Episode > 1 || isMovieOnlyEpisodeTitle(anime.Episodes[0].Title)) {
@@ -1376,8 +1549,9 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 			if id.Season > 1 {
 				if candSeason == id.Season {
 					score += 45
-				} else if candSeason == 0 && id.Episode > 12 && len(anime.Episodes) >= id.Episode {
-					score += 15
+				} else if candSeason == 0 && hasDistinctSeasonArc && score >= 80 {
+					// Season-specific arc title (e.g. "鬼灭之刃 游郭篇") matched exactly without "第三季".
+					score += 40
 				} else {
 					continue
 				}
@@ -1396,6 +1570,9 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 
 		var epMatch DanmakuEpisode
 		for _, ep := range anime.Episodes {
+			if !id.IsMovie && isNonEpisodeClipTitle(ep.Title) {
+				continue
+			}
 			if ep.Episode == id.Episode {
 				epMatch = ep
 				score += 40
@@ -1403,12 +1580,17 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 			}
 		}
 		if epMatch.Key == "" && (id.IsMovie || (len(anime.Episodes) == 1 && id.Episode <= 1)) {
-			epMatch = anime.Episodes[0]
-			score += 15
+			if id.IsMovie || !isNonEpisodeClipTitle(anime.Episodes[0].Title) {
+				epMatch = anime.Episodes[0]
+				score += 15
+			}
 		}
 		if epMatch.Key == "" && id.Episode > 0 && id.Episode <= len(anime.Episodes) {
-			epMatch = anime.Episodes[id.Episode-1]
-			score += 10
+			candEp := anime.Episodes[id.Episode-1]
+			if id.IsMovie || !isNonEpisodeClipTitle(candEp.Title) {
+				epMatch = candEp
+				score += 10
+			}
 		}
 		if epMatch.Key == "" {
 			continue
@@ -1487,7 +1669,7 @@ func (s *DanmakuStore) searchInternal(ctx context.Context, query string, tmdbID,
 			return s.searchRenren(c, q, targetSeason)
 		})
 		launch(5, func(c context.Context) ([]DanmakuAnime, error) {
-			return s.searchIqiyi(c, q)
+			return s.searchIqiyi(c, q, targetSeason)
 		})
 		launch(6, func(c context.Context) ([]DanmakuAnime, error) {
 			return s.searchTencent(c, q)
@@ -3212,7 +3394,7 @@ func (s *DanmakuStore) fetchRenrenComments(ctx context.Context, epSid string) ([
 
 // --- iQiyi (爱奇艺) Client ---
 
-func (s *DanmakuStore) searchIqiyi(ctx context.Context, query string) ([]DanmakuAnime, error) {
+func (s *DanmakuStore) searchIqiyi(ctx context.Context, query string, targetSeason int) ([]DanmakuAnime, error) {
 	if s.iqiyiSearchBase == "" {
 		return nil, nil
 	}
@@ -3236,39 +3418,49 @@ func (s *DanmakuStore) searchIqiyi(ctx context.Context, query string) ([]Danmaku
 	if resp.StatusCode >= 400 {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	type iqiyiAlbum struct {
+		Title   string      `json:"title"`
+		QipuID  json.Number `json:"qipuId"`
+		SiteID  string      `json:"siteId"`
+		PageURL string      `json:"pageUrl"`
+		Videos  []struct {
+			QipuID json.Number `json:"qipuId"`
+			Title  string      `json:"title"`
+		} `json:"videos"`
+	}
 	var parsed struct {
 		Data struct {
 			Templates []struct {
-				AlbumInfo struct {
-					Title   string      `json:"title"`
-					QipuID  json.Number `json:"qipuId"`
-					SiteID  string      `json:"siteId"`
-					PageURL string      `json:"pageUrl"`
-					Videos  []struct {
-						QipuID json.Number `json:"qipuId"`
-						Title  string      `json:"title"`
-					} `json:"videos"`
-				} `json:"albumInfo"`
+				Template         int          `json:"template"`
+				AlbumInfo        iqiyiAlbum   `json:"albumInfo"`
+				IntentAlbumInfos []iqiyiAlbum `json:"intentAlbumInfos"`
 			} `json:"templates"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return nil, err
 	}
+
 	var out []DanmakuAnime
-	for _, tpl := range parsed.Data.Templates {
-		alb := tpl.AlbumInfo
-		if alb.Title == "" || alb.SiteID != "iqiyi" || strings.Contains(alb.PageURL, "immersiveShort") {
-			continue
+	seen := map[string]bool{}
+	appendAlbum := func(alb iqiyiAlbum, fromIntent bool) {
+		if len(out) >= 4 || alb.Title == "" || strings.Contains(alb.PageURL, "immersiveShort") {
+			return
+		}
+		if alb.SiteID != "iqiyi" {
+			if !fromIntent || alb.SiteID != "" || !strings.Contains(alb.PageURL, "iqiyi.com") {
+				return
+			}
 		}
 		aid := strings.TrimSpace(alb.QipuID.String())
-		if aid == "" {
-			continue
+		if aid == "" || aid == "0" || seen[aid] {
+			return
 		}
+		seen[aid] = true
 		var eps []DanmakuEpisode
-		if len(alb.Videos) > 0 && s.iqiyiAlbumBase != "" {
+		if (len(alb.Videos) > 0 || fromIntent) && s.iqiyiAlbumBase != "" {
 			eps = s.fetchIqiyiEpisodes(ctx, aid, alb.Title)
-			if len(eps) == 0 {
+			if len(eps) == 0 && len(alb.Videos) > 0 {
 				for idx, v := range alb.Videos {
 					vid := strings.TrimSpace(v.QipuID.String())
 					if vid == "" {
@@ -3282,7 +3474,8 @@ func (s *DanmakuStore) searchIqiyi(ctx context.Context, query string) ([]Danmaku
 					})
 				}
 			}
-		} else {
+		}
+		if len(eps) == 0 && !fromIntent {
 			eps = []DanmakuEpisode{{
 				Key:     fmt.Sprintf("iqiyi:%s|%s|正片", aid, sanitizePipe(alb.Title)),
 				Title:   "正片",
@@ -3291,8 +3484,48 @@ func (s *DanmakuStore) searchIqiyi(ctx context.Context, query string) ([]Danmaku
 		}
 		if len(eps) > 0 {
 			out = append(out, DanmakuAnime{Title: alb.Title, Source: "iqiyi", Episodes: eps})
-			if len(out) >= 3 {
-				break
+		}
+	}
+
+	// Pass 1: franchise multi-season intentAlbumInfos (template 112), prioritizing targetSeason.
+	for _, tpl := range parsed.Data.Templates {
+		if len(tpl.IntentAlbumInfos) == 0 {
+			continue
+		}
+		var matched, rest []iqiyiAlbum
+		for _, alb := range tpl.IntentAlbumInfos {
+			if targetSeason > 0 {
+				_, cs := StripSeasonSuffix(cleanMovieTitleForCompare(alb.Title))
+				if cs == 0 {
+					cs = trailingBareSeasonNum(alb.Title)
+				}
+				if cs == targetSeason || (targetSeason == 1 && cs == 0) {
+					matched = append(matched, alb)
+					continue
+				}
+			}
+			rest = append(rest, alb)
+		}
+		for _, alb := range matched {
+			appendAlbum(alb, true)
+		}
+		if len(matched) == 0 {
+			for _, alb := range rest {
+				appendAlbum(alb, true)
+			}
+		}
+	}
+	// Pass 2: primary album cards (skip template 108 short UGC clips unless nothing else matched).
+	for _, tpl := range parsed.Data.Templates {
+		if tpl.Template == 108 {
+			continue
+		}
+		appendAlbum(tpl.AlbumInfo, false)
+	}
+	if len(out) == 0 {
+		for _, tpl := range parsed.Data.Templates {
+			if tpl.Template == 108 {
+				appendAlbum(tpl.AlbumInfo, false)
 			}
 		}
 	}

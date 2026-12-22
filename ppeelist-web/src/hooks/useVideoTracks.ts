@@ -55,8 +55,11 @@ export function useVideoTracks(
         if (es.extractable && es.format) {
           const key = `__embed__:${es.index}`;
           list.push({ name: key, format: es.format, label: `内封 · ${es.label}`, rank: 3 });
-          urls.set(key, `${apiBase}/ppeelist/hls/${encodeURIComponent(cloudInfo.ticket)}/embed-sub/${es.index}`);
-        } else if (es.bitmap && !hint) {
+          urls.set(
+            key,
+            `${apiBase}/ppeelist/hls/${encodeURIComponent(cloudInfo.ticket)}/embed-sub/${es.index}?fmt=${encodeURIComponent(es.format)}`,
+          );
+        } else if (!hint) {
           hint = { label: es.label };
         }
       }
