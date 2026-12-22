@@ -14,7 +14,7 @@ function mount() {
 }
 
 it("edits the show rule and daily limit separately and does not expose blocked actions", async () => {
-  const show = { id: 42, title: "归途", year: 2021, paused: false, jobs: [{ season: 3, episode: 2, state: "organizing" }] };
+  const show = { id: 42, title: "归途", year: 2021, paused: false, jobs: [{ season: 3, episode: 2, state: "waiting", reason: "mismatch", attempts: 1, next: 1800000000 }] };
   const data = { enabled: true, used: 1, limit: 8, shows: [show, { ...show, id: 4, title: "同名", jobs: [], blocked: true }] };
   const writes: unknown[] = [];
   vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
@@ -29,6 +29,7 @@ it("edits the show rule and daily limit separately and does not expose blocked a
   mount();
   fireEvent.click(await screen.findByRole("button", { name: /自动补集/ }));
   expect(screen.getByText("S03E02", { selector: "span" }).textContent).toBe("S03E02");
+  expect(screen.getByText(/暂无匹配版本/)).toBeTruthy();
   expect(screen.getByRole("switch", { name: "同名 自动补集" }).hasAttribute("disabled")).toBe(true);
   fireEvent.click(screen.getByRole("switch", { name: "归途 自动补集" }));
   await screen.findByText("已暂停");

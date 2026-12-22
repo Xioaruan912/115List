@@ -23,6 +23,7 @@ type fillRule struct {
 	Jobs    []fillStatus `json:"jobs"`
 }
 type fillStatus struct {
+	Reason   string `json:"reason,omitempty"`
 	Season   int    `json:"season"`
 	Episode  int    `json:"episode"`
 	State    string `json:"state"`
@@ -63,7 +64,7 @@ func fillRules(cat fillCatalog, c organize.Completion) []*fillRule {
 	}
 	for _, j := range c.Jobs {
 		if r := rules[j.ID]; r != nil {
-			r.Jobs = append(r.Jobs, fillStatus{j.Season, j.Episode, j.State, j.Source, j.Next, j.Attempts})
+			r.Jobs = append(r.Jobs, fillStatus{j.Reason, j.Season, j.Episode, j.State, j.Source, j.Next, j.Attempts})
 		}
 	}
 	for _, r := range out {

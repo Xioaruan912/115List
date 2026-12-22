@@ -176,6 +176,7 @@ func laterFill(j organize.FillJob) error {
 	return saveFill(j)
 }
 func verifyFill(j organize.FillJob) error {
+	j.Reason = ""
 	j.State = organize.Verified
 	j.Sidecars = nil
 	j.Stage = ""
@@ -263,7 +264,7 @@ func finishFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, l fi
 		if err != nil || size <= 0 {
 			if err == nil && time.Now().Unix()-j.Started > 3*3600 {
 				if removeEmptyOrganizeDir(ctx, j.Stage) == nil {
-					return retryFill(j)
+					return retryFill(j, "empty")
 				}
 			}
 			return laterFill(j)

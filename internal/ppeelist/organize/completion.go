@@ -17,6 +17,7 @@ func (e EpisodeKey) Key() string { return fmt.Sprintf("%d/S%02dE%02d", e.ID, e.S
 
 type FillJob struct {
 	EpisodeKey
+	Reason   string           `json:"reason,omitempty"`
 	State    string           `json:"state"`
 	Source   string           `json:"source,omitempty"`
 	Next     int64            `json:"next,omitempty"`

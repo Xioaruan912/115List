@@ -391,6 +391,7 @@ func (t *TMDB) episodes(ctx context.Context, id, season int) *seasonEpisodes {
 	if err != nil {
 		return out // not kept: asked again next time
 	}
+	list, _ = localEpisodeNumbers(id, season, list)
 	out.list, out.ok = list, true
 	for _, e := range list {
 		if name := strings.TrimSpace(e.Name); name != "" && !genericEpisode.MatchString(name) {

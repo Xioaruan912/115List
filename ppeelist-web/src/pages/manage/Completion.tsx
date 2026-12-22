@@ -8,9 +8,14 @@ const labels: Record<FillStatus["state"], string> = {
   waiting: "待搜索", searching: "搜索中", downloading: "等待下载完成",
   moving: "归位中", organizing: "整理核验中", verified: "已入库", review: "待复核",
 };
+const reasons: Record<string, string> = {
+  busy: "目录忙", requested: "追番已提交", layout: "目录待核对", protected: "整理保护中",
+  storage: "需要 115 存储", changed: "目录有变化", stage: "暂存不可用", submit: "提交失败",
+  unavailable: "搜索暂不可用", notfound: "暂无资源", mismatch: "暂无匹配版本", empty: "下载未落盘",
+};
 function status(j: FillStatus) {
   if (j.state === "waiting" && j.attempts && j.next)
-    return "下次尝试 " + new Date(j.next * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    return (reasons[j.reason ?? ""] ?? "等待重试") + " · " + new Date(j.next * 1000).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   return labels[j.state];
 }
 function summary(r: FillRule) {
@@ -87,7 +92,7 @@ export function Completion() {
                 {r.jobs.map(j => (
                   <div key={j.season + "/" + j.episode} className="flex flex-wrap justify-between gap-2 py-2 text-sm">
                     <span className="font-mono">S{String(j.season).padStart(2, "0")}E{String(j.episode).padStart(2, "0")}</span>
-                    <span>{j.source === "115" ? "115 · " : j.source === "magnet" ? "磁力 · " : ""}{status(j)}</span>
+                    <span>{j.state === "waiting" ? "" : j.source === "115" ? "115 · " : j.source === "magnet" ? "磁力 · " : ""}{status(j)}</span>
                   </div>
                 ))}
               </details>

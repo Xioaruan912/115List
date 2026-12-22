@@ -91,7 +91,7 @@ func chooseFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, pan 
 	}
 	res, err := resourceSites().SearchWithAlt(ctx, query, alt)
 	if err != nil {
-		return "", nil
+		return "unavailable", nil
 	}
 	affinity := ppeelist.ReleaseAffinity(local)
 	tried := 0
@@ -151,7 +151,15 @@ func chooseFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, pan 
 			return err
 		}
 	}
-	return "", nil
+	if len(res.Items) == 0 {
+		for _, status := range res.Sources {
+			if status.Error != "" {
+				return "unavailable", nil
+			}
+		}
+		return "notfound", nil
+	}
+	return "mismatch", nil
 }
 
 func processFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, start bool) error {
@@ -165,7 +173,7 @@ func processFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, sta
 	root := path.Join(p.Dir, p.Name)
 	if !fillSafe(root) || busyUnder(downloadingInto(), root) {
 		if start {
-			return retryFill(j)
+			return retryFill(j, "busy")
 		}
 		return nil
 	}
@@ -192,26 +200,27 @@ func processFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, sta
 	for _, it := range follows().snapshot() {
 		if it.TMDb == p.ID && (it.Season == 0 || it.Season == j.Season) {
 			if time.Now().Unix()-it.Requested[fmt.Sprintf("S%02dE%02d", j.Season, j.Episode)] < 3*86400 {
-				return retryFill(j)
+				return retryFill(j, "requested")
 			}
 			filter = it.Filter
 		}
 	}
 	l, err := locateFill(ctx, p, j)
 	if err != nil {
-		return retryFill(j)
+		return retryFill(j, "layout")
 	}
 	if l.have {
 		return verifyFill(j)
 	}
 	if !organizeStore().FillAllowed(root, l.dir) {
-		return retryFill(j)
+		return retryFill(j, "protected")
 	}
 	storage, _, err := op.GetStorageAndActualPath(root)
 	pan, ok := storage.(*_115.Pan115)
 	if err != nil || !ok {
-		return retryFill(j)
+		return retryFill(j, "storage")
 	}
+	j.Reason = ""
 	j.State = organize.Searching
 	j.Next = time.Now().Add(10 * time.Minute).Unix()
 	if err := saveFill(j); err != nil {
@@ -222,14 +231,17 @@ func processFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, sta
 	source, submit := chooseFill(search, p, j, pan, l.local, filter)
 	if submit == nil || ctx.Err() != nil {
 		j.Source = ""
-		return retryFill(j)
+		if submit != nil {
+			source = "unavailable"
+		}
+		return retryFill(j, source)
 	}
 	if !fillActive(j.ID) || busyUnder(downloadingInto(), root) {
-		return retryFill(j)
+		return retryFill(j, "busy")
 	}
 	fresh, err := locateFill(ctx, p, j)
 	if err != nil || fresh.dir != l.dir || !organizeStore().FillAllowed(root, l.dir) {
-		return retryFill(j)
+		return retryFill(j, "changed")
 	}
 	if fresh.have {
 		return verifyFill(j)
@@ -237,14 +249,14 @@ func processFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, sta
 	j.Source = source
 	j.Stage = path.Join(root, fmt.Sprintf(".ppeelist-fill-%d-%d-%d-%d", j.ID, j.Season, j.Episode, time.Now().UnixNano()))
 	if isPrivateOrLockedRealPath(j.Stage) || organizeWritable(ctx, j.Stage) != nil || requireVacant(ctx, j.Stage) != nil {
-		return retryFill(j)
+		return retryFill(j, "stage")
 	}
 	if err := fs.MakeDir(ctx, j.Stage); err != nil {
-		return retryFill(j)
+		return retryFill(j, "stage")
 	}
 	files, err := fillList(ctx, j.Stage)
 	if err != nil || len(files) > 0 {
-		return retryFill(j)
+		return retryFill(j, "stage")
 	}
 	_, err = completionLedger.update(func(c *organize.Completion) error {
 		if !c.Admit(j, time.Now()) {
@@ -259,7 +271,7 @@ func processFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, sta
 	// Unknown submission outcomes are reconciled in the stage. Do not also start a magnet.
 	if err := submit(ctx, j.Stage); err != nil {
 		if source == "magnet" && removeEmptyOrganizeDir(ctx, j.Stage) == nil {
-			return retryFill(j)
+			return retryFill(j, "submit")
 		}
 	}
 	return nil

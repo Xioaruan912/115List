@@ -66,3 +66,31 @@ func TestAuditEpisodes(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitCalendarAndContinuousEpisodes(t *testing.T) {
+	tm := planTMDB(t, nil, nil)
+	lang := tm.Config().Language
+	ss := []SeasonInfo{{Season: 1, Episodes: 2}, {Season: 2, Episodes: 2}}
+	seasonsMemo.put("59021", ss)
+	eps := []tmdbEpisode{{EpisodeNumber: 3, AirDate: "2020-01-01"}, {EpisodeNumber: 4, AirDate: "2020-01-02"}}
+	episodesMemo.put("59021/2/"+lang, eps)
+	dates := tm.CachedAirDates(59021, 2)
+	if dates[1] != "2020-01-01" || dates[2] != "2020-01-02" || eps[0].EpisodeNumber != 3 {
+		t.Fatal(dates)
+	}
+	episodesMemo.put("59021/2/"+lang, eps[1:])
+	if len(tm.CachedAirDates(59021, 2)) != 0 {
+		t.Fatal("ambiguous offset")
+	}
+	// Combined default season and local split seasons coexist in a cold disk cache.
+	seasonsMemo.put("59022", ss)
+	episodesMemo.put("59022/1/"+lang, eps)
+	orderMemo.put("59022/"+lang, tvOrder{Seasons: ss, Episodes: map[string][]tmdbEpisode{"1": {{EpisodeNumber: 1, AirDate: "2023-01-01"}, {EpisodeNumber: 2, AirDate: "2023-01-02"}}}})
+	if got := tm.CachedAirDates(59022, 1); len(got) != 2 || got[1] != "2023-01-01" {
+		t.Fatal(got)
+	}
+	seasonsMemo.put("59022", append(ss, SeasonInfo{Season: 1, Episodes: 1}))
+	if len(tm.CachedAirDates(59022, 1)) != 0 {
+		t.Fatal("duplicate season must not schedule downloads")
+	}
+}

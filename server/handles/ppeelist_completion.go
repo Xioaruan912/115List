@@ -77,7 +77,8 @@ func saveFill(j organize.FillJob) error {
 	_, err := completionLedger.update(func(c *organize.Completion) error { c.Jobs[j.Key()] = j; return nil })
 	return err
 }
-func retryFill(j organize.FillJob) error {
+func retryFill(j organize.FillJob, reason string) error {
+	j.Reason = reason
 	_, err := completionLedger.update(func(c *organize.Completion) error { c.Retry(j, time.Now()); return nil })
 	return err
 }

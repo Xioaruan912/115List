@@ -3,11 +3,11 @@ package ppeelist
 import (
 	"context"
 	stdpath "path"
-	"time"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/series"
 )
@@ -20,8 +20,8 @@ import (
 // series page, stills, news. Kept with the other TMDB answers (memo).
 
 type tvOrder struct {
-	Applies  bool                    `json:"applies"`
-	Seasons  []SeasonInfo            `json:"seasons,omitempty"`
+	Applies  bool                     `json:"applies"`
+	Seasons  []SeasonInfo             `json:"seasons,omitempty"`
 	Episodes map[string][]tmdbEpisode `json:"episodes,omitempty"` // season -> its episodes, numbered 1..n
 }
 
@@ -110,15 +110,11 @@ func (t *TMDB) order(ctx context.Context, id int, own []SeasonInfo) tvOrder {
 			out.Seasons = append(out.Seasons, info)
 			out.Episodes[strconv.Itoa(season)] = list
 		}
+		// The stale-while-revalidate loader must persist the selection too.
+		out.Applies = regularCount(out.Seasons) > regular
 		return out, nil
 	})
-	groupRegular := 0
-	for _, s := range o.Seasons {
-		if s.Season > 0 {
-			groupRegular++
-		}
-	}
-	applies := groupRegular > regular
+	applies := regularCount(o.Seasons) > regular
 	if applies != o.Applies {
 		o.Applies = applies
 		orderMemo.put(key, o) // remembered with the answer, so episodes() knows without TMDB's own seasons
@@ -144,11 +140,51 @@ func (t *TMDB) order(ctx context.Context, id int, own []SeasonInfo) tvOrder {
 	return o
 }
 
+func regularCount(ss []SeasonInfo) int {
+	seen := map[int]bool{}
+	for _, s := range ss {
+		if s.Season > 0 {
+			seen[s.Season] = true
+		}
+	}
+	return len(seen)
+}
+
+// Old async refreshes stored group content with Applies reset. Reconcile
+// against the actual selected season table, never against a guessed season.
+func cachedTVOrder(id int, language string) (tvOrder, time.Time, bool) {
+	o, at, ok := orderMemo.get(strconv.Itoa(id) + "/" + language)
+	if !ok || o.Applies || len(o.Seasons) == 0 {
+		return o, at, ok
+	}
+	ss, _, found := seasonsMemo.get(strconv.Itoa(id))
+	if !found || len(ss) != len(o.Seasons) {
+		return o, at, ok
+	}
+	type key struct {
+		s, n int
+		air  string
+	}
+	counts := map[key]int{}
+	for _, s := range ss {
+		counts[key{s.Season, s.Episodes, s.Air}]++
+	}
+	for _, s := range o.Seasons {
+		k := key{s.Season, s.Episodes, s.Air}
+		if counts[k] == 0 {
+			return o, at, ok
+		}
+		counts[k]--
+	}
+	o.Applies = true
+	return o, at, ok
+}
+
 // orderedEpisodes: a season's episodes by the series' "TV" episode group, when
 // that is how its seasons go (ok false otherwise: TMDB's own season).
 func (t *TMDB) orderedEpisodes(ctx context.Context, id, season int) ([]tmdbEpisode, bool) {
 	t.cachedSeasons(ctx, id) // works the order out, when it was not yet
-	o, _, ok := orderMemo.get(strconv.Itoa(id) + "/" + t.Config().Language)
+	o, _, ok := cachedTVOrder(id, t.Config().Language)
 	if !ok || !o.Applies {
 		return nil, false
 	}

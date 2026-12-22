@@ -11,7 +11,7 @@ import (
 // TV groups. Cache reads in HTTP handlers must never trigger external I/O.
 func (t *TMDB) CachedAirDates(id, s int) map[int]string {
 	lang := t.Config().Language
-	order, at, ok := orderMemo.get(strconv.Itoa(id) + "/" + lang)
+	order, at, ok := cachedTVOrder(id, lang)
 	var eps []tmdbEpisode
 	if ok && order.Applies {
 		eps = order.Episodes[strconv.Itoa(s)]
@@ -19,6 +19,10 @@ func (t *TMDB) CachedAirDates(id, s int) map[int]string {
 		eps, at, ok = episodesMemo.get(fmt.Sprintf("%d/%d/%s", id, s, lang))
 	}
 	if !ok || time.Since(at) > memoFresh*2 || s <= 0 {
+		return nil
+	}
+	eps, valid := localEpisodeNumbers(id, s, eps)
+	if !valid {
 		return nil
 	}
 	dates := map[int]string{}
@@ -39,4 +43,55 @@ func (t *TMDB) WarmCalendar(ctx context.Context, id int) []SeasonInfo {
 }
 func (t *TMDB) WarmEpisodeDates(ctx context.Context, id, season int) bool {
 	return t.episodes(ctx, id, season).ok
+}
+
+// A few TMDB seasons use absolute numbers. Convert only a complete consecutive
+// interval starting immediately after all previous seasons. Never mutate a memo.
+func localEpisodeNumbers(id, s int, eps []tmdbEpisode) ([]tmdbEpisode, bool) {
+	seasons, at, ok := seasonsMemo.get(strconv.Itoa(id))
+	if !ok || time.Since(at) > memoKeep || s <= 0 {
+		return eps, true
+	}
+	sizes := map[int]int{}
+	for _, row := range seasons {
+		if row.Season <= 0 {
+			continue
+		}
+		if _, duplicate := sizes[row.Season]; duplicate {
+			return eps, false
+		}
+		sizes[row.Season] = row.Episodes
+	}
+	n := sizes[s]
+	if n <= 0 {
+		return eps, len(sizes) == 0 || len(eps) == 0
+	}
+	absolute := false
+	for _, e := range eps {
+		if e.EpisodeNumber > n {
+			absolute = true
+			break
+		}
+	}
+	if !absolute {
+		return eps, true
+	}
+	if s == 1 || len(eps) != n {
+		return eps, false
+	}
+	offset := 0
+	for i := 1; i < s; i++ {
+		if sizes[i] <= 0 {
+			return eps, false
+		}
+		offset += sizes[i]
+	}
+	out := append([]tmdbEpisode(nil), eps...)
+	for i := range out {
+		if out[i].EpisodeNumber != offset+i+1 {
+			return eps, false
+		}
+		out[i].EpisodeNumber = i + 1
+	}
+	return out, true
 }

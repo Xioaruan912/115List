@@ -7,6 +7,7 @@ export type FillStatus = {
   source?: "115" | "magnet";
   next?: number;
   attempts?: number;
+  reason?: string;
 };
 export type FillRule = {
   id: number;
