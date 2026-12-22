@@ -50,9 +50,12 @@ describe("danmaku parser, filter, and heatmap", () => {
 
   it("detects client-side high-energy spikes and generates shield danmaku", () => {
     const raw = [
+      { t: 5, m: 1, c: 0xffffff, text: "前方高能预警" },
+      { t: 6, m: 1, c: 0xffffff, text: "弹幕护体" },
+      { t: 7, m: 1, c: 0xffffff, text: "吓死我了" },
       { t: 100, m: 1, c: 0xffffff, text: "前方高能预警" },
       { t: 101, m: 1, c: 0xffffff, text: "弹幕护体" },
-      { t: 102, m: 1, c: 0xffffff, text: "闭眼静音" },
+      { t: 102, m: 1, c: 0xffffff, text: "吓死我了" },
       { t: 300, m: 1, c: 0xffffff, text: "普通对话" },
     ];
     const markers = detectClientHighEnergy(raw);

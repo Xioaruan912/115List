@@ -1,4 +1,4 @@
-import {useMemo,useRef,useState,type PointerEvent as ReactPointerEvent} from "react";
+import {useId,useMemo,useRef,useState,type PointerEvent as ReactPointerEvent} from "react";
 import {AnimatePresence,motion} from "motion/react";
 import type {AdultBookmark} from "../api/adult";
 import type {HighEnergyMarker} from "../api/danmaku";
@@ -48,7 +48,7 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, segments 
   const hoverMarker = tip !== null && duration > 0 && highEnergy.length > 0
     ? highEnergy.find(m => Math.abs(m.at - hoverTarget) <= Math.max(6, duration * 0.015))
     : undefined;
-  const heatmapClipId = "dm-hm-clip";
+  const heatmapClipId = useId();
   const loopStart = loopRange?.a !== null && loopRange?.a !== undefined && duration > 0 ? Math.min(100, Math.max(0, (loopRange.a / duration) * 100)) : null;
   const loopEnd = loopRange?.b !== null && loopRange?.b !== undefined && duration > 0 ? Math.min(100, Math.max(0, (loopRange.b / duration) * 100)) : null;
   const highEnergyTicks = useMemo(() => {

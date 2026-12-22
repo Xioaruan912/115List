@@ -296,6 +296,9 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     setIntroSecs(loadSkipIntro(folderKey, 90));
     setOutroSecs(loadSkipOutro(folderKey, 0));
     setSubDelay(loadVideoSubDelay(path, folderKey));
+    setIntroSkipped(false);
+    setLoopRange({ a: null, b: null });
+    setLocalSub(null);
     outroTriggeredRef.current = false;
     nextPrewarmedRef.current = "";
     setAbrHeight(0);
@@ -928,11 +931,15 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     setTime(target);
   }, []);
 
+  const duckFactorRef = useRef(1);
   const setVolume = useCallback((nextSound: { volume?: number; muted?: boolean }): void => {
     setSound(state => {
       const value = { ...state, ...nextSound };
       const v = ref.current;
-      if (v) { v.volume = value.volume; v.muted = value.muted; }
+      if (v) {
+        v.volume = Math.max(0, Math.min(1, value.volume * duckFactorRef.current));
+        v.muted = value.muted;
+      }
       if(controls)controls.hear(value.muted);else if (!space.incognito) saveSound(value, space.speedScope);
       return value;
     });
@@ -1055,7 +1062,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
         };
         v.playbackRate = speed;
         setDuration(v.duration || 0);
-        if (v.videoWidth) {
+        if (v.videoWidth && v.videoHeight) {
           onAspect?.(v.videoWidth / v.videoHeight);
           setSize(`${v.videoWidth}×${v.videoHeight}`);
           setIsVerticalVideo(v.videoHeight > v.videoWidth);
@@ -1129,7 +1136,10 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
           } catch { /* ignore cross-origin canvas */ }
         }
       }}
-      onSeeking={() => {
+      onSeeking={event => {
+        // Ignore synthetic "seeking" events dispatched by AssLayer resync when the
+        // video element itself is not actually seeking, so the buffering spinner never flashes.
+        if (!event.currentTarget.seeking) return;
         fromTime.current = lastPosition.current ?? 0;
         seekStartedAtRef.current = performance.now();
         mediaClock.current = null;
@@ -1151,7 +1161,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
         privacyPause.current = false;
         shouldPlay.current = true;
         if (recovery.current.checkpoint) recovery.current.checkpoint.paused = false;
-        event.currentTarget.playbackRate = hold2x ? Math.max(2, speed) : speed;
+        event.currentTarget.playbackRate = holdArrow3x ? 3 : hold2x ? Math.max(2, speed) : speed;
         setPlaying(true);
         setEnded(false);
       }}
@@ -1270,7 +1280,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   });
 
   const audioLimiterActive = !!space.danmaku?.audioLimiterActive;
-  const highEnergyMarkers = space.danmaku?.highEnergy;
+  const highEnergyMarkers = space.danmaku?.duckMarkers ?? space.danmaku?.highEnergy;
   // Pure native <video>.volume ducking during high-energy windows: works across all
   // browsers, Safari native HLS, and 302-redirected 115 CDN streams without ever
   // binding MediaElementAudioSourceNode (which silences non-CORS or WebKit HLS audio).
@@ -1278,6 +1288,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     const v = ref.current;
     if (!v) return;
     const factor = computeHighEnergyDuckFactor(audioLimiterActive, time, highEnergyMarkers);
+    duckFactorRef.current = factor;
     const target = Math.max(0, Math.min(1, volume * factor));
     const startVol = v.volume;
     if (Math.abs(startVol - target) <= 0.005) return;

@@ -2,6 +2,7 @@ import { useCallback, useState, type WheelEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { DanmakuLayer } from "../../../components/Danmaku";
 import { SubtitleLayer, TranscriptDrawer } from "../../../components/Subtitles";
+import { apiBase } from "../../../lib/config";
 import { formatClock } from "../../../lib/progress";
 import "../../../styles/playback.css";
 import {
@@ -73,15 +74,23 @@ export function PcPlayerWorkspace({
     const v = core.ref.current;
     const startTime = v?.currentTime || core.time || 0;
     if (v && !v.paused) v.pause();
+    const srcObj = core.source;
+    const ticket = core.cloudInfo?.ticket;
+    const isCloudHls = !!srcObj && srcObj.kind !== "origin" && !!ticket;
+    const activeUrl = isCloudHls
+      ? (srcObj.kind === "cloud"
+        ? `${apiBase}/ppeelist/hls/${ticket}/${encodeURIComponent(srcObj.quality.id)}/index.m3u8`
+        : `${apiBase}/ppeelist/hls/${ticket}/auto/index.m3u8`)
+      : (core.url || props.src);
     props.onMinimize({
       startTime,
-      activeUrl: core.url || props.src,
-      isHls: !!core.source && core.source.kind !== "origin",
+      activeUrl,
+      isHls: isCloudHls,
       volume: core.volume,
       muted: core.muted,
       speed: core.speed,
     });
-  }, [canMinimize, props, core.ref, core.time, core.url, core.source, core.volume, core.muted, core.speed]);
+  }, [canMinimize, props, core.ref, core.time, core.url, core.source, core.cloudInfo, core.volume, core.muted, core.speed]);
 
   useKeyboardShortcuts(core, space, {
     toggleFullscreen,

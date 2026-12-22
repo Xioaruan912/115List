@@ -66,6 +66,27 @@ export function MiniVideoPlayer() {
     if (!v || !item) return;
 
     let cancelled = false;
+    let fellBack = false;
+    let activeSeekHandler: (() => void) | null = null;
+    const clearSeekOnce = () => {
+      if (activeSeekHandler) {
+        v.removeEventListener("loadedmetadata", activeSeekHandler);
+        activeSeekHandler = null;
+      }
+    };
+    const registerSeekOnce = () => {
+      clearSeekOnce();
+      if (!(item.startTime > 0)) return;
+      const seekOnce = () => {
+        if (!cancelled && Number.isFinite(v.duration) && item.startTime < v.duration - 0.5) {
+          v.currentTime = item.startTime;
+        }
+        clearSeekOnce();
+      };
+      activeSeekHandler = seekOnce;
+      v.addEventListener("loadedmetadata", seekOnce);
+    };
+
     savedAtRef.current = item.startTime;
     setMuted(item.muted);
     v.muted = item.muted;
@@ -75,14 +96,10 @@ export function MiniVideoPlayer() {
 
     const attachDirect = (url: string) => {
       if (cancelled) return;
+      hlsRef.current?.destroy();
+      hlsRef.current = null;
+      registerSeekOnce();
       v.src = url;
-      const seekOnce = () => {
-        if (item.startTime > 0 && Number.isFinite(v.duration) && item.startTime < v.duration - 0.5) {
-          v.currentTime = item.startTime;
-        }
-        v.removeEventListener("loadedmetadata", seekOnce);
-      };
-      v.addEventListener("loadedmetadata", seekOnce);
       void v.play().catch(() => setPlaying(false));
     };
 
@@ -96,19 +113,19 @@ export function MiniVideoPlayer() {
         if (!cancelled) attachDirect(item.fallback || item.src);
         return;
       }
+      hlsRef.current?.destroy();
       const instance = createOptimizedHls(HlsCtor, "long");
+      instance.on(HlsCtor.Events.ERROR, (_ev, data) => {
+        if (cancelled || !data.fatal) return;
+        if (!fellBack) {
+          fellBack = true;
+          attachDirect(item.fallback || item.src);
+        }
+      });
+      registerSeekOnce();
       instance.loadSource(url);
       instance.attachMedia(v);
       hlsRef.current = instance;
-      if (item.startTime > 0) {
-        const seekOnce = () => {
-          if (Number.isFinite(v.duration) && item.startTime < v.duration - 0.5) {
-            v.currentTime = item.startTime;
-          }
-          v.removeEventListener("loadedmetadata", seekOnce);
-        };
-        v.addEventListener("loadedmetadata", seekOnce);
-      }
       void v.play().catch(() => setPlaying(false));
     };
 
@@ -119,8 +136,9 @@ export function MiniVideoPlayer() {
     }
 
     const onError = () => {
-      if (cancelled) return;
-      if (item.fallback && v.src !== item.fallback) {
+      if (cancelled || fellBack) return;
+      fellBack = true;
+      if (item.fallback) {
         attachDirect(item.fallback);
       } else if (item.cloudCapable && !item.isHls) {
         void cloudVideo(item.path, item.password).catch(() => undefined);
@@ -130,6 +148,7 @@ export function MiniVideoPlayer() {
 
     return () => {
       cancelled = true;
+      clearSeekOnce();
       v.removeEventListener("error", onError);
       hlsRef.current?.destroy();
       hlsRef.current = null;

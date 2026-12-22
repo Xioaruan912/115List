@@ -11,6 +11,8 @@ export function usePcAudioBoost(core: MediaCore) {
   const [boost, setBoost] = useState(1);
   const [hudOpen, setHudOpen] = useState(false);
   const hudTimerRef = useRef(0);
+  const lastAudibleRef = useRef(core.volume > 0 ? core.volume : 0.5);
+  if (core.volume > 0) lastAudibleRef.current = core.volume;
 
   const showVolumeHud = useCallback((): void => {
     setHudOpen(true);
@@ -71,7 +73,11 @@ export function usePcAudioBoost(core: MediaCore) {
   }, [effectiveVolume, setPcVolume]);
 
   const togglePcMute = useCallback((): void => {
-    core.setVolume({ muted: !core.muted });
+    if (core.muted && core.volume <= 0) {
+      core.setVolume({ volume: Math.max(0.5, lastAudibleRef.current), muted: false });
+    } else {
+      core.setVolume({ muted: !core.muted });
+    }
     showVolumeHud();
   }, [core, showVolumeHud]);
 

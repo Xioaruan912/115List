@@ -745,6 +745,7 @@ func isRecapOrClipTitle(title string) bool {
 		"解说", "分钟", "速看", "一口气", "看完", "全系列", "系列", "部曲",
 		"白噪音", "助眠", "asmr", "bgm", "ost", "原声带", "纯音乐", "配乐",
 		"学英语", "看电视", "观影报道", "首映", "采访", "发布会", "幕后", "花絮", "预告片", "深度解析", "吐槽", "剧透",
+		"外国人看", "老外看", "陪你看", "一起看", "带你看",
 		"预告", "混剪", "剪辑", "盘点", "拉片", "影评", "reaction", "反应",
 		"合集", "联播", "连看", "串烧", "全集", "+",
 		"1-2", "1-3", "1-4", "1-5", "1-6", "1-7", "1-8", "1-9",
@@ -1187,6 +1188,9 @@ func movieSequelConflict(candTitle, targetTitle string) bool {
 	if (candSub == "") != (targetSub == "") && (candSeq == 0 || targetSeq == 0) {
 		return true
 	}
+	if candSub != "" && targetSub != "" && candSub != targetSub {
+		return true
+	}
 	return false
 }
 
@@ -1246,6 +1250,48 @@ func titleOverlapScore(candNorm string, targets []string) int {
 	return best
 }
 
+func isMovieOnlyEpisodeTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	if t == "" {
+		return false
+	}
+	for _, kw := range []string{"正片", "原版", "完整版", "国语版", "粤语版", "普通话版", "普通话", "电影版", "剧场版"} {
+		if strings.Contains(t, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func tvSpinoffConflict(candTitle, targetTitle string) bool {
+	cBase, _ := StripSeasonSuffix(cleanMovieTitleForCompare(candTitle))
+	tBase, _ := StripSeasonSuffix(cleanMovieTitleForCompare(targetTitle))
+	cSub := extractMovieSubtitle(cBase)
+	tSub := extractMovieSubtitle(tBase)
+	if (cSub == "") != (tSub == "") {
+		return true
+	}
+	return false
+}
+
+func trailingBareSeasonNum(title string) int {
+	s := cleanMovieTitleForCompare(title)
+	s, existing := StripSeasonSuffix(s)
+	if existing > 0 {
+		return existing
+	}
+	s = strings.TrimSpace(s)
+	// Match trailing bare " 2".." 9" (e.g. "赛博朋克：边缘行者 2")
+	if len(s) >= 3 {
+		last := s[len(s)-1]
+		prev := s[len(s)-2]
+		if last >= '2' && last <= '9' && (prev == ' ' || prev == '\t') {
+			return int(last - '0')
+		}
+	}
+	return 0
+}
+
 func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCandidate {
 	type targetEntry struct {
 		raw  string
@@ -1296,7 +1342,18 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 				}
 			}
 		} else {
-			score = titleOverlapScore(candNorm, targets)
+			for _, te := range targetEntries {
+				s := titleOverlapScore(candNorm, []string{te.norm})
+				if s == 0 {
+					continue
+				}
+				if s < 80 && tvSpinoffConflict(anime.Title, te.raw) {
+					continue
+				}
+				if s > score {
+					score = s
+				}
+			}
 		}
 		if score == 0 {
 			continue
@@ -1306,7 +1363,16 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 			continue
 		}
 		_, candSeason := StripSeasonSuffix(reBracketTail.ReplaceAllString(reYearParen.ReplaceAllString(anime.Title, ""), ""))
+		if !id.IsMovie && candSeason == 0 {
+			if bare := trailingBareSeasonNum(anime.Title); bare > 1 && bare != trailingBareSeasonNum(id.Title) {
+				candSeason = bare
+			}
+		}
 		if !id.IsMovie {
+			// Reject 1-episode movie entries when matching a TV series.
+			if len(anime.Episodes) == 1 && (id.Episode > 1 || isMovieOnlyEpisodeTitle(anime.Episodes[0].Title)) {
+				continue
+			}
 			if id.Season > 1 {
 				if candSeason == id.Season {
 					score += 45
@@ -1336,7 +1402,7 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 				break
 			}
 		}
-		if epMatch.Key == "" && (id.IsMovie || len(anime.Episodes) == 1) {
+		if epMatch.Key == "" && (id.IsMovie || (len(anime.Episodes) == 1 && id.Episode <= 1)) {
 			epMatch = anime.Episodes[0]
 			score += 15
 		}

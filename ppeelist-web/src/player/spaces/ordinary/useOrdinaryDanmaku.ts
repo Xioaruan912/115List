@@ -45,6 +45,8 @@ export function useOrdinaryDanmaku({
   const [duration, setDuration] = useState(0);
   const durationRef = useRef(0);
   const matchedPathRef = useRef("");
+  const pathRef = useRef(path);
+  pathRef.current = path;
 
   const updateDuration = useCallback((dur: number) => {
     if (Number.isFinite(dur) && dur > 0) {
@@ -98,17 +100,21 @@ export function useOrdinaryDanmaku({
     }
 
     if (!remote) return;
+    let completed = false;
     matchedPathRef.current = path;
     setLoading(true);
     const durHint = durationRef.current > 0 ? durationRef.current : undefined;
     void remote.match(ctrl.signal, durHint)
       .then(res => {
         if (ctrl.signal.aborted || !res.enabled || res.private) return;
+        completed = true;
         const loaded = res.comments ?? [];
         setRawComments(loaded);
         setMatched(res.matched ?? null);
         setHorrorMode(!!res.horror_mode);
-        setAllHighEnergy(res.high_energy?.length ? res.high_energy : detectClientHighEnergy(loaded));
+        // Trust server-evaluated high_energy directly (even when empty on non-horror titles)
+        // so loose client-side keyword fallback never manufactures false jumpscares.
+        setAllHighEnergy(Array.isArray(res.high_energy) ? res.high_energy : []);
       })
       .catch(() => {
         if (!ctrl.signal.aborted) matchedPathRef.current = "";
@@ -118,6 +124,7 @@ export function useOrdinaryDanmaku({
       });
     return () => {
       ctrl.abort();
+      if (!completed && matchedPathRef.current === path) matchedPathRef.current = "";
     };
   }, [path, remote, sidecarXmlUrl, cloudReady, prefs.enabled]);
 
@@ -171,23 +178,25 @@ export function useOrdinaryDanmaku({
       if (!remote) return;
       const list = Array.isArray(key) ? key.filter(Boolean) : [key].filter(Boolean);
       if (!list.length) return;
+      const reqPath = pathRef.current;
       setLoading(true);
       try {
         const res = await remote.bind(list.length > 1 ? list : list[0]);
+        if (pathRef.current !== reqPath) return;
         const loaded = res.comments ?? [];
         setRawComments(loaded);
         setMatched(res.matched ?? null);
         setHorrorMode(!!res.horror_mode);
-        setAllHighEnergy(res.high_energy?.length ? res.high_energy : detectClientHighEnergy(loaded));
+        setAllHighEnergy(Array.isArray(res.high_energy) ? res.high_energy : []);
         onNotice(
           list.length > 1
             ? `已合并 ${list.length} 个弹幕源（共 ${loaded.length} 条）`
             : `已切换弹幕：${res.matched?.episode_title || res.matched?.anime || "已绑定"}`,
         );
       } catch {
-        onNotice("切换弹幕源失败");
+        if (pathRef.current === reqPath) onNotice("切换弹幕源失败");
       } finally {
-        setLoading(false);
+        if (pathRef.current === reqPath) setLoading(false);
       }
     },
     [remote, onNotice],
@@ -199,9 +208,11 @@ export function useOrdinaryDanmaku({
         onNotice("弹幕文件不能超过 12 MB");
         return;
       }
+      const reqPath = pathRef.current;
       void file
         .text()
         .then(text => {
+          if (pathRef.current !== reqPath) return;
           const parsed = parseDanmakuFile(text, file.name);
           if (!parsed.length) {
             onNotice("未在文件中识别到有效弹幕");
@@ -218,7 +229,9 @@ export function useOrdinaryDanmaku({
           });
           onNotice(`已加载本地弹幕 ${parsed.length} 条`);
         })
-        .catch(() => onNotice("读取本地弹幕失败"));
+        .catch(() => {
+          if (pathRef.current === reqPath) onNotice("读取本地弹幕失败");
+        });
     },
     [onNotice],
   );
@@ -237,6 +250,7 @@ export function useOrdinaryDanmaku({
     privateMode: sensitiveMedia,
     horrorMode,
     highEnergy: visibleHighEnergy,
+    duckMarkers: shiftedHighEnergy,
     allHighEnergyCount: allHighEnergy.length,
     audioLimiterActive: !sensitiveMedia && prefs.audioLimiter,
     onSearch,

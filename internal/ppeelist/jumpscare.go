@@ -22,7 +22,7 @@ import (
 const (
 	notScareHitTTL    = 30 * 24 * time.Hour
 	notScareMissTTL   = 7 * 24 * time.Hour
-	jumpscareCacheVer = 4
+	jumpscareCacheVer = 5
 )
 
 // HighEnergyMarker denotes a jump-scare or high-intensity moment along a video timeline.
@@ -191,7 +191,11 @@ func parseJumpScareHTML(body io.Reader, source string) []HighEnergyMarker {
 	}
 	seen := map[int]bool{}
 	var out []HighEnergyMarker
-	doc.Find("li, p, tr, div.jump-scare, div.scare").Each(func(_ int, sel *goquery.Selection) {
+	root := doc.Find(".entry-content, .post-content, article, main").First()
+	if root.Length() == 0 {
+		root = doc.Selection
+	}
+	root.Find("li, p, tr, div.jump-scare, div.scare").Each(func(_ int, sel *goquery.Selection) {
 		if sel.Children().Filter("li, p, tr").Length() > 0 {
 			return
 		}
@@ -231,6 +235,11 @@ func parseJumpScareHTML(body io.Reader, source string) []HighEnergyMarker {
 		})
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].At < out[j].At })
+	// notscare.me serves HTTP 200 shell pages for missing/unreleased titles that often contain
+	// a single unrelated header/runtime clock; require at least 2 timestamps from notscare.
+	if source == "notscare" && len(out) < 2 {
+		return nil
+	}
 	return out
 }
 
@@ -545,11 +554,11 @@ func alignCuratedMarkers(curated []HighEnergyMarker, items []DanmakuItem) []High
 	return shifted
 }
 
-// BuildHighEnergyTimeline fuses external jump-scare markers with danmaku spike
-// detections, deduplicating within +/-15s and preferring exact NotScare timestamps.
-func BuildHighEnergyTimeline(ctx context.Context, dataDir string, httpClient *http.Client, poster *Poster, items []DanmakuItem) []HighEnergyMarker {
+// BuildHighEnergyTimelineWithCurated fuses pre-fetched curated jump-scare markers
+// with danmaku spike detections, deduplicating within +/-15s and preferring curated timestamps.
+func BuildHighEnergyTimelineWithCurated(poster *Poster, curated []HighEnergyMarker, items []DanmakuItem) []HighEnergyMarker {
 	isHorror := IsHorrorOrThriller(poster)
-	notScare := alignCuratedMarkers(FetchNotScareMarkers(ctx, dataDir, httpClient, poster), items)
+	notScare := alignCuratedMarkers(curated, items)
 	fromDM := DetectDanmakuHighEnergy(items, isHorror)
 	if len(notScare) == 0 && len(fromDM) == 0 {
 		return nil
@@ -579,4 +588,11 @@ func BuildHighEnergyTimeline(ctx context.Context, dataDir string, httpClient *ht
 		out = out[:30]
 	}
 	return out
+}
+
+// BuildHighEnergyTimeline fuses external jump-scare markers with danmaku spike
+// detections, deduplicating within +/-15s and preferring exact NotScare timestamps.
+func BuildHighEnergyTimeline(ctx context.Context, dataDir string, httpClient *http.Client, poster *Poster, items []DanmakuItem) []HighEnergyMarker {
+	curated := FetchNotScareMarkers(ctx, dataDir, httpClient, poster)
+	return BuildHighEnergyTimelineWithCurated(poster, curated, items)
 }

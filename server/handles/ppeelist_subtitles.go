@@ -941,8 +941,9 @@ func probeTextSubtitleStreams(ctx context.Context, clientIP string, reqHeader ht
 		if err != nil || link == nil || link.URL == "" {
 			return nil, errors.New("无法读取视频链接以探测内封字幕")
 		}
-		args := []string{"-v", "quiet", "-analyzeduration", "1500000", "-probesize", "2000000", "-select_streams", "s", "-print_format", "json", "-show_streams"}
-		if hdrs := formatStreamHeaders(link.Header); hdrs != "" {
+		ua, hdrs := streamUserAgentAndHeaders(link.Header, reqHeader)
+		args := []string{"-v", "quiet", "-user_agent", ua, "-analyzeduration", "1500000", "-probesize", "2000000", "-select_streams", "s", "-print_format", "json", "-show_streams"}
+		if hdrs != "" {
 			args = append(args, "-headers", hdrs)
 		}
 		args = append(args, link.URL)
@@ -1067,8 +1068,9 @@ func PpeelistSubtitlesExtractEmbedded(c *gin.Context) {
 	if target.Format == "ass" {
 		outFmt = "ass"
 	}
-	args := []string{"-v", "error"}
-	if hdrs := formatStreamHeaders(link.Header); hdrs != "" {
+	ua, hdrs := streamUserAgentAndHeaders(link.Header, c.Request.Header)
+	args := []string{"-v", "error", "-user_agent", ua}
+	if hdrs != "" {
 		args = append(args, "-headers", hdrs)
 	}
 	args = append(args, "-i", link.URL, "-map", "0:"+strconv.Itoa(target.Index), "-f", outFmt, "pipe:1")

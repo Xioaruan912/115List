@@ -212,8 +212,8 @@ export function computeDanmakuHeatmap(raw: DanmakuComment[], duration: number, b
 }
 
 const SCARE_KEYWORDS = [
-  "前方高能", "高能预警", "高能", "弹幕护体", "护体",
-  "吓死", "吓一跳", "闭眼", "静音", "护驾", "核能", "突脸", "回头杀",
+  "前方高能", "高能预警", "弹幕护体",
+  "吓死", "吓一跳", "吓了我", "吓到", "吓哭", "核能", "突脸", "回头杀",
 ];
 
 /** Lightweight client-side jump-scare peak detector for locally imported danmaku files. */
@@ -229,7 +229,7 @@ export function detectClientHighEnergy(comments: DanmakuComment[]): HighEnergyMa
   }
   if (!hits.length || maxT <= 0) return [];
   hits.sort((a, b) => a.t - b.t);
-  const minCount = comments.length < 1200 ? 3 : 5;
+  const minCount = comments.length < 1200 ? 3 : Math.min(10, Math.max(5, Math.floor(comments.length / 900)));
   const peaks: Array<{ at: number; score: number }> = [];
   for (let start = 0; start <= maxT; start += 2) {
     const winHits = hits.filter(h => h.t >= start && h.t < start + 10);
@@ -237,7 +237,9 @@ export function detectClientHighEnergy(comments: DanmakuComment[]): HighEnergyMa
     const aheadCount = winHits.filter(h => h.ahead).length;
     const shift = aheadCount * 2 >= winHits.length ? 1.5 : 3.0;
     const mean = winHits.reduce((sum, h) => sum + h.t, 0) / winHits.length;
-    peaks.push({ at: Math.max(0, Math.round((mean - shift) * 10) / 10), score: winHits.length });
+    const at = Math.max(0, Math.round((mean - shift) * 10) / 10);
+    if (at < 35) continue;
+    peaks.push({ at, score: winHits.length });
   }
   peaks.sort((a, b) => b.score - a.score);
   const merged: Array<{ at: number; score: number }> = [];

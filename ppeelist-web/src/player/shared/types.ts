@@ -90,6 +90,7 @@ export interface DanmakuIntegration {
   privateMode: boolean;
   horrorMode?: boolean;
   highEnergy?: HighEnergyMarker[];
+  duckMarkers?: HighEnergyMarker[];
   allHighEnergyCount?: number;
   audioLimiterActive?: boolean;
   onSearch: (q: string) => Promise<DanmakuAnime[]>;

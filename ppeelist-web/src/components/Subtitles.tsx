@@ -190,6 +190,7 @@ function CueLayer({ video, content, delay, lifted, previewTime, style, interacti
   previewRef.current = previewTime;
   useEffect(() => {
     let frame = 0;
+    let running = false;
     let last = "";
     const syncNow = (): void => {
       const t = previewRef.current ?? video.currentTime;
@@ -199,16 +200,36 @@ function CueLayer({ video, content, delay, lifted, previewTime, style, interacti
     };
     const tick = (): void => {
       syncNow();
+      if (!video.paused && !video.ended) {
+        frame = requestAnimationFrame(tick);
+      } else {
+        running = false;
+      }
+    };
+    const startLoop = (): void => {
+      if (running) return;
+      running = true;
       frame = requestAnimationFrame(tick);
+    };
+    const stopLoop = (): void => {
+      cancelAnimationFrame(frame);
+      running = false;
+      syncNow();
     };
     syncNow();
     video.addEventListener("seeked", syncNow);
     video.addEventListener("timeupdate", syncNow);
-    frame = requestAnimationFrame(tick);
+    video.addEventListener("play", startLoop);
+    video.addEventListener("pause", stopLoop);
+    video.addEventListener("ended", stopLoop);
+    if (!video.paused && !video.ended) startLoop();
     return () => {
       cancelAnimationFrame(frame);
       video.removeEventListener("seeked", syncNow);
       video.removeEventListener("timeupdate", syncNow);
+      video.removeEventListener("play", startLoop);
+      video.removeEventListener("pause", stopLoop);
+      video.removeEventListener("ended", stopLoop);
     };
   }, [cues, video, delay, previewTime]);
   useEffect(() => {

@@ -691,6 +691,12 @@ func TestRankDanmakuMovieSequelGuard(t *testing.T) {
 	if !isRecapOrClipTitle("一口气看完《死神来了》1-6部") {
 		t.Fatalf("multi-movie marathon recap should be rejected by isRecapOrClipTitle")
 	}
+	if !isRecapOrClipTitle("【完整版】外国人看周星驰爆笑电影《少林足球》！") {
+		t.Fatalf("reaction video should be rejected by isRecapOrClipTitle")
+	}
+	if !movieSequelConflict("蝙蝠侠：黑暗骑士", "蝙蝠侠：黑暗骑士归来（上）") {
+		t.Fatalf("different franchise subtitles should conflict")
+	}
 
 	got2 := rankDanmakuCandidates(animes, DanmakuIdentity{Title: "死神来了2", AltTitle: "Final Destination 2", IsMovie: true, Episode: 1})
 	if len(got2) != 1 || got2[0].anime.Title != "死神来了2" {
@@ -826,4 +832,45 @@ func TestDetectDanmakuHighEnergyHorror15kCap(t *testing.T) {
 		t.Fatalf("expected 15k-comment non-horror movie with 10 scare hits to remain 0 false positives, got %+v", nonHorrorMarkers)
 	}
 }
+
+func TestRankDanmakuTVSpinoffSeasonAndMovieGuards(t *testing.T) {
+	// 1. Spinoff TV show must not match original series ("嗜血法医：杀魔新生" vs "嗜血法医 第一季")
+	nb := rankDanmakuCandidates([]DanmakuAnime{
+		{Title: "嗜血法医 第一季", Source: "renren", Episodes: []DanmakuEpisode{{Key: "r:1", Title: "第1集", Episode: 1}, {Key: "r:2", Title: "第2集", Episode: 2}}},
+	}, DanmakuIdentity{Title: "嗜血法医：杀魔新生", AltTitle: "Dexter: New Blood", IsMovie: false, Season: 1, Episode: 1})
+	if len(nb) != 0 {
+		t.Fatalf("expected Dexter: New Blood to reject original Dexter S1, got %+v", nb)
+	}
+
+	// 2. Base TV show must not match spinoff movie ("绝命毒师" vs "绝命毒师：续命之徒")
+	bb := rankDanmakuCandidates([]DanmakuAnime{
+		{Title: "绝命毒师：续命之徒", Source: "renren", Episodes: []DanmakuEpisode{{Key: "r:m", Title: "正片", Episode: 1}}},
+	}, DanmakuIdentity{Title: "绝命毒师", AltTitle: "Breaking Bad", IsMovie: false, Season: 1, Episode: 1})
+	if len(bb) != 0 {
+		t.Fatalf("expected Breaking Bad TV to reject El Camino movie, got %+v", bb)
+	}
+
+	// 3. Bare trailing season number ("赛博朋克：边缘行者 2") must not match Season 1
+	cp := rankDanmakuCandidates([]DanmakuAnime{
+		{Title: "赛博朋克：边缘行者 2", Source: "dandan_mirror", Episodes: []DanmakuEpisode{{Key: "d:1", Title: "第1集", Episode: 1}, {Key: "d:2", Title: "第2集", Episode: 2}}},
+	}, DanmakuIdentity{Title: "赛博朋克：边缘行者", AltTitle: "Cyberpunk: Edgerunners", IsMovie: false, Season: 1, Episode: 1})
+	if len(cp) != 0 {
+		t.Fatalf("expected Edgerunners S1 to reject Edgerunners 2, got %+v", cp)
+	}
+
+	// 4. TV series must not match 1-episode movie entry ("泰迪熊" 正片)
+	ted := rankDanmakuCandidates([]DanmakuAnime{
+		{Title: "泰迪熊", Source: "bili", Episodes: []DanmakuEpisode{{Key: "b:m", Title: "正片", Episode: 1}}},
+	}, DanmakuIdentity{Title: "泰迪熊", AltTitle: "Ted", IsMovie: false, Season: 1, Episode: 1})
+	if len(ted) != 0 {
+		t.Fatalf("expected Ted TV series to reject 1-episode movie entry, got %+v", ted)
+	}
+
+	// 5. notscare.me single bogus header clock must be rejected
+	shellHTML := `<html><body><header><p>00:02:28 Featured</p></header><main><p>No jump scares yet.</p></main></body></html>`
+	if got := parseJumpScareHTML(strings.NewReader(shellHTML), "notscare"); len(got) != 0 {
+		t.Fatalf("expected notscare single-clock shell page to yield 0 markers, got %+v", got)
+	}
+}
+
 

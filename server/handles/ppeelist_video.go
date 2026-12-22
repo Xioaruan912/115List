@@ -763,17 +763,32 @@ var streamProbeCache = struct {
 	m map[string]*streamProbeEntry
 }{m: map[string]*streamProbeEntry{}}
 
-func formatStreamHeaders(h http.Header) string {
+func streamUserAgentAndHeaders(linkHdr, reqHdr http.Header) (string, string) {
+	ua := strings.TrimSpace(linkHdr.Get("User-Agent"))
+	if ua == "" {
+		ua = strings.TrimSpace(reqHdr.Get("User-Agent"))
+	}
+	if ua == "" {
+		ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	}
 	var b strings.Builder
-	for k, vs := range h {
+	for k, vs := range linkHdr {
+		if strings.EqualFold(k, "User-Agent") {
+			continue
+		}
 		for _, v := range vs {
+			k = strings.TrimSpace(k)
+			v = strings.TrimSpace(v)
+			if k == "" || v == "" || strings.ContainsAny(k+v, "\r\n") {
+				continue
+			}
 			b.WriteString(k)
 			b.WriteString(": ")
 			b.WriteString(v)
 			b.WriteString("\r\n")
 		}
 	}
-	return b.String()
+	return ua, b.String()
 }
 
 func classifySubtitleCodec(codec string) (bitmap bool, format string) {
@@ -844,8 +859,9 @@ func PpeelistVideoStreams(c *gin.Context) {
 		return
 	}
 
-	args := []string{"-v", "quiet", "-analyzeduration", "1500000", "-probesize", "2000000", "-select_streams", "s", "-print_format", "json", "-show_streams"}
-	if hdrs := formatStreamHeaders(link.Header); hdrs != "" {
+	ua, hdrs := streamUserAgentAndHeaders(link.Header, c.Request.Header)
+	args := []string{"-v", "quiet", "-user_agent", ua, "-analyzeduration", "1500000", "-probesize", "2000000", "-select_streams", "s", "-print_format", "json", "-show_streams"}
+	if hdrs != "" {
 		args = append(args, "-headers", hdrs)
 	}
 	args = append(args, link.URL)
@@ -923,10 +939,22 @@ func PpeelistVideoEmbeddedSub(c *gin.Context) {
 		return
 	}
 
+	outFmt := "srt"
+	streamProbeCache.Lock()
+	if cached := streamProbeCache.m[realPath]; cached != nil {
+		for _, s := range cached.streams {
+			if s.Index == idx && s.Format == "ass" {
+				outFmt = "ass"
+				break
+			}
+		}
+	}
+	streamProbeCache.Unlock()
+
 	cacheDir := ppeelist.DataDir(flags.DataDir, "embedded_subs")
 	_ = os.MkdirAll(cacheDir, 0o700)
 	sum := sha256.Sum256([]byte(realPath))
-	cacheFile := filepath.Join(cacheDir, fmt.Sprintf("%s_%d.srt", hex.EncodeToString(sum[:8]), idx))
+	cacheFile := filepath.Join(cacheDir, fmt.Sprintf("%s_%d.%s", hex.EncodeToString(sum[:8]), idx, outFmt))
 	if raw, rErr := os.ReadFile(cacheFile); rErr == nil && len(raw) > 0 {
 		c.Header("Cache-Control", "private, max-age=3600")
 		c.String(http.StatusOK, string(raw))
@@ -940,18 +968,22 @@ func PpeelistVideoEmbeddedSub(c *gin.Context) {
 		c.Status(http.StatusBadGateway)
 		return
 	}
-	args := []string{"-v", "error"}
-	if hdrs := formatStreamHeaders(link.Header); hdrs != "" {
+	ua, hdrs := streamUserAgentAndHeaders(link.Header, c.Request.Header)
+	args := []string{"-v", "error", "-user_agent", ua}
+	if hdrs != "" {
 		args = append(args, "-headers", hdrs)
 	}
-	args = append(args, "-i", link.URL, "-map", fmt.Sprintf("0:%d", idx), "-f", "srt", "pipe:1")
+	args = append(args, "-i", link.URL, "-map", fmt.Sprintf("0:%d", idx), "-f", outFmt, "pipe:1")
 	out, err := exec.CommandContext(ctx, "ffmpeg", args...).Output()
 	if err != nil || len(out) == 0 {
 		c.Status(http.StatusBadGateway)
 		return
 	}
 	norm := ppeelist.NormalizeSubtitleUTF8(out)
-	_ = os.WriteFile(cacheFile, []byte(norm), 0o600)
+	tmpFile := cacheFile + ".tmp"
+	if os.WriteFile(tmpFile, []byte(norm), 0o600) == nil {
+		_ = os.Rename(tmpFile, cacheFile)
+	}
 	c.Header("Cache-Control", "private, max-age=3600")
 	c.String(http.StatusOK, norm)
 }

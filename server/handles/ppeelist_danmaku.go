@@ -104,6 +104,21 @@ func PpeelistDanmakuMatch(c *gin.Context) {
 	defer cancel()
 	poster := posters().CachedPosterForPath(realPath)
 	id := ppeelist.ParseDanmakuIdentity(realPath, poster)
+	horrorMode := ppeelist.IsHorrorOrThriller(poster)
+
+	// Fetch curated jump-scare timestamps in parallel with danmaku matching using an
+	// independent timeout so slow danmaku providers never starve wheresthejump.com.
+	curatedCh := make(chan []ppeelist.HighEnergyMarker, 1)
+	if horrorMode && poster != nil && poster.Kind == "movie" {
+		go func() {
+			jCtx, jCancel := context.WithTimeout(c.Request.Context(), 6*time.Second)
+			defer jCancel()
+			curatedCh <- ppeelist.FetchNotScareMarkers(jCtx, flags.DataDir, nil, poster)
+		}()
+	} else {
+		curatedCh <- nil
+	}
+
 	meta, items, err := store.MatchWithDuration(ctx, realPath, poster, req.Duration)
 	if err != nil {
 		log.Warnf("[danmaku] match title=%q S%02dE%02d movie=%v -> source=%s anime=%q ep=%q count=%d err=%v",
@@ -115,8 +130,8 @@ func PpeelistDanmakuMatch(c *gin.Context) {
 	if items == nil {
 		items = []ppeelist.DanmakuItem{}
 	}
-	horrorMode := ppeelist.IsHorrorOrThriller(poster)
-	highEnergy := ppeelist.BuildHighEnergyTimeline(ctx, flags.DataDir, nil, poster, items)
+	curated := <-curatedCh
+	highEnergy := ppeelist.BuildHighEnergyTimelineWithCurated(poster, curated, items)
 	if highEnergy == nil {
 		highEnergy = []ppeelist.HighEnergyMarker{}
 	}
