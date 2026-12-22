@@ -28,20 +28,22 @@ export function useKeyboardShortcuts(
     onToggleMute?: () => void;
   },
 ): void {
-  const arrowHoldRef = useRef<{ timer: number; active: boolean; prevSpeed: number }>({ timer: 0, active: false, prevSpeed: 1 });
+  const arrowHoldRef = useRef<{ timer: number; pending: boolean; active: boolean; prevSpeed: number }>({ timer: 0, pending: false, active: false, prevSpeed: 1 });
   const latest = useRef({ core, space, options });
   latest.current = { core, space, options };
 
   useEffect(() => {
     const endArrowBoost = (seekIfShort: boolean): void => {
       clearTimeout(arrowHoldRef.current.timer);
+      const wasPending = arrowHoldRef.current.pending;
+      arrowHoldRef.current.pending = false;
       const { core: c } = latest.current;
       const v = c.ref.current;
       if (arrowHoldRef.current.active) {
         if (v) v.playbackRate = arrowHoldRef.current.prevSpeed || c.speed || 1;
         arrowHoldRef.current.active = false;
         c.setHoldArrow3x(false);
-      } else if (seekIfShort && v && !v.paused && c.phase === "ready" && !c.locked) {
+      } else if (seekIfShort && wasPending && v && !v.paused && c.phase === "ready" && !c.locked) {
         c.seekBy(5);
       }
     };
@@ -113,13 +115,14 @@ export function useKeyboardShortcuts(
           c.seekBy(5);
         } else if (!event.repeat && !arrowHoldRef.current.active) {
           clearTimeout(arrowHoldRef.current.timer);
+          arrowHoldRef.current.pending = true;
           arrowHoldRef.current.timer = window.setTimeout(() => {
             const cur = c.ref.current;
             if (!cur || cur.paused) return;
             arrowHoldRef.current.prevSpeed = cur.playbackRate;
             arrowHoldRef.current.active = true;
-            cur.playbackRate = Math.max(3, latest.current.core.speed);
             c.setHoldArrow3x(true);
+            cur.playbackRate = Math.max(3, latest.current.core.speed);
           }, 220);
         }
       } else if (key === "j") {
@@ -180,11 +183,11 @@ export function useKeyboardShortcuts(
       } else if (key === "arrowup") {
         handled();
         if (opts.onVolumeStep) opts.onVolumeStep(0.1);
-        else c.setVolume({ volume: Math.min(1, v.volume + 0.1), muted: false });
+        else c.setVolume({ volume: Math.min(1, c.volume + 0.1), muted: false });
       } else if (key === "arrowdown") {
         handled();
         if (opts.onVolumeStep) opts.onVolumeStep(-0.1);
-        else c.setVolume({ volume: Math.max(0, v.volume - 0.1) });
+        else c.setVolume({ volume: Math.max(0, c.volume - 0.1) });
       }
     };
 
@@ -197,7 +200,7 @@ export function useKeyboardShortcuts(
     window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("blur", onBlur);
     return () => {
-      clearTimeout(arrowHoldRef.current.timer);
+      endArrowBoost(false);
       options.onResetHoverTimers?.();
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("keyup", onKeyUp, true);

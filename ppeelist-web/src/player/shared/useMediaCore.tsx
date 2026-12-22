@@ -115,8 +115,18 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   const [scrubbing, setScrubbing] = useState(false);
   const [scrubPreview, setScrubPreview] = useState<number | null>(null);
   const [swipeHud, setSwipeHud] = useState<{ target: number; delta: number } | null>(null);
-  const [hold2x, setHold2x] = useState(false);
-  const [holdArrow3x, setHoldArrow3x] = useState(false);
+  const [hold2x, setHold2xState] = useState(false);
+  const [holdArrow3x, setHoldArrow3xState] = useState(false);
+  const hold2xRef = useRef(false);
+  const holdArrow3xRef = useRef(false);
+  const setHold2x = useCallback((on: boolean) => {
+    hold2xRef.current = on;
+    setHold2xState(on);
+  }, []);
+  const setHoldArrow3x = useCallback((on: boolean) => {
+    holdArrow3xRef.current = on;
+    setHoldArrow3xState(on);
+  }, []);
   const [sleepMode, setSleepMode] = useState<SleepMode>("off");
   const [sleepRemain, setSleepRemain] = useState(0);
   const [flash, setFlash] = useState<{ id: number; kind: "play" | "pause" } | null>(null);
@@ -277,7 +287,12 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
         return;
       }
       const shifted = shiftSubtitleContent(text, track.format, subDelay);
-      const savedName = await onUploadSubtitle(localSub ? localSub.track.name : track.name, shifted, true);
+      let targetSubName = localSub ? localSub.track.name : track.name;
+      if (targetSubName.startsWith("__cloud__:") || targetSubName.startsWith("__embed__:")) {
+        const videoBase = (path.split("/").pop() || "subtitle").replace(/\.[^.]+$/, "");
+        targetSubName = `${videoBase}.synced.${track.format}`;
+      }
+      const savedName = await onUploadSubtitle(targetSubName, shifted, true);
       setLocalSub(null);
       setTrackName(savedName);
       if (space.rememberTrack) rememberSubtitleTrack(path, savedName);
@@ -708,7 +723,8 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
       const nowPos = v.currentTime;
       const delta = lastPos !== null ? nowPos - lastPos : 0;
       lastPos = nowPos;
-      if (!v.paused && delta > 0.03 && delta < 1.5) {
+      const maxStep = Math.max(1.5, (v.playbackRate || 1) * 1.2);
+      if (!v.paused && delta > 0.03 && delta < maxStep) {
         setSeeking(false);
         setWaiting(false);
         if (v.videoWidth > 0) setPhase(p => (p === "loading" ? "ready" : p));
@@ -1035,7 +1051,10 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     };
   }, [visible, phase]);
 
-  const players = useMemo(() => externalPlayers(absolute(src)), [src]);
+  const players = useMemo(
+    () => externalPlayers(absolute(src), activeTrackUrl ? absolute(activeTrackUrl) : undefined, meta?.title),
+    [src, activeTrackUrl, meta?.title],
+  );
   const showCover = phase !== "ready" || (waiting && time === 0);
   const activePreview = swipeHud ? { target: swipeHud.target, delta: swipeHud.delta } : scrubPreview !== null ? { target: scrubPreview, delta: null as number | null } : null;
 
@@ -1221,7 +1240,8 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
         if (!v.paused) {
           const prevClock = mediaClock.current;
           const delta = prevClock !== null ? v.currentTime - prevClock : 0;
-          if (!r.request && prevClock !== null && delta > 0.03 && delta < 1.5) {
+          const maxStep = Math.max(1.5, (v.playbackRate || 1) * 1.2);
+          if (!r.request && prevClock !== null && delta > 0.03 && delta < maxStep) {
             if (seeking) setSeeking(false);
             if (waiting) setWaiting(false);
             if (phase === "loading" && v.videoWidth > 0) setPhase("ready");
@@ -1250,7 +1270,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
         saved.current = v.currentTime;
         space.writeProgress(path, v.currentTime, v.duration);
       }}
-      onRateChange={event => { if (!hold2x && !holdArrow3x) setSpeed(event.currentTarget.playbackRate); }}
+      onRateChange={event => { if (!hold2xRef.current && !holdArrow3xRef.current) setSpeed(event.currentTarget.playbackRate); }}
       onEnded={event => {
         setPlaying(false);
         setSeeking(false);

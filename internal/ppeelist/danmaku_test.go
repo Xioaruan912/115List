@@ -959,6 +959,47 @@ func TestMultiSeasonIdentityAndRankingHardening(t *testing.T) {
 	if len(ip) == 0 {
 		t.Fatalf("expected 爱情公寓 S03 to match 爱情公寓3")
 	}
+
+	// 11. Spinoff folder under original show ("嗜血法医 (2006)/嗜血法医：杀魔新生 第一季") must not set SeriesTitle,
+	// whereas colon-titled series with a space-separated season title ("赛博朋克：边缘行者 赛博朋克：边缘行者2") must preserve SeriesTitle.
+	nbID := ParseDanmakuIdentity("/115/影视库/嗜血法医 (2006)/嗜血法医：杀魔新生 第一季 (2021)/嗜血法医：杀魔新生 - S01E01.mp4", &Poster{Kind: "tv", ID: 131927, Title: "嗜血法医：杀魔新生"})
+	if nbID.SeriesTitle != "" {
+		t.Fatalf("expected spinoff series not to inherit parent SeriesTitle, got %+v", nbID)
+	}
+	cp2ID := ParseDanmakuIdentity("/115/影视库/赛博朋克：边缘行者 (2022)/赛博朋克：边缘行者 第二季 (2026)/赛博朋克：边缘行者 - S02E01.mkv", &Poster{Kind: "tv", ID: 105248, Title: "赛博朋克：边缘行者 赛博朋克：边缘行者2", Season: 2})
+	if cp2ID.SeriesTitle == "" {
+		t.Fatalf("expected colon-titled series season poster to preserve SeriesTitle, got %+v", cp2ID)
+	}
+
+	// 12. Quality subdir ("鬼灭之刃 (2019)/4K 日语/鬼灭之刃 第二季 (2021)") must not set SeriesTitle="4K 日语"
+	ds4k := ParseDanmakuIdentity("/115/影视库/鬼灭之刃 (2019)/4K 日语/鬼灭之刃 第二季 (2021)/鬼灭之刃 - S02E01.mkv", &Poster{Kind: "tv", ID: 85937, Title: "鬼灭之刃"})
+	if ds4k.SeriesTitle != "" {
+		t.Fatalf("expected 4K quality subdir not to pollute SeriesTitle, got %+v", ds4k)
+	}
+
+	// 13. Split-episode numbering ("1上"/"1下", "11上"/"11下") and anti-off-by-one fallback
+	if got := extractEpisodeNum("11上", 12); got != 11 {
+		t.Fatalf("expected 11上 -> 11, got %d", got)
+	}
+	if got := extractEpisodeNum("11下", 13); got != 0 {
+		t.Fatalf("expected 11下 -> 0, got %d", got)
+	}
+	splitAnime := DanmakuAnime{
+		Title:  "鬼灭之刃 刀匠村篇",
+		Source: "bili",
+		Episodes: []DanmakuEpisode{
+			{Key: "b:1a", Title: "1上 某人的梦（上）", Episode: extractEpisodeNum("1上", 1)},
+			{Key: "b:1b", Title: "1下 某人的梦（下）", Episode: extractEpisodeNum("1下", 2)},
+			{Key: "b:2", Title: "2 缘一零式", Episode: extractEpisodeNum("2", 3)},
+			{Key: "b:10", Title: "10 恋柱 甘露寺蜜璃", Episode: extractEpisodeNum("10", 11)},
+			{Key: "b:11a", Title: "11上 连结的羁绊（上）", Episode: extractEpisodeNum("11上", 12)},
+			{Key: "b:11b", Title: "11下 连结的羁绊（下）", Episode: extractEpisodeNum("11下", 13)},
+		},
+	}
+	ds11 := rankDanmakuCandidates([]DanmakuAnime{splitAnime}, DanmakuIdentity{Title: "鬼灭之刃 刀匠村篇", SeriesTitle: "鬼灭之刃", Season: 4, Episode: 11})
+	if len(ds11) == 0 || ds11[0].ep.Key != "b:11a" {
+		t.Fatalf("expected S04E11 to pick 11上 (b:11a) instead of episode 10, got %+v", ds11)
+	}
 }
 
 

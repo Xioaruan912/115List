@@ -346,6 +346,8 @@ var (
 	reSeasonENTail = regexp.MustCompile(`(?i)[\s·:：\-]*(?:season|s)\s*0?(\d{1,2})(?:[\s·:：\-]+.*)?$`)
 	reExtraDirOrFile = regexp.MustCompile(`(?i)(?:^|[\s/\\._\-\[\(【])(?:featurettes?|extras?|bonus|behind[\s._-]*the[\s._-]*scenes|menus?|ncop\d*|nced\d*|pv\d*|cm\d*|sp\d*|trailers?|samples?|特典|花絮|菜单|预告|特别篇)(?:$|[\s/\\._\-\]\)】])`)
 	reYearToken      = regexp.MustCompile(`^(?:19|20)\d{2}$`)
+	reEpSplitFirst   = regexp.MustCompile(`^(\d{1,4})\s*[（(]?(?:上|前|前篇)[)）]?$`)
+	reEpSplitRest    = regexp.MustCompile(`^(\d{1,4})\s*[（(]?(?:中|下|后|后篇)[)）]?$`)
 	reBracketHead  = regexp.MustCompile(`^\s*【[^】]{1,20}】\s*`)
 	reBracketTail   = regexp.MustCompile(`\s*【[^】]{1,24}】\s*from\s+\w+\s*$`)
 	reYearParen     = regexp.MustCompile(`\s*[（(](?:19|20)\d{2}[)）]\s*$`)
@@ -443,6 +445,37 @@ func extractSeriesBaseFromPath(realPath string) string {
 	return ""
 }
 
+func isSeasonSubtitleExtension(fullTitle, seriesBase string) bool {
+	nt := normDanmakuTitle(fullTitle)
+	ns := normDanmakuTitle(seriesBase)
+	if nt == "" || ns == "" || nt == ns || !strings.HasPrefix(nt, ns) {
+		return false
+	}
+	// Walk fullTitle until we have consumed all letters/digits matching ns,
+	// then check the separator immediately following the series prefix.
+	// A colon separator (e.g. "嗜血法医：杀魔新生") indicates a distinct spinoff series,
+	// whereas a space separator (e.g. "鬼灭之刃 游郭篇", "赛博朋克：边缘行者 赛博朋克：边缘行者2")
+	// indicates a TMDB season-level arc title.
+	nsRunes := []rune(ns)
+	matched := 0
+	rest := ""
+	for i, r := range fullTitle {
+		if matched >= len(nsRunes) {
+			rest = strings.TrimSpace(fullTitle[i:])
+			break
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			if unicode.ToLower(r) == nsRunes[matched] {
+				matched++
+			}
+		}
+	}
+	if strings.HasPrefix(rest, ":") || strings.HasPrefix(rest, "：") {
+		return false
+	}
+	return true
+}
+
 func isExtraMediaPath(realPath string) bool {
 	fileBase := strings.TrimSuffix(stdpath.Base(realPath), stdpath.Ext(realPath))
 	if reExtraDirOrFile.MatchString(fileBase) {
@@ -517,7 +550,7 @@ func ParseDanmakuIdentity(realPath string, poster *Poster) DanmakuIdentity {
 		id.Episode = 1
 		return id
 	}
-	if sb := extractSeriesBaseFromPath(realPath); sb != "" && normDanmakuTitle(sb) != normDanmakuTitle(id.Title) {
+	if sb := extractSeriesBaseFromPath(realPath); sb != "" && isSeasonSubtitleExtension(id.Title, sb) {
 		id.SeriesTitle = sb
 	}
 	parentSeason := SeasonOf(parentBase)
@@ -1587,7 +1620,7 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 		}
 		if epMatch.Key == "" && id.Episode > 0 && id.Episode <= len(anime.Episodes) {
 			candEp := anime.Episodes[id.Episode-1]
-			if id.IsMovie || !isNonEpisodeClipTitle(candEp.Title) {
+			if (candEp.Episode == 0 || candEp.Episode == id.Episode) && (id.IsMovie || !isNonEpisodeClipTitle(candEp.Title)) {
 				epMatch = candEp
 				score += 10
 			}
@@ -4171,6 +4204,14 @@ func extractEpisodeNum(title string, fallback int) int {
 	}
 	if n, err := strconv.Atoi(trimmed); err == nil && n > 0 && n < 2000 {
 		return n
+	}
+	if m := reEpSplitFirst.FindStringSubmatch(trimmed); m != nil {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 && n < 2000 {
+			return n
+		}
+	}
+	if reEpSplitRest.MatchString(trimmed) {
+		return 0
 	}
 	if m := reEpSxxEyy.FindStringSubmatch(trimmed); m != nil {
 		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 && n < 2000 {

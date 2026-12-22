@@ -85,20 +85,27 @@ export function TouchStage({
     lockRate?:number;
   } | null>(null);
 
-  const enhanced=!!precision;
-  useEffect(()=>{
-    if(!enhanced)return;
-    const reset=()=>{
+  useEffect(() => {
+    const reset = () => {
       clearTimeout(holdRef.current.timer);
       clearTimeout(taps.current.timer);
-      if(holdRef.current.active && videoRef.current)videoRef.current.playbackRate=holdRef.current.prevSpeed;
-      holdRef.current.active=false;
-      swipeRef.current=null;
-      onSetHold2x(false);onSwipeHudChange(null);
+      clearTimeout(clickTimerRef.current);
+      if (holdRef.current.active && videoRef.current) {
+        videoRef.current.playbackRate = holdRef.current.prevSpeed || 1;
+      }
+      holdRef.current.active = false;
+      swipeRef.current = null;
+      swipeHudRef.current = null;
+      onSetHold2x(false);
+      onSwipeHudChange(null);
     };
-    document.addEventListener("visibilitychange",reset);
-    return ()=>{document.removeEventListener("visibilitychange",reset);clearTimeout(holdRef.current.timer);clearTimeout(taps.current.timer)};
-  },[enhanced,videoRef,onSetHold2x,onSwipeHudChange]);
+    const onVis = () => { if (document.hidden) reset(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      reset();
+    };
+  }, [videoRef, onSetHold2x, onSwipeHudChange]);
   const startHold2x = (): void => {
     if (locked || phase !== "ready" || !playing) return;
     clearTimeout(holdRef.current.timer);
@@ -107,9 +114,9 @@ export function TouchStage({
       if (!v || v.paused || swipeRef.current?.active) return;
       holdRef.current.prevSpeed = v.playbackRate;
       holdRef.current.active = true;
-      v.playbackRate = precision?.hold??Math.max(2, speed);
-      precision?.badge(v.playbackRate+"×");
       onSetHold2x(true);
+      v.playbackRate = precision?.hold ?? Math.max(2, speed);
+      precision?.badge(v.playbackRate + "×");
     }, 350);
   };
 
