@@ -715,18 +715,28 @@ func PpeelistCloudSub(c *gin.Context) {
 	}
 	id := c.Param("id")
 	videoTickets.Lock()
-	storage, subs := ticket.storage, ticket.cloudSubs
+	storage, obj, subs := ticket.storage, ticket.obj, ticket.cloudSubs
 	videoTickets.Unlock()
 	subProvider, ok := storage.(ppeelist.CloudSubtitles)
 	if !ok {
 		c.Status(http.StatusNotFound)
 		return
 	}
-	var targetURL string
-	for _, s := range subs {
-		if s.ID == id {
-			targetURL = s.URL
-			break
+	findSubURL := func(list []ppeelist.CloudSubtitle) string {
+		for _, s := range list {
+			if s.ID == id {
+				return s.URL
+			}
+		}
+		return ""
+	}
+	targetURL := findSubURL(subs)
+	if targetURL == "" && obj != nil {
+		if fresh, fErr := subProvider.CloudSubtitles(c.Request.Context(), obj); fErr == nil && len(fresh) > 0 {
+			videoTickets.Lock()
+			ticket.cloudSubs = fresh
+			videoTickets.Unlock()
+			targetURL = findSubURL(fresh)
 		}
 	}
 	if targetURL == "" {
@@ -734,6 +744,17 @@ func PpeelistCloudSub(c *gin.Context) {
 		return
 	}
 	raw, err := subProvider.CloudSubtitleBytes(c.Request.Context(), targetURL)
+	if (err != nil || len(raw) == 0) && obj != nil {
+		// Signed cloud subtitle URL may have expired after a long pause; refresh once.
+		if fresh, fErr := subProvider.CloudSubtitles(c.Request.Context(), obj); fErr == nil && len(fresh) > 0 {
+			videoTickets.Lock()
+			ticket.cloudSubs = fresh
+			videoTickets.Unlock()
+			if nextURL := findSubURL(fresh); nextURL != "" && nextURL != targetURL {
+				raw, err = subProvider.CloudSubtitleBytes(c.Request.Context(), nextURL)
+			}
+		}
+	}
 	if err != nil || len(raw) == 0 {
 		c.Status(http.StatusBadGateway)
 		return

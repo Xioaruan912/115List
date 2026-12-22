@@ -123,7 +123,7 @@ function clock(value: string): number {
 /** SRT and WebVTT cues, sorted by start; markup reduced to plain lines. */
 export function parseCues(text: string): Cue[] {
   const cues: Cue[] = [];
-  const blocks = text.replace(/\r\n?/g, "\n").split(/\n{2,}/);
+  const blocks = text.replace(/\r\n?/g, "\n").split(/\n[ \t]*\n+/);
   for (const block of blocks) {
     const lines = block.split("\n");
     const at = lines.findIndex(line => line.includes("-->"));
@@ -255,7 +255,7 @@ export function shiftSubtitleContent(text: string, format: SubtitleFormat, delta
     return out.join("\n");
   }
 
-  const blocks = normalized.split(/\n{2,}/);
+  const blocks = normalized.split(/\n[ \t]*\n+/);
   const keptBlocks: string[] = [];
   let seq = 1;
   for (const block of blocks) {

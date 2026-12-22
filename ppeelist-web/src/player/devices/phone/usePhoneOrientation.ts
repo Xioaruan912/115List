@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export function usePhoneOrientation({
   defaultLandscape,
@@ -13,11 +13,15 @@ export function usePhoneOrientation({
   onManualPortraitChange?: (manualPortrait: boolean) => void;
   onFullscreenSync: (on: boolean) => void;
 }) {
+  const manualPortraitRef = useRef(false);
   const [cssLandscape, setCssLandscape] = useState(() =>
     Boolean(defaultLandscape && typeof window !== "undefined" && window.innerHeight > window.innerWidth),
   );
+  const cssLandscapeRef = useRef(cssLandscape);
+  cssLandscapeRef.current = cssLandscape;
 
   const setRotatedLandscape = useCallback((on: boolean): void => {
+    cssLandscapeRef.current = on;
     setCssLandscape(on);
     onFullscreenSync(on);
     onLandscapeChange?.(on);
@@ -33,12 +37,16 @@ export function usePhoneOrientation({
   useEffect(() => {
     const syncOrientation = (): void => {
       if (!defaultLandscape || isVerticalVideo) {
-        if (isVerticalVideo && cssLandscape) setRotatedLandscape(false);
+        if (isVerticalVideo && cssLandscapeRef.current) setRotatedLandscape(false);
         return;
       }
       const portraitNow = window.innerHeight > window.innerWidth;
-      if (portraitNow && !cssLandscape) setRotatedLandscape(true);
-      else if (!portraitNow && cssLandscape) setRotatedLandscape(false);
+      if (!portraitNow) {
+        manualPortraitRef.current = false;
+        if (cssLandscapeRef.current) setRotatedLandscape(false);
+      } else if (!cssLandscapeRef.current && !manualPortraitRef.current) {
+        setRotatedLandscape(true);
+      }
     };
     syncOrientation();
     window.addEventListener("resize", syncOrientation);
@@ -47,23 +55,25 @@ export function usePhoneOrientation({
       window.removeEventListener("resize", syncOrientation);
       window.removeEventListener("orientationchange", syncOrientation);
     };
-  }, [defaultLandscape, isVerticalVideo, cssLandscape, setRotatedLandscape]);
+  }, [defaultLandscape, isVerticalVideo, setRotatedLandscape]);
 
   useEffect(() => () => { onLandscapeChange?.(false); }, [onLandscapeChange]);
 
   const toggleLandscapeOrPortrait = useCallback(() => {
-    if (cssLandscape) {
+    if (cssLandscapeRef.current) {
+      manualPortraitRef.current = true;
       onManualPortraitChange?.(true);
       setRotatedLandscape(false);
       return true;
     }
     if (typeof window !== "undefined" && window.innerHeight > window.innerWidth) {
+      manualPortraitRef.current = false;
       onManualPortraitChange?.(false);
       setRotatedLandscape(true);
       return true;
     }
     return false;
-  }, [cssLandscape, onManualPortraitChange, setRotatedLandscape]);
+  }, [onManualPortraitChange, setRotatedLandscape]);
 
   return { cssLandscape, setRotatedLandscape, toggleLandscapeOrPortrait };
 }

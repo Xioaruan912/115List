@@ -943,8 +943,10 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
 
   const seekTo = useCallback((target: number) => {
     const v = ref.current;
-    if (v) v.currentTime = target;
-    setTime(target);
+    const maxPos = v && Number.isFinite(v.duration) && v.duration > 0 ? Math.max(0, v.duration - 0.1) : Infinity;
+    const clamped = Math.max(0, Math.min(maxPos, target));
+    if (v) v.currentTime = clamped;
+    setTime(clamped);
   }, []);
 
   const duckFactorRef = useRef(1);

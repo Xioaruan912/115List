@@ -291,7 +291,7 @@ export function PhonePlayerWorkspace({
         sleepRemain={core.sleepRemain}
         onBack={() => {
           if (cssLandscape && props.onClose) { props.onClose(); return; }
-          if (cssLandscape) setRotatedLandscape(false);
+          if (cssLandscape) toggleLandscapeOrPortrait();
           else if (document.fullscreenElement) void document.exitFullscreen();
         }}
       />

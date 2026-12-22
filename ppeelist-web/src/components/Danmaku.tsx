@@ -29,7 +29,7 @@ interface ActiveSprite {
   track: number;
   startSec: number;
   durationSec: number;
-  x?: number;
+  centered?: boolean;
   y: number;
 }
 
@@ -150,7 +150,11 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
     };
 
     const resize = () => {
-      dpr = Math.min(2, window.devicePixelRatio || 1);
+      const nextDpr = Math.min(2, window.devicePixelRatio || 1);
+      if (nextDpr !== dpr) {
+        dpr = nextDpr;
+        sprites.clear();
+      }
       cssW = canvas.clientWidth || 640;
       cssH = canvas.clientHeight || 360;
       canvas.width = Math.max(1, Math.floor(cssW * dpr));
@@ -185,6 +189,7 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
       const sp = getSprite(item, fontPx);
       if (sp.w <= 0) return;
 
+      const rate = Math.max(0.5, video.playbackRate || 1);
       if (item.m === 5 || item.m === 4) {
         const pool = item.m === 5 ? topTracks : bottomTracks;
         let slot = -1;
@@ -198,7 +203,8 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
           if (!item.self) return;
           slot = 0;
         }
-        pool[slot] = nowSec + STATIC_DURATION_S;
+        const staticDur = STATIC_DURATION_S * rate;
+        pool[slot] = nowSec + staticDur;
         const y = item.m === 5
           ? topPad + slot * lineH
           : Math.max(topPad, maxBottom - (slot + 1) * lineH);
@@ -209,14 +215,16 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
           h: sp.h,
           track: slot,
           startSec: nowSec,
-          durationSec: STATIC_DURATION_S,
-          x: (cssW - sp.w) / 2,
+          durationSec: staticDur,
+          centered: true,
           y,
         });
         return;
       }
 
-      const dur = SCROLL_DURATION_S[p.speed] / Math.max(0.5, video.playbackRate || 1);
+      // Because elapsed is measured in video media seconds (which already advance at `rate`),
+      // multiplying by `rate` keeps wall-clock crossing speed constant and readable at 1.5x/2x/3x.
+      const dur = SCROLL_DURATION_S[p.speed] * rate;
       const speedNew = (cssW + sp.w) / dur;
       let slot = -1;
       for (let i = 0; i < trackCount; i++) {
@@ -290,11 +298,9 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
       for (const node of active) {
         const elapsed = nowSec - node.startSec;
         if (elapsed < 0 || elapsed >= node.durationSec) continue;
-        let x = node.x;
-        if (x === undefined) {
-          const progress = elapsed / node.durationSec;
-          x = cssW - (cssW + node.w) * progress;
-        }
+        const x = node.centered
+          ? (cssW - node.w) / 2
+          : cssW - (cssW + node.w) * (elapsed / node.durationSec);
         if (x + node.w < -10 || x > cssW + 10) continue;
         ctx.drawImage(node.bitmap, x, node.y, node.w, node.h);
         kept.push(node);
@@ -329,7 +335,7 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
 
     drawFrameRef.current = drawFrame;
     reIndexRef.current = () => {
-      nextIdx = findStartIndex(Math.max(0, (video.currentTime || 0) - 0.15));
+      resetAt(video.currentTime || 0);
       drawFrame();
     };
 
@@ -664,9 +670,9 @@ export function DanmakuMenu({
                         {anime.title}
                       </p>
                       <div className="flex flex-wrap gap-1">
-                        {anime.episodes.slice(0, 24).map(ep => {
+                        {anime.episodes.slice(0, 200).map(ep => {
                           const picked = pickedKeys.includes(ep.key);
-                          const isCurrent = matched?.key === ep.key.split("|")[0];
+                          const isCurrent = !!matched?.key && matched.key.split("|")[0] === ep.key.split("|")[0];
                           const extra = ep.danmaku_count && ep.danmaku_count > 0
                             ? ` · ${ep.danmaku_count >= 1000 ? `${(ep.danmaku_count / 1000).toFixed(1)}k` : ep.danmaku_count}`
                             : ep.duration_sec && ep.duration_sec >= 60

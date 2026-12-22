@@ -95,6 +95,21 @@ describe("shiftSubtitleContent & parseTranscriptCues", () => {
     expect(shifted).toContain("00:00:11.500 --> 00:00:13.500 align:start");
   });
 
+  it("parses and shifts SRT blocks separated by whitespace-only blank lines", () => {
+    const srt = "1\n00:00:01,000 --> 00:00:03,000\n第一句\n   \n2\n00:00:04,000 --> 00:00:06,000\n第二句\n\t\n3\n00:00:07,000 --> 00:00:09,000\n第三句\n";
+    expect(parseCues(srt)).toEqual([
+      { start: 1, end: 3, text: "第一句" },
+      { start: 4, end: 6, text: "第二句" },
+      { start: 7, end: 9, text: "第三句" },
+    ]);
+    const shifted = shiftSubtitleContent(srt, "srt", 2);
+    expect(parseCues(shifted)).toEqual([
+      { start: 3, end: 5, text: "第一句" },
+      { start: 6, end: 8, text: "第二句" },
+      { start: 9, end: 11, text: "第三句" },
+    ]);
+  });
+
   it("shifts ASS Dialogue lines while preserving styles and override tags", () => {
     const ass = "[Script Info]\nTitle: Test\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.00,0:00:04.50,Default,,0,0,0,,{\\an8}第一句\\N第二行\n";
     const shifted = shiftSubtitleContent(ass, "ass", 3.25);

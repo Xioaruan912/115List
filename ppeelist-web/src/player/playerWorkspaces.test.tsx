@@ -260,6 +260,11 @@ describe("Device × Space workspace isolation", () => {
     );
     expect(onLandscapeOrdinary).toHaveBeenCalledWith(true);
     expect(document.querySelector("[data-landscape='true']")).not.toBeNull();
+    // Exiting rotated landscape manually must stay in portrait instead of snapping back
+    fireEvent.click(screen.getAllByRole("button", { name: "退出全屏" })[0]);
+    expect(document.querySelector("[data-landscape='true']")).toBeNull();
+    window.dispatchEvent(new Event("resize"));
+    expect(document.querySelector("[data-landscape='true']")).toBeNull();
     unmount();
 
     const onLandscapePrivate = vi.fn();
