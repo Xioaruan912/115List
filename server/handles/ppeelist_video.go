@@ -27,7 +27,6 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/driver"
 	"github.com/OpenListTeam/OpenList/v4/internal/errs"
-	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
@@ -214,7 +213,9 @@ func PpeelistVideo(c *gin.Context) {
 		ticket := issueTicket(real)
 		sbKey := ppeelist.ThumbKey(storage.GetStorage().ID, utils.FixAndCleanPath(actual), obj.GetSize(), obj.ModTime())
 		videoTickets.Lock()
-		videoTickets.m[ticket].storage, videoTickets.m[ticket].obj, videoTickets.m[ticket].actual, videoTickets.m[ticket].sbKey = storage, obj, actual, sbKey
+		if entry := videoTickets.m[ticket]; entry != nil {
+			entry.storage, entry.obj, entry.actual, entry.sbKey = storage, obj, actual, sbKey
+		}
 		videoTickets.Unlock()
 		reply := gin.H{"qualities": []ppeelist.CloudQuality{}, "ticket": ticket, "reason": reason, "private": priv}
 		if cached, ok := ppeelist.VideoStoryboards(flags.DataDir).Get(sbKey); ok && !cached.Partial {
@@ -226,7 +227,9 @@ func PpeelistVideo(c *gin.Context) {
 	ticket := issueTicket(real)
 	sbKey := ppeelist.ThumbKey(storage.GetStorage().ID, utils.FixAndCleanPath(actual), obj.GetSize(), obj.ModTime())
 	videoTickets.Lock()
-	videoTickets.m[ticket].storage, videoTickets.m[ticket].obj, videoTickets.m[ticket].actual, videoTickets.m[ticket].qualities, videoTickets.m[ticket].cloudSubs, videoTickets.m[ticket].sbKey = storage, obj, actual, qualities, cloudSubs, sbKey
+	if entry := videoTickets.m[ticket]; entry != nil {
+		entry.storage, entry.obj, entry.actual, entry.qualities, entry.cloudSubs, entry.sbKey = storage, obj, actual, qualities, cloudSubs, sbKey
+	}
 	videoTickets.Unlock()
 	if req.Prewarm && req.Quality != "origin" {
 		ns := hlsSegmentNamespace(hlsObjectRevision(storage.GetStorage().ID, real, obj), ticket)
@@ -784,6 +787,48 @@ var streamProbeCache = struct {
 	m map[string]*streamProbeEntry
 }{m: map[string]*streamProbeEntry{}}
 
+func isHTTPMediaInput(input string) bool {
+	low := strings.ToLower(strings.TrimSpace(input))
+	return strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://")
+}
+
+func appendFFmpegHTTPArgs(args []string, input, ua, hdrs string) []string {
+	if !isHTTPMediaInput(input) {
+		return args
+	}
+	args = append(args, "-rw_timeout", "10000000", "-user_agent", ua)
+	if hdrs != "" {
+		args = append(args, "-headers", hdrs)
+	}
+	return args
+}
+
+// resolveMediaFFmpegInput resolves either a direct on-disk local path (for Local
+// storage, avoiding opening unused RangeReader descriptors) or a signed remote HTTP URL.
+func resolveMediaFFmpegInput(ctx context.Context, storage driver.Driver, actual, clientIP string, reqHdr http.Header) (input, ua, hdrs string, rawHdr http.Header, ok bool) {
+	if storage == nil || actual == "" {
+		return "", "", "", nil, false
+	}
+	if storage.Config().Name == "Local" {
+		if obj, err := op.Get(ctx, storage, actual); err == nil && obj != nil && !obj.IsDir() {
+			if p := strings.TrimSpace(obj.GetPath()); p != "" {
+				if info, sErr := os.Stat(p); sErr == nil && !info.IsDir() {
+					return p, "", "", nil, true
+				}
+			}
+		}
+	}
+	link, _, err := op.Link(ctx, storage, actual, model.LinkArgs{IP: clientIP, Header: reqHdr})
+	if link != nil {
+		defer link.Close()
+	}
+	if err != nil || link == nil || strings.TrimSpace(link.URL) == "" {
+		return "", "", "", nil, false
+	}
+	u, h := streamUserAgentAndHeaders(link.Header, reqHdr)
+	return link.URL, u, h, link.Header, true
+}
+
 func streamUserAgentAndHeaders(linkHdr, reqHdr http.Header) (string, string) {
 	ua := strings.TrimSpace(linkHdr.Get("User-Agent"))
 	if ua == "" {
@@ -886,18 +931,25 @@ func PpeelistVideoStreams(c *gin.Context) {
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 	defer cancel()
-	link, _, err := fs.Link(ctx, realPath, model.LinkArgs{IP: c.ClientIP(), Header: c.Request.Header})
-	if err != nil || link == nil || link.URL == "" {
+	actual := ""
+	if storage == nil {
+		var sErr error
+		storage, actual, sErr = op.GetStorageAndActualPath(realPath)
+		if sErr != nil {
+			common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}})
+			return
+		}
+	} else {
+		_, actual, _ = op.GetStorageAndActualPath(realPath)
+	}
+	input, ua, hdrs, _, hasInput := resolveMediaFFmpegInput(ctx, storage, actual, c.ClientIP(), c.Request.Header)
+	if !hasInput {
 		common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}})
 		return
 	}
 
-	ua, hdrs := streamUserAgentAndHeaders(link.Header, c.Request.Header)
-	args := []string{"-v", "quiet", "-rw_timeout", "10000000", "-user_agent", ua, "-analyzeduration", "1500000", "-probesize", "2000000", "-select_streams", "s", "-print_format", "json", "-show_streams"}
-	if hdrs != "" {
-		args = append(args, "-headers", hdrs)
-	}
-	args = append(args, link.URL)
+	args := appendFFmpegHTTPArgs([]string{"-v", "quiet"}, input, ua, hdrs)
+	args = append(args, "-analyzeduration", "1500000", "-probesize", "2000000", "-select_streams", "s", "-print_format", "json", "-show_streams", input)
 	out, err := exec.CommandContext(ctx, "ffprobe", args...).Output()
 	if err != nil {
 		common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}})
@@ -1002,17 +1054,24 @@ func PpeelistVideoEmbeddedSub(c *gin.Context) {
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
 	defer cancel()
-	link, _, err := fs.Link(ctx, realPath, model.LinkArgs{IP: c.ClientIP(), Header: c.Request.Header})
-	if err != nil || link == nil || link.URL == "" {
+	actual := ""
+	if storage == nil {
+		var sErr error
+		storage, actual, sErr = op.GetStorageAndActualPath(realPath)
+		if sErr != nil {
+			c.Status(http.StatusBadGateway)
+			return
+		}
+	} else {
+		_, actual, _ = op.GetStorageAndActualPath(realPath)
+	}
+	input, ua, hdrs, _, hasInput := resolveMediaFFmpegInput(ctx, storage, actual, c.ClientIP(), c.Request.Header)
+	if !hasInput {
 		c.Status(http.StatusBadGateway)
 		return
 	}
-	ua, hdrs := streamUserAgentAndHeaders(link.Header, c.Request.Header)
-	args := []string{"-v", "error", "-user_agent", ua}
-	if hdrs != "" {
-		args = append(args, "-headers", hdrs)
-	}
-	args = append(args, "-i", link.URL, "-map", fmt.Sprintf("0:%d", idx), "-f", outFmt, "pipe:1")
+	args := appendFFmpegHTTPArgs([]string{"-v", "error"}, input, ua, hdrs)
+	args = append(args, "-i", input, "-map", fmt.Sprintf("0:%d", idx), "-f", outFmt, "pipe:1")
 	out, err := exec.CommandContext(ctx, "ffmpeg", args...).Output()
 	if err != nil || len(out) == 0 {
 		c.Status(http.StatusBadGateway)
@@ -1075,18 +1134,18 @@ func PpeelistVideoStoryboard(c *gin.Context) {
 	var directFn ppeelist.DirectLinkFn
 	if actual != "" {
 		directFn = func(ctx context.Context) (string, http.Header, error) {
-			link, _, err := op.Link(ctx, storage, actual, model.LinkArgs{IP: clientIP, Header: linkHdr})
-			if err != nil || link == nil || strings.TrimSpace(link.URL) == "" {
-				return "", nil, err
+			input, _, _, rawHdr, hasInput := resolveMediaFFmpegInput(ctx, storage, actual, clientIP, linkHdr)
+			if !hasInput {
+				return "", nil, errors.New("direct media input unavailable")
 			}
 			mergedHdr := http.Header{}
-			for k, vals := range link.Header {
+			for k, vals := range rawHdr {
 				mergedHdr[k] = append([]string(nil), vals...)
 			}
-			if mergedHdr.Get("User-Agent") == "" {
+			if isHTTPMediaInput(input) && mergedHdr.Get("User-Agent") == "" {
 				mergedHdr.Set("User-Agent", reqUA)
 			}
-			return link.URL, mergedHdr, nil
+			return input, mergedHdr, nil
 		}
 	}
 	meta, pending := ppeelist.VideoStoryboards(flags.DataDir).WantWithDirect(sbKey, cloud, obj, directFn)

@@ -159,6 +159,7 @@ export function PcPlayerWorkspace({
         url={core.localSub ? "" : (core.track ? core.urlOfTrack(core.track.name) : "")}
         localContent={core.localSub?.content}
         currentTime={core.time}
+        getLiveTime={() => core.ref.current?.currentTime ?? core.time}
         delay={core.subDelay}
         mobileSheet={isNarrow}
         onSeek={core.seekTo}

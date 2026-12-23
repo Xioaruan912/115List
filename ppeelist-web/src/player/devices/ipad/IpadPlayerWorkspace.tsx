@@ -30,6 +30,7 @@ export function IpadPlayerWorkspace({
   const touchBrightness = useTouchBrightness();
 
   const toggleFullscreen = useCallback((): void => {
+    props.onUserActivity?.();
     const v = core.ref.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     if (document.fullscreenElement) { void document.exitFullscreen(); return; }
     if (props.onToggleWebFullscreen) {
@@ -92,6 +93,7 @@ export function IpadPlayerWorkspace({
         url={core.localSub ? "" : (core.track ? core.urlOfTrack(core.track.name) : "")}
         localContent={core.localSub?.content}
         currentTime={core.time}
+        getLiveTime={() => core.ref.current?.currentTime ?? core.time}
         delay={core.subDelay}
         mobileSheet={false}
         onSeek={core.seekTo}

@@ -12,7 +12,8 @@ export function ShortPreview({ src, hls, time, inline = false }: { inline?: bool
     if (!v || !src) return;
     let destroy: (() => void) | undefined;
     const timer = window.setTimeout(() => {
-      if (hls && !v.canPlayType("application/vnd.apple.mpegurl")) {
+      const nativeHls = v.canPlayType("application/vnd.apple.mpegurl") !== "" && /Apple/.test(navigator.vendor);
+      if (hls && !nativeHls) {
         const Hls = getCachedHls();
         if (!Hls?.isSupported()) return;
         const decoder = new Hls({ startPosition: target.current, maxBufferLength: 1, maxMaxBufferLength: 3, backBufferLength: 0 });

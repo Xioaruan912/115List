@@ -390,4 +390,52 @@ describe("PC player features (Tiers 1-3)", () => {
     expect(computeHighEnergyDuckFactor(true, 106, markers)).toBe(1);
     expect(computeHighEnergyDuckFactor(true, 200, markers)).toBe(0.55);
   });
+
+  it("toggles ordinary bookmark with B shortcut and closes AudioContext on unmount", async () => {
+    const closeSpy = vi.fn().mockResolvedValue(undefined);
+    class MockAudioContext {
+      state = "running";
+      destination = {};
+      resume = vi.fn().mockResolvedValue(undefined);
+      close = closeSpy;
+      createMediaElementSource = vi.fn().mockReturnValue({ connect: vi.fn(), disconnect: vi.fn() });
+      createGain = vi.fn().mockReturnValue({ gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() });
+      createDynamicsCompressor = vi.fn().mockReturnValue({
+        threshold: { value: 0 },
+        knee: { value: 0 },
+        ratio: { value: 0 },
+        attack: { value: 0 },
+        release: { value: 0 },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      });
+    }
+    vi.stubGlobal("AudioContext", MockAudioContext);
+
+    const { unmount } = render(
+      <VideoPlayer
+        path="/tv/ep01.mp4"
+        src="blob:http://localhost/chunk"
+        fallback="blob:http://localhost/chunk"
+        thumb=""
+        onDownload={vi.fn()}
+        onCopy={vi.fn()}
+      />,
+    );
+
+    const video = document.querySelector("video")!;
+    fireEvent.loadedMetadata(video);
+
+    // Boost volume past 100% to instantiate AudioContext
+    const playerRoot = document.querySelector(".video-player") as HTMLElement;
+    fireEvent.wheel(playerRoot, { deltaY: -100 });
+    expect(await screen.findByText("105%")).toBeDefined();
+
+    // Press B to add bookmark in ordinary space
+    fireEvent.keyDown(window, { key: "b" });
+    expect(await screen.findByRole("button", { name: /跳转书签/ })).toBeDefined();
+
+    unmount();
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
 });

@@ -2,6 +2,7 @@ import { PulseIcon, XIcon } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState, type RefObject } from "react";
 import type { CloudVideo } from "../../../api/fs";
+import { qualityShortSide } from "../../../lib/hlsPrewarm";
 import { spring } from "../../../lib/motion";
 import { bufferAhead, PlaybackClock } from "../../../lib/playbackHealth";
 import type { VideoFit } from "../../../lib/playerPrefs";
@@ -50,7 +51,7 @@ export function PcStatsOverlay({
     source?.kind === "cloud"
       ? source.quality.bandwidth
       : source?.kind === "abr"
-        ? cloudInfo?.qualities.find(item => item.height === abrHeight)?.bandwidth ?? source.seed.bandwidth
+        ? cloudInfo?.qualities.find(item => qualityShortSide(item) === abrHeight)?.bandwidth ?? source.seed.bandwidth
         : 0;
   const rows: Array<[string, string]> = [
     ["播放线路", bitrate > 0 ? `${qualityLabel} · ${(bitrate / 1e6).toFixed(2)} Mbps` : qualityLabel],

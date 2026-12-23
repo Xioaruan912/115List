@@ -112,6 +112,7 @@ export interface SpaceAdapter {
   danmaku?: DanmakuIntegration;
   bindRuntime?: (rt: { setNotice: (msg: string) => void; getTime: () => number }) => void;
   onCloudInfoChange?: (info: CloudVideo | null | undefined) => void;
+  onDurationChange?: (duration: number) => void;
   onToggleDanmakuKey?: () => void;
   onAddBookmarkKey?: () => void;
   onBookmarkAction?: () => void;

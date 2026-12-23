@@ -43,7 +43,8 @@ export function PhoneTransportBar({
 }) {
   if (core.phase === "failed" || core.phase === "blocked" || core.locked) return null;
 
-  const isFullscreenActive = core.fullscreen || !!props.webFullscreen;
+  const isPortraitViewport = typeof window !== "undefined" && window.innerHeight > window.innerWidth;
+  const isFullscreenActive = core.fullscreen || cssLandscape || (!isPortraitViewport && !!props.webFullscreen);
   const segments = buildScrubberSegments(core, space, props);
 
   return (

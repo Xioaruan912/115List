@@ -180,6 +180,9 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   const [cloudInfo, setCloudInfo] = useState<CloudVideo | null | undefined>(cloud ? undefined : null);
   useEffect(() => {
     space.onCloudInfoChange?.(cloudInfo);
+    if (cloudInfo?.storyboard?.dur && cloudInfo.storyboard.dur > 0) {
+      space.onDurationChange?.(cloudInfo.storyboard.dur);
+    }
   }, [cloudInfo, space]);
   const [source, setSource] = useState<Source | null>(cloud ? null : { kind: "origin" });
   const [reloadKey, setReloadKey] = useState(0);
@@ -880,16 +883,26 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     return true;
   }, [preloadAndPinSprite]);
 
+  const [originSamplerArmed, setOriginSamplerArmed] = useState(false);
+
   useEffect(() => {
     setPreviewFrames([]);
     setActiveSpriteUrl("");
     pinnedImagesRef.current = [];
     liveSnapAttemptedRef.current = false;
-  }, [path]);
+    setOriginSamplerArmed(false);
+  }, [path, url]);
 
-  const cloudStoryboardReady = !hidden && !document.hidden && preloadLevel() !== "off" && (phase === "ready" || duration > 1);
-  const originSamplerReady = playing && !waiting && !hidden && !seeking && !document.hidden &&
-    preloadLevel() === "full" && !!ref.current && bufferAhead(ref.current) >= Math.min(5, duration - time) && duration > 1;
+  const level = preloadLevel();
+  const cloudStoryboardReady = !hidden && !document.hidden && level !== "off" && (phase === "ready" || duration > 1);
+  const canRunOriginSampler = !cloudInfo?.ticket && !hidden && !document.hidden && !space.incognito && level !== "off" && duration > 1;
+  useEffect(() => {
+    if (originSamplerArmed || !canRunOriginSampler) return;
+    if (phase === "ready" && !waiting && !!ref.current && bufferAhead(ref.current) >= Math.min(2.5, Math.max(0.5, duration - time))) {
+      setOriginSamplerArmed(true);
+    }
+  }, [originSamplerArmed, canRunOriginSampler, phase, waiting, duration, time]);
+  const originSamplerReady = canRunOriginSampler && originSamplerArmed;
   useScrubPreview(
     cloudInfo?.ticket ? cloudStoryboardReady : originSamplerReady,
     cloudInfo,
@@ -1056,7 +1069,16 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     setTranscriptOpen(false);
   }, []);
 
-  const visible = !locked && (keyFocus || (chrome ?? active) || !playing || scrubbing || speedMenu || qualityMenu || subMenu || danmakuMenu || toolsMenu || volumeMenu || episodeDrawerOpen);
+  const anyOverlayOpen = speedMenu || qualityMenu || subMenu || danmakuMenu || toolsMenu || volumeMenu || episodeDrawerOpen || transcriptOpen;
+  const prevOverlayOpenRef = useRef(false);
+  useEffect(() => {
+    if (anyOverlayOpen || prevOverlayOpenRef.current) {
+      props.onUserActivity?.();
+    }
+    prevOverlayOpenRef.current = anyOverlayOpen;
+  }, [anyOverlayOpen, props.onUserActivity]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const visible = !locked && (keyFocus || (chrome ?? active) || !playing || scrubbing || anyOverlayOpen);
   useEffect(() => { onControlsChange?.(visible); }, [visible, onControlsChange]);
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
@@ -1093,7 +1115,11 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   // Video element props builder so PC has NO brightness filter while iPad/Phone pass theirs
   const renderVideoElement = (brightnessFilter?: number): ReactNode => (
     <video
-      ref={node => { ref.current = node; setElement(node); }}
+      ref={node => {
+        if (!node && ref.current) releaseVideoAudioGraph(ref.current);
+        ref.current = node;
+        setElement(node);
+      }}
       {...{ "x-webkit-airplay": "allow" }}
       playsInline
       preload="metadata"
@@ -1107,7 +1133,9 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
           audioTracks?: { length: number; [k: number]: { enabled: boolean; label?: string; language?: string } };
         };
         v.playbackRate = speed;
-        setDuration(v.duration || 0);
+        const dur = v.duration || 0;
+        setDuration(dur);
+        if (dur > 0) space.onDurationChange?.(dur);
         if (v.videoWidth && v.videoHeight) {
           onAspect?.(v.videoWidth / v.videoHeight);
           setSize(`${v.videoWidth}×${v.videoHeight}`);
@@ -1164,7 +1192,11 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
         }
         progressAt.current = performance.now();
       }}
-      onDurationChange={event => setDuration(event.currentTarget.duration || 0)}
+      onDurationChange={event => {
+        const dur = event.currentTarget.duration || 0;
+        setDuration(dur);
+        if (dur > 0) space.onDurationChange?.(dur);
+      }}
       onLoadedData={event => {
         const v = event.currentTarget;
         if (!controls && !liveSnapAttemptedRef.current && previewFrames.length === 0 && !space.incognito && v.videoWidth > 0 && v.videoHeight > 0) {
@@ -1199,8 +1231,9 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
           if (duration - to < 8 && duration - from < 240) space.recordSkipSample(folderKey, "outro", path, duration - from);
         }
         setSeeking(false);
-        if (!recovery.current.queued && !recovery.current.restoring) lastPosition.current = event.currentTarget.currentTime;
-        if (recovery.current.attempted) recoveryBaseline.current = event.currentTarget.currentTime;
+        setTime(to);
+        if (!recovery.current.queued && !recovery.current.restoring) lastPosition.current = to;
+        if (recovery.current.attempted) recoveryBaseline.current = to;
       }}
       onPlay={event => {
         if (space.kind === "private-long" && (document.hidden || queueOpen || controls?.shield)) { event.currentTarget.pause(); return; }

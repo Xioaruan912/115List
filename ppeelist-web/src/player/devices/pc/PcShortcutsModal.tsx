@@ -26,6 +26,7 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: Array<{ keys: string; label
       { keys: "Z", label: "画面适应或铺满" },
       { keys: "[ / ]", label: "调整播放倍速" },
       { keys: "S / Shift + S", label: "保存截图 / 复制画面" },
+      { keys: "B", label: "添加或移除书签" },
       { keys: "C / D / ?", label: "字幕 / 弹幕 / 快捷键" },
     ],
   },

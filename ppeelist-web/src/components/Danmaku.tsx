@@ -149,22 +149,96 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
       return hit;
     };
 
+    const computeBounds = (p: DanmakuPrefs) => {
+      const compactScreen = Math.min(cssW, cssH) < 440;
+      const fontPx = compactScreen ? Math.max(15, Math.round(FONT_PX[p.fontSize] * 0.82)) : FONT_PX[p.fontSize];
+      const lineH = Math.ceil(fontPx * 1.48);
+
+      // Keep danmaku aligned to the rendered video frame on letterboxed screens
+      // (such as 4:3 iPad web-fullscreen, portrait phone, or 2.39:1 scope films)
+      // so comments never float in empty top space or obscure top header controls.
+      let topPad = 14;
+      let frameBottom = cssH;
+      const vw = video.videoWidth || 0;
+      const vh = video.videoHeight || 0;
+      const isCover = video.classList.contains("object-cover");
+      if (!isCover && vw > 0 && vh > 0 && cssW > 0 && cssH > 0) {
+        const renderedH = cssW * (vh / vw);
+        if (renderedH < cssH - 20) {
+          const letterboxTop = (cssH - renderedH) / 2;
+          frameBottom = Math.min(cssH, Math.ceil(letterboxTop + renderedH));
+          if (letterboxTop > cssH * 0.22) {
+            topPad = Math.max(64, Math.floor(letterboxTop - lineH * 1.5));
+          } else if (letterboxTop > 14) {
+            topPad = Math.floor(letterboxTop) + 10;
+          }
+        }
+      }
+
+      const activeH = Math.max(lineH * 2, frameBottom - topPad);
+      const bottomReserve = p.avoidSubtitles ? Math.max(16, activeH * 0.16) : 14;
+      const maxBottom = Math.max(topPad + lineH, frameBottom - bottomReserve);
+      const minTracksH = compactScreen && cssH > cssW ? lineH * 3 : lineH;
+      const areaMaxY = Math.min(maxBottom, Math.max(topPad + minTracksH, topPad + activeH * p.area));
+      const trackCount = Math.max(1, Math.floor((areaMaxY - topPad) / lineH));
+      return { fontPx, lineH, topPad, maxBottom, trackCount };
+    };
+
+    const reanchorActive = () => {
+      if (!active.length) return;
+      const b = computeBounds(prefsRef.current);
+      const nowSec = video.currentTime || 0;
+      scrollTracks = [];
+      topTracks = [];
+      bottomTracks = [];
+      const kept: ActiveSprite[] = [];
+      for (const sp of active) {
+        const slot = sp.track % b.trackCount;
+        if (!sp.centered) {
+          const prev = scrollTracks[slot];
+          if (prev) {
+            const ePrev = Math.max(0, nowSec - prev.startSec);
+            const eCur = Math.max(0, nowSec - sp.startSec);
+            const xPrev = cssW - (cssW + prev.w) * (ePrev / prev.durationSec);
+            const xCur = cssW - (cssW + sp.w) * (eCur / sp.durationSec);
+            if (xCur < xPrev + prev.w + 18 && xCur + sp.w + 18 > xPrev) continue;
+          }
+          scrollTracks[slot] = sp;
+        }
+        sp.track = slot;
+        sp.y = sp.item.m === 4
+          ? Math.max(b.topPad, b.maxBottom - (slot + 1) * b.lineH)
+          : b.topPad + slot * b.lineH;
+        kept.push(sp);
+      }
+      active = kept;
+    };
+
     const resize = () => {
       const nextDpr = Math.min(2, window.devicePixelRatio || 1);
       if (nextDpr !== dpr) {
         dpr = nextDpr;
         sprites.clear();
       }
-      cssW = canvas.clientWidth || 640;
-      cssH = canvas.clientHeight || 360;
+      const nextW = canvas.clientWidth || 640;
+      const nextH = canvas.clientHeight || 360;
+      const sizeChanged = nextW !== cssW || nextH !== cssH;
+      cssW = nextW;
+      cssH = nextH;
       canvas.width = Math.max(1, Math.floor(cssW * dpr));
       canvas.height = Math.max(1, Math.floor(cssH * dpr));
+      if (sizeChanged) reanchorActive();
       // Immediately repaint after canvas buffer reset so paused danmaku never vanish on fullscreen/resize.
+      drawFrameRef.current?.();
+    };
+    const onMetadataLayout = () => {
+      reanchorActive();
       drawFrameRef.current?.();
     };
     resize();
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
     observer?.observe(canvas);
+    video.addEventListener("loadedmetadata", onMetadataLayout);
 
     resetAt(video.currentTime || 0);
 
@@ -178,13 +252,7 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
     let running = false;
 
     const spawn = (item: RenderDanmaku, nowSec: number, p: DanmakuPrefs) => {
-      const fontPx = FONT_PX[p.fontSize];
-      const lineH = Math.ceil(fontPx * 1.48);
-      const topPad = 14;
-      const bottomReserve = p.avoidSubtitles ? cssH * 0.16 : 16;
-      const maxBottom = Math.max(topPad + lineH, cssH - bottomReserve);
-      const areaMaxY = Math.min(maxBottom, topPad + (cssH - topPad) * p.area);
-      const trackCount = Math.max(1, Math.floor((areaMaxY - topPad) / lineH));
+      const { fontPx, lineH, topPad, maxBottom, trackCount } = computeBounds(p);
 
       const sp = getSprite(item, fontPx);
       if (sp.w <= 0) return;
@@ -347,6 +415,7 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
       reIndexRef.current = null;
       cancelAnimationFrame(rafId);
       observer?.disconnect();
+      video.removeEventListener("loadedmetadata", onMetadataLayout);
       video.removeEventListener("seeked", onSeeked);
       video.removeEventListener("play", onPlay);
       video.removeEventListener("pause", onPause);

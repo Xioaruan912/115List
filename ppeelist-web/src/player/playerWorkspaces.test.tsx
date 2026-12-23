@@ -276,6 +276,7 @@ describe("Device × Space workspace isolation", () => {
         src={playable}
         fallback={playable}
         thumb=""
+        webFullscreen={true}
         defaultLandscape={true}
         onLandscapeChange={onLandscapeOrdinary}
         onDownload={vi.fn()}
@@ -284,9 +285,10 @@ describe("Device × Space workspace isolation", () => {
     );
     expect(onLandscapeOrdinary).toHaveBeenCalledWith(true);
     expect(document.querySelector("[data-landscape='true']")).not.toBeNull();
-    // Exiting rotated landscape manually must stay in portrait instead of snapping back
+    // Exiting rotated landscape manually must stay in portrait and switch icon label to 全屏
     fireEvent.click(screen.getAllByRole("button", { name: "退出全屏" })[0]);
     expect(document.querySelector("[data-landscape='true']")).toBeNull();
+    expect(screen.getByRole("button", { name: "全屏" })).toBeDefined();
     window.dispatchEvent(new Event("resize"));
     expect(document.querySelector("[data-landscape='true']")).toBeNull();
     unmount();

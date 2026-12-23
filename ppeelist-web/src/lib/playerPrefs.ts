@@ -276,6 +276,9 @@ export function nearestPreviewFrame(frames: PreviewFrame[], targetSec: number): 
       bestDiff = diff;
     }
   }
+  // A single live snapshot captured on load must not masquerade as a thumbnail
+  // for unrelated timestamps across the rest of the timeline.
+  if (frames.length === 1 && bestDiff > 8) return null;
   return best;
 }
 

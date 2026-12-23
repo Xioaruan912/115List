@@ -90,6 +90,9 @@ describe("playerPrefs", () => {
     expect(nearestPreviewFrame(frames, 260)?.url).toBe("/b.jpg");
     expect(nearestPreviewFrame(frames, 50)?.url).toBe("/a.jpg");
     expect(nearestPreviewFrame([], 100)).toBeNull();
+    // Single live snapshot at t=0 only matches near t=0, not distant timestamps
+    expect(nearestPreviewFrame([{ at: 0, url: "/snap0.jpg" }], 4)?.url).toBe("/snap0.jpg");
+    expect(nearestPreviewFrame([{ at: 0, url: "/snap0.jpg" }], 25)).toBeNull();
 
     expect(swipeSeekSeconds(220, 0, false, 3600)).toBe(120);
     expect(swipeSeekSeconds(0, 220, true, 3600)).toBe(120);

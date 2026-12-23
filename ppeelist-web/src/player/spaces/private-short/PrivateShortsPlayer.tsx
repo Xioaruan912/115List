@@ -1588,7 +1588,7 @@ export function PrivateShortsPlayer({
 
         {/* Right-Side Action Rail + Explicit Up/Down Switchers */}
         {!cleanMode && (
-          <div style={phone?{left:left?12:"auto",right:left?"auto":12,bottom:"max(5rem,env(safe-area-inset-bottom))",maxHeight:"calc(100% - 10rem)",overflowY:"auto",gap:8}:undefined} className="absolute bottom-28 right-3 z-20 flex flex-col items-center gap-3 sm:bottom-24 sm:right-5">
+          <div style={phone?{left:left?12:"auto",right:left?"auto":12,bottom:landscape?"max(0.75rem,env(safe-area-inset-bottom))":"max(5rem,env(safe-area-inset-bottom))",maxHeight:landscape?"calc(100% - 4.25rem)":"calc(100% - 10rem)",overflowY:"auto",gap:landscape?4:8}:undefined} className={`absolute right-3 z-20 flex flex-col items-center sm:bottom-24 sm:right-5 ${landscape ? "bottom-3 gap-1.5" : "bottom-28 gap-3"}`}>
             {items.length > 1 && !landscape && !failed && (!phone || vh>vw) && (
               <div role="group" aria-label="切换短视频" className="flex flex-col gap-1.5 pb-1 sm:gap-2">
                 <button type="button" onClick={() => go(-1)} aria-label="上一条" title="上一条 (↑)"
@@ -1768,9 +1768,23 @@ export function PrivateShortsPlayer({
                 <PlaybackDiagnostics video={videoRef} clock={clock} quality={qualityLabel} prepared={prepared}
                   bitrate={isAutoQuality ? playInfo?.qualities?.find(q => qualityShortSide(q) === abrHeight)?.bandwidth : activeQuality?.bandwidth} />
                 {allowTouchBrightness && (
-                  <label className="flex min-h-10 items-center justify-between text-sm">左侧竖滑调节亮度
-                    <input className="size-5" type="checkbox" checked={sideGestures} onChange={e => {setSideGestures(e.target.checked);phone?.set({light:e.target.checked})}} />
-                  </label>
+                  <div className="flex min-h-10 items-center justify-between gap-3 text-sm">
+                    <span>左侧竖滑调节亮度</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={sideGestures}
+                      aria-label="左侧竖滑调节亮度"
+                      onClick={() => {
+                        const next = !sideGestures;
+                        setSideGestures(next);
+                        phone?.set({ light: next });
+                      }}
+                      className={`h-8 shrink-0 rounded-full px-3.5 text-[13px] transition-colors ${sideGestures ? "bg-accent font-medium text-accent-ink" : "bg-white/10 text-white/75 hover:bg-white/18"}`}
+                    >
+                      {sideGestures ? "已开启" : "关闭"}
+                    </button>
+                  </div>
                 )}
                 <div className="flex items-center justify-between gap-3">
                   <p className="text-[13px] text-white/65">{phone?"省流时仅加载当前视频，最高 720p":"只加载当前视频，限 ≤720p，不自动播放原画"}</p>

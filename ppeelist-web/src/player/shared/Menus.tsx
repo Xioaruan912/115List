@@ -267,6 +267,11 @@ export function ToolsMenuControl({
     || outroSecs > 0
     || audioTracks.some((t, i) => i > 0 && t.active);
 
+  const liveTime = () => {
+    const t = videoRef.current?.currentTime;
+    return typeof t === "number" && Number.isFinite(t) ? t : time;
+  };
+
   const toolsBody = (
     <>
       <PlaybackDiagnostics video={videoRef} clock={clock}
@@ -350,13 +355,17 @@ export function ToolsMenuControl({
           </span>
           <div className="flex items-center gap-1">
             {loopRange.a === null ? (
-              <button type="button" onClick={() => { onSetLoopRange({ a: Math.floor(time), b: null }); onNotice(`已设起点 A：${formatClock(time)}`); }}
+              <button type="button" onClick={() => {
+                const a = Math.round(liveTime() * 10) / 10;
+                onSetLoopRange({ a, b: null });
+                onNotice(`已设起点 A：${formatClock(a)}`);
+              }}
                 className="rounded-full bg-white/10 px-2.5 py-1 text-[11.5px] text-white/85 hover:bg-white/18">设 A 点</button>
             ) : loopRange.b === null ? (
               <>
                 <button type="button" onClick={() => {
-                  const b = Math.floor(time);
-                  if (b <= loopRange.a! + 1) { onNotice("B 点需要晚于 A 点"); return; }
+                  const b = Math.round(liveTime() * 10) / 10;
+                  if (b <= loopRange.a! + 0.6) { onNotice("B 点需要晚于 A 点"); return; }
                   onSetLoopRange({ a: loopRange.a, b });
                   onSeekTo(loopRange.a!);
                   onNotice(`A-B 循环已开启：${formatClock(loopRange.a!)} 至 ${formatClock(b)}`);
@@ -398,7 +407,7 @@ export function ToolsMenuControl({
             <button type="button" onClick={() => onUpdateIntroSecs(introSecs - 15)} className="flex-1 rounded-[9px] bg-white/8 py-1.5 text-[12px] hover:bg-white/15">-15s</button>
             <button type="button" onClick={() => onUpdateIntroSecs(introSecs + 15)} className="flex-1 rounded-[9px] bg-white/8 py-1.5 text-[12px] hover:bg-white/15">+15s</button>
             {time >= 15 && time <= 600 && (
-              <button type="button" onClick={() => onUpdateIntroSecs(Math.round(time))} className="flex-1 rounded-[9px] bg-accent/20 py-1.5 text-[12px] text-accent hover:bg-accent/30">设为当前</button>
+              <button type="button" onClick={() => onUpdateIntroSecs(Math.round(liveTime()))} className="flex-1 rounded-[9px] bg-accent/20 py-1.5 text-[12px] text-accent hover:bg-accent/30">设为当前</button>
             )}
           </div>
           {hasNext && (
@@ -416,7 +425,7 @@ export function ToolsMenuControl({
                 ))}
               </div>
               {duration - time >= 15 && duration - time <= 240 && (
-                <button type="button" onClick={() => onUpdateOutroSecs(Math.round(duration - time))}
+                <button type="button" onClick={() => onUpdateOutroSecs(Math.round(duration - liveTime()))}
                   className="mt-1.5 w-full rounded-[9px] bg-accent/20 py-1 text-[11.5px] text-accent hover:bg-accent/30">
                   设为当前剩余（{Math.round(duration - time)}s）
                 </button>

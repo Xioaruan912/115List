@@ -333,7 +333,7 @@ export function LockShield({ locked, lockHint, onFlash, onUnlock }: { locked: bo
   if (!locked) return null;
   return (
     <div
-      className="absolute inset-0 z-[6] flex items-end justify-center pb-12"
+      className="absolute inset-0 z-[6] flex items-center justify-center"
       onClick={e => {
         e.stopPropagation();
         onFlash();
@@ -343,9 +343,9 @@ export function LockShield({ locked, lockHint, onFlash, onUnlock }: { locked: bo
         {lockHint && (
           <motion.button type="button"
             onClick={e => { e.stopPropagation(); onUnlock(); }}
-            initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
-            className="inline-flex items-center gap-1.5 rounded-full bg-black/75 px-4 py-2 text-[13px] font-medium text-white backdrop-blur-md"
-            style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.16)" }}>
+            initial={{ opacity: 0, scale: 0.92 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }}
+            className="inline-flex items-center gap-1.5 rounded-full bg-black/78 px-4 py-2 text-[13px] font-medium text-white backdrop-blur-md"
+            style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.18), 0 16px 36px -12px rgb(0 0 0 / 0.75)" }}>
             <LockOpenIcon size={15} className="text-accent" />已锁定屏幕 · 点此解锁
           </motion.button>
         )}

@@ -1,5 +1,6 @@
 import { useRef, useEffect, type Dispatch, type SetStateAction } from "react";
 import { videoStoryboard, type CloudVideo, type VideoStoryboard } from "../api/fs";
+import { preloadLevel } from "../lib/playbackHealth";
 import type { PreviewFrame } from "../lib/playerPrefs";
 
 export function useScrubPreview(
@@ -99,7 +100,8 @@ export function useScrubPreview(
     };
 
     const generate = async () => {
-      const count = Math.min(8, Math.max(6, Math.ceil(duration)));
+      const maxCount = preloadLevel() === "light" ? 6 : 8;
+      const count = Math.min(maxCount, Math.max(4, Math.ceil(duration)));
       const cols = Math.min(4, count);
       const rows = Math.ceil(count / cols);
       const tileW = 240;
@@ -186,7 +188,7 @@ export function useScrubPreview(
       setActiveSpriteUrl(spriteUrl);
       setPreviewFrames(tiles.map((t) => ({ ...t, url: spriteUrl })));
     };
-    const start = window.setTimeout(() => void generate(), 1200);
+    const start = window.setTimeout(() => void generate(), 450);
     return () => {
       clearTimeout(start);
       cancelled = true;

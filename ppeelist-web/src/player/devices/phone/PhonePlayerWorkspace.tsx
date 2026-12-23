@@ -58,6 +58,7 @@ export function PhonePlayerWorkspace({
   };
 
   const toggleFullscreen = useCallback((): void => {
+    props.onUserActivity?.();
     const v = core.ref.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     if (toggleLandscapeOrPortrait()) return;
     if (document.fullscreenElement) { void document.exitFullscreen(); return; }
@@ -117,6 +118,7 @@ export function PhonePlayerWorkspace({
         url={core.localSub ? "" : (core.track ? core.urlOfTrack(core.track.name) : "")}
         localContent={core.localSub?.content}
         currentTime={core.time}
+        getLiveTime={() => core.ref.current?.currentTime ?? core.time}
         delay={core.subDelay}
         mobileSheet={isPortraitSheet}
         onSeek={core.seekTo}
@@ -290,6 +292,7 @@ export function PhonePlayerWorkspace({
         sleepMode={core.sleepMode}
         sleepRemain={core.sleepRemain}
         onBack={() => {
+          props.onUserActivity?.();
           if (cssLandscape && props.onClose) { props.onClose(); return; }
           if (cssLandscape) toggleLandscapeOrPortrait();
           else if (document.fullscreenElement) void document.exitFullscreen();

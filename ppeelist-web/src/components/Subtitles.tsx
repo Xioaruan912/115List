@@ -495,6 +495,7 @@ export function TranscriptDrawer({
   url,
   localContent,
   currentTime,
+  getLiveTime,
   delay,
   mobileSheet = false,
   onSeek,
@@ -508,6 +509,7 @@ export function TranscriptDrawer({
   url: string;
   localContent?: string;
   currentTime: number;
+  getLiveTime?: () => number;
   delay: number;
   mobileSheet?: boolean;
   onSeek: (targetSec: number) => void;
@@ -524,6 +526,7 @@ export function TranscriptDrawer({
       url={url}
       localContent={localContent}
       currentTime={currentTime}
+      getLiveTime={getLiveTime}
       delay={delay}
       mobileSheet={mobileSheet}
       onSeek={onSeek}
@@ -541,6 +544,7 @@ function TranscriptDrawerInner({
   url,
   localContent,
   currentTime,
+  getLiveTime,
   delay,
   mobileSheet = false,
   onSeek,
@@ -554,6 +558,7 @@ function TranscriptDrawerInner({
   url: string;
   localContent?: string;
   currentTime: number;
+  getLiveTime?: () => number;
   delay: number;
   mobileSheet?: boolean;
   onSeek: (targetSec: number) => void;
@@ -630,7 +635,7 @@ function TranscriptDrawerInner({
               </button>
             )}
           </div>
-          <p className="mt-0.5 truncate text-[12px] text-white/60">听到某句开口时点「对齐此刻」，自动校准时间轴</p>
+          <p className="mt-0.5 truncate text-[12px] text-white/60 [@container(max-height:480px)]:hidden">听到某句开口时点「对齐此刻」，自动校准时间轴</p>
         </div>
         <button
           type="button"
@@ -701,7 +706,8 @@ function TranscriptDrawerInner({
                   <button
                     type="button"
                     onClick={() => {
-                      const nextDelay = Math.round((currentTime - cue.start) * 10) / 10;
+                      const now = getLiveTime ? getLiveTime() : currentTime;
+                      const nextDelay = Math.round((now - cue.start) * 10) / 10;
                       onDelay(nextDelay, cue);
                     }}
                     title="将这句台词对齐到当前播放画面"
@@ -771,7 +777,7 @@ function TranscriptDrawerInner({
         <motion.div
           role="dialog"
           aria-label="台词时间轴"
-          className="absolute right-3 top-14 bottom-20 z-30 flex w-[min(360px,90vw)] flex-col overflow-hidden rounded-[16px] bg-[#121214]/90 backdrop-blur-xl"
+          className="absolute right-3 top-14 bottom-20 z-30 flex w-[min(360px,90vw)] flex-col overflow-hidden rounded-[16px] bg-[#121214]/90 backdrop-blur-xl [@container(max-height:480px)]:top-2 [@container(max-height:480px)]:bottom-14"
           style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12), var(--shadow-float)" }}
           initial={{ opacity: 0, x: 20, scale: 0.98 }}
           animate={{ opacity: 1, x: 0, scale: 1 }}

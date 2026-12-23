@@ -693,24 +693,20 @@ func PpeelistShortsThumb(c *gin.Context) {
 		}
 	}
 
-	// Strategy B: Direct signed URL ffmpeg frame capture (handles all 2MB-20MB short clips without 115 HLS)
+	// Strategy B: Direct signed URL or local disk path ffmpeg frame capture
 	if !captured {
-		if link, _, err := op.Link(ctx, storage, actual, model.LinkArgs{}); err == nil && link != nil && link.URL != "" {
-			ua, hdrs := streamUserAgentAndHeaders(link.Header, c.Request.Header)
+		if input, ua, hdrs, _, hasInput := resolveMediaFFmpegInput(ctx, storage, actual, c.ClientIP(), c.Request.Header); hasInput {
 			tmp := outPath + ".tmp.jpg"
 			for _, seek := range []string{"1", "0"} {
-				args := []string{"-hide_banner", "-loglevel", "error", "-y", "-rw_timeout", "10000000", "-user_agent", ua}
-				if hdrs != "" {
-					args = append(args, "-headers", hdrs)
-				}
-				args = append(args, "-ss", seek, "-i", link.URL, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", tmp)
+				args := appendFFmpegHTTPArgs([]string{"-hide_banner", "-loglevel", "error", "-y"}, input, ua, hdrs)
+				args = append(args, "-ss", seek, "-i", input, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", tmp)
 				cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 				if err := cmd.Run(); err == nil {
 					if info, statErr := os.Stat(tmp); statErr == nil && info.Size() > 0 {
 						if os.Rename(tmp, outPath) == nil {
 							captured = true
 							if it.Duration == 0 {
-								go probeShortDuration(it.Key, link.URL, ua, hdrs)
+								go probeShortDuration(it.Key, input, ua, hdrs)
 							}
 							break
 						}
@@ -734,14 +730,11 @@ func PpeelistShortsThumb(c *gin.Context) {
 	c.File(outPath)
 }
 
-func probeShortDuration(key, rawURL, ua, headers string) {
+func probeShortDuration(key, input, ua, headers string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	args := []string{"-v", "error", "-rw_timeout", "10000000", "-user_agent", ua}
-	if headers != "" {
-		args = append(args, "-headers", headers)
-	}
-	args = append(args, "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", rawURL)
+	args := appendFFmpegHTTPArgs([]string{"-v", "error"}, input, ua, headers)
+	args = append(args, "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", input)
 	out, err := exec.CommandContext(ctx, "ffprobe", args...).Output()
 	if err != nil {
 		return
@@ -1134,18 +1127,14 @@ func warmCaptureOneShort(ctx context.Context, it ppeelist.ShortItem, dir string)
 			}
 		}
 	}
-	link, _, err := op.Link(ctx, storage, actual, model.LinkArgs{})
-	if err != nil || link == nil || link.URL == "" {
+	input, ua, hdrs, _, hasInput := resolveMediaFFmpegInput(ctx, storage, actual, "", nil)
+	if !hasInput {
 		return false
 	}
-	ua, hdrs := streamUserAgentAndHeaders(link.Header, nil)
 	tmp := outPath + ".wtmp.jpg"
 	for _, seek := range []string{"1", "0"} {
-		args := []string{"-hide_banner", "-loglevel", "error", "-y", "-rw_timeout", "10000000", "-user_agent", ua}
-		if hdrs != "" {
-			args = append(args, "-headers", hdrs)
-		}
-		args = append(args, "-ss", seek, "-i", link.URL, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", tmp)
+		args := appendFFmpegHTTPArgs([]string{"-hide_banner", "-loglevel", "error", "-y"}, input, ua, hdrs)
+		args = append(args, "-ss", seek, "-i", input, "-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "5", tmp)
 		cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 		if err := cmd.Run(); err == nil {
 			if info, statErr := os.Stat(tmp); statErr == nil && info.Size() > 0 {
@@ -1156,7 +1145,7 @@ func warmCaptureOneShort(ctx context.Context, it ppeelist.ShortItem, dir string)
 						}
 					}
 					if it.Duration == 0 {
-						go probeShortDuration(it.Key, link.URL, ua, hdrs)
+						go probeShortDuration(it.Key, input, ua, hdrs)
 					}
 					return true
 				}

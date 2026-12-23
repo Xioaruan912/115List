@@ -416,12 +416,20 @@ func formatFFmpegHeaders(h http.Header) string {
 	return b.String()
 }
 
+func isRemoteMediaURL(raw string) bool {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	return strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://")
+}
+
 func probeDirectDuration(ctx context.Context, rawURL, ua, hdrStr string) (float64, error) {
 	pCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	args := []string{"-v", "error", "-rw_timeout", "10000000", "-user_agent", ua}
-	if hdrStr != "" {
-		args = append(args, "-headers", hdrStr)
+	args := []string{"-v", "error"}
+	if isRemoteMediaURL(rawURL) {
+		args = append(args, "-rw_timeout", "10000000", "-user_agent", ua)
+		if hdrStr != "" {
+			args = append(args, "-headers", hdrStr)
+		}
 	}
 	args = append(args, "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", rawURL)
 	out, err := exec.CommandContext(pCtx, "ffprobe", args...).Output()
@@ -462,9 +470,12 @@ func fetchDirectFrames(ctx context.Context, rawURL, ua, hdrStr string, times []f
 			}
 			fCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
-			args := []string{"-hide_banner", "-loglevel", "error", "-rw_timeout", "10000000", "-user_agent", ua}
-			if hdrStr != "" {
-				args = append(args, "-headers", hdrStr)
+			args := []string{"-hide_banner", "-loglevel", "error"}
+			if isRemoteMediaURL(rawURL) {
+				args = append(args, "-rw_timeout", "10000000", "-user_agent", ua)
+				if hdrStr != "" {
+					args = append(args, "-headers", hdrStr)
+				}
 			}
 			args = append(args,
 				"-ss", fmt.Sprintf("%.2f", ts),

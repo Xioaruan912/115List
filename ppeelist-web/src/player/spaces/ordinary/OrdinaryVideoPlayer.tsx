@@ -109,6 +109,7 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
       allowAutoRotatePhone: true,
       next,
       bookmarks,
+      onAddBookmarkKey: privateOrProtected ? undefined : onBookmarkAction,
       onBookmarkAction: privateOrProtected ? undefined : onBookmarkAction,
       sessionMeta,
       danmaku,
@@ -117,6 +118,12 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
         runtimeRef.current = rt;
       },
       onCloudInfoChange: setCloudInfo,
+      onDurationChange: dur => {
+        if (Number.isFinite(dur) && dur > 0) {
+          durationRef.current = dur;
+          danmaku.updateDuration(dur);
+        }
+      },
       readResumeAt: (p, dur) =>
         consumeOrdinarySeek(p)
         ?? consumeSeekTarget(p)

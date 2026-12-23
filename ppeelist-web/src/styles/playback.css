@@ -46,9 +46,17 @@
   .video-player .danmaku-sheet-box { display: none; }
 }
 @container (max-height: 480px) {
-  .video-player .transport-dock { padding-top: 24px; }
+  .video-player .transport-dock { padding-top: 20px; }
   .video-player .transport-line { padding-bottom: 2px; }
   .video-player .transport-play > button { width: 34px; height: 34px; }
+  .video-player :is(.transport-captions, .transport-tools, .transport-danmaku) {
+    bottom: 42px;
+    max-height: calc(100cqh - 68px);
+  }
+  .video-player .transport-captions button {
+    min-height: 34px;
+    padding-block: 4px;
+  }
 }
 @media(max-height:499px) {
   .transport-line { row-gap:0; }
