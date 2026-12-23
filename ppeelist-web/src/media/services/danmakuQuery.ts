@@ -22,7 +22,7 @@ export function buildDanmakuParams(params: DanmakuMatchParams): DanmakuMatchPara
 // Keep the real file path as the server-side match key. Sidecar-only sessions
 // must not perform remote matching, search or binding.
 export function remoteDanmaku(path: string, password: string, sensitive: boolean) {
-  if (sensitive || !path) return null;
+  if (sensitive || !path || !path.startsWith("/")) return null;
   return {
     match: (signal: AbortSignal, duration?: number) => danmakuApi.match(path, password, signal, duration),
     search: (query: string) => danmakuApi.search(path, password, query.trim()),

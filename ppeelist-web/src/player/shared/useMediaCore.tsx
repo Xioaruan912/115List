@@ -17,7 +17,7 @@ import {
 import { formatClock } from "../../lib/progress";
 import { decodeSubtitle, rememberSubtitleTrack, rememberedSubtitleTrack, setSubtitlesOff, shiftSubtitleContent, subtitlesOff, takePreferred, type SubtitleTrack } from "../../lib/subtitles";
 import type { AudioTrackOption, Phase, SleepMode, Source, SpaceAdapter, VideoPlayerProps } from "./types";
-import { releaseVideoAudioGraph } from "./videoAudioGraph";
+import { hasVideoAudioGraph, releaseVideoAudioGraph } from "./videoAudioGraph";
 
 export function buildScrubberSegments(
   core: { duration: number; suggestion: { intro: number; outro: number } | null; introSecs: number; outroSecs: number },
@@ -186,6 +186,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   }, [cloudInfo, space]);
   const [source, setSource] = useState<Source | null>(cloud ? null : { kind: "origin" });
   const [reloadKey, setReloadKey] = useState(0);
+  const [videoDomKey, setVideoDomKey] = useState(0);
   const [notice, setNotice] = useState("");
 
   const recovery = useRef<PlaybackRecovery>({
@@ -558,7 +559,16 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     r.restoring = false;
     r.attempted = false;
     r.queued = true;
-    if (nextSource.kind === "origin") setUrl(src);
+    if (nextSource.kind === "origin") {
+      setUrl(src);
+      // Once MediaElementAudioSourceNode has been bound during MSE/HLS playback,
+      // switching the same <video> element to a cross-origin redirect without CORS
+      // causes Web Audio taint protection to output silence. Remounting <video>
+      // closes the old AudioContext and restores native audio seamlessly.
+      if (hasVideoAudioGraph(ref.current)) {
+        setVideoDomKey(k => k + 1);
+      }
+    }
     setAbrHeight(0);
     setPhase("loading"); setWaiting(true); setStuck(false); setQualityMenu(false);
     setSource(nextSource);
@@ -639,7 +649,8 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
           if (v.canPlayType("application/vnd.apple.mpegurl")) { v.src = playlistUrl; v.load(); start(); } else showFailure();
           return;
         }
-        const hls = createOptimizedHls(Hls, "long");
+        const startPos = r.restoring && r.checkpoint?.time && r.checkpoint.time > 1 ? r.checkpoint.time : -1;
+        const hls = createOptimizedHls(Hls, "long", startPos);
         hlsRef.current = hls;
         const syncHlsAudio = () => {
           const list = hls.audioTracks ?? [];
@@ -691,7 +702,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
       }
     }
     return () => { cancelled = true; clearTimeout(retryTimer); };
-  }, [source, url, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [source, url, reloadKey, videoDomKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Next episode prewarm
   useEffect(() => {
@@ -1112,14 +1123,19 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     else setActive(v => !v);
   }, [onToggleChrome]);
 
+  const bindVideoRef = useCallback((node: HTMLVideoElement | null) => {
+    if (!node && ref.current) {
+      releaseVideoAudioGraph(ref.current);
+    }
+    ref.current = node;
+    setElement(node);
+  }, []);
+
   // Video element props builder so PC has NO brightness filter while iPad/Phone pass theirs
   const renderVideoElement = (brightnessFilter?: number): ReactNode => (
     <video
-      ref={node => {
-        if (!node && ref.current) releaseVideoAudioGraph(ref.current);
-        ref.current = node;
-        setElement(node);
-      }}
+      key={videoDomKey}
+      ref={bindVideoRef}
       {...{ "x-webkit-airplay": "allow" }}
       playsInline
       preload="metadata"

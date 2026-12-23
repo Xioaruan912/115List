@@ -322,6 +322,28 @@ describe("Device × Space workspace isolation", () => {
     expect(document.querySelector("[data-landscape='true']")).toBeNull();
   });
 
+  it("Phone share/inline player without onLandscapeChange skips CSS rotation and skips remote danmaku API on share paths", async () => {
+    stubDevice("phone");
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    render(
+      <VideoPlayer
+        path="share:sid123/demo.mp4"
+        src={playable}
+        fallback={playable}
+        thumb=""
+        onDownload={vi.fn()}
+        onCopy={vi.fn()}
+      />,
+    );
+    expect(document.querySelector("[data-landscape='true']")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "全屏" }));
+    // Without an outer rotation host, cssLandscape must stay off so touch axes are never inverted
+    expect(document.querySelector("[data-landscape='true']")).toBeNull();
+    // Share paths must never call authenticated /api/ppeelist/danmaku endpoints
+    const danmakuCalls = fetchSpy.mock.calls.filter(c => String(c[0]).includes("/danmaku"));
+    expect(danmakuCalls).toHaveLength(0);
+  });
+
   it("PrivateShortsPlayer hides brightness toggle on PC and shows it on Phone", () => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const item = {

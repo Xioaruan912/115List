@@ -31,12 +31,12 @@ export function usePcAudioBoost(core: MediaCore) {
   // Reset boost to 100% if stream switches to a cross-origin URL without CORS.
   useEffect(() => {
     const v = core.ref.current;
-    if (!v) return;
-    if (boost > 1 && isCrossOriginWithoutCors(v)) {
+    if (!v || boost <= 1) return;
+    if (isCrossOriginWithoutCors(v) || (core.source?.kind === "origin" && (/\/[dp]\//i.test(core.url)))) {
       setBoost(1);
       applyVideoAudioGraph(v, { boost: 1 });
     }
-  }, [core.url, core.ref, boost]);
+  }, [core.url, core.source, core.ref, boost]);
 
   const effectiveVolume = core.muted ? 0 : (core.volume < 1 ? core.volume : boost);
 

@@ -49,21 +49,37 @@ export function PcTransportBar({
   onToggleFullscreen: () => void;
 }) {
   const hoverTimersRef = useRef<{ quality: number; speed: number; volume: number }>({ quality: 0, speed: 0, volume: 0 });
+  const hoverOpenedAtRef = useRef<{ quality: number; speed: number }>({ quality: 0, speed: 0 });
   useEffect(() => () => {
     clearTimeout(hoverTimersRef.current.quality);
     clearTimeout(hoverTimersRef.current.speed);
     clearTimeout(hoverTimersRef.current.volume);
   }, []);
 
-  const openHoverMenu = (key: "quality" | "speed" | "volume", setter: (v: boolean) => void) => {
+  const openHoverMenu = (key: "quality" | "speed" | "volume", isOpen: boolean, setter: (v: boolean) => void) => {
     if (!allowHover) return;
     clearTimeout(hoverTimersRef.current[key]);
-    setter(true);
+    if (!isOpen) {
+      if (key === "quality" || key === "speed") {
+        hoverOpenedAtRef.current[key] = performance.now();
+      }
+      setter(true);
+    }
   };
   const closeHoverMenu = (key: "quality" | "speed" | "volume", setter: (v: boolean) => void) => {
     if (!allowHover) return;
     clearTimeout(hoverTimersRef.current[key]);
     hoverTimersRef.current[key] = window.setTimeout(() => setter(false), 140);
+  };
+  const toggleHoverableMenu = (key: "quality" | "speed", isOpen: boolean, setter: (v: boolean) => void) => {
+    if (allowHover && isOpen && performance.now() - hoverOpenedAtRef.current[key] < 650) {
+      core.closeAllMenus();
+      setter(true);
+      return;
+    }
+    const nextOpen = !isOpen;
+    core.closeAllMenus();
+    setter(nextOpen);
   };
 
   if (core.phase === "failed" || core.phase === "blocked" || core.locked) return null;
@@ -191,9 +207,9 @@ export function PcTransportBar({
             open={core.qualityMenu}
             mobileSheet={isNarrow}
             allowHover={allowHover}
-            onOpenHover={() => openHoverMenu("quality", core.setQualityMenu)}
+            onOpenHover={() => openHoverMenu("quality", core.qualityMenu, core.setQualityMenu)}
             onCloseHover={() => closeHoverMenu("quality", core.setQualityMenu)}
-            onToggleOpen={() => { const nextOpen = !core.qualityMenu; core.closeAllMenus(); core.setQualityMenu(nextOpen); }}
+            onToggleOpen={() => toggleHoverableMenu("quality", core.qualityMenu, core.setQualityMenu)}
             onClose={() => core.setQualityMenu(false)}
             onSwitchTo={nextSrc => core.switchTo(nextSrc)}
             bestCloudFn={bestCloud}
@@ -204,9 +220,9 @@ export function PcTransportBar({
             open={core.speedMenu}
             mobileSheet={isNarrow}
             allowHover={allowHover}
-            onOpenHover={() => openHoverMenu("speed", core.setSpeedMenu)}
+            onOpenHover={() => openHoverMenu("speed", core.speedMenu, core.setSpeedMenu)}
             onCloseHover={() => closeHoverMenu("speed", core.setSpeedMenu)}
-            onToggleOpen={() => { const nextOpen = !core.speedMenu; core.closeAllMenus(); core.setSpeedMenu(nextOpen); }}
+            onToggleOpen={() => toggleHoverableMenu("speed", core.speedMenu, core.setSpeedMenu)}
             onClose={() => core.setSpeedMenu(false)}
             onApplySpeed={core.applySpeed}
           />
@@ -250,7 +266,7 @@ export function PcTransportBar({
           />
 
           <div className="relative flex items-center max-sm:hidden"
-            onMouseEnter={() => openHoverMenu("volume", core.setVolumeMenu)}
+            onMouseEnter={() => openHoverMenu("volume", core.volumeMenu, core.setVolumeMenu)}
             onMouseLeave={() => closeHoverMenu("volume", core.setVolumeMenu)}>
             <IconButton label={core.muted ? "取消静音" : "静音"} active={effectiveVolume > 1} onClick={onTogglePcMute}>
               <VolumeIcon size={19} className={effectiveVolume > 1 ? "text-accent" : undefined} />

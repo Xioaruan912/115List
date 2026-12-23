@@ -438,4 +438,109 @@ describe("PC player features (Tiers 1-3)", () => {
     unmount();
     expect(closeSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("remounts untainted video on HLS-to-origin switch after audio boost, dismisses stats on Escape, and preserves speed in MiniVideoPlayer", async () => {
+    const closeSpy = vi.fn().mockResolvedValue(undefined);
+    class MockAudioContext {
+      state = "running";
+      destination = {};
+      resume = vi.fn().mockResolvedValue(undefined);
+      close = closeSpy;
+      createMediaElementSource = vi.fn().mockReturnValue({ connect: vi.fn(), disconnect: vi.fn() });
+      createGain = vi.fn().mockReturnValue({ gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() });
+      createDynamicsCompressor = vi.fn().mockReturnValue({
+        threshold: { value: 0 },
+        knee: { value: 0 },
+        ratio: { value: 0 },
+        attack: { value: 0 },
+        release: { value: 0 },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      });
+    }
+    vi.stubGlobal("AudioContext", MockAudioContext);
+
+    const parentEscape = vi.fn();
+    window.addEventListener("keydown", parentEscape);
+    try {
+      render(
+        <>
+          <VideoPlayer
+            path="/tv/ep01.mp4"
+            src="/d/115/ep01.mp4"
+            fallback="/p/115/ep01.mp4"
+            thumb=""
+            cloud={async () => ({
+              ticket: "tk-hls",
+              qualities: [{ id: "HD", name: "1080P", width: 1920, height: 1080, bandwidth: 2500000 }],
+            })}
+            onMinimize={state => {
+              useMiniVideo.getState().start({
+                dir: "/tv",
+                name: "ep01.mp4",
+                path: "/tv/ep01.mp4",
+                title: "ep01",
+                src: "/d/115/ep01.mp4",
+                fallback: "/d/115/ep01.mp4",
+                thumb: "",
+                password: "",
+                cloudCapable: false,
+                ...state,
+              });
+            }}
+            onDownload={vi.fn()}
+            onCopy={vi.fn()}
+          />
+          <MiniVideoPlayer />
+        </>,
+      );
+
+      // Wait for cloud lookup so quality menu is populated
+      const firstVideo = document.querySelector("video")!;
+      await waitFor(() => expect(screen.queryByRole("button", { name: "清晰度" })).not.toBeNull());
+      Object.defineProperty(firstVideo, "currentSrc", { configurable: true, value: "blob:http://localhost/mse-1" });
+      fireEvent.loadedMetadata(firstVideo);
+
+      // Boost volume past 100% while on MSE/HLS blob
+      const playerRoot = document.querySelector(".video-player") as HTMLElement;
+      fireEvent.wheel(playerRoot, { deltaY: -100 });
+      expect(await screen.findByText("105%")).toBeDefined();
+
+      // Re-renders from timeupdate and overlays must NEVER close the active AudioContext!
+      fireEvent.timeUpdate(firstVideo);
+      expect(closeSpy).toHaveBeenCalledTimes(0);
+
+      // Open stats via context menu and dismiss with Escape without reaching parent window listener
+      const stage = screen.getByTestId("pc-stage");
+      fireEvent.contextMenu(stage, { clientX: 200, clientY: 160 });
+      fireEvent.click(await screen.findByRole("menuitem", { name: /统计信息/ }));
+      expect(await screen.findByText("播放线路")).toBeDefined();
+      parentEscape.mockClear();
+      fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByText("播放线路")).toBeNull());
+      expect(parentEscape).not.toHaveBeenCalled();
+      expect(closeSpy).toHaveBeenCalledTimes(0);
+
+      // Switch quality to cross-origin 原画 (/d/115/ep01.mp4): simulate real mouseEnter followed immediately by click so hover+click stays open
+      const qualityBtn = screen.getByRole("button", { name: "清晰度" });
+      fireEvent.mouseEnter(qualityBtn.parentElement!);
+      fireEvent.click(qualityBtn);
+      fireEvent.click(await screen.findByRole("button", { name: /原画/ }));
+      await waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(1));
+      const secondVideo = document.querySelector(".video-player video") as HTMLVideoElement;
+      expect(secondVideo).not.toBe(firstVideo);
+
+      // Set 1.5x speed and minimize to MiniVideoPlayer -> speed must remain 1.5x after metadata load
+      fireEvent.keyDown(window, { key: "]" });
+      fireEvent.keyDown(window, { key: "]" });
+      fireEvent.click(screen.getByRole("button", { name: "小窗播放" }));
+      const miniEl = await screen.findByTestId("mini-video-player");
+      const miniVideo = miniEl.querySelector("video") as HTMLVideoElement;
+      fireEvent.loadedMetadata(miniVideo);
+      expect(miniVideo.playbackRate).toBe(1.5);
+      useMiniVideo.getState().stop();
+    } finally {
+      window.removeEventListener("keydown", parentEscape);
+    }
+  });
 });

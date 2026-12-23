@@ -106,6 +106,10 @@ export function applyVideoAudioGraph(
   return true;
 }
 
+export function hasVideoAudioGraph(v: HTMLVideoElement | null): boolean {
+  return !!v && audioGraphs.has(v);
+}
+
 export function syncVideoScreamLimiter(v: HTMLVideoElement | null, active: boolean): boolean {
   if (!v) return false;
   return applyVideoAudioGraph(v, { screamLimiter: active });

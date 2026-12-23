@@ -21,6 +21,8 @@ export function useKeyboardShortcuts(
     onResetHoverTimers?: () => void;
     shortcutsOpen?: boolean;
     onToggleShortcuts?: () => void;
+    statsOpen?: boolean;
+    onCloseStats?: () => void;
     contextMenuOpen?: boolean;
     onCloseContextMenu?: () => void;
     onStepFrame?: (dir: -1 | 1) => void;
@@ -84,6 +86,11 @@ export function useKeyboardShortcuts(
       if (key === "escape" && (c.speedMenu || c.qualityMenu || c.subMenu || c.danmakuMenu || c.toolsMenu || c.volumeMenu || c.transcriptOpen)) {
         handled();
         c.closeAllMenus();
+        return;
+      }
+      if (opts.statsOpen && key === "escape") {
+        handled();
+        opts.onCloseStats?.();
         return;
       }
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;

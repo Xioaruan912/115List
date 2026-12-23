@@ -25,11 +25,12 @@ export function getCachedHls(): typeof Hls | null {
   return cachedHls;
 }
 
-export function createOptimizedHls(HlsCtor: typeof Hls, kind: "short" | "long"): Hls {
+export function createOptimizedHls(HlsCtor: typeof Hls, kind: "short" | "long", startPosition = -1): Hls {
   const limited = preloadLevel() !== "full";
   const downlink = connectionHints()?.downlink;
   const estimate = downlink && downlink > 0 ? Math.max(350_000, Math.min(4_500_000, downlink * 750_000)) : 4_500_000;
   return new HlsCtor({
+    startPosition: startPosition > 0 ? startPosition : -1,
     startFragPrefetch: true,
     capLevelToPlayerSize: true,
     maxBufferLength: kind === "short" ? 45 : 60,

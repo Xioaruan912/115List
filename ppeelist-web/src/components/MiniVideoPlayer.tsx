@@ -87,11 +87,13 @@ export function MiniVideoPlayer() {
       v.addEventListener("loadedmetadata", seekOnce);
     };
 
+    const targetSpeed = item.speed || 1;
     savedAtRef.current = item.startTime;
     setMuted(item.muted);
     v.muted = item.muted;
     v.volume = Math.min(1, Math.max(0, item.volume));
-    v.playbackRate = item.speed || 1;
+    v.defaultPlaybackRate = targetSpeed;
+    v.playbackRate = targetSpeed;
     setTime(item.startTime);
 
     const attachDirect = (url: string) => {
@@ -100,6 +102,8 @@ export function MiniVideoPlayer() {
       hlsRef.current = null;
       registerSeekOnce();
       v.src = url;
+      v.defaultPlaybackRate = targetSpeed;
+      v.playbackRate = targetSpeed;
       void v.play().catch(() => setPlaying(false));
     };
 
@@ -114,7 +118,7 @@ export function MiniVideoPlayer() {
         return;
       }
       hlsRef.current?.destroy();
-      const instance = createOptimizedHls(HlsCtor, "long");
+      const instance = createOptimizedHls(HlsCtor, "long", item.startTime > 1 ? item.startTime : -1);
       instance.on(HlsCtor.Events.ERROR, (_ev, data) => {
         if (cancelled || !data.fatal) return;
         if (!fellBack) {
@@ -218,7 +222,10 @@ export function MiniVideoPlayer() {
             poster={item.thumb || undefined}
             className="size-full cursor-pointer object-contain"
             onClick={togglePlay}
-            onPlay={() => setPlaying(true)}
+            onPlay={e => {
+              e.currentTarget.playbackRate = item.speed || 1;
+              setPlaying(true);
+            }}
             onPause={() => {
               setPlaying(false);
               flushCurrentProgress();
@@ -227,7 +234,10 @@ export function MiniVideoPlayer() {
               setPlaying(false);
               flushCurrentProgress();
             }}
-            onLoadedMetadata={e => setDuration(e.currentTarget.duration || 0)}
+            onLoadedMetadata={e => {
+              e.currentTarget.playbackRate = item.speed || 1;
+              setDuration(e.currentTarget.duration || 0);
+            }}
             onDurationChange={e => setDuration(e.currentTarget.duration || 0)}
             onTimeUpdate={e => {
               const cur = e.currentTarget.currentTime;

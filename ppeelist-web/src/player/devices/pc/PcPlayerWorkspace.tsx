@@ -97,6 +97,8 @@ export function PcPlayerWorkspace({
     onToggleWebFullscreen: props.onToggleWebFullscreen,
     shortcutsOpen,
     onToggleShortcuts: () => setShortcutsOpen(v => !v),
+    statsOpen,
+    onCloseStats: () => setStatsOpen(false),
     contextMenuOpen: !!contextMenu,
     onCloseContextMenu: () => setContextMenu(null),
     onStepFrame: stepFrame,

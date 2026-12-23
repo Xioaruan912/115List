@@ -2,6 +2,7 @@ import { ArrowLeftIcon, CaretRightIcon, DownloadSimpleIcon, LinkBreakIcon, LockK
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, LayoutGroup, motion, useAnimate } from "motion/react";
 import { lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import { Link, useLocation, useSearch } from "wouter";
 import { cloudVideoInShare } from "../api/fs";
 import { shareFileUrl, shareSubtitleUrl, visit } from "../api/share";
@@ -169,23 +170,32 @@ function ShareVideo({ obj, url, share, online, onSearchSubtitles }: {
 function Lightbox({ obj, url, share, online, onSearchSubtitles, onClose }: { obj: Obj; url: string; share: { sid: string; code: string; path: string }; online: OnlineSub[]; onSearchSubtitles?: () => void; onClose: () => void }) {
   const kind = kindOf(obj);
   useEffect(() => {
-    const onKey = (event: KeyboardEvent): void => { if (event.key === "Escape") onClose(); };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === "Escape" && !event.defaultPrevented) onClose();
+    };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
   }, [onClose]);
-  return (
-    <div className="fixed inset-0 z-60 grid place-items-center p-3 sm:p-10">
+  return createPortal(
+    <div className="fixed inset-0 z-60 flex flex-col items-center justify-center p-3 sm:p-8">
       <motion.div className="absolute inset-0 bg-black/85 backdrop-blur-xl" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} />
-      <motion.div layoutId={`share-${obj.name}`} className="relative max-h-full w-full max-w-5xl overflow-hidden rounded-[18px] bg-black" transition={spring.soft}>
-        {kind === "image" && <img src={url} alt={obj.name} referrerPolicy="no-referrer" className="mx-auto max-h-[80dvh] object-contain" />}
-        {kind === "video" && <div className="relative aspect-video max-h-[80dvh] w-full"><ShareVideo obj={obj} url={url} share={share} online={online} onSearchSubtitles={onSearchSubtitles} /></div>}
+      <motion.div
+        className="relative max-h-[calc(100dvh-5.5rem)] w-full max-w-5xl overflow-hidden rounded-[18px] bg-black"
+        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        exit={{ opacity: 0, scale: 0.97, y: 8 }}
+        transition={spring.snappy}
+      >
+        {kind === "image" && <img src={url} alt={obj.name} referrerPolicy="no-referrer" className="mx-auto max-h-[78dvh] object-contain" />}
+        {kind === "video" && <div className="relative aspect-video max-h-[78dvh] w-full"><ShareVideo obj={obj} url={url} share={share} online={online} onSearchSubtitles={onSearchSubtitles} /></div>}
         {kind === "audio" && <div className="p-8"><p className="mb-4 truncate text-white">{obj.name}</p><audio src={url} controls autoPlay className="w-full" /></div>}
       </motion.div>
-      <motion.div className="relative mt-3 flex items-center gap-2" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0, transition: { delay: 0.15 } }} exit={{ opacity: 0 }}>
+      <motion.div className="relative mt-3 flex shrink-0 items-center gap-2" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0, transition: { delay: 0.1 } }} exit={{ opacity: 0 }}>
         <a className="btn btn-primary" href={url} download={obj.name}><DownloadSimpleIcon size={16} />下载</a>
         <button className="btn btn-ghost text-white" onClick={onClose}><XIcon size={16} />关闭</button>
       </motion.div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

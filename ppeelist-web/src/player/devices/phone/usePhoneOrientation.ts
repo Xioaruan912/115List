@@ -13,19 +13,21 @@ export function usePhoneOrientation({
   onManualPortraitChange?: (manualPortrait: boolean) => void;
   onFullscreenSync: (on: boolean) => void;
 }) {
+  const canRotateCss = Boolean(onLandscapeChange);
   const manualPortraitRef = useRef(false);
   const [cssLandscape, setCssLandscape] = useState(() =>
-    Boolean(defaultLandscape && typeof window !== "undefined" && window.innerHeight > window.innerWidth),
+    Boolean(canRotateCss && defaultLandscape && typeof window !== "undefined" && window.innerHeight > window.innerWidth),
   );
   const cssLandscapeRef = useRef(cssLandscape);
   cssLandscapeRef.current = cssLandscape;
 
   const setRotatedLandscape = useCallback((on: boolean): void => {
+    if (on && !canRotateCss) return;
     cssLandscapeRef.current = on;
     setCssLandscape(on);
     onFullscreenSync(on);
     onLandscapeChange?.(on);
-  }, [onFullscreenSync, onLandscapeChange]);
+  }, [canRotateCss, onFullscreenSync, onLandscapeChange]);
 
   useLayoutEffect(() => {
     if (cssLandscape) {
@@ -36,8 +38,8 @@ export function usePhoneOrientation({
 
   useEffect(() => {
     const syncOrientation = (): void => {
-      if (!defaultLandscape || isVerticalVideo) {
-        if (isVerticalVideo && cssLandscapeRef.current) setRotatedLandscape(false);
+      if (!canRotateCss || !defaultLandscape || isVerticalVideo) {
+        if ((isVerticalVideo || !canRotateCss) && cssLandscapeRef.current) setRotatedLandscape(false);
         return;
       }
       const portraitNow = window.innerHeight > window.innerWidth;
@@ -55,11 +57,12 @@ export function usePhoneOrientation({
       window.removeEventListener("resize", syncOrientation);
       window.removeEventListener("orientationchange", syncOrientation);
     };
-  }, [defaultLandscape, isVerticalVideo, setRotatedLandscape]);
+  }, [canRotateCss, defaultLandscape, isVerticalVideo, setRotatedLandscape]);
 
   useEffect(() => () => { onLandscapeChange?.(false); }, [onLandscapeChange]);
 
   const toggleLandscapeOrPortrait = useCallback(() => {
+    if (!canRotateCss) return false;
     if (cssLandscapeRef.current) {
       manualPortraitRef.current = true;
       onManualPortraitChange?.(true);
