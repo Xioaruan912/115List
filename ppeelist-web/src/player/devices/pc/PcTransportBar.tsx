@@ -1,4 +1,4 @@
-import { useRef, type CSSProperties } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import {
   AppWindowIcon, ArrowClockwiseIcon, ArrowCounterClockwiseIcon, BookmarkSimpleIcon, CornersInIcon, CornersOutIcon, FrameCornersIcon, KeyboardIcon, MoonIcon, PauseIcon, PictureInPictureIcon, PlayIcon, ScreencastIcon, SkipForwardIcon, SpeakerHighIcon, SpeakerLowIcon, SpeakerSlashIcon,
 } from "@phosphor-icons/react";
@@ -11,7 +11,7 @@ import { formatClock } from "../../../lib/progress";
 import { QualityMenuControl, SpeedMenuControl, ToolsMenuControl } from "../../shared/Menus";
 import { IconButton } from "../../shared/Overlays";
 import type { MediaCore } from "../../shared/useMediaCore";
-import { bestCloud } from "../../shared/useMediaCore";
+import { bestCloud, buildScrubberSegments } from "../../shared/useMediaCore";
 import type { SpaceAdapter, VideoPlayerProps } from "../../shared/types";
 
 /**
@@ -49,6 +49,11 @@ export function PcTransportBar({
   onToggleFullscreen: () => void;
 }) {
   const hoverTimersRef = useRef<{ quality: number; speed: number; volume: number }>({ quality: 0, speed: 0, volume: 0 });
+  useEffect(() => () => {
+    clearTimeout(hoverTimersRef.current.quality);
+    clearTimeout(hoverTimersRef.current.speed);
+    clearTimeout(hoverTimersRef.current.volume);
+  }, []);
 
   const openHoverMenu = (key: "quality" | "speed" | "volume", setter: (v: boolean) => void) => {
     if (!allowHover) return;
@@ -64,19 +69,7 @@ export function PcTransportBar({
   if (core.phase === "failed" || core.phase === "blocked" || core.locked) return null;
 
   const VolumeIcon = core.muted || effectiveVolume === 0 ? SpeakerSlashIcon : effectiveVolume < 0.5 ? SpeakerLowIcon : SpeakerHighIcon;
-  const segments: Array<{ at: number; label: string }> = [];
-  if (core.duration > 180) {
-    const isSeries = !!space.next || (props.playlist && props.playlist.items.length > 1);
-    const introAt = core.suggestion?.intro || core.introSecs;
-    if (isSeries && introAt > 0 && introAt < core.duration * 0.45) {
-      segments.push({ at: introAt, label: "片头结束" });
-    }
-    const outroLen = core.suggestion?.outro || core.outroSecs;
-    const outroAt = outroLen > 0 ? core.duration - outroLen : 0;
-    if (outroAt > 60 && outroAt < core.duration - 5) {
-      segments.push({ at: outroAt, label: "片尾" });
-    }
-  }
+  const segments = buildScrubberSegments(core, space, props);
 
   return (
     <motion.div

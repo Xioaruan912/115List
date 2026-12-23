@@ -17,6 +17,28 @@ import {
 import { formatClock } from "../../lib/progress";
 import { decodeSubtitle, rememberSubtitleTrack, rememberedSubtitleTrack, setSubtitlesOff, shiftSubtitleContent, subtitlesOff, takePreferred, type SubtitleTrack } from "../../lib/subtitles";
 import type { AudioTrackOption, Phase, SleepMode, Source, SpaceAdapter, VideoPlayerProps } from "./types";
+import { releaseVideoAudioGraph } from "./videoAudioGraph";
+
+export function buildScrubberSegments(
+  core: { duration: number; suggestion: { intro: number; outro: number } | null; introSecs: number; outroSecs: number },
+  space: { next?: unknown },
+  props: { playlist?: { items: unknown[] } },
+): Array<{ at: number; label: string }> {
+  const segments: Array<{ at: number; label: string }> = [];
+  if (core.duration > 180) {
+    const isSeries = !!space.next || (props.playlist && props.playlist.items.length > 1);
+    const introAt = core.suggestion?.intro || core.introSecs;
+    if (isSeries && introAt > 0 && introAt < core.duration * 0.45) {
+      segments.push({ at: introAt, label: "片头结束" });
+    }
+    const outroLen = core.suggestion?.outro || core.outroSecs;
+    const outroAt = outroLen > 0 ? core.duration - outroLen : 0;
+    if (outroAt > 60 && outroAt < core.duration - 5) {
+      segments.push({ at: outroAt, label: "片尾" });
+    }
+  }
+  return segments;
+}
 
 export function computeHighEnergyDuckFactor(
   active: boolean,
@@ -417,7 +439,10 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     const timer = window.setTimeout(() => setNotice(""), 4000);
     return () => clearTimeout(timer);
   }, [notice]);
-  useEffect(() => () => hlsRef.current?.destroy(), []);
+  useEffect(() => () => {
+    hlsRef.current?.destroy();
+    releaseVideoAudioGraph(ref.current);
+  }, []);
 
   const applySpeed = useCallback((nextSpeed: number) => {
     setSpeed(nextSpeed);

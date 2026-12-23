@@ -10,7 +10,7 @@ import { formatClock } from "../../../lib/progress";
 import { QualityMenuControl, SpeedMenuControl, ToolsMenuControl } from "../../shared/Menus";
 import { IconButton } from "../../shared/Overlays";
 import type { MediaCore } from "../../shared/useMediaCore";
-import { bestCloud } from "../../shared/useMediaCore";
+import { bestCloud, buildScrubberSegments } from "../../shared/useMediaCore";
 import type { TouchBrightnessController } from "../../shared/useTouchBrightness";
 import type { SpaceAdapter, VideoPlayerProps } from "../../shared/types";
 
@@ -44,6 +44,7 @@ export function PhoneTransportBar({
   if (core.phase === "failed" || core.phase === "blocked" || core.locked) return null;
 
   const isFullscreenActive = core.fullscreen || !!props.webFullscreen;
+  const segments = buildScrubberSegments(core, space, props);
 
   return (
     <motion.div
@@ -76,6 +77,7 @@ export function PhoneTransportBar({
           duration={core.duration}
           buffered={core.buffered}
           bookmarks={space.bookmarks}
+          segments={segments}
           previewFrames={core.previewFrames}
           heatmap={space.danmaku?.enabled ? space.danmaku.heatmap : null}
           highEnergy={space.danmaku?.highEnergy}

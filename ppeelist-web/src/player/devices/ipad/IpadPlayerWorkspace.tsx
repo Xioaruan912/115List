@@ -32,29 +32,18 @@ export function IpadPlayerWorkspace({
   const toggleFullscreen = useCallback((): void => {
     const v = core.ref.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     if (document.fullscreenElement) { void document.exitFullscreen(); return; }
-    const isStandalonePWA = typeof navigator !== "undefined" && (
-      (navigator as Navigator & { standalone?: boolean }).standalone === true
-      || (typeof matchMedia === "function" && matchMedia("(display-mode: standalone)").matches)
-    );
-    if (isStandalonePWA && props.onToggleWebFullscreen) {
-      props.onToggleWebFullscreen();
-      return;
-    }
-    if (!props.webFullscreen && props.onToggleWebFullscreen) {
+    if (props.onToggleWebFullscreen) {
       props.onToggleWebFullscreen();
       return;
     }
     if (core.root.current?.requestFullscreen) {
       void core.root.current.requestFullscreen().catch(() => {
-        if (props.onToggleWebFullscreen) props.onToggleWebFullscreen();
-        else v?.webkitEnterFullscreen?.();
+        v?.webkitEnterFullscreen?.();
       });
-    } else if (props.onToggleWebFullscreen) {
-      props.onToggleWebFullscreen();
     } else {
       v?.webkitEnterFullscreen?.();
     }
-  }, [core.ref, core.root, props.onToggleWebFullscreen, props.webFullscreen]);
+  }, [core.ref, core.root, props.onToggleWebFullscreen]);
 
   useKeyboardShortcuts(core, space, {
     toggleFullscreen,

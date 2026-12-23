@@ -104,7 +104,7 @@ export function MiniVideoPlayer() {
     };
 
     const attachHls = async (url: string) => {
-      if (v.canPlayType("application/vnd.apple.mpegurl")) {
+      if (v.canPlayType("application/vnd.apple.mpegurl") !== "" && /Apple/.test(navigator.vendor)) {
         attachDirect(url);
         return;
       }
@@ -280,8 +280,17 @@ export function MiniVideoPlayer() {
                 if (!v || !duration) return;
                 const rect = e.currentTarget.getBoundingClientRect();
                 const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-                v.currentTime = frac * duration;
+                const maxPos = duration > 0.2 ? duration - 0.1 : duration;
+                v.currentTime = Math.min(maxPos, frac * duration);
                 setTime(v.currentTime);
+              }}
+              onKeyDown={e => {
+                const v = videoRef.current;
+                if (!v || !duration) return;
+                if (e.key === "ArrowLeft") { e.preventDefault(); seekBy(-5); }
+                else if (e.key === "ArrowRight") { e.preventDefault(); seekBy(5); }
+                else if (e.key === "Home") { e.preventDefault(); v.currentTime = 0; setTime(0); }
+                else if (e.key === "End") { e.preventDefault(); const t = Math.max(0, duration - 0.2); v.currentTime = t; setTime(t); }
               }}
               className="pointer-events-auto mb-1.5 flex h-3 cursor-pointer items-center"
             >

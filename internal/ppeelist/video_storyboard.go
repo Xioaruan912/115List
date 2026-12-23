@@ -419,7 +419,7 @@ func formatFFmpegHeaders(h http.Header) string {
 func probeDirectDuration(ctx context.Context, rawURL, ua, hdrStr string) (float64, error) {
 	pCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	args := []string{"-v", "error", "-user_agent", ua}
+	args := []string{"-v", "error", "-rw_timeout", "10000000", "-user_agent", ua}
 	if hdrStr != "" {
 		args = append(args, "-headers", hdrStr)
 	}
@@ -462,7 +462,7 @@ func fetchDirectFrames(ctx context.Context, rawURL, ua, hdrStr string, times []f
 			}
 			fCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cancel()
-			args := []string{"-hide_banner", "-loglevel", "error", "-user_agent", ua}
+			args := []string{"-hide_banner", "-loglevel", "error", "-rw_timeout", "10000000", "-user_agent", ua}
 			if hdrStr != "" {
 				args = append(args, "-headers", hdrStr)
 			}
@@ -730,5 +730,11 @@ func writeSpriteMeta(
 	if err := os.WriteFile(tmpMeta, raw, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmpMeta, filepath.Join(outDir, "meta.json"))
+	if err := os.Rename(tmpMeta, filepath.Join(outDir, "meta.json")); err != nil {
+		return err
+	}
+	if !partial && spriteFile == "sprite.jpg" {
+		_ = os.Remove(filepath.Join(outDir, "sprite_coarse.jpg"))
+	}
+	return nil
 }

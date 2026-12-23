@@ -206,7 +206,7 @@ function IsoDiscView({ obj, dir, src, preferredExt, onPickExt, onFindMkv }: {
   onPickExt: (label: string) => void;
   onFindMkv?: (query: string) => void;
 }) {
-  const players = sortExternalPlayers(externalPlayers(absolute(src)), preferredExt);
+  const players = sortExternalPlayers(externalPlayers(absolute(src), undefined, obj.name.replace(/\.[^.]+$/, "")), preferredExt);
   return (
     <div className="absolute inset-0 flex flex-col items-center justify-center gap-5 overflow-y-auto rounded-[22px] bg-raised p-6 text-center hairline sm:p-8">
       <motion.span initial={{ rotate: -18, scale: 0.7 }} animate={{ rotate: 0, scale: 1 }} transition={spring.pop}
@@ -557,17 +557,19 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
       if (event.defaultPrevented || ui.viewer !== session || ui.dialog || ui.palette || ui.menu || more.open || extMenu.open) return;
       if (event.key === "Escape") {
         event.preventDefault();
+        if (playerLocked) return;
         if (osFullscreen || document.fullscreenElement) return;
         if (effectiveWebFullscreen) { toggleWebFullscreen(); return; }
         close();
       }
       else if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
+      else if (kind === "video") return;
       else if (event.key === "ArrowRight" && !(event.target instanceof HTMLMediaElement)) go(1);
       else if (event.key === "ArrowLeft" && !(event.target instanceof HTMLMediaElement)) go(-1);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [present, session, close, go, more.open, extMenu.open, webFullscreen]);
+  }, [present, session, close, go, more.open, extMenu.open, effectiveWebFullscreen, toggleWebFullscreen, osFullscreen, kind, playerLocked]);
 
   // Hide the chrome after a few idle seconds on media.
   const chromeTimer = useRef(0);
@@ -705,6 +707,8 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
   const path = join(dir, obj.name);
   const src = downloadUrl(path, obj);
   const fallback = proxyUrl(path, obj);
+  const externalTitle = obj.name.replace(/\.[^.]+$/, "");
+  const externalSubUrl = subtitles?.tracks[0] ? absolute(subtitles.urlOf(subtitles.tracks[0].name)) : undefined;
   const setAspect = (value: number): void => {
     if (Number.isFinite(value) && value > 0 && Math.abs((aspects[obj.name] ?? 0) - value) > 0.01) setAspects(state => ({ ...state, [obj.name]: value }));
   };
@@ -886,7 +890,7 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
           </button>
         )}
         {(kind === "video" || isIso) && (() => {
-          const sortedPlayers = sortExternalPlayers(externalPlayers(absolute(src)), preferredExt);
+          const sortedPlayers = sortExternalPlayers(externalPlayers(absolute(src), externalSubUrl, externalTitle), preferredExt);
           const primary = preferredExt ? sortedPlayers.find(p => p.label === preferredExt) : undefined;
           return (
             <div className="flex shrink-0 items-center">
@@ -954,7 +958,7 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
 
       <Menu open={extMenu.open} tone={darkStage ? "dark" : "theme"} x={extMenu.x} y={extMenu.y} onClose={() => setExtMenu(s => ({ ...s, open: false }))} entries={[
         { heading: `已识别 ${detectClientOS().label} 播放器` },
-        ...sortExternalPlayers(externalPlayers(absolute(src)), preferredExt).map(p => ({
+        ...sortExternalPlayers(externalPlayers(absolute(src), externalSubUrl, externalTitle), preferredExt).map(p => ({
           label: p.label === preferredExt ? `${p.label}（常用）` : p.label,
           icon: <MonitorPlayIcon size={15} />,
           run: () => {

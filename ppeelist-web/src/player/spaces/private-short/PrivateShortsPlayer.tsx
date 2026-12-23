@@ -252,7 +252,8 @@ export function PrivateShortsPlayer({
   const commitSeek = useCallback((seconds: number) => {
     const v = videoRef.current;
     if (!current || !v || !Number.isFinite(seconds) || duration <= 0 || readyIdentity.current !== identity) return;
-    const target = Math.min(duration, Math.max(0, seconds));
+    const maxPos = duration > 0.2 ? duration - 0.1 : duration;
+    const target = Math.min(maxPos, Math.max(0, seconds));
     explicitSeek.current = { identity, seconds: target };
     v.currentTime = target;
     setTime(target);
@@ -457,7 +458,7 @@ export function PrivateShortsPlayer({
       setNotice(next.muted ? "已静音" : "已开启声音");
       return next;
     });
-  }, []);
+  }, [phone, incognito]);
 
   const updateVolume = useCallback((val: number) => {
     const vol = Math.min(1, Math.max(0, val));
@@ -466,13 +467,13 @@ export function PrivateShortsPlayer({
     const v = videoRef.current;
     if (v) { v.volume = next.volume; v.muted = next.muted; }
     if(phone)phone.hear(next.muted);else if(!incognito)saveSound(next,":short");
-  }, []);
+  }, [phone, incognito]);
 
   const applyFit = useCallback((next: VideoFit) => {
     setFitMode(next);
     if(phone)phone.set({[fitOrientation.current]:next});else if(!incognito)saveFit("short", next);
     setNotice(next === "cover" ? "画面：铺满全屏" : "画面：完整适应");
-  }, []);
+  }, [phone, incognito]);
 
   const toggleFit = useCallback(() => {
     setFitMode(cur => {
@@ -481,14 +482,14 @@ export function PrivateShortsPlayer({
       setNotice(next === "cover" ? "画面：铺满全屏" : "画面：完整适应");
       return next;
     });
-  }, []);
+  }, [phone, incognito]);
 
   const applySpeed = useCallback((nextSpeed: number) => {
     setSpeed(nextSpeed);
     if(phone)phone.set({shortSpeed:nextSpeed});else if(!incognito)saveSpeed(nextSpeed,":short");
     if (videoRef.current) videoRef.current.playbackRate = nextSpeed;
     setNotice(`播放速度 ${nextSpeed}×`);
-  }, []);
+  }, [phone, incognito]);
 
   const cycleSpeed = useCallback(() => {
     setSpeed(cur => {
@@ -499,7 +500,7 @@ export function PrivateShortsPlayer({
       setNotice(`播放速度 ${next}×`);
       return next;
     });
-  }, []);
+  }, [phone, incognito]);
 
   const toggleLoop = useCallback(() => {
     setLoop(prev => {
@@ -508,7 +509,7 @@ export function PrivateShortsPlayer({
       setNotice(next ? "单条循环" : "播完自动连播");
       return next;
     });
-  }, []);
+  }, [phone]);
 
   const chooseQuality = (pref: string, recovery = false): void => {
     readTime(videoRef.current);
@@ -923,7 +924,13 @@ export function PrivateShortsPlayer({
         return;
       }
       if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-      if (e.key !== "Escape" && (tagDrawer || batchDrawer || settingsDrawer || e.target instanceof HTMLInputElement)) return;
+      if (e.key !== "Escape" && (
+        tagDrawer || batchDrawer || settingsDrawer
+        || e.target instanceof HTMLInputElement
+        || e.target instanceof HTMLTextAreaElement
+        || e.target instanceof HTMLSelectElement
+        || (e.target instanceof HTMLElement && e.target.isContentEditable)
+      )) return;
       const k = e.key.toLowerCase();
       if (e.key === "Escape") {
         if (settingsDrawer) setSettingsDrawer(false);
@@ -1053,7 +1060,12 @@ export function PrivateShortsPlayer({
 
   const onStageClick = (e: React.MouseEvent): void => {
     if (phone?.shield || holdRef.current.active) return;
-    if (settingsDrawer) { setSettingsDrawer(false); return; }
+    if (settingsDrawer || tagDrawer || batchDrawer) {
+      setSettingsDrawer(false);
+      setTagDrawer(false);
+      setBatchDrawer(false);
+      return;
+    }
     const now = Date.now();
     if (now - tapRef.current.at < 260) {
       clearTimeout(tapRef.current.timer);
@@ -1283,6 +1295,11 @@ export function PrivateShortsPlayer({
                   setBufferedEnd(t + bufferAhead(v));
                   const sample = viewing.current;
                   const delta = t - sample.last;
+                  const maxStep = Math.max(1.5, (v.playbackRate || 1) * 1.2);
+                  if (!v.paused && delta > 0.05 && delta < maxStep) {
+                    setHasFrame(true);
+                    setWaiting(false);
+                  }
                   if (!incognito && !v.paused && delta > 0 && delta < 1.5) sample.seconds += delta;
                   sample.last = t;
                   sample.duration = v.duration;
@@ -1940,7 +1957,12 @@ export function PrivateShortsPlayer({
         </div>}
         {queueOpen && <ShortQueue clips={items} library={allItems} index={index}
           close={closeQueue} secure={onLock} lock={() => { closeQueue(); setLocked(true); }}
-          update={list => { setPlaylistItems(list); setIndex(list.findIndex(it => it.key === current.key)); }}
+          update={list => {
+            if (!list.length) { onClose([]); return; }
+            setPlaylistItems(list);
+            const nextIdx = list.findIndex(it => it.key === current.key);
+            setIndex(nextIdx >= 0 ? nextIdx : Math.min(index, list.length - 1));
+          }}
           choose={target => {
             if (target === index) { closeQueue(); return; }
             resumeQueue.current = false;

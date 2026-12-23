@@ -243,6 +243,30 @@ describe("Device × Space workspace isolation", () => {
     expect(screen.getByText("左侧竖滑调节亮度")).toBeDefined();
   });
 
+  it("iPad exit-fullscreen button toggles webFullscreen off instead of entering OS fullscreen", async () => {
+    stubDevice("ipad");
+    const onToggleWebFullscreen = vi.fn();
+    const requestFullscreen = vi.fn().mockResolvedValue(undefined);
+    render(
+      <VideoPlayer
+        path="/115/剧集/测试剧/S01E01.mkv"
+        src={playable}
+        fallback={playable}
+        thumb=""
+        webFullscreen={true}
+        onToggleWebFullscreen={onToggleWebFullscreen}
+        onDownload={vi.fn()}
+        onCopy={vi.fn()}
+      />,
+    );
+    const root = document.querySelector(".video-player") as HTMLElement;
+    root.requestFullscreen = requestFullscreen;
+
+    fireEvent.click(screen.getByRole("button", { name: "退出全屏" }));
+    expect(onToggleWebFullscreen).toHaveBeenCalledTimes(1);
+    expect(requestFullscreen).not.toHaveBeenCalled();
+  });
+
   it("Phone workspace auto-rotates ordinary library only and disables auto-rotate in private-long", () => {
     stubDevice("phone");
     const onLandscapeOrdinary = vi.fn();

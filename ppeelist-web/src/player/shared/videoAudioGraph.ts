@@ -110,3 +110,16 @@ export function syncVideoScreamLimiter(v: HTMLVideoElement | null, active: boole
   if (!v) return false;
   return applyVideoAudioGraph(v, { screamLimiter: active });
 }
+
+export function releaseVideoAudioGraph(v: HTMLVideoElement | null): void {
+  if (!v) return;
+  const existing = audioGraphs.get(v);
+  if (!existing) return;
+  audioGraphs.delete(v);
+  try { existing.source.disconnect(); } catch { /* ignore */ }
+  try { existing.gain.disconnect(); } catch { /* ignore */ }
+  try { existing.limiter.disconnect(); } catch { /* ignore */ }
+  if (typeof existing.ctx.close === "function" && existing.ctx.state !== "closed") {
+    void existing.ctx.close().catch(() => undefined);
+  }
+}

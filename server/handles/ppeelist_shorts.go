@@ -699,7 +699,7 @@ func PpeelistShortsThumb(c *gin.Context) {
 			ua, hdrs := streamUserAgentAndHeaders(link.Header, c.Request.Header)
 			tmp := outPath + ".tmp.jpg"
 			for _, seek := range []string{"1", "0"} {
-				args := []string{"-hide_banner", "-loglevel", "error", "-y", "-user_agent", ua}
+				args := []string{"-hide_banner", "-loglevel", "error", "-y", "-rw_timeout", "10000000", "-user_agent", ua}
 				if hdrs != "" {
 					args = append(args, "-headers", hdrs)
 				}
@@ -735,9 +735,9 @@ func PpeelistShortsThumb(c *gin.Context) {
 }
 
 func probeShortDuration(key, rawURL, ua, headers string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	args := []string{"-v", "error", "-user_agent", ua}
+	args := []string{"-v", "error", "-rw_timeout", "10000000", "-user_agent", ua}
 	if headers != "" {
 		args = append(args, "-headers", headers)
 	}
@@ -1141,7 +1141,7 @@ func warmCaptureOneShort(ctx context.Context, it ppeelist.ShortItem, dir string)
 	ua, hdrs := streamUserAgentAndHeaders(link.Header, nil)
 	tmp := outPath + ".wtmp.jpg"
 	for _, seek := range []string{"1", "0"} {
-		args := []string{"-hide_banner", "-loglevel", "error", "-y", "-user_agent", ua}
+		args := []string{"-hide_banner", "-loglevel", "error", "-y", "-rw_timeout", "10000000", "-user_agent", ua}
 		if hdrs != "" {
 			args = append(args, "-headers", hdrs)
 		}
@@ -1400,7 +1400,9 @@ func PpeelistShortsPlay(c *gin.Context) {
 						qualities = qs
 						ticket = issueTicket(it.Key)
 						videoTickets.Lock()
-						videoTickets.m[ticket].storage, videoTickets.m[ticket].obj, videoTickets.m[ticket].qualities = storage, obj, qs
+						if entry := videoTickets.m[ticket]; entry != nil {
+							entry.storage, entry.obj, entry.qualities = storage, obj, qs
+						}
 						videoTickets.Unlock()
 						if revision != "" {
 							shortsPlayCache.Lock()

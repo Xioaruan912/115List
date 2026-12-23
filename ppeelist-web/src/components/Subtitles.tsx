@@ -74,6 +74,8 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveT
 }) {
   const box = useRef<HTMLDivElement>(null);
   const instance = useRef<{ delay: number; resize?: () => void; destroy: () => void } | null>(null);
+  const delayRef = useRef(delay);
+  delayRef.current = delay;
   const previewCues = useMemo(() => parseAssPreviewCues(content), [content]);
   useEffect(() => {
     let live = true;
@@ -91,7 +93,7 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveT
       if (!live || !box.current) return;
       try {
         const ass = new ASS(content, video, { container: box.current, resampling: "video_height" });
-        ass.delay = delay;
+        ass.delay = delayRef.current;
         instance.current = ass;
         resync();
         if (!video.paused) video.dispatchEvent(new Event("play"));
@@ -594,7 +596,12 @@ function TranscriptDrawerInner({
     if (!container) return;
     const activeEl = container.querySelector<HTMLElement>(`[data-cue-idx="${activeIndex}"]`);
     if (activeEl) {
-      activeEl.scrollIntoView({ block: "center", behavior: "smooth" });
+      const targetTop = Math.max(0, activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2);
+      if (typeof container.scrollTo === "function") {
+        container.scrollTo({ top: targetTop, behavior: "smooth" });
+      } else {
+        container.scrollTop = targetTop;
+      }
     }
   }, [open, activeIndex, query]);
 
@@ -656,8 +663,10 @@ function TranscriptDrawerInner({
 
       <div
         ref={listRef}
-        onScroll={() => { userScrolledAt.current = Date.now(); }}
-        className="min-h-0 flex-1 overflow-y-auto px-2 py-2"
+        onWheel={() => { userScrolledAt.current = Date.now(); }}
+        onTouchStart={() => { userScrolledAt.current = Date.now(); }}
+        onPointerDown={() => { userScrolledAt.current = Date.now(); }}
+        className="relative min-h-0 flex-1 overflow-y-auto px-2 py-2"
       >
         {!localContent && textQuery.isPending ? (
           <div className="space-y-2 p-2">

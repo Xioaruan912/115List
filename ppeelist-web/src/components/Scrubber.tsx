@@ -28,6 +28,7 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, segments 
   const track = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<number | null>(null);
   const [drag, setDrag] = useState<number | null>(null);
+  const dragRef = useRef<number | null>(null);
   const at = (event: ReactPointerEvent): number => {
     const rect = track.current!.getBoundingClientRect();
     const ratio = rotated
@@ -112,6 +113,7 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, segments 
         if (!duration) return;
         try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch { /* ignore */ }
         const v = at(event);
+        dragRef.current = v;
         setDrag(v);
         onScrub(true);
         onPreview(v * duration);
@@ -119,21 +121,23 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, segments 
       onPointerMove={event => {
         const value = at(event);
         if (event.pointerType === "mouse") setHover(value);
-        if (drag !== null) {
+        if (dragRef.current !== null) {
+          dragRef.current = value;
           setDrag(value);
           onPreview(value * duration);
         }
       }}
       onPointerUp={event => {
         if (event.pointerType !== "mouse") setHover(null);
-        if (drag !== null) {
+        if (dragRef.current !== null) {
           onSeek(at(event) * duration);
+          dragRef.current = null;
           setDrag(null);
           onScrub(false);
           onPreview(null);
         }
       }}
-      onPointerCancel={() => { setHover(null); setDrag(null); onScrub(false); onPreview(null); }}
+      onPointerCancel={() => { dragRef.current = null; setHover(null); setDrag(null); onScrub(false); onPreview(null); }}
       onPointerLeave={() => setHover(null)}
       onWheel={event => {
         if (!enableWheelSeek || !duration || Math.abs(event.deltaY) < 2) return;

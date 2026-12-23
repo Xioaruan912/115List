@@ -1,4 +1,4 @@
-import { useRef, type MouseEvent } from "react";
+import { useEffect, useRef, type MouseEvent } from "react";
 import type { Phase } from "../../shared/types";
 
 /**
@@ -34,6 +34,7 @@ export function PcStage({
   onToggleFullscreen: () => void;
 }) {
   const clickTimerRef = useRef(0);
+  useEffect(() => () => clearTimeout(clickTimerRef.current), []);
 
   const onClick = (event: MouseEvent<HTMLDivElement>): void => {
     if (locked) return;

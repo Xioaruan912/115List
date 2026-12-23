@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MediaCore } from "../../shared/useMediaCore";
-import { applyVideoAudioGraph, isCrossOriginWithoutCors } from "../../shared/videoAudioGraph";
+import { applyVideoAudioGraph, isCrossOriginWithoutCors, releaseVideoAudioGraph } from "../../shared/videoAudioGraph";
 
 /**
  * PC-only audio boost (0% to 300%) + frosted Volume HUD controller.
@@ -20,7 +20,13 @@ export function usePcAudioBoost(core: MediaCore) {
     hudTimerRef.current = window.setTimeout(() => setHudOpen(false), 1150);
   }, []);
 
-  useEffect(() => () => clearTimeout(hudTimerRef.current), []);
+  useEffect(() => {
+    const videoRef = core.ref;
+    return () => {
+      clearTimeout(hudTimerRef.current);
+      releaseVideoAudioGraph(videoRef.current);
+    };
+  }, [core.ref]);
 
   // Reset boost to 100% if stream switches to a cross-origin URL without CORS.
   useEffect(() => {

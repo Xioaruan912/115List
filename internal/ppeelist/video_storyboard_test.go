@@ -87,6 +87,9 @@ func TestVideoStoryboardBuildAndSpritePath(t *testing.T) {
 	if p, ok := store.SpritePath(key, "sprite.jpg"); !ok || filepath.Base(p) != "sprite.jpg" {
 		t.Fatalf("expected valid sprite path, got %q (%v)", p, ok)
 	}
+	if _, ok := store.SpritePath(key, "sprite_coarse.jpg"); ok {
+		t.Fatal("expected obsolete sprite_coarse.jpg to be removed after full sprite.jpg is written")
+	}
 	if _, ok := store.SpritePath(key, "../meta.json"); ok {
 		t.Fatal("expected path traversal filename to be rejected")
 	}
