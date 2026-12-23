@@ -11,7 +11,7 @@ import (
 
 var (
 	issueNumRe  = regexp.MustCompile(`第\s*(\d{1,4})\s*期`)
-	halfRe      = regexp.MustCompile(`(?:第\s*\d+\s*期\s*|[（(])([上下])(?:[）)]|$|[ ._-])`)
+	halfRe      = regexp.MustCompile(`(?:第\s*\d+\s*期\s*|[（(])([上下])(?:[）)]|$|[ ._:：-])`)
 	partLabelRe = regexp.MustCompile(`(上期|下期|加更版?|先导片|纯享版?)`)
 )
 

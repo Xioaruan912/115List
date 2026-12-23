@@ -87,6 +87,15 @@ func inventoryWithHashes(inv *organize.Inventory, plan *ppeelist.RenamePlan, ent
 				}
 				if plan.Subject.Cat == "variety" {
 					track.Part = ppeelist.OrganizeIssueLabel(e.Name)
+					// An explicit S/E release may only acquire its issue label from TMDB.
+					// Bind that planned enrichment to the original track, never replace an explicit part.
+					if track.Part == "" && row.New != "" && row.Season > 0 && row.Episode > 0 {
+						os, oe, ol := ppeelist.ParseEpisodeRange(e.Name)
+						ns, ne, nl := ppeelist.ParseEpisodeRange(row.New)
+						if os == row.Season && ns == os && oe == row.Episode && ne == oe && ol == oe && nl == ne {
+							track.Part = ppeelist.OrganizeIssueLabel(row.New)
+						}
+					}
 				}
 			}
 			if track.Kind == "movie" && row.MediaID > 0 {

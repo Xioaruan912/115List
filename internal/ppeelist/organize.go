@@ -450,3 +450,20 @@ func (o *Organize) FillAllowed(dirs ...string) bool {
 	}
 	return true
 }
+
+// ResolveIntegrity settles only the exact failed generation inspected by the worker.
+func (o *Organize) ResolveIntegrity(dir string, at time.Time) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	key := organizeKey(dir)
+	old, ok := o.at[key]
+	if !ok || old.Done || old.Manual || old.Failure != "integrity" || old.At.After(at) {
+		return false
+	}
+	o.at[key] = organizeEntry{Done: true, Auto: true, At: time.Now()}
+	if o.saveLocked() != nil {
+		o.at[key] = old
+		return false
+	}
+	return true
+}

@@ -143,6 +143,7 @@ func autoOrganizeRound() {
 		return
 	}
 	ctx := context.WithValue(context.Background(), conf.UserKey, admin)
+	recoverIntegrityNote(ctx, admin.ID)
 	pruneGoneNotes(ctx)
 	scanLibraryRoots(ctx)
 	autoMu.Lock()
