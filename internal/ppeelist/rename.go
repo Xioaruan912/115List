@@ -861,26 +861,23 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 	// A download lands as its release's folder ("片名 (年份)/【某某发布】片名[全8集].2160p…/"):
 	// a film's, a series' or a show's folder holding only that opens up, so the
 	// videos sit in the title's own folder. A season's folder ("第二季",
-	// "Season 2") is no wrapping: a series keeps its seasons apart.
-	// A series of one season keeps no season's folder either: its episodes sit in
-	// the series' folder ("Monsters：… (2024)/… 第二季 (2024)/" opens up).
-	oneSeason := subject.Kind == "tv" && folderSeason == 0 && t.regularSeasons(ctx, subject.ID) == 1
-	// ... and when its episodes came twice (loose here, then as a season's folder), the folder merges up.
-	if oneSeason && len(kept) > 1 {
-		var dirs []RenameEntry
-		for _, e := range kept {
-			if e.IsDir && !Skip(e.Name) {
-				dirs = append(dirs, e)
+	// "Season 2") is no wrapping: a series keeps its seasons apart, except when
+	// an anthology release numbered a one-season show under a different season
+	// ("Monsters：… (2024)/… 第二季 (2024)/" opens up so episodes renumber to S01).
+	onlySeason := 0
+	if subject.Kind == "tv" && folderSeason == 0 && t.regularSeasons(ctx, subject.ID) == 1 {
+		for _, s := range t.cachedSeasons(ctx, subject.ID) {
+			if s.Season > 0 {
+				onlySeason = s.Season
+				break
 			}
 		}
-		if len(dirs) == 1 && SeasonOf(dirs[0].Name) > 0 {
-			kept = dirs
-		}
 	}
+	wrongOneSeason := onlySeason > 0 && len(kept) == 1 && kept[0].IsDir && SeasonOf(kept[0].Name) > 0 && SeasonOf(kept[0].Name) != onlySeason
 	// A season's folder holding nothing but a folder of that same season ("第一季/第一季/"): one too many.
 	sameSeason := subject.Kind == "tv" && folderSeason > 0 && len(kept) == 1 && kept[0].IsDir && SeasonOf(kept[0].Name) == folderSeason
 	if (subject.Kind == "movie" && !multi || subject.Kind == "tv") && len(kept) == 1 && kept[0].IsDir && !Skip(kept[0].Name) &&
-		(SeasonOf(kept[0].Name) == 0 || oneSeason || sameSeason) {
+		(SeasonOf(kept[0].Name) == 0 || wrongOneSeason || sameSeason) {
 		inner, err := t.resolve(ctx, kept[0].Name, dir)
 		// Not when it is clearly another title's folder ("招魂/招魂3 (2021)/"): its
 		// name has that title. A guess its name hardly says ("q伏2.2013…" found
@@ -898,16 +895,22 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 	}
 
 	// The folder: "片名 (年份)", or "剧名 第二季 (年份)" for one season.
+	gathered := false
+	for _, it := range plan.Items {
+		if it.Into != "" {
+			gathered = true
+			break
+		}
+	}
 	folderName := titleYear(title, base.Year)
-	if subject.Kind == "tv" && folderSeason > 0 {
+	if subject.Kind == "tv" && folderSeason > 0 && !gathered {
 		year := base.Year
 		if seasonYear > 0 {
 			year = seasonYear
 		}
 		folderName = titleYear(title+" 第"+cnNumeral(folderSeason)+"季", year)
 		// A season's folder lying in the library itself: a tree, 影视库/剧名/剧名 第二季.
-		// Into the series' folder (made when missing); a series of one season is
-		// just the series' folder.
+		// Into the series' folder (made when missing).
 		if t.isRoot(stdpath.Dir(dir)) && !plan.Inherited {
 			// The series' folder already there (by its TMDB id, whatever its name), else one by its title.
 			box := t.SeriesFolderIn(stdpath.Dir(dir), subject.ID)
@@ -915,8 +918,6 @@ func (t *TMDB) PlanRenameIn(ctx context.Context, dir string, entries []RenameEnt
 			case box != "" && box != folder:
 				folderName = box + "/" + folderName
 			case t.regularSeasons(ctx, subject.ID) > 1:
-				// A season's folder lying in the library root goes into its series'
-				// folder; the series' own folder already is that one, and stays.
 				if series := titleYear(title, base.Year); series != folder {
 					folderName = series + "/" + folderName
 				} else {
@@ -1067,6 +1068,24 @@ func specLabel(name string) string {
 		parts = append(parts, m[1])
 	}
 	return strings.Join(parts, " ")
+}
+
+var cleanVersionSuffixRe = regexp.MustCompile(`^(?:(?i:2160p|1080[pi]|720p|480p|4k|3d|imax)|标准|版本\d+)$`)
+
+func existingVersionSuffix(fileName, baseName string, extra func(string) bool) string {
+	stem := strings.TrimSuffix(fileName, stdpath.Ext(fileName))
+	prefix := baseName + " - "
+	if !strings.HasPrefix(stem, prefix) {
+		return ""
+	}
+	tag := strings.TrimSpace(strings.TrimPrefix(stem, prefix))
+	if tag == "" {
+		return ""
+	}
+	if cleanVersionSuffixRe.MatchString(tag) || specLabel(tag) == tag || (extra != nil && extra(tag)) {
+		return tag
+	}
+	return ""
 }
 
 // versionTag tells apart the versions of one episode or film: by resolution when the

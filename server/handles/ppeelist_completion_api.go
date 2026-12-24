@@ -9,6 +9,7 @@ import (
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/organize"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
@@ -95,13 +96,19 @@ func PpeelistCompletion(c *gin.Context) {
 		common.ErrorStrResp(c, "仅主档案管理员可设置补集", 403)
 		return
 	}
-	cat := fillLibrary()
-	for id, p := range cat.shows {
-		if !inboxVisible(u, path.Join(p.Dir, p.Name)) {
-			delete(cat.shows, id)
+	fullCat := fillLibrary()
+	var gaps []organize.EpisodeKey
+	if posters().Enabled() && posters().Config().Enabled {
+		gaps = fullCat.missing()
+	}
+	cat := fullCat
+	cat.shows = make(map[int]ppeelist.Poster, len(fullCat.shows))
+	for id, p := range fullCat.shows {
+		if inboxVisible(u, path.Join(p.Dir, p.Name)) {
+			cat.shows[id] = p
 		}
 	}
-	var change func(*organize.Completion) error
+	var patchFn func(*organize.Completion) error
 	if c.Request.Method == http.MethodPost {
 		var patch fillPatch
 		if c.ShouldBindJSON(&patch) != nil || patch.ID != 0 && cat.shows[patch.ID].ID == 0 {
@@ -112,14 +119,26 @@ func PpeelistCompletion(c *gin.Context) {
 			common.ErrorStrResp(c, err.Error(), 400)
 			return
 		}
-		change = patch.apply
+		patchFn = patch.apply
 	}
-	ledger, err := completionLedger.update(change)
+	var updateFn func(*organize.Completion) error
+	if posters().Enabled() && posters().Config().Enabled || patchFn != nil {
+		updateFn = func(comp *organize.Completion) error {
+			if posters().Enabled() && posters().Config().Enabled {
+				comp.Sync(gaps, time.Now())
+			}
+			if patchFn != nil {
+				return patchFn(comp)
+			}
+			return nil
+		}
+	}
+	ledger, err := completionLedger.update(updateFn)
 	if err != nil {
 		common.ErrorStrResp(c, "无法读写补集队列", 500)
 		return
 	}
-	if change != nil {
+	if patchFn != nil {
 		select {
 		case completionWake <- struct{}{}:
 		default:

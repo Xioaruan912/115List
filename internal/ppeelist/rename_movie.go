@@ -153,13 +153,29 @@ func (t *TMDB) planMovieVideos(ctx context.Context, b videoBatch, dir string, sh
 		}
 		sort.SliceStable(group, func(a, b int) bool { return size[list[group[a]].video] > size[list[group[b]].video] })
 		names := make([]string, len(group))
+		isEdition := func(tag string) bool {
+			ev := movie.ExtractVersions(tag)
+			return len(ev) > 0 && strings.Join(ev, " ") == tag
+		}
+		existingCount := map[string]int{}
 		for i, at := range group {
 			names[i] = list[at].video
+			if i > 0 {
+				if prev := existingVersionSuffix(list[at].video, list[at].name+list[at].part, isEdition); prev != "" {
+					existingCount[strings.ToLower(prev)]++
+				}
+			}
 		}
 		for i, at := range group {
 			version[at] = "main"
 			if i > 0 {
-				version[at] = movie.VersionLabel(names, i, versionTag(names, i))
+				lbl := movie.VersionLabel(names, i, versionTag(names, i))
+				if strings.HasPrefix(lbl, "版本") {
+					if prev := existingVersionSuffix(list[at].video, list[at].name+list[at].part, isEdition); prev != "" && existingCount[strings.ToLower(prev)] == 1 {
+						lbl = prev
+					}
+				}
+				version[at] = lbl
 			}
 		}
 	}

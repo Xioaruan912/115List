@@ -316,7 +316,7 @@ func (t *TMDB) Wants(ctx context.Context, dir string, folders, files []string) m
 		}
 		if p.Kind == "tv" {
 			season := SeasonOf(name)
-			if season == 0 {
+			if season == 0 && !(t.isRoot(dir) && name == want) {
 				season = p.Season
 			}
 			if season > 0 {
@@ -360,6 +360,18 @@ func (o *Organize) Tracked(p string) bool {
 	defer o.mu.Unlock()
 	_, ok := o.at[organizeKey(p)]
 	return ok
+}
+
+func (o *Organize) IsManual(p string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.at[organizeKey(p)].Manual
+}
+
+func (o *Organize) EntryAt(p string) time.Time {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.at[organizeKey(p)].At
 }
 
 // AuditEligibility distinguishes legacy completion from explicit manual decisions.

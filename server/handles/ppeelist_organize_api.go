@@ -13,6 +13,7 @@ import (
 
 // PpeelistOrganizeRecent: GET /api/tgvio/organize/recent — what the organizer did lately, in the folders this user sees.
 func PpeelistOrganizeRecent(c *gin.Context) {
+	reconcileAutoNotes()
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
 	autoMu.Lock()
 	notes := append([]autoNote(nil), autoRecent...)
@@ -41,7 +42,8 @@ func PpeelistOrganizeRecent(c *gin.Context) {
 	}
 	autoMu.Unlock()
 	for _, p := range organizeStore().Pending(0) {
-		if states[p] == "" && time.Since(autoLastNote(notes, p)) > 30*time.Minute {
+		lastNote := autoLastNote(notes, p)
+		if states[p] == "" && (time.Since(lastNote) > 30*time.Minute || organizeStore().EntryAt(p).After(lastNote)) {
 			states[p] = "queued"
 		}
 	}

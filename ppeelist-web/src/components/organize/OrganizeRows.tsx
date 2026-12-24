@@ -120,7 +120,8 @@ export function OrganizeRows({ items, active, center, canEdit, open, refresh, un
         {rows.slice(0, center ? rows.length : 20).map((n) => {
           const name = basename(n.path),
             r = n.report,
-            shown = expanded === n.path;
+            shown = expanded === n.path,
+            retryLabel = !n.done && n.retry_at ? formatDate(n.retry_at) : "";
           const Icon = n.done ? CheckCircleIcon : WarningCircleIcon;
           return (
             <li key={n.path}>
@@ -174,7 +175,7 @@ export function OrganizeRows({ items, active, center, canEdit, open, refresh, un
                   <p>{n.path}</p>
                   <p>
                     {formatDate(n.at)}
-                    {!!n.retry_at && " · 下次重试 " + formatDate(n.retry_at)}
+                    {retryLabel && " · 下次重试 " + retryLabel}
                   </p>
                   {r && (
                     <p>

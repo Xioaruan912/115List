@@ -70,6 +70,8 @@ func PpeelistOrganizeMark(c *gin.Context) {
 	}
 	if req.Pending {
 		KickAutoOrganize()
+	} else {
+		reconcileAutoNotes()
 	}
 	common.SuccessResp(c)
 }

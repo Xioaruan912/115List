@@ -284,6 +284,20 @@ func PpeelistRenameUndo(c *gin.Context) {
 			return
 		}
 		notifyOrganized()
+	} else if strings.HasPrefix(req.ID, "auto-") && user.IsAdmin() {
+		retired := retireAutoBatchNotes(req.ID)
+		if wrapper != "" {
+			if err := organizeStore().ProtectRestored(wrapper); err != nil {
+				common.ErrorResp(c, err, 500)
+				return
+			}
+		}
+		for _, p := range retired {
+			_ = organizeStore().ProtectRestored(p)
+		}
+		if len(retired) > 0 || wrapper != "" {
+			notifyOrganized()
+		}
 	}
 	common.SuccessResp(c, gin.H{"changes": total, "deleted": deleted})
 }
@@ -500,7 +514,6 @@ func followPaths() {
 			}
 		}
 		journalMu.Lock()
-		defer journalMu.Unlock()
 		journalLoadLocked()
 		move := func(p string) string {
 			if p == oldPath || strings.HasPrefix(p, oldPath+"/") {
@@ -522,5 +535,7 @@ func followPaths() {
 		if changed {
 			journalSaveLocked()
 		}
+		journalMu.Unlock()
+		moveAutoNotes(oldPath, newPath)
 	})
 }

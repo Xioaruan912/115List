@@ -78,8 +78,8 @@ export function ContextMenu() {
         // A folder is organized with 整理; its cover can always be picked by hand too (a match can be wrong).
         ...(obj.is_dir && !isGuest(me) && library.has(join(dir, obj.name))
           ? [{ label: "找字幕…", icon: <SubtitlesIcon size={15} />, run: () => ui().openDialog({ kind: "subtitle-search", path, isDir: true, title: obj.name }) }] : []),
-        ...(obj.is_dir && can(me, Perm.Rename) && !isGuest(me) && library.has(join(dir, obj.name))
-          ? [{ label: "整理…", icon: <TextAaIcon size={15} />, run: () => ui().openDialog({ kind: "tmdb-rename", targets: [{ path }] }) }] : []),
+        ...((obj.is_dir || kindOf(obj) === "video" || isFilm(obj)) && can(me, Perm.Rename) && !isGuest(me) && library.has(obj.is_dir ? path : dir) && actions.tmdbTargets(dir, [obj]).length
+          ? [{ label: "整理…", icon: <TextAaIcon size={15} />, run: () => ui().openDialog({ kind: "tmdb-rename", targets: actions.tmdbTargets(dir, [obj]) }) }] : []),
         ...((obj.is_dir || isFilm(obj)) && !isGuest(me) && library.has(join(dir, obj.name))
           ? [{ label: "更换封面", icon: <FilmSlateIcon size={15} />, run: () => ui().openDialog({ kind: "poster", name: obj.name, dir }) }] : []),
         { label: "选择", icon: <CheckSquareIcon size={15} />, run: () => ui().toggle(dir, obj.name) },

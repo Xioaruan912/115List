@@ -249,8 +249,15 @@ func fillSubtitle(video, name string) bool {
 
 func finishFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, l fillLayout) error {
 	if j.State == organize.Organizing {
-		if _, ok := organizeStore().CompletionAfter(l.dir, time.Unix(0, j.Queued)); ok && l.have {
+		queuedAt := time.Unix(0, j.Queued)
+		if _, ok := organizeStore().CompletionAfter(l.dir, queuedAt); ok && l.have {
 			return verifyFill(j)
+		}
+		root := path.Join(p.Dir, p.Name)
+		if j.Target == root && path.Dir(l.dir) == root {
+			if _, ok := organizeStore().CompletionAfter(root, queuedAt); ok && l.have {
+				return verifyFill(j)
+			}
 		}
 		return laterFill(j)
 	}

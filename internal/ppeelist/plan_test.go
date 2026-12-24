@@ -808,3 +808,193 @@ func TestPlanMultiSeasonPackNeverRenamesToSeasonOne(t *testing.T) {
 		t.Fatalf("expected series folder name '美国恐怖故事 (2011)', got %+v", got)
 	}
 }
+
+func TestPlanSingleSeasonCanonicalFolderDoesNotPingPong(t *testing.T) {
+	tm := filmsTMDB(t, nil, nil)
+	tm.http.Transport = rawTMDB{
+		"tv/338938": `{"id":338938,"name":"后会友期","first_air_date":"2026-01-01","seasons":[
+			{"season_number":1,"name":"第 1 季","episode_count":16,"air_date":"2026-01-01"}]}`,
+		"tv/338938/season/1": `{"episodes":[
+			{"episode_number":1,"name":"第1期：再见朋友"},
+			{"episode_number":3,"name":"第2期：新的出发"}]}`,
+	}
+	root := "后会友期 (2026)"
+	seasonDir := "后会友期 第一季 (2026)"
+	tm.entries[Key(root)] = &Poster{Kind: "tv", Cat: "variety", ID: 338938, Title: "后会友期", Year: 2026, Name: root, Dir: "/lib", Rev: cleanerRev}
+
+	// Canonical season 1 subfolder inside a 1-season series root must never unwrap.
+	plan, err := tm.PlanRenameIn(context.Background(), "/lib/"+root, []RenameEntry{
+		{Name: seasonDir, IsDir: true},
+	}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range plan.Items {
+		if it.Action == "unwrap" || (it.Kind == "folder" && it.New != "") {
+			t.Fatalf("canonical single-season tree must stay stable, got %+v", plan.Items)
+		}
+	}
+
+	// Loose episode beside existing canonical season 1 folder moves into that season folder without renaming series root.
+	plan, err = tm.PlanRenameIn(context.Background(), "/lib/"+root, []RenameEntry{
+		{Name: seasonDir, IsDir: true},
+		{Name: "后会友期.2026.S01E03.1080p.mkv", Size: 1 << 30},
+	}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := find(plan, "后会友期.2026.S01E03.1080p.mkv"); got.Into != seasonDir || got.New != "后会友期 - S01E03 - 第2期：新的出发.mkv" {
+		t.Fatalf("loose episode beside season folder -> %+v", got)
+	}
+	if got := find(plan, root); got.New != "" {
+		t.Fatalf("series root must keep its name, got %+v", got)
+	}
+
+	// A release pack folder (not yet named as the series root) must never emit Into and a season folder rename together.
+	pack := "后会友期.S01.全集.2160p"
+	tm.entries[Key(pack)] = &Poster{Kind: "tv", Cat: "variety", ID: 338938, Title: "后会友期", Year: 2026, Name: pack, Dir: "/lib/incoming", Rev: cleanerRev}
+	plan, err = tm.PlanRenameIn(context.Background(), "/lib/incoming/"+pack, []RenameEntry{
+		{Name: "后会友期.2026.S01E01.2160p.mkv", Size: 1 << 30},
+	}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := find(plan, "后会友期.2026.S01E01.2160p.mkv"); got.Into != "" {
+		t.Fatalf("pack folder renamed as season must not also nest episodes Into %q", got.Into)
+	}
+	if got := find(plan, pack); got.New != seasonDir {
+		t.Fatalf("pack folder -> %+v", got)
+	}
+}
+
+func TestPlanVarietyEpisodeTitleIdempotentPreservesSubtitle(t *testing.T) {
+	tm := filmsTMDB(t, nil, nil)
+	tm.http.Transport = rawTMDB{
+		"tv/338938": `{"id":338938,"name":"后会友期","first_air_date":"2026-01-01","seasons":[
+			{"season_number":1,"name":"第 1 季","episode_count":16,"air_date":"2026-01-01"}]}`,
+		"tv/338938/season/1": `{"episodes":[
+			{"episode_number":5,"name":"第五期：海边露营"},
+			{"episode_number":15,"name":"第9期上：我们都想往前走"}]}`,
+	}
+	seasonDir := "后会友期 第一季 (2026)"
+	tm.entries[Key(seasonDir)] = &Poster{Kind: "tv", Cat: "variety", ID: 338938, Season: 1, Title: "后会友期", Year: 2026, Name: seasonDir, Dir: "/lib/后会友期 (2026)", Rev: cleanerRev}
+
+	// Pass 0: raw release acquires full TMDB episode title with subtitle.
+	raw := "后会友期.2026.S01E15.第15集.2160p.WEB-DL.mkv"
+	want := "后会友期 - S01E15 - 第9期上：我们都想往前走.mkv"
+	plan0, err := tm.PlanRenameIn(context.Background(), "/lib/后会友期 (2026)/"+seasonDir, []RenameEntry{{Name: raw, Size: 1 << 30}}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := find(plan0, raw); got.New != want {
+		t.Fatalf("pass 0 variety rename = %q, want %q", got.New, want)
+	}
+
+	// Pass 1: re-planning the renamed file must be 100% idempotent and never strip TMDB subtitle.
+	plan1, err := tm.PlanRenameIn(context.Background(), "/lib/后会友期 (2026)/"+seasonDir, []RenameEntry{{Name: want, Size: 1 << 30}}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := find(plan1, want); got.Reason != "same" || got.New != "" {
+		t.Fatalf("pass 1 variety re-plan must be idempotent 'same', got %+v", got)
+	}
+
+	// Distinct upper/lower parts sharing one TMDB episode number without part in TMDB title keep distinct part labels.
+	upRaw := "后会友期.S01E05.第5期（上）.mkv"
+	downRaw := "后会友期.S01E05.第5期（下）.mkv"
+	planParts, err := tm.PlanRenameIn(context.Background(), "/lib/后会友期 (2026)/"+seasonDir, []RenameEntry{
+		{Name: upRaw, Size: 1 << 30},
+		{Name: downRaw, Size: 1 << 30},
+	}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := find(planParts, upRaw).New; got != "后会友期 - S01E05 - 第 5 期 · 上期.mkv" {
+		t.Fatalf("upper part -> %q", got)
+	}
+	if got := find(planParts, downRaw).New; got != "后会友期 - S01E05 - 第 5 期 · 下期.mkv" {
+		t.Fatalf("lower part -> %q", got)
+	}
+}
+
+func TestWantsPreservesRootSeriesFolder(t *testing.T) {
+	tm := filmsTMDB(t, nil, nil)
+	tm.http.Transport = rawTMDB{
+		"tv/1413": `{"id":1413,"name":"美国恐怖故事","first_air_date":"2011-10-05","seasons":[
+			{"season_number":1,"name":"第 1 季","episode_count":12,"air_date":"2011-10-05"}]}`,
+	}
+	folder := "美国恐怖故事 (2011)"
+	tm.entries[Key(folder)] = &Poster{Kind: "tv", ID: 1413, Season: 1, Title: "美国恐怖故事", Year: 2011, Name: folder, Dir: "/lib", Rev: cleanerRev}
+	wants := tm.Wants(context.Background(), "/lib", []string{folder}, nil)
+	if wants[folder] != folder {
+		t.Fatalf("root series folder want = %q, want %q", wants[folder], folder)
+	}
+}
+
+func TestPlanMultiVersionIdempotentAcrossPasses(t *testing.T) {
+	// Movie Pass 0 -> Pass 1 must preserve "- 1080p" instead of overwriting with "- 版本2".
+	tmMovie := planTMDB(t, []tmdbItem{film(27205, "盗梦空间", "2010-07-15", 0, "")}, map[string]int{
+		"盗梦空间 (2010)":                               27205,
+		"Inception.2010.2160p.UHD.BluRay.Remux.mkv": 27205,
+		"Inception.2010.1080p.BluRay.x264.mkv":      27205,
+		"盗梦空间 (2010).mkv":                           27205,
+		"盗梦空间 (2010) - 1080p.mkv":                   27205,
+	})
+	p0, err := tmMovie.PlanRenameIn(context.Background(), "/lib/盗梦空间 (2010)", []RenameEntry{
+		{Name: "Inception.2010.2160p.UHD.BluRay.Remux.mkv", Size: 8 << 30},
+		{Name: "Inception.2010.1080p.BluRay.x264.mkv", Size: 4 << 30},
+	}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := find(p0, "Inception.2010.2160p.UHD.BluRay.Remux.mkv").New; got != "盗梦空间 (2010).mkv" {
+		t.Fatalf("movie pass 0 main = %q", got)
+	}
+	if got := find(p0, "Inception.2010.1080p.BluRay.x264.mkv").New; got != "盗梦空间 (2010) - 1080p.mkv" {
+		t.Fatalf("movie pass 0 secondary = %q", got)
+	}
+	p1, err := tmMovie.PlanRenameIn(context.Background(), "/lib/盗梦空间 (2010)", []RenameEntry{
+		{Name: "盗梦空间 (2010).mkv", Size: 8 << 30},
+		{Name: "盗梦空间 (2010) - 1080p.mkv", Size: 4 << 30},
+	}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"盗梦空间 (2010).mkv", "盗梦空间 (2010) - 1080p.mkv"} {
+		if got := find(p1, f); got.Reason != "same" || got.New != "" {
+			t.Fatalf("movie pass 1 %s must stay 'same', got %+v", f, got)
+		}
+	}
+
+	// Series Pass 0 -> Pass 1 must preserve "- 1080p" instead of overwriting with "- 版本2".
+	tmTV := filmsTMDB(t, nil, nil)
+	tmTV.http.Transport = rawTMDB{
+		"tv/60625": `{"id":60625,"name":"瑞克和莫蒂","first_air_date":"2013-12-02","seasons":[
+			{"season_number":1,"name":"第 1 季","episode_count":3,"air_date":"2013-12-02"}]}`,
+		"tv/60625/season/1": `{"episodes":[{"episode_number":1,"name":"试播集"}]}`,
+	}
+	sDir := "瑞克和莫蒂 第一季 (2013)"
+	tmTV.entries[Key(sDir)] = &Poster{Kind: "tv", ID: 60625, Season: 1, Title: "瑞克和莫蒂", Year: 2013, Name: sDir, Dir: "/lib/瑞克和莫蒂 (2013)", Rev: cleanerRev}
+	sp0, err := tmTV.PlanRenameIn(context.Background(), "/lib/瑞克和莫蒂 (2013)/"+sDir, []RenameEntry{
+		{Name: "Rick.and.Morty.S01E01.2160p.mkv", Size: 4 << 30},
+		{Name: "Rick.and.Morty.S01E01.1080p.mkv", Size: 1 << 30},
+	}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := find(sp0, "Rick.and.Morty.S01E01.1080p.mkv").New; got != "瑞克和莫蒂 - S01E01 - 试播集 - 1080p.mkv" {
+		t.Fatalf("tv pass 0 secondary = %q", got)
+	}
+	sp1, err := tmTV.PlanRenameIn(context.Background(), "/lib/瑞克和莫蒂 (2013)/"+sDir, []RenameEntry{
+		{Name: "瑞克和莫蒂 - S01E01 - 试播集.mkv", Size: 4 << 30},
+		{Name: "瑞克和莫蒂 - S01E01 - 试播集 - 1080p.mkv", Size: 1 << 30},
+	}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"瑞克和莫蒂 - S01E01 - 试播集.mkv", "瑞克和莫蒂 - S01E01 - 试播集 - 1080p.mkv"} {
+		if got := find(sp1, f); got.Reason != "same" || got.New != "" {
+			t.Fatalf("tv pass 1 %s must stay 'same', got %+v", f, got)
+		}
+	}
+}

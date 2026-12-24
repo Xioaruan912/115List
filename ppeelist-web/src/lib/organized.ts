@@ -18,7 +18,7 @@ import type { Obj } from "./types";
  * Subtitles, pictures and other side files follow their videos.
  */
 
-const EPISODE = /^.+ - S\d{2,}E\d{2,}( - .+)?\.[^.]+$/i;
+const EPISODE = /^.+ - (?:S\d{2,}E\d{2,}(?:-E?\d{2,})?(?: - .+)?|\d{4}-\d{2}-\d{2}(?: · .+)?)\.[^.]+$/i;
 
 /** Whether the item is one whose name 整理模式 judges (folders and videos). */
 export function judged(obj: Obj): boolean {

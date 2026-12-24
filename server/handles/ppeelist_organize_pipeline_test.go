@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
@@ -97,5 +98,47 @@ func TestWrapperIndexRequiresSameFiles(t *testing.T) {
 	files[0].Size = 1
 	if matchesWrapperReport(files, []string{"B", "A"}, r) {
 		t.Fatal("changed size")
+	}
+}
+
+func TestManualProtectionAndCompletionRootTransition(t *testing.T) {
+	o := organizeStore()
+	seriesRoot := "/team/a/后会友期 (2026)"
+	seasonDir := seriesRoot + "/后会友期 第一季 (2026)"
+	if err := o.Mark(seriesRoot, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Defer(seriesRoot, "confirm", nil); err != nil {
+		t.Fatal(err)
+	}
+	if o.FillAllowed(seriesRoot, seasonDir) {
+		t.Fatal("unresolved failure on series root must block fill")
+	}
+	queued := time.Now().Add(-time.Second)
+	if err := o.CompleteAuto(seriesRoot); err != nil {
+		t.Fatal(err)
+	}
+	if !o.FillAllowed(seriesRoot, seasonDir) {
+		t.Fatal("CompleteAuto on series root must clear failure and allow fill")
+	}
+	if _, ok := o.CompletionAfter(seriesRoot, queued); !ok {
+		t.Fatal("CompletionAfter must report settled root")
+	}
+	if err := o.Mark(seriesRoot, false); err != nil {
+		t.Fatal(err)
+	}
+	if !o.IsManual(seriesRoot) {
+		t.Fatal("Mark(..., false) must record manual protection")
+	}
+	noteAuto(autoNote{Path: seasonDir, At: time.Now(), Done: true, Batch: "auto-test-retire"})
+	noteAuto(autoNote{Path: seriesRoot, At: time.Now(), Done: true, Batch: "auto-keep-other"})
+	retired := retireAutoBatchNotes("auto-test-retire")
+	if len(retired) != 1 || retired[0] != seasonDir {
+		t.Fatalf("expected only matching auto batch retired, got %v", retired)
+	}
+	for _, n := range autoRecent {
+		if n.Batch == "auto-test-retire" {
+			t.Fatal("undone auto batch remained in autoRecent")
+		}
 	}
 }

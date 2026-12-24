@@ -12,9 +12,21 @@ import (
 )
 
 func executeOrganize(ctx context.Context, root string, folders []*autoFolder, run *autoRunState) (done bool, final string, why autoWhy, restructured bool, err error) {
+	lifted := map[string]bool{}
+	for _, f := range folders {
+		for _, item := range f.plan.Items {
+			if item.Action == "up" {
+				lifted[f.path] = true
+				break
+			}
+		}
+	}
 	unwrapped := map[string]bool{}
 	for _, f := range folders {
 		for _, item := range f.plan.Items {
+			if item.Action == "unwrap" && lifted[stdpath.Join(f.path, item.Old)] {
+				continue
+			}
 			// Opened up, or moved up out of a season's folder: its own name is settled where it lands.
 			if item.Action == "unwrap" || item.Action == "up" {
 				unwrapped[stdpath.Join(f.path, item.Old)] = true
@@ -72,6 +84,9 @@ func executeOrganize(ctx context.Context, root string, folders []*autoFolder, ru
 					saveOp(&journalOp{Op: "up", Dir: f.path, Old: child}, 0)
 				}
 			case item.Action == "unwrap":
+				if lifted[stdpath.Join(f.path, item.Old)] {
+					continue
+				}
 				child := resolveChild(f.path, item.Old)
 				var moved []string
 				moved, err = unwrapFolder(ctx, f.path, child)

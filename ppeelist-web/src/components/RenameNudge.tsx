@@ -31,7 +31,10 @@ export function RenameNudge({ path, items }: { path: string; items: Obj[] }) {
   });
   const mine = (p: string): boolean => p === path || isInside(path, p);
   const active = recent.data?.active.find(a => mine(a.path));
-  const note = recent.data?.items.find(n => mine(n.path) && Date.now() - Date.parse(n.at) < 30 * 60_000);
+  const doneNote = recent.data?.items.find(n => mine(n.path) && n.done && Date.now() - Date.parse(n.at) < 30 * 60_000);
+  const issueNote = self.data?.self !== "done"
+    ? recent.data?.items.find(n => mine(n.path) && !n.done && n.why !== "missing")
+    : undefined;
   // Once the organizer is through, the folder's contents changed: show them as they are now.
   const was = useRef(active?.state);
   useEffect(() => {
@@ -57,27 +60,27 @@ export function RenameNudge({ path, items }: { path: string; items: Obj[] }) {
       </div>
     );
   }
-  if (note?.done) {
+  if (doneNote) {
     return (
       <div className={`${box} bg-surface hairline`} role="status">
         <CheckCircleIcon size={18} weight="fill" className="shrink-0 text-accent-text" />
         <p className="min-w-0 flex-1 text-[13.5px]">已自动整理好：名字改成了规范的，广告和多余的一层文件夹已去掉。</p>
-        {note.batch && (
-          <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => void undoRun(note.batch as string).then(() => recent.refetch())}>撤销</button>
+        {doneNote.batch && (
+          <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => void undoRun(doneNote.batch as string).then(() => recent.refetch())}>撤销</button>
         )}
       </div>
     );
   }
-  if (self.data?.self !== "pending") return null;
-  if (note) {
+  if (issueNote) {
     return (
       <div className={`${box} bg-accent-soft`} style={tinted} role="status">
         <WarningCircleIcon size={18} weight="fill" className="shrink-0 text-accent-text" />
-        <p className="min-w-0 flex-1 text-[13.5px]">自动整理没做完：{needText(note)}。</p>
+        <p className="min-w-0 flex-1 text-[13.5px]">自动整理没做完：{needText(issueNote)}。</p>
         <button className="btn btn-primary h-9 px-3.5 text-[13px]" onClick={open}>整理</button>
       </div>
     );
   }
+  if (self.data?.self !== "pending") return null;
   const arrived = items.some(item => item.is_dir || kindOf(item) === "video");
   if (settings.data?.auto_organize !== false) {
     // Waiting for the organizer's next look (a few seconds).

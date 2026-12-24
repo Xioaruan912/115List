@@ -312,6 +312,10 @@ func autoOrganizeRound() {
 		effectiveFinal := mergeIntoSeries(ctx, dir, final)
 		afterAutoOrganizeSuccess(ctx, effectiveFinal)
 		notifyOrganized()
+		select {
+		case completionWake <- struct{}{}:
+		default:
+		}
 	}
 	autoGroupCollections(ctx)
 	autoCheckFollows(ctx)
@@ -327,7 +331,7 @@ func autoOrganizeRound() {
 func mergeIntoSeries(ctx context.Context, dir, final string) string {
 	parent := stdpath.Dir(final)
 	made := stdpath.Dir(dir) != parent // put into its series' folder just now
-	if !made && !posters().IsSeriesFolder(parent) || isLibraryRoot(parent) || !posters().InLibrary(parent) {
+	if !made && (!posters().IsSeriesFolder(parent) || organizeStore().IsManual(parent)) || isLibraryRoot(parent) || !posters().InLibrary(parent) {
 		return final
 	}
 	setActive(parent, "organizing")
@@ -342,14 +346,22 @@ func mergeIntoSeries(ctx context.Context, dir, final string) string {
 			merged = parent
 		}
 		autoTried[merged] = time.Now()
-		noteAuto(autoNote{Path: merged, At: time.Now(), Why: "person", Need: why.need, Batch: why.batch, Report: why.report})
+		_, _ = organizeStore().Defer(merged, why.need, nil)
+		noteAuto(autoNote{Path: merged, At: time.Now(), Why: "person", Need: why.need, Folder: why.folder, Batch: why.batch, Report: why.report})
 	}
 	if done {
+		if merged == "" {
+			merged = parent
+		}
+		_ = organizeStore().CompleteAuto(merged)
+		delete(autoTried, parent)
+		if merged != parent {
+			organizeStore().ForgetPending(parent)
+			forgetNotes(parent)
+		}
 		noteAuto(autoNote{Path: merged, At: time.Now(), Done: true, Batch: why.batch, Report: why.report})
 		log.Infof("tgvio auto organize: series %s -> %s", parent, merged)
-		if merged != "" {
-			return merged
-		}
+		return merged
 	}
 	return final
 }

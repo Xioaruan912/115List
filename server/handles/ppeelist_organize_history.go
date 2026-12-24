@@ -142,6 +142,39 @@ func reconcileAutoNotes() {
 	}
 }
 
+// moveAutoNotes keeps autoRecent paths aligned when a folder is renamed or nested.
+func moveAutoNotes(oldPath, newPath string) {
+	if oldPath == "" || newPath == "" || oldPath == newPath {
+		return
+	}
+	autoMu.Lock()
+	defer autoMu.Unlock()
+	move := func(p string) string {
+		if p == oldPath || strings.HasPrefix(p, oldPath+"/") {
+			return newPath + strings.TrimPrefix(p, oldPath)
+		}
+		return p
+	}
+	changed := false
+	seen := map[string]bool{}
+	kept := autoRecent[:0]
+	for _, n := range autoRecent {
+		if next := move(n.Path); next != n.Path {
+			n.Path = next
+			changed = true
+		}
+		if seen[n.Path] {
+			changed = true
+			continue
+		}
+		seen[n.Path] = true
+		kept = append(kept, n)
+	}
+	if changed {
+		autoRecent = kept
+		saveRecentLocked()
+	}
+}
 // Undo only retires its own report. New issues and sibling notes survive.
 func retireWrapperNote(root, batch string) bool {
 	autoMu.Lock()
@@ -154,4 +187,26 @@ func retireWrapperNote(root, batch string) bool {
 		}
 	}
 	return false
+}
+
+func retireAutoBatchNotes(batch string) []string {
+	if batch == "" {
+		return nil
+	}
+	autoMu.Lock()
+	defer autoMu.Unlock()
+	var paths []string
+	kept := autoRecent[:0]
+	for _, n := range autoRecent {
+		if n.Batch == batch {
+			paths = append(paths, n.Path)
+			continue
+		}
+		kept = append(kept, n)
+	}
+	if len(paths) > 0 {
+		autoRecent = kept
+		saveRecentLocked()
+	}
+	return paths
 }

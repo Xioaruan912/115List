@@ -922,6 +922,16 @@ func PpeelistLibraryRelocate(c *gin.Context) {
 			common.ErrorStrResp(c, "已在目标目录中", 400)
 			return
 		}
+		if isPrivateOrLockedRealPath(dstParent) || isPrivateOrLockedRealPath(dst) || organizeWritable(ctx, reqPath, srcParent, dstParent, dst) != nil {
+			common.ErrorResp(c, errs.PermissionDenied, 403)
+			return
+		}
+		release, ok := acquireOrganize([]string{reqPath, srcParent, dstParent, dst}, "", false)
+		if !ok {
+			common.ErrorStrResp(c, "该目录正在整理，请稍后再试", 409)
+			return
+		}
+		defer release()
 		if exists, _ := fs.Get(ctx, dst, &fs.GetArgs{NoLog: true}); exists != nil {
 			if !exists.IsDir() {
 				common.ErrorStrResp(c, "目标目录已存在同名文件："+obj.GetName(), 409)
@@ -954,6 +964,17 @@ func PpeelistLibraryRelocate(c *gin.Context) {
 			box = fmt.Sprintf("%s (%d)", box, req.Year)
 		}
 		dstDir := stdpath.Join(libRoot, box)
+		dstFile := stdpath.Join(dstDir, obj.GetName())
+		if isPrivateOrLockedRealPath(dstDir) || isPrivateOrLockedRealPath(dstFile) || organizeWritable(ctx, reqPath, srcParent, libRoot, dstDir, dstFile) != nil {
+			common.ErrorResp(c, errs.PermissionDenied, 403)
+			return
+		}
+		release, ok := acquireOrganize([]string{reqPath, srcParent, dstDir}, "", false)
+		if !ok {
+			common.ErrorStrResp(c, "该目录正在整理，请稍后再试", 409)
+			return
+		}
+		defer release()
 		if existing, _ := fs.Get(ctx, dstDir, &fs.GetArgs{NoLog: true}); existing == nil {
 			if err := fs.MakeDir(ctx, dstDir); err != nil {
 				common.ErrorResp(c, err, 500)

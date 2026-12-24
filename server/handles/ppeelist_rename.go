@@ -292,15 +292,20 @@ func PpeelistRenameApply(c *gin.Context) {
 		results = append(results, result)
 		time.Sleep(250 * time.Millisecond)
 	}
+	upFailed := false
 	for _, name := range req.Up {
 		result := renameResult{Old: name}
 		if err := moveUp(ctx, reqPath, name); err != nil {
 			result.Error = err.Error()
+			upFailed = true
 		} else {
 			result.Undoable = record(req.Batch, user.ID, &journalOp{Op: "up", Dir: reqPath, Old: name}, 0)
 		}
 		results = append(results, result)
 		time.Sleep(time.Second)
+	}
+	if len(req.Up) > 0 && !upFailed && user.CanRemove() && !isLibraryRoot(reqPath) {
+		_ = removeEmptyOrganizeDir(ctx, reqPath)
 	}
 	for _, name := range req.Unwrap {
 		result := renameResult{Old: name}

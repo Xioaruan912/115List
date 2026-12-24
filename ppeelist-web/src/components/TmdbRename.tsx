@@ -88,29 +88,34 @@ export function TmdbRename({ targets, onClose }: { targets: RenameTarget[]; onCl
   const state = useQuery({ queryKey: ["organize", one], queryFn: () => organize.pending(one), enabled: !!one, retry: false, staleTime: 5_000 });
   const recent = useQuery({ queryKey: ["organize-recent"], queryFn: organize.recent, enabled: !!one, retry: false, staleTime: 3_000 });
   const [unlocked, setUnlocked] = useState(false);
+  const entered = useRef("");
+  const targetKey = targets.map(t => `${t.path}:${(t.only ?? []).join(",")}`).join("|");
   const accountKey = useSession(state => state.me?.id ?? 0);
   const profileKey = useProfiles(state => state.activeId);
   const profileLocked = useProfiles(state => state.activeLocked);
-  if (one && (state.isPending || recent.isPending)) return null;
-  const busy = one && recent.data?.active.some(a => a.state === "organizing" && (a.path === one || one.startsWith(a.path + "/") || a.path.startsWith(one + "/")));
-  if (busy) {
-    return (
-      <Sheet open onClose={onClose} title="正在自动整理" width={480}
-        footer={<div className="flex justify-end"><button className="btn btn-primary" onClick={onClose}>知道了</button></div>}>
-        <p className="text-[14px] leading-relaxed text-muted">服务器正在自动整理「{basename(one)}」。同时再整理一次会把文件挪来挪去，等它做完，文件夹页面会显示结果。</p>
-      </Sheet>
-    );
-  }
-  if (one && state.data?.self === "done" && !unlocked) {
-    return (
-      <Sheet open onClose={onClose} title="已经整理好了" width={480}
-        footer={<div className="flex justify-end gap-2">
-          <button className="btn btn-line" onClick={() => setUnlocked(true)}>仍要重新整理</button>
-          <button className="btn btn-primary" onClick={onClose}>不用了</button>
-        </div>}>
-        <p className="text-[14px] leading-relaxed text-muted">「{basename(one)}」已经整理过了（自动整理或手动）。再整理一次通常没有必要；如果名字或位置确实不对，可以重新整理。只能撤销已记录的改名和移动，删除的文件不会还原。</p>
-      </Sheet>
-    );
+  if (entered.current !== targetKey) {
+    if (one && (state.isPending || recent.isPending)) return null;
+    const busy = one && recent.data?.active.some(a => a.state === "organizing" && (a.path === one || one.startsWith(a.path + "/") || a.path.startsWith(one + "/")));
+    if (busy) {
+      return (
+        <Sheet open onClose={onClose} title="正在自动整理" width={480}
+          footer={<div className="flex justify-end"><button className="btn btn-primary" onClick={onClose}>知道了</button></div>}>
+          <p className="text-[14px] leading-relaxed text-muted">服务器正在自动整理「{basename(one)}」。同时再整理一次会把文件挪来挪去，等它做完，文件夹页面会显示结果。</p>
+        </Sheet>
+      );
+    }
+    if (one && state.data?.self === "done" && !unlocked) {
+      return (
+        <Sheet open onClose={onClose} title="已经整理好了" width={480}
+          footer={<div className="flex justify-end gap-2">
+            <button className="btn btn-line" onClick={() => setUnlocked(true)}>仍要重新整理</button>
+            <button className="btn btn-primary" onClick={onClose}>不用了</button>
+          </div>}>
+          <p className="text-[14px] leading-relaxed text-muted">「{basename(one)}」已经整理过了（自动整理或手动）。再整理一次通常没有必要；如果名字或位置确实不对，可以重新整理。只能撤销已记录的改名和移动，删除的文件不会还原。</p>
+        </Sheet>
+      );
+    }
+    entered.current = targetKey;
   }
   return <TmdbRenameSheet key={`${accountKey}:${profileKey}:${profileLocked}`} targets={targets} scope={accountKey + ":" + profileKey} onClose={onClose} />;
 }
@@ -196,11 +201,17 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
   const sections = targets.map(target => {
     const state = loaded[target.path];
     const plan = state?.status === "ok" ? state.plan : null;
-    const files = plan ? filesOf(plan, target.only) : [];
+    const files = (plan ? filesOf(plan, target.only) : []).filter(item => {
+      if (item.action !== "unwrap") return true;
+      const child = loaded[join(target.path, item.old)];
+      return !(child?.status === "ok" && child.plan.items.some(sub => sub.action === "up"));
+    });
     // A folder the one above opens up (多一层) keeps its name: it goes away.
     const above = loaded[parent(target.path)];
-    const unwrapped = above?.status === "ok" && above.plan.items.some(item => item.action === "unwrap" && item.old === basename(target.path));
-    const folder = plan && !target.only && !unwrapped ? plan.items.find(item => item.kind === "folder" && item.new) : undefined;
+    const unwrapped = above?.status === "ok"
+      && !(plan?.items.some(sub => sub.action === "up"))
+      && above.plan.items.some(item => item.action === "unwrap" && item.old === basename(target.path));
+    const folder = plan && !target.only && !unwrapped && plan.need !== "season" ? plan.items.find(item => item.kind === "folder" && item.new) : undefined;
     return { target, state, plan, files, folder };
   });
   const canSelect = (plan: RenamePlan | null, item: RenameItem) => doable(item) && (!plan?.recovery || plan.recovery.rows.includes(item.old));
@@ -230,11 +241,28 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
     const touched = new Set<string>();
     // Deepest folders first: renaming a folder moves everything below it.
     const order = [...sections].sort((a, b) => b.target.depth - a.target.depth);
-    const organized: string[] = [];
+    let organized: string[] = [];
+    const dropTree = (gone: string): void => {
+      for (const p of [...touched]) {
+        if (p === gone || p.startsWith(gone + "/")) touched.delete(p);
+      }
+      organized = organized.filter(p => p !== gone && !p.startsWith(gone + "/"));
+    };
+    const moveTree = (from: string, to: string): void => {
+      if (from === to) return;
+      for (const p of [...touched]) {
+        if (p === from || p.startsWith(from + "/")) {
+          touched.delete(p);
+          touched.add(to + p.slice(from.length));
+        }
+      }
+      organized = organized.map(p => (p === from || p.startsWith(from + "/") ? to + p.slice(from.length) : p));
+    };
     for (const { target, files, folder, plan } of order) {
       const password = passwordFor(target.path);
       const failedBefore = failed;
       let finalPath = target.path;
+      let removedSelf = false;
       if (plan?.recovery) {
         const selected = files.filter(item => canSelect(plan, item) && !off.has(rowKey(target.path, item.old)));
         if (!selected.length) continue;
@@ -257,6 +285,7 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
       }
       // Renames first, then ads go, then wrapper folders open (their contents already renamed, deepest first).
       const rank = (item: RenameItem): number => item.action === "spill" ? 3 : item.action === "unwrap" || item.action === "up" ? 2 : item.action === "delete" ? 1 : 0;
+      let didUp = false;
       for (const item of [...files].sort((a, b) => rank(a) - rank(b))) {
         const key = rowKey(target.path, item.old);
         if (!doable(item) || off.has(key)) continue;
@@ -268,16 +297,44 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
             // The whole folder opens up into the one above, and goes.
             : item.action === "spill" ? await tmdbRename.apply(parent(target.path), passwordFor(parent(target.path)), [], "", undefined, { unwrap: [basename(target.path)], batch })
             : await tmdbRename.apply(target.path, password, [{ old: item.old, new: item.new ?? item.old, into: item.into }], "", undefined, { batch });
-          if (item.action === "spill") touched.add(parent(target.path));
           if (!results[0]) throw new Error("服务器未确认此项操作");
           if (results[0].undoable) reversible++;
           if (results[0].error) throw new Error(results[0].error);
           done++;
-          touched.add(target.path);
+          if (item.action === "unwrap") {
+            const inner = join(target.path, item.old);
+            dropTree(inner);
+            touched.add(target.path);
+            if (here === inner || here.startsWith(inner + "/")) {
+              here = target.path;
+              navigate(encodePath(here), { replace: true });
+            }
+          } else if (item.action === "spill") {
+            removedSelf = true;
+            dropTree(target.path);
+            touched.add(parent(target.path));
+            if (here === target.path || here.startsWith(target.path + "/")) {
+              here = parent(target.path);
+              navigate(encodePath(here), { replace: true });
+            }
+          } else if (item.action === "up") {
+            didUp = true;
+            touched.add(parent(target.path));
+          } else {
+            touched.add(target.path);
+          }
           setRows(prev => ({ ...prev, [key]: { status: "done" } }));
         } catch (error) {
           failed++;
           setRows(prev => ({ ...prev, [key]: { status: "error", message: reason(error) } }));
+        }
+      }
+      if (didUp && !folder?.new && files.every(item => !doable(item) || off.has(rowKey(target.path, item.old)) || item.action === "up" || item.action === "delete")) {
+        removedSelf = true;
+        dropTree(target.path);
+        if (here === target.path || here.startsWith(target.path + "/")) {
+          here = parent(target.path);
+          navigate(encodePath(here), { replace: true });
         }
       }
       const folderKey = folder ? rowKey(target.path, folder.old) : "";
@@ -293,7 +350,7 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
           done++;
           const moved = out.path || join(parent(target.path), folder.new);
           finalPath = moved;
-          touched.delete(target.path);
+          moveTree(target.path, moved);
           touched.add(moved);
           touched.add(parent(target.path));
           if (here === target.path || here.startsWith(target.path + "/")) {
@@ -307,7 +364,7 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
         }
       }
       // Gone through without a failure: no longer waiting to be organized (整理模式, the download nudge).
-      if (failed === failedBefore && !target.only) organized.push(target.path, finalPath);
+      if (failed === failedBefore && !target.only && !removedSelf && plan?.need !== "season") organized.push(finalPath);
     }
     await tmdbRename.finish(batch).catch(() => undefined); // an interrupted connection falls back to the idle lease
     if (organized.length) void organize.mark([...new Set(organized)], false).then(() => client.invalidateQueries({ queryKey: ["organize"] })).catch(() => undefined);

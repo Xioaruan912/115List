@@ -15,6 +15,9 @@ describe("needsOrganizing", () => {
   });
   it("judges episodes by their own names", () => {
     expect(needsOrganizing(obj("潜伏 - S01E05 - 第五集.mp4"), "~", none)).toBe(false);
+    expect(needsOrganizing(obj("潜伏 - S01E01-E02.mkv"), "~", none)).toBe(false);
+    expect(needsOrganizing(obj("潜伏 - S01E01-E02 - 开端.mkv"), "~", none)).toBe(false);
+    expect(needsOrganizing(obj("节目 - 2026-12-15 · 加更.mkv"), "~", none)).toBe(false);
     expect(needsOrganizing(obj("Lurk.E05.1080p.mp4"), "~", none)).toBe(true);
   });
   it("follows the server's pending and done marks, and ignores side files", () => {
