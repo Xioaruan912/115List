@@ -170,11 +170,11 @@ export function BufferingCapsule({
   );
 }
 
-export function PausedPlayOrbit({ show, time, duration, onToggle }: { show: boolean; time: number; duration: number; onToggle: () => void }) {
+export function PausedPlayOrbit({ show, time, duration, onResume }: { show: boolean; time: number; duration: number; onResume: () => void }) {
   return (
     <AnimatePresence>
       {show && (
-        <motion.button key="paused" type="button" aria-label="播放" onClick={onToggle}
+        <motion.button key="paused" type="button" aria-label="播放" onClick={onResume}
           className="transport-orbit absolute left-1/2 top-1/2 -ml-9 -mt-9 grid size-18 place-items-center rounded-full bg-black/55 text-white backdrop-blur-xl transition-colors hover:bg-accent hover:text-accent-ink sm:size-14 sm:-ml-7 sm:-mt-7"
           style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.18), 0 20px 50px -20px rgb(0 0 0 / 0.7)" }}
           initial={{ opacity: 0, scale: 0.7 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 1.15 }} transition={spring.pop}>

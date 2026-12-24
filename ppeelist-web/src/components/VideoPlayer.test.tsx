@@ -626,3 +626,18 @@ it("seeks by 5s on left/right touch double-tap regardless of video length", asyn
   fireEvent.click(stage, { clientX: 150, clientY: 300 });
   expect(video().currentTime).toBe(120);
 });
+
+it("keeps playing when the fading play button is tapped twice", async () => {
+  render(player());
+  await waitFor(() => expect(play).toHaveBeenCalled());
+  fireEvent.loadedMetadata(video());
+  fireEvent.playing(video());
+  video().pause();
+  fireEvent.pause(video());
+  const button = document.querySelector<HTMLButtonElement>(".transport-orbit")!;
+  expect(button).toBeTruthy();
+  fireEvent.click(button);
+  expect(paused).toBe(false);
+  fireEvent.click(button);
+  expect(paused).toBe(false);
+});

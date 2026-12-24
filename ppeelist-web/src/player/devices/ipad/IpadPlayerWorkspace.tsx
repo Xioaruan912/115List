@@ -183,7 +183,7 @@ export function IpadPlayerWorkspace({
         show={!core.playing && core.phase === "ready" && !core.flash && !core.scrubbing && !core.locked && !core.activePreview}
         time={core.time}
         duration={core.duration}
-        onToggle={core.toggle}
+        onResume={core.resume}
       />
 
       <SkipRipple skip={core.skip} onClear={id => core.setSkip(cur => cur?.id === id ? null : cur)} />

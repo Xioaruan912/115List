@@ -987,6 +987,13 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     }
   }, [phase]);
 
+  // The play-only button remains clickable during its exit animation.
+  const resume = useCallback(() => {
+    const r = recovery.current;
+    const restoring = r.checkpoint && (r.request || r.queued || r.restoring);
+    if (restoring ? r.checkpoint?.paused : ref.current?.paused) toggle();
+  }, [toggle]);
+
   const seekBy = useCallback((delta: number) => {
     const v = ref.current;
     if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
@@ -1427,7 +1434,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     audioTracks, switchAudioTrack, abrHeight, loopRange, setLoopRange,
     previewFrames: effectivePreviewFrames, activeSpriteUrl,
     pip, pipActive, togglePiP, cast, players, showCover, activePreview, visible, visibleRef,
-    playNext, toggle, seekBy, seekTo, captureScreenshot, switchTo, reloadCloud, captureCheckpoint,
+    playNext, toggle, resume, seekBy, seekTo, captureScreenshot, switchTo, reloadCloud, captureCheckpoint,
     closeAllMenus, toggleControls, renderVideoElement, folderKey,
   };
 }
