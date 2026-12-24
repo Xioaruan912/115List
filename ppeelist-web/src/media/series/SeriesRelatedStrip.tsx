@@ -24,7 +24,7 @@ export function SeriesRelatedStrip({
             onClick={() => onSwitchItem(it)}
             className="group/rel w-[108px] shrink-0 rounded-[10px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent hover:opacity-95"
           >
-            <div className="relative aspect-[2/3] overflow-hidden rounded-[10px] bg-surface hairline transition-transform duration-300 group-hover/rel:-translate-y-0.5">
+            <div className="relative aspect-[2/3] overflow-hidden rounded-[10px] bg-surface hairline transition-transform duration-300 [@media(hover:hover)]:group-hover/rel:-translate-y-0.5">
               {it.poster ? (
                 <img src={posterSrc(it.poster, "w185")} alt="" loading="lazy" className="size-full object-cover" />
               ) : (

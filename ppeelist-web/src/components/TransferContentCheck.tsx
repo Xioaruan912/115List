@@ -8,6 +8,7 @@ import { parent } from "../lib/path";
 import { checkTransferContent, contentCheckNames, contentCheckPaths, type ContentCheckResult, type ContentSnapshot } from "../lib/transferContentCheck";
 import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
+import { Select } from "./Select";
 
 /** Memory-only guard: only the account and profile that submitted the copy may use this receipt. */
 export function contentCheckPrincipal(): string | null {
@@ -109,11 +110,16 @@ export function TransferContentCheck({ src, dst, items, principal }: {
         <p className="text-muted">每次核对一个文件，从服务端重新读取元数据。网盘可能使用缓存；不下载文件，也不修改任何内容。</p>
         <label htmlFor={field} className="block font-medium">选择要核对的文件</label>
         <div className="flex flex-wrap items-center gap-2">
-          <select id={field} value={chosen} disabled={busy} className="field min-w-0 flex-1"
-            onChange={event => { setChosen(event.target.value); setResult(null); }}>
-            <option value="">请选择</option>
-            {names.map(name => <option key={name} value={name}>{name}</option>)}
-          </select>
+          <Select
+            id={field}
+            label="选择要核对的文件"
+            placeholder="请选择"
+            value={chosen}
+            disabled={busy}
+            className="min-w-0 flex-1"
+            options={names.map(name => [name, name] as const)}
+            onChange={value => { setChosen(value); setResult(null); }}
+          />
           <button type="button" className="btn btn-line h-10 shrink-0" disabled={busy || !chosen} onClick={() => void compare()}>
             {busy ? "正在核对…" : result ? "重新核对" : "核对这个文件"}
           </button>

@@ -491,16 +491,28 @@ func PpeelistLibraryScope(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"enabled": enabled && len(paths) > 0, "paths": paths})
 }
 
-// PpeelistLibraryNews: GET /api/tgvio/library/news — 追剧与新片: new seasons and
+// PpeelistLibraryNews: GET /api/tgvio/library/news - 追剧与新片: new seasons and
 // episodes of series here, films of series here that are out or coming. Worked
 // out in the background (computing: true until the first answer is ready).
 func PpeelistLibraryNews(c *gin.Context) {
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	prof := activeProfileFrom(c)
+	if prof != nil && (prof.Kids || prof.OnlyKidsCat) {
+		common.SuccessResp(c, gin.H{"items": []ppeelist.NewsItem{}, "computing": false, "at": ""})
+		return
+	}
 	items, computing, at := posters().News()
 	out := make([]ppeelist.NewsItem, 0, len(items))
 	allowed := map[string]bool{}
 	for _, item := range items {
-		if item.Dir != "" {
+		if item.Dir == "" {
+			if !user.Sees("/") {
+				continue
+			}
+		} else {
+			if adultStore().Covers(item.Dir) || shortsStore().Covers(item.Dir) || isPrivateOrLockedRealPath(item.Dir) {
+				continue
+			}
 			// A folder behind a password is left out, as in the library itself.
 			ok, seen := allowed[item.Dir]
 			if !seen {
@@ -518,7 +530,13 @@ func PpeelistLibraryNews(c *gin.Context) {
 			item.Dir = shown
 		}
 		if item.Into != "" {
-			item.Into, _ = user.ShowPath(item.Into)
+			if adultStore().Covers(item.Into) || shortsStore().Covers(item.Into) || isPrivateOrLockedRealPath(item.Into) {
+				item.Into = ""
+			} else if shownInto, ok := user.ShowPath(item.Into); ok {
+				item.Into = shownInto
+			} else {
+				item.Into = ""
+			}
 		}
 		item.Poster = posterURL("w342", item.Poster)
 		out = append(out, item)

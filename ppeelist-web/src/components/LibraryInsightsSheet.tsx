@@ -2,13 +2,16 @@ import {
   BroomIcon, ChartBarIcon, CheckCircleIcon, FilmSlateIcon, FolderOpenIcon, HardDrivesIcon, PlayIcon, TrashIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { motion } from "motion/react";
 import { useEffect, useState } from "react";
 import * as fs from "../api/fs";
 import { libraryInsights, type InsightVersionCopy } from "../api/insights";
 import { posterSrc } from "../api/posters";
 import { formatBytes } from "../lib/format";
+import { spring } from "../lib/motion";
 import { can, Perm } from "../lib/perm";
 import { clearProgress, formatClock } from "../lib/progress";
+import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
 import { toast } from "../stores/toast";
 import { useUi } from "../stores/ui";
@@ -32,6 +35,7 @@ export function LibraryInsightsSheet({
 }) {
   const client = useQueryClient();
   const me = useSession(s => s.me);
+  const activeProfileId = useProfiles(s => s.activeId);
   const canDelete = !isKids && can(me, Perm.Remove);
   const [tab, setTab] = useState<"footprint" | "storage">("footprint");
   const [confirmPath, setConfirmPath] = useState("");
@@ -41,7 +45,7 @@ export function LibraryInsightsSheet({
   }, [open]);
 
   const query = useQuery({
-    queryKey: ["library-insights"],
+    queryKey: ["library-insights", me?.id, activeProfileId],
     queryFn: libraryInsights.get,
     enabled: open,
     staleTime: 60_000,
@@ -81,31 +85,37 @@ export function LibraryInsightsSheet({
   return (
     <Sheet open={open} onClose={onClose} width={680} title="观影足迹与空间洞察">
       <div className="space-y-5">
-        <div role="tablist" aria-label="洞察分类" className="flex flex-wrap items-center gap-2 border-b border-line pb-3">
+        <div role="tablist" aria-label="洞察分类" className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-[12px] bg-surface p-1 hairline">
           <button
             type="button"
             role="tab"
             aria-selected={tab === "footprint"}
             onClick={() => setTab("footprint")}
-            className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium transition-colors ${tab === "footprint" ? "bg-accent text-accent-ink" : "bg-surface text-muted hairline hover:text-ink"}`}
+            className={`relative inline-flex h-9 items-center gap-1.5 rounded-[9px] px-3.5 text-[13px] font-medium transition-colors touch:h-11 ${tab === "footprint" ? "text-accent-ink" : "text-muted hover:text-ink"}`}
           >
-            <ChartBarIcon size={15} />
-            <span>观影足迹</span>
+            {tab === "footprint" && <motion.span layoutId="insights-tab-pill" className="absolute inset-0 rounded-[9px] bg-accent" transition={spring.snappy} />}
+            <span className="relative inline-flex items-center gap-1.5">
+              <ChartBarIcon size={15} />
+              <span>观影足迹</span>
+            </span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={tab === "storage"}
             onClick={() => setTab("storage")}
-            className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium transition-colors ${tab === "storage" ? "bg-accent text-accent-ink" : "bg-surface text-muted hairline hover:text-ink"}`}
+            className={`relative inline-flex h-9 items-center gap-1.5 rounded-[9px] px-3.5 text-[13px] font-medium transition-colors touch:h-11 ${tab === "storage" ? "text-accent-ink" : "text-muted hover:text-ink"}`}
           >
-            <HardDrivesIcon size={15} />
-            <span>空间与多版本瘦身</span>
-            {st && st.reclaimable_bytes > 0 && (
-              <span className={`rounded-full px-1.5 py-0.5 font-mono text-[10.5px] tabular ${tab === "storage" ? "bg-accent-ink/15 text-accent-ink" : "bg-accent-soft text-accent-text"}`}>
-                可省 {formatBytes(st.reclaimable_bytes)}
-              </span>
-            )}
+            {tab === "storage" && <motion.span layoutId="insights-tab-pill" className="absolute inset-0 rounded-[9px] bg-accent" transition={spring.snappy} />}
+            <span className="relative inline-flex items-center gap-1.5">
+              <HardDrivesIcon size={15} />
+              <span>空间与多版本瘦身</span>
+              {st && st.reclaimable_bytes > 0 && (
+                <span className={`rounded-full px-1.5 py-0.5 font-mono text-[10.5px] tabular ${tab === "storage" ? "bg-accent-ink/15 text-accent-ink" : "bg-accent-soft text-accent-text"}`}>
+                  可省 {formatBytes(st.reclaimable_bytes)}
+                </span>
+              )}
+            </span>
           </button>
         </div>
 

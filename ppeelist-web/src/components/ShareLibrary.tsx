@@ -1,17 +1,24 @@
 import { CheckIcon, FilmSlateIcon, MagnifyingGlassIcon, StarIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
-import { motion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
 import { memo, useDeferredValue, useMemo, useSyncExternalStore, useState } from "react";
 import { CATEGORY_LABEL, categoryCounts, categoryOf, posterSrc, shareLibrary, type Category, type LibraryItem } from "../api/posters";
 import { shareProgressKey } from "../api/share";
 import { CategoryFilter } from "./CategoryFilter";
 import { ErrorState } from "./ErrorState";
+import { Select } from "./Select";
 import { Strip } from "./SeriesPanel";
 import { continueGroupKey, dedupeContinueEntries, extractEpisodeLabel, formatClock, recentProgress, subscribeProgress, watched } from "../lib/progress";
 import { basename } from "../lib/path";
 import { spring } from "../lib/motion";
 
 type LibrarySort = "recent" | "rating" | "year" | "title";
+const SHARE_SORT_OPTIONS: { value: LibrarySort; label: string }[] = [
+  { value: "recent", label: "最近添加" },
+  { value: "rating", label: "评分" },
+  { value: "year", label: "年份" },
+  { value: "title", label: "名称" },
+];
 
 /**
  * 片库 of a share: the films and series a share holds, with the same cards,
@@ -36,12 +43,15 @@ const useProgressTick = (): number => useSyncExternalStore(subscribeProgress, ()
 /* ---------------------------------------------------------------- card */
 
 const Card = memo(function Card({ sid, item, index, onOpen }: { sid: string; item: LibraryItem; index: number; onOpen: () => void }) {
+  const reduce = useReducedMotion();
   useProgressTick();
   const seen = watched(shareProgressKey(sid, item.path));
   return (
     <motion.button type="button" className="tile group/card text-left" onClick={onOpen}
-      initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ ...spring.soft, delay: Math.min(index, 24) * 0.03 }}>
-      <div className="hairline relative aspect-[2/3] overflow-hidden rounded-[12px] bg-[var(--hover)] transition-transform duration-300 ease-[var(--ease-expo)] group-hover/card:-translate-y-1"
+      initial={reduce || index >= 24 ? false : { opacity: 0, y: 14 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ ...spring.snappy, delay: Math.min(index, 10) * 0.016 }}>
+      <div className="hairline relative aspect-[2/3] overflow-hidden rounded-[12px] bg-[var(--hover)] transition-transform duration-300 ease-[var(--ease-expo)] [@media(hover:hover)]:group-hover/card:-translate-y-1"
         style={{ boxShadow: "var(--shadow-lift)" }}>
         {item.poster
           ? <img src={posterSrc(item.poster, "w342")} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
@@ -63,7 +73,7 @@ const Card = memo(function Card({ sid, item, index, onOpen }: { sid: string; ite
       <p className="mt-2 line-clamp-2 px-0.5 text-[13px] font-medium leading-snug text-ink" title={item.path}>{item.title}</p>
       <p className="flex items-center gap-1.5 px-0.5 text-[12px] text-muted tabular">
         {item.year ? <span>{item.year}</span> : null}
-        {item.rating ? <span className="inline-flex items-center gap-0.5"><StarIcon size={10} weight="fill" className="text-accent" />{item.rating.toFixed(1)}</span> : null}
+        {item.rating ? <span className="inline-flex items-center gap-0.5"><StarIcon size={10} weight="fill" className="text-accent-text" />{item.rating.toFixed(1)}</span> : null}
       </p>
     </motion.button>
   );
@@ -138,18 +148,19 @@ export function ShareLibrary({ sid, code, onOpenDir, onPlay }: Props) {
         <p className="text-[13px] text-muted tabular">
           {deferred || chosen !== "all" ? `${items.length} / ${all.length} 部` : `${all.length} 部`}
         </p>
-        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-4 gap-y-3">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-3 gap-y-2.5">
           {counts.length > 1 && <CategoryFilter path={`share-${sid}`} counts={counts} total={all.length} value={chosen} onChange={setCat} />}
-          <div className="flex items-center gap-1 text-[13px]" role="group" aria-label="排序">
-            {([["recent", "最近添加"], ["rating", "评分"], ["year", "年份"], ["title", "名称"]] as [LibrarySort, string][]).map(([key, label]) => (
-              <button key={key} aria-pressed={sort === key} onClick={() => setSort(key)}
-                className={`relative h-8 rounded-lg px-2.5 transition-colors ${sort === key ? "text-ink" : "text-muted hover:text-ink"}`}>
-                {sort === key && <motion.span layoutId="share-library-sort" className="absolute inset-0 rounded-lg bg-[var(--hover)]" transition={spring.snappy} />}
-                <span className="relative">{label}</span>
-              </button>
-            ))}
-          </div>
-          <label className="flex h-9 w-full max-w-[220px] items-center gap-2 rounded-[11px] bg-surface px-3 text-muted hairline focus-within:text-ink">
+          <Select
+            label="排序"
+            heading="排序方式"
+            variant="pill"
+            value={sort}
+            onChange={setSort}
+            options={SHARE_SORT_OPTIONS}
+            width={160}
+            className="h-8 rounded-full bg-surface px-3 text-[12.5px] font-medium text-ink hairline touch:h-11"
+          />
+          <label className="flex h-9 w-full max-w-[220px] items-center gap-2 rounded-full bg-surface px-3 text-muted hairline focus-within:text-ink touch:h-11">
             <MagnifyingGlassIcon size={15} className="shrink-0" />
             <input value={search} onChange={event => setSearch(event.target.value)} placeholder="搜片名" aria-label="搜索片库"
               className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none placeholder:text-faint" />
@@ -186,7 +197,7 @@ export function ShareLibrary({ sid, code, onOpenDir, onPlay }: Props) {
       {items.length ? (
         <div className="grid grid-cols-3 gap-x-2.5 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(140px,1fr))] sm:gap-x-5 sm:gap-y-7">
           {items.slice(0, 600).map((item, index) => (
-            <Card key={item.path} sid={sid} item={item} index={index} onOpen={() => onOpenDir(item.path)} />
+            <Card key={item.path} sid={sid} item={item} index={index} onOpen={() => item.file ? onPlay(item.path) : onOpenDir(item.path)} />
           ))}
         </div>
       ) : (

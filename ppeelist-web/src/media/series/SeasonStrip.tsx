@@ -83,7 +83,7 @@ export function SeasonStrip({
               }`}
             >
               <div
-                className={`relative aspect-[2/3] overflow-hidden rounded-[10px] bg-surface transition-transform duration-300 group-enabled/sn:group-hover/sn:-translate-y-0.5 ${
+                className={`relative aspect-[2/3] overflow-hidden rounded-[10px] bg-surface transition-transform duration-300 [@media(hover:hover)]:group-enabled/sn:group-hover/sn:-translate-y-0.5 ${
                   isCurrent ? "ring-2 ring-accent" : "hairline"
                 }`}
               >

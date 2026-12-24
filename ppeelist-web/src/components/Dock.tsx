@@ -17,7 +17,7 @@ import { activeProfileOf, useProfiles } from "../stores/profiles";
 import { readDirectorySelection, useUi } from "../stores/ui";
 import { useUploads } from "../stores/uploads";
 import { pickFiles } from "./DirectoryView";
-import { Menu } from "./Menu";
+import { Menu, type MenuAnchorRect } from "./Menu";
 import { MobileNav } from "./MobileNav";
 import { NumberRoll } from "./NumberRoll";
 import { Ring } from "./Ring";
@@ -88,7 +88,8 @@ export function Dock({ path }: { path: string }) {
   const reduced = useReducedMotion();
   const magnify = hover && !reduced;
   const mouseX = useMotionValue(Number.POSITIVE_INFINITY);
-  const [uploadMenu, setUploadMenu] = useState<{ x: number; y: number } | null>(null);
+  const [uploadMenu, setUploadMenu] = useState<MenuAnchorRect | null>(null);
+  const uploadBtnRef = useRef<HTMLElement | null>(null);
   const [panel, setPanel] = useState<"files" | "selection" | null>(null);
   const activeId = useProfiles(s => s.activeId);
   const profiles = useProfiles(s => s.items);
@@ -135,7 +136,12 @@ export function Dock({ path }: { path: string }) {
       )}
       {writable && (
         <DockButton label="上传" mouseX={mouseX} magnify={magnify}
-          onClick={event => { const r = event.currentTarget.getBoundingClientRect(); setUploadMenu({ x: r.left, y: r.top - 8 }); }}>
+          onClick={event => {
+            uploadBtnRef.current = event.currentTarget;
+            if (uploadMenu) { setUploadMenu(null); return; }
+            const r = event.currentTarget.getBoundingClientRect();
+            setUploadMenu({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+          }}>
           <UploadSimpleIcon size={20} />
         </DockButton>
       )}
@@ -287,8 +293,10 @@ export function Dock({ path }: { path: string }) {
       </div>
       <Menu
         open={!!uploadMenu}
-        x={uploadMenu?.x ?? 0}
-        y={uploadMenu?.y ?? 0}
+        x={uploadMenu?.left ?? 0}
+        y={(uploadMenu?.bottom ?? 0) + 6}
+        anchorRect={uploadMenu}
+        triggerRef={uploadBtnRef}
         onClose={() => setUploadMenu(null)}
         entries={uploadEntries}
       />

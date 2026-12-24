@@ -13,8 +13,11 @@ import { passwordFor } from "../hooks/useDir";
 import { useLibraryScope } from "../hooks/useLibraryScope";
 import { spring } from "../lib/motion";
 import { basename, encodePath, join, parent } from "../lib/path";
+import { can, isGuest, Perm } from "../lib/perm";
 import { getProgress, subscribeProgress, watched } from "../lib/progress";
 import type { Obj } from "../lib/types";
+import { activeProfileOf, useProfiles } from "../stores/profiles";
+import { useSession } from "../stores/session";
 import { toast } from "../stores/toast";
 import { useUi } from "../stores/ui";
 
@@ -177,9 +180,14 @@ export function SeriesPanel({ path, items }: { path: string; items: Obj[] }) {
   const [, navigate] = useLocation();
   const finder = useResourceRoot();
   const share = useSharePanel();
+  const me = useSession(s => s.me);
+  const activeProfileId = useProfiles(s => s.activeId);
+  const profileItems = useProfiles(s => s.items);
+  const isKids = !!activeProfileOf({ activeId: activeProfileId, items: profileItems })?.kids;
+  const canFollow = !share && !isGuest(me) && !isKids && (can(me, Perm.Write) || can(me, Perm.Offline));
   const query = useTitlePanel(path, items);
   useSyncExternalStore(subscribeProgress, () => tick);
-  const follows = useQuery({ queryKey: ["follow"], queryFn: follow.list, staleTime: 60_000, enabled: !share });
+  const follows = useQuery({ queryKey: ["follow", me?.id, activeProfileId], queryFn: follow.list, staleTime: 60_000, enabled: canFollow });
   const [followOverride, setFollowOverride] = useState<boolean | null>(null);
   const [followBusy, setFollowBusy] = useState(false);
   const followed = followOverride ?? !!follows.data?.items.some(f => f.path === path);
@@ -268,7 +276,7 @@ export function SeriesPanel({ path, items }: { path: string; items: Obj[] }) {
                   全部季<CaretRightIcon size={14} />
                 </button>
               )}
-              {!share && data.season > 0 && (
+              {canFollow && data.season > 0 && (
                 <button className="btn h-10 bg-white/12 px-4 text-white backdrop-blur-md hover:bg-white/20 disabled:opacity-60" disabled={followBusy}
                   title={followed ? "不再自动下载新集" : "有新集时自动下载"} onClick={toggleFollow}>
                   {followed ? <CheckIcon size={15} /> : <BellSimpleIcon size={15} />}{followed ? "已追番" : "追番"}
@@ -290,7 +298,7 @@ export function SeriesPanel({ path, items }: { path: string; items: Obj[] }) {
                   } else if (finder.enabled && !share && aired(s.air) && s.season > 0) openFinder(base.title, path, seasonFolder(s.season, s.year));
                 }}
                 className={`group/season w-[104px] shrink-0 text-left ${s.folder ? "" : "opacity-45 enabled:hover:opacity-80"}`}>
-                <div className="aspect-[2/3] overflow-hidden rounded-[10px] bg-white/10 transition-transform duration-300 ease-[var(--ease-expo)] group-enabled/season:group-hover/season:-translate-y-1">
+                <div className="aspect-[2/3] overflow-hidden rounded-[10px] bg-white/10 transition-transform duration-300 ease-[var(--ease-expo)] [@media(hover:hover)]:group-enabled/season:group-hover/season:-translate-y-1">
                   {s.poster && <img src={posterSrc(s.poster, "w185")} alt="" draggable={false} loading="lazy" className="size-full object-cover" />}
                 </div>
                 <p className="mt-1.5 truncate text-[13.5px] font-medium">{s.season ? `第 ${s.season} 季` : "特别篇"}</p>
@@ -316,7 +324,7 @@ export function SeriesPanel({ path, items }: { path: string; items: Obj[] }) {
                   className={`group/ep w-[min(70vw,248px)] shrink-0 snap-start text-left ${e.file ? "" : "opacity-55 enabled:hover:opacity-90"}`}>
                   <div className="relative aspect-video overflow-hidden rounded-[10px] bg-white/10">
                     {e.still
-                      ? <img src={e.still} alt="" draggable={false} loading="lazy" className="size-full object-cover transition-transform duration-500 ease-[var(--ease-expo)] group-enabled/ep:group-hover/ep:scale-105" />
+                      ? <img src={e.still} alt="" draggable={false} loading="lazy" className="size-full object-cover transition-transform duration-500 ease-[var(--ease-expo)] [@media(hover:hover)]:group-enabled/ep:group-hover/ep:scale-105" />
                       : <>
                           {/* TMDB has no still for this one (yet): the series' own picture and the number, never a black box. */}
                           {backdrop && <img src={posterSrc(backdrop, "w780")} alt="" draggable={false} loading="lazy" className="size-full object-cover opacity-50" />}
@@ -378,7 +386,7 @@ function FilmsPanel({ path, films, items, canFind }: { path: string; films: Film
   const open = (place: string): void => {
     if (place === ".") return;
     const targetPath = place.startsWith("/") ? place : join(path, place);
-    if (/\.[a-z0-9]{2,4}$/i.test(targetPath)) {
+    if (isFilm({ name: basename(targetPath), is_dir: false, size: 0, modified: "", created: "", sign: "", thumb: "", type: 0, hashinfo: "" })) {
       if (share) share.play(targetPath);
       else useUi.getState().openViewer(parent(targetPath), basename(targetPath), null);
     } else if (share) share.openDir(targetPath);
@@ -440,7 +448,7 @@ function FilmsPanel({ path, films, items, canFind }: { path: string; films: Film
                   onClick={() => { if (place) { if (place.startsWith("/")) open(place); else if (own && place !== ".") navigate(encodePath(join(home, place))); else open(place); } else if (findable) openFinder(part.title, home); }}
                   title={here ? place === "." ? "就是这个文件夹" : part.place : findable ? `找「${part.title}」的资源` : part.release ? `${part.release} 上映` : "还没上映"}
                   className={`group/part w-[126px] shrink-0 snap-start text-left ${here ? "" : "opacity-50 enabled:hover:opacity-85"}`}>
-                  <div className="relative aspect-[2/3] overflow-hidden rounded-[10px] bg-white/10 transition-transform duration-300 ease-[var(--ease-expo)] group-enabled/part:group-hover/part:-translate-y-1">
+                  <div className="relative aspect-[2/3] overflow-hidden rounded-[10px] bg-white/10 transition-transform duration-300 ease-[var(--ease-expo)] [@media(hover:hover)]:group-enabled/part:group-hover/part:-translate-y-1">
                     {part.poster && <img src={posterSrc(part.poster, "w342")} alt="" draggable={false} loading="lazy" className="size-full object-cover" />}
                     {place === "." && <span className="absolute left-1.5 top-1.5 rounded-full bg-accent px-2 py-0.5 text-[12px] font-medium text-accent-ink">当前</span>}
                     {part.kind === "tv" && <span className="absolute left-1.5 top-1.5 rounded-full bg-black/65 px-2 py-0.5 text-[12px] backdrop-blur-md">剧集</span>}

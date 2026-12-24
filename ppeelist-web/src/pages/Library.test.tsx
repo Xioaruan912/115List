@@ -4,8 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { libraryExtra } from "../api/libraryExtra";
 import { library, libraryNews, type LibraryItem } from "../api/posters";
-import { consolidateLibrary, libraryDuplicates } from "../api/watchlist";
+import { consolidateLibrary, libraryDuplicates, watchlist } from "../api/watchlist";
 import Library from "./Library";
+import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
 
 vi.mock("../api/posters", async importOriginal => ({
@@ -24,13 +25,16 @@ vi.mock("../api/libraryExtra", () => ({
   },
 }));
 vi.mock("../api/watchlist", () => ({
-  libraryDuplicates: vi.fn(), consolidateLibrary: vi.fn(), relocateLibraryItem: vi.fn(), watchlist: { list: async () => ({items: []}) },
+  libraryDuplicates: vi.fn(), consolidateLibrary: vi.fn(), relocateLibraryItem: vi.fn(), watchlist: { list: vi.fn().mockResolvedValue({ items: [] }) },
 }));
 vi.mock("../api/adult", () => ({ adult: { status: async () => ({enabled:false}) }, isAdultPath: () => false }));
 vi.mock("../hooks/useLibraryScope", () => ({ useLibraryScope: () => ({ paths: ["/media"], enabled: true, known: true }) }));
 vi.mock("../hooks/useResourceRoot", () => ({ useResourceRoot: () => ({ folder: "/media", enabled: true }) }));
 vi.mock("../components/Profiles", () => ({ ProfileChip: () => null }));
-vi.mock("../components/CinemaDetailSheet", () => ({ CinemaDetailSheet: () => null }));
+vi.mock("../components/CinemaDetailSheet", () => ({
+  CinemaDetailSheet: ({ target }: { target: { kind: string; item?: { title: string } } | null }) =>
+    target?.kind === "item" ? <div data-testid="cinema-detail">{target.item?.title}</div> : null,
+}));
 vi.mock("../components/Dialogs", () => ({ Dialogs: () => null }));
 vi.mock("../components/SeriesPanel", () => ({ cnNumeral: String, Strip: "div" }));
 vi.mock("../components/Sheet", () => ({ Sheet: ({open,children}: {open: boolean; children: React.ReactNode}) => open ? <section>{children}</section> : null }));
@@ -47,12 +51,14 @@ function start() {
 }
 beforeEach(() => {
   sessionStorage.clear(); localStorage.clear();
+  useProfiles.setState({ activeId: "", items: [], loaded: true, activeLocked: false, loadFailed: false });
   useSession.setState({me:{id:1,username:"test",base_path:"/",role:2,disabled:false,permission:65535,otp:false}});
   vi.mocked(library).mockReset().mockResolvedValue({items:[film(1)], blur:false});
   vi.mocked(libraryNews).mockReset().mockResolvedValue({items:[], computing:false, at:""});
   vi.mocked(libraryExtra.lists).mockReset().mockResolvedValue({lists:[]});
   vi.mocked(libraryDuplicates).mockReset().mockResolvedValue({groups:[]});
   vi.mocked(consolidateLibrary).mockReset().mockResolvedValue({actions:[], apply:false});
+  vi.mocked(watchlist.list).mockReset().mockResolvedValue({items:[]});
 });
 afterEach(cleanup);
 
@@ -252,6 +258,34 @@ it("filters by region, decade, and 4K spec in 更多筛选 and filters by custom
   await screen.findByText("1 / 3 部");
   expect(screen.getByText("流浪地球2")).toBeTruthy();
   expect(screen.getByRole("button", { name: /分享片单/ })).toBeTruthy();
+}, 15000);
+
+it("opens CinemaDetailSheet directly for owned single-file watchlist movies and hides radar controls in sub-profiles", async () => {
+  const parasite = film(496243, { title: "寄生虫", year: 2019, file: true, path: "/media/寄生虫 (2019).mp4" });
+  vi.mocked(library).mockResolvedValue({ items: [parasite], blur: false });
+  vi.mocked(watchlist.list).mockResolvedValue({
+    items: [
+      { key: "movie/496243", kind: "movie", id: 496243, title: "寄生虫", year: 2019, added_at: 1, in_library: true, library_path: "/media/寄生虫 (2019).mp4" },
+      { key: "movie/693134", kind: "movie", id: 693134, title: "沙丘2", year: 2024, added_at: 2, in_library: false, auto_grab: true, target_spec: "4k" },
+    ],
+  });
+  const { mounted } = start();
+  const openDetailBtn = await screen.findByRole("button", { name: "查看详情" });
+  expect(screen.getByRole("button", { name: /立即巡检/ })).toBeTruthy();
+  fireEvent.click(openDetailBtn);
+  expect((await screen.findByTestId("cinema-detail")).textContent).toBe("寄生虫");
+  mounted.unmount();
+
+  useProfiles.setState({
+    activeId: "p2",
+    items: [{ id: "p2", name: "伴侣", kids: false, has_pin: false, color: "lime", icon: "film", created_at: 1 }],
+    loaded: true,
+    activeLocked: false,
+    loadFailed: false,
+  });
+  start();
+  await screen.findByRole("button", { name: "查看详情" });
+  expect(screen.queryByRole("button", { name: /立即巡检/ })).toBeNull();
 });
 
 it("updates an active search after import without resetting the filter", async () => {

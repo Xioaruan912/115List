@@ -339,3 +339,47 @@ it("skips series query for standalone movies and skips listDir for single-file m
   viewer.mockRestore();
   dialog.mockRestore();
 });
+
+it("toggles 外部播放 and 更多操作 closed on second click and gates owner-only mutations for sub-profiles", async () => {
+  const { useProfiles } = await import("../stores/profiles");
+  const client1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { unmount } = render(<QueryClientProvider client={client1}>
+    <CinemaDetailSheet target={{ kind: "item", item: baseItem }} allItems={[baseItem]} onClose={vi.fn()} onOpenDir={vi.fn()} />
+  </QueryClientProvider>);
+  await screen.findByText("克里斯托弗·诺兰");
+
+  const extBtn = screen.getByRole("button", { name: /外部播放/ });
+  fireEvent.click(extBtn);
+  expect(await screen.findByText("复制直链地址")).toBeTruthy();
+  fireEvent.click(extBtn);
+  expect(screen.queryByText("复制直链地址")).toBeNull();
+
+  const moreBtn = screen.getByLabelText("更多操作");
+  fireEvent.click(moreBtn);
+  expect(await screen.findByRole("button", { name: "更换封面" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "整理" })).toBeTruthy();
+  fireEvent.click(moreBtn);
+  expect(screen.queryByRole("button", { name: "更换封面" })).toBeNull();
+  expect(screen.getByText(/订阅 4K 洗版/)).toBeTruthy();
+  unmount();
+
+  useProfiles.setState({
+    activeId: "p-kids",
+    items: [{ id: "p-kids", name: "儿童", kids: true, has_pin: false, color: "lime", icon: "film", created_at: 1 }],
+    loaded: true,
+    activeLocked: false,
+    loadFailed: false,
+  });
+  useSession.setState({ me: { id: 2, username: "viewer", base_path: "/", role: 0, disabled: false, permission: 1, otp: false } });
+  const client2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client2}>
+    <CinemaDetailSheet target={{ kind: "item", item: baseItem }} allItems={[baseItem]} onClose={vi.fn()} onOpenDir={vi.fn()} />
+  </QueryClientProvider>);
+  await screen.findByText("克里斯托弗·诺兰");
+  expect(screen.queryByText(/订阅 4K 洗版/)).toBeNull();
+  fireEvent.click(screen.getByLabelText("更多操作"));
+  expect(await screen.findByRole("button", { name: "打开目录" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "整理" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "更换封面" })).toBeNull();
+  useProfiles.setState({ activeId: "", items: [], loaded: true, activeLocked: false, loadFailed: false });
+});

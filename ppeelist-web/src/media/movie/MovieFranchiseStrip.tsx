@@ -55,7 +55,7 @@ export function MovieFranchiseStrip({
               className={`group/fr w-[108px] shrink-0 rounded-[10px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${isCurrent ? "" : owned ? "hover:opacity-95" : "opacity-65 enabled:hover:opacity-95"}`}
             >
               <div
-                className={`relative aspect-[2/3] overflow-hidden rounded-[10px] bg-surface transition-transform duration-300 group-enabled/fr:group-hover/fr:-translate-y-0.5 ${
+                className={`relative aspect-[2/3] overflow-hidden rounded-[10px] bg-surface transition-transform duration-300 [@media(hover:hover)]:group-enabled/fr:group-hover/fr:-translate-y-0.5 ${
                   isCurrent ? "ring-2 ring-accent" : "hairline"
                 }`}
               >

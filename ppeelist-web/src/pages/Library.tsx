@@ -7,7 +7,7 @@ import "../styles/library.css";
 import { libraryQuery, syncLibrary } from "../lib/librarySync";
 import { ArrowsClockwiseIcon, ArrowLeftIcon, ArrowSquareOutIcon, ArrowUpRightIcon, ArrowUUpLeftIcon, BookmarkSimpleIcon, BroadcastIcon, BroomIcon, CaretDownIcon, CaretUpIcon, ChartBarIcon, CheckCircleIcon, CheckIcon, DiscIcon, FilmSlateIcon, FolderOpenIcon, FunnelIcon, MagnetIcon, MagnifyingGlassIcon, PlusIcon, ShareNetworkIcon, ShuffleIcon, StackIcon, StarIcon, SubtitlesIcon, TelevisionSimpleIcon, TextAaIcon, TrashIcon, WarningCircleIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { motion, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { lazy, memo, Suspense, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation } from "wouter";
 import { adult, isAdultPath } from "../api/adult";
@@ -108,7 +108,7 @@ const Card = memo(function Card({ item, index, watchInfo, onPrewarm, onOpen, onC
       initial={reduce || index >= 24 ? false : { opacity: 0, y: 14 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ ...spring.snappy, delay: Math.min(index, 10) * 0.016, layout: spring.snappy }}>
-      <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] group-hover/card:-translate-y-1"
+      <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] [@media(hover:hover)]:group-hover/card:-translate-y-1"
         style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}>
         {(() => {
           const mediaKind = resolveMediaKind(item);
@@ -177,11 +177,11 @@ const ShelfCard = memo(function ShelfCard({ shelf, index, onOpen }: { shelf: She
       transition={{ ...spring.snappy, delay: Math.min(index, 10) * 0.016, layout: spring.snappy }}>
       <div className="relative aspect-[2/3]">
         {/* A stack of the series' films: two cards behind the first one fan out on hover. */}
-        <span className="absolute inset-0 rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] [transform:translate(6px,-6px)_rotate(3deg)] group-hover/card:[transform:translate(10px,-10px)_rotate(5deg)]"
+        <span className="absolute inset-0 rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] [transform:translate(6px,-6px)_rotate(3deg)] [@media(hover:hover)]:group-hover/card:[transform:translate(10px,-10px)_rotate(5deg)]"
           style={{ boxShadow: "inset 0 0 0 1px var(--line)" }} />
-        <span className="absolute inset-0 rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] [transform:translate(3px,-3px)_rotate(1.5deg)] group-hover/card:[transform:translate(5px,-5px)_rotate(2.5deg)]"
+        <span className="absolute inset-0 rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] [transform:translate(3px,-3px)_rotate(1.5deg)] [@media(hover:hover)]:group-hover/card:[transform:translate(5px,-5px)_rotate(2.5deg)]"
           style={{ boxShadow: "inset 0 0 0 1px var(--line)" }} />
-        <div className="absolute inset-0 overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] group-hover/card:-translate-y-1"
+        <div className="absolute inset-0 overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] [@media(hover:hover)]:group-hover/card:-translate-y-1"
           style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}>
           {cover?.poster
             ? <img src={posterSrc(cover.poster, "w342")} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
@@ -212,9 +212,9 @@ function loadShelfState(): ShelfState {
 }
 const newsKey = (item: NewsItem): string => [item.kind, item.id, item.season ?? "", item.episode ?? "", item.date ?? "", item.missing?.length ?? ""].join(":");
 
-function useActiveNews(enabled: boolean) {
+function useActiveNews(enabled: boolean, userId?: number, activeProfileId?: string) {
   const news = useQuery({
-    queryKey: ["library-news"],
+    queryKey: ["library-news", userId, activeProfileId],
     queryFn: libraryNews,
     enabled,
     staleTime: 10 * 60_000,
@@ -448,7 +448,7 @@ function ContinueRow({ items, scopePaths, watchMap, onPlay, onOpenItem }: {
                 </button>
               </div>
               <div className="relative aspect-video overflow-hidden rounded-[12px] bg-surface" style={{ boxShadow: "inset 0 0 0 1px var(--line)" }}>
-                {art ? <img src={posterSrc(art, owner?.backdrop ? "w780" : "w342")} alt="" loading="lazy" className="thumb size-full object-cover transition-transform duration-700 ease-[var(--ease-expo)] group-hover/cont:scale-105" />
+                {art ? <img src={posterSrc(art, owner?.backdrop ? "w780" : "w342")} alt="" loading="lazy" className="thumb size-full object-cover transition-transform duration-700 ease-[var(--ease-expo)] [@media(hover:hover)]:group-hover/cont:scale-105" />
                   : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={28} /></span>}
                 <span className="absolute inset-x-0 bottom-0 h-1 bg-black/45">
                   <span className="block h-full origin-left bg-accent" style={{ transform: `scaleX(${completed ? 1 : Math.min(1, progress.time / progress.duration)})` }} />
@@ -487,7 +487,7 @@ function RecentRow({ items, onPrewarm, onOpen, onCollapse }: { items: LibraryIte
           <motion.button key={item.path} type="button" onPointerDown={() => onPrewarm?.(item)} onClick={() => onOpen(item)}
             className="tile group/rec w-[132px] shrink-0 snap-start text-left sm:w-[144px]"
             initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.soft, delay: Math.min(index, 8) * 0.03 }}>
-            <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] group-hover/rec:-translate-y-1"
+            <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] [@media(hover:hover)]:group-hover/rec:-translate-y-1"
               style={{ boxShadow: "inset 0 0 0 1px var(--line), var(--shadow-lift)" }}>
               {item.poster
                 ? <img src={posterSrc(item.poster, "w342")} alt="" loading="lazy" decoding="async" className="thumb absolute inset-0 size-full object-cover" />
@@ -516,31 +516,57 @@ const RADAR_SPEC_LABELS: Record<RadarSpec, string> = {
   "4k_cnsub": "4K 中字",
 };
 
+const MEDIA_FILE_EXT_RE = /\.(?:mp4|mkv|avi|mov|wmv|flv|webm|ts|m2ts|m4v|mpg|mpeg|rmvb|iso)$/i;
+
 /** 想看清单: cross-device watchlist with automated release / 4K upgrade radar. */
-function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
+function WatchlistRow({
+  allItems,
+  activeProfileId,
+  onOpenDetail,
+  onOpenDir,
+}: {
+  allItems: LibraryItem[];
+  activeProfileId: string;
+  onOpenDetail: (item: LibraryItem) => void;
+  onOpenDir: (dir: string) => void;
+}) {
   const client = useQueryClient();
   const resourceRoot = useResourceRoot();
   const me = useSession(state => state.me);
-  const query = useQuery({ queryKey: ["watchlist"], queryFn: watchlist.list, staleTime: 60_000, retry: false });
+  const query = useQuery({ queryKey: ["watchlist", me?.id, activeProfileId], queryFn: watchlist.list, staleTime: 60_000, retry: false });
   const [checkingRadar, setCheckingRadar] = useState(false);
   const [busyKey, setBusyKey] = useState("");
   const items: WatchlistItem[] = query.data?.items ?? [];
   if (!items.length) return null;
   const ownedCount = items.filter(i => i.in_library).length;
   const watchingCount = items.filter(i => i.auto_grab).length;
-  const canRadar = !isGuest(me) && can(me, Perm.Write);
+  const canRadar = !isGuest(me) && !activeProfileId && (can(me, Perm.Write) || can(me, Perm.Offline));
+
+  const findOwnedItem = (item: WatchlistItem): LibraryItem | undefined =>
+    allItems.find(it => it.kind === item.kind && it.id === item.id)
+    ?? (item.library_path ? allItems.find(it => it.path === item.library_path || (it.places ?? []).includes(item.library_path!)) : undefined);
+
+  const openOwned = (item: WatchlistItem, owned?: LibraryItem): void => {
+    if (owned) {
+      onOpenDetail(owned);
+      return;
+    }
+    if (!item.library_path) return;
+    const safeDir = MEDIA_FILE_EXT_RE.test(item.library_path) ? parent(item.library_path) : item.library_path;
+    onOpenDir(safeDir || "/");
+  };
 
   const removeOne = async (item: WatchlistItem): Promise<void> => {
     try {
       const res = await watchlist.remove(item.key);
-      client.setQueryData(["watchlist"], res);
+      client.setQueriesData({ queryKey: ["watchlist"] }, res);
       toast.info("已移出想看清单", item.title);
     } catch (e) { toast.error("操作失败", e); }
   };
   const clearOwned = async (): Promise<void> => {
     try {
       const res = await watchlist.clearOwned();
-      client.setQueryData(["watchlist"], res);
+      client.setQueriesData({ queryKey: ["watchlist"] }, res);
       toast.success(`已清理 ${ownedCount} 部已入库影片`);
     } catch (e) { toast.error("操作失败", e); }
   };
@@ -556,7 +582,7 @@ function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
         auto_grab: next !== null,
         target_spec: next ?? undefined,
       });
-      client.setQueryData(["watchlist"], res);
+      client.setQueriesData({ queryKey: ["watchlist"] }, res);
       toast.success(next ? `已开启自动蹲守（${RADAR_SPEC_LABELS[next]}）` : "已关闭自动蹲守", item.title);
     } catch (e) {
       toast.error("设置蹲守失败", e);
@@ -569,7 +595,7 @@ function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
     setCheckingRadar(true);
     try {
       const res = await watchlist.checkNow();
-      client.setQueryData(["watchlist"], { items: res.items });
+      client.setQueriesData({ queryKey: ["watchlist"] }, { items: res.items });
       const n = res.grabbed?.length ?? 0;
       if (n > 0) toast.success(`蹲守命中 ${n} 部资源`, res.grabbed!.join("；"));
       else toast.info("巡检完成", "暂未发现符合规格的新资源");
@@ -609,18 +635,27 @@ function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
         </div>
       </div>
       <Strip className="-mx-3 flex snap-x scroll-px-3 gap-3 overflow-x-auto px-3 pb-2 [scrollbar-width:none] sm:-mx-8 sm:scroll-px-8 sm:px-8">
-        {items.map((item, index) => (
+        {items.map((item, index) => {
+          const owned = item.in_library ? findOwnedItem(item) : undefined;
+          const canOpenOwned = item.in_library && (!!owned || !!item.library_path);
+          return (
           <motion.div key={item.key}
             className="group/wl relative flex w-[min(82vw,310px)] shrink-0 snap-start gap-3 rounded-[14px] bg-surface p-2.5 hairline"
             initial={{ opacity: 0, x: 24 }} animate={{ opacity: 1, x: 0 }} transition={{ ...spring.soft, delay: Math.min(index, 8) * 0.03 }}>
-            <div className="relative aspect-[2/3] w-[62px] shrink-0 overflow-hidden rounded-[9px] bg-[var(--hover)]">
+            <button
+              type="button"
+              disabled={!canOpenOwned}
+              aria-label={canOpenOwned ? `查看「${item.title}」` : undefined}
+              onClick={() => canOpenOwned && openOwned(item, owned)}
+              className="relative aspect-[2/3] w-[62px] shrink-0 overflow-hidden rounded-[9px] bg-[var(--hover)] disabled:cursor-default"
+            >
               {item.poster
                 ? <img src={posterSrc(item.poster, "w185")} alt="" loading="lazy" className="thumb size-full object-cover" />
                 : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={20} /></span>}
               {item.in_library && (
                 <span className="absolute inset-x-1 bottom-1 rounded bg-accent px-1 py-px text-center text-[10px] font-semibold text-accent-ink">已入库</span>
               )}
-            </div>
+            </button>
             <div className="flex min-w-0 flex-1 flex-col">
               <p className="truncate pr-6 text-[13.5px] font-medium">{item.title}</p>
               <p className="mt-0.5 flex items-center gap-1.5 text-[12px] text-muted tabular">
@@ -634,9 +669,9 @@ function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
                 <p className="mt-1 truncate text-[11px] text-danger" title={item.last_error}>{item.last_error}</p>
               ) : null}
               <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-2">
-                {item.in_library && item.library_path ? (
-                  <button type="button" className="btn btn-line h-8 px-2.5 text-[12px] text-accent-text" onClick={() => onOpenDir(item.library_path!)}>
-                    <CheckCircleIcon size={14} weight="fill" />打开片库
+                {canOpenOwned ? (
+                  <button type="button" className="btn btn-line h-8 px-2.5 text-[12px] text-accent-text" onClick={() => openOwned(item, owned)}>
+                    <CheckCircleIcon size={14} weight="fill" />{owned ? "查看详情" : "打开片库"}
                   </button>
                 ) : resourceRoot.enabled ? (
                   <button type="button" className="btn btn-line h-8 px-2.5 text-[12px]" onClick={() => useUi.getState().openDialog({
@@ -666,7 +701,8 @@ function WatchlistRow({ onOpenDir }: { onOpenDir: (dir: string) => void }) {
               <XIcon size={13} />
             </button>
           </motion.div>
-        ))}
+          );
+        })}
       </Strip>
     </section>
   );
@@ -765,7 +801,7 @@ function LibraryDuplicatesSheet({ open, groups, misplaced, missingGaps, consolid
         </div>
       )}
       {findings > 0 && (
-        <div className="mt-1 max-h-[68dvh] space-y-5 overflow-y-auto pr-0.5">
+        <div className="mt-1 space-y-5">
           {consolidateItems.length > 0 && (
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
@@ -982,7 +1018,11 @@ function LibraryContent() {
   const adultStatus = useQuery({ queryKey: ["adult-status"], queryFn: adult.status, enabled: !activeProfileId, staleTime: 5 * 60_000, retry: false });
   const libStealth = useStealthTrigger(!activeProfileId && !!adultStatus.data?.enabled, () => navigate("/@space"), { allowTriple: true });
   const [cinemaTarget, setCinemaTarget] = useState<CinemaTarget | null>(null);
-  const [cardMenu, setCardMenu] = useState<{ x: number; y: number; item: LibraryItem } | null>(null);
+  const detailKeyRef = useRef("closed");
+  if (cinemaTarget) {
+    detailKeyRef.current = cinemaTarget.kind === "collection" ? `col:${cinemaTarget.name}` : `item:${cinemaTarget.item.path}`;
+  }
+  const [cardMenu, setCardMenu] = useState<{ open: boolean; x: number; y: number; item: LibraryItem } | null>(null);
   const cardMenuEntries = useMemo<MenuEntry[]>(() => {
     if (!cardMenu) return [];
     const item = cardMenu.item;
@@ -1001,18 +1041,18 @@ function LibraryContent() {
         run: () => useUi.getState().openDialog({ kind: "subtitle-search", path: item.path, isDir: !item.file, title: item.title }),
       }] : []),
       { label: "打开目录", icon: <FolderOpenIcon size={15} />, run: () => navigate(encodePath(itemDir)) },
-      ...(can(me, Perm.Rename) && !isGuest(me) ? [{
+      ...(!isKids && can(me, Perm.Rename) && !isGuest(me) ? [{
         label: "整理…",
         icon: <TextAaIcon size={15} />,
         run: () => useUi.getState().openDialog({ kind: "tmdb-rename", targets: [{ path: itemDir }] }),
       }] : []),
-      ...(!isGuest(me) ? [{
+      ...(!isKids && !isGuest(me) && (isAdmin(me) || can(me, Perm.Write) || can(me, Perm.Rename)) ? [{
         label: "更换封面",
         icon: <FilmSlateIcon size={15} />,
         run: () => useUi.getState().openDialog({ kind: "poster", name: basename(item.path), dir: parent(item.path) }),
       }] : []),
     ];
-  }, [cardMenu, me, navigate]);
+  }, [cardMenu, isKids, me, navigate]);
   const dupGroups = dupQuery.data?.groups ?? [];
   const dupMisplaced = dupQuery.data?.misplaced ?? [];
   const dupMissing = dupQuery.data?.missing_episodes ?? [];
@@ -1050,7 +1090,7 @@ function LibraryContent() {
   const [renamingList, setRenamingList] = useState(false);
   const [renameListValue, setRenameListValue] = useState("");
   const listsQuery = useQuery({
-    queryKey: ["library-lists"],
+    queryKey: ["library-lists", userId, activeProfileId],
     queryFn: libraryExtra.lists,
     enabled: !isGuest(me),
     staleTime: 60_000,
@@ -1123,7 +1163,7 @@ function LibraryContent() {
   const all = useMemo(() => query.data?.items ?? [], [query.data]);
   useUpdateHistory(viewKey,all,dupQuery.data?.coverage);
   const watchMap = useMemo(() => { void progressTick; return watchStatusMap(all); }, [all, progressTick]);
-  const { items: newsItems, dismiss: dismissNews } = useActiveNews(!isKids);
+  const { items: newsItems, dismiss: dismissNews } = useActiveNews(!isKids, userId, activeProfileId);
   const byPath = useMemo(() => Object.fromEntries(all.map(item => [item.path, item])), [all]);
   const counts = useMemo(() => categoryCounts(all.map(item => item.path), byPath), [all, byPath]);
   const chosen = counts.some(([key]) => key === cat) ? cat : "all";
@@ -1366,7 +1406,7 @@ function LibraryContent() {
               <ChartBarIcon size={17} />
             </button>
           )}
-          {!isGuest(me) && (
+          {!isKids && !isGuest(me) && (
             <button type="button" className="icon-btn shrink-0 max-sm:hidden" title="STRM 媒体库与虚拟挂载" aria-label="STRM 媒体库与虚拟挂载"
               onClick={() => setStrmOpen(true)}>
               <TelevisionSimpleIcon size={17} />
@@ -1397,7 +1437,7 @@ function LibraryContent() {
                 e.currentTarget.blur();
               }
             }} onChange={event => { document.documentElement.scrollTop = 0; setSearch(event.target.value); }} placeholder="搜索片名、导演、演员、厂牌" title="搜片名、原名、译名、导演、演员、厂牌" aria-label="搜索片库"
-              className="min-w-0 flex-1 bg-transparent text-[13.5px] text-ink outline-none placeholder:text-faint" />
+              className="min-w-0 flex-1 truncate text-ellipsis bg-transparent text-[13.5px] text-ink outline-none placeholder:text-faint" />
             {search && <button aria-label="清空" onClick={() => { setSearch(""); }} className="text-faint hover:text-ink"><XIcon size={14} /></button>}
           </label>
           <ProfileChip />
@@ -1412,8 +1452,12 @@ function LibraryContent() {
           useUi.getState().openViewer(parent(path), basename(path), null);
         }} />}
           {section==="最近入库" && query.data && !hasActiveFilter && shelves.recent && <RecentRow items={all} onPrewarm={prewarmItem} onOpen={open} onCollapse={() => toggleShelf("recent")} />}
-          {section==="追剧" && query.data && !hasActiveFilter && shelves.news && <NewsRow items={newsItems} onDismiss={dismissNews} onOpen={dir => navigate(encodePath(dir))} onCollapse={() => toggleShelf("news")} />}
-          {section==="想看" && query.data && !hasActiveFilter && <WatchlistRow onOpenDir={dir => navigate(encodePath(dir))} />}
+          {section==="追剧" && query.data && !hasActiveFilter && shelves.news && <NewsRow items={newsItems} onDismiss={dismissNews} onOpen={dir => {
+            const hit = byPath[dir] ?? all.find(it => (it.places ?? []).includes(dir));
+            if (hit) setCinemaTarget({ kind: "item", item: hit });
+            else navigate(encodePath(dir));
+          }} onCollapse={() => toggleShelf("news")} />}
+          {section==="想看" && query.data && !hasActiveFilter && <WatchlistRow allItems={all} activeProfileId={activeProfileId} onOpenDetail={it => setCinemaTarget({ kind: "item", item: it })} onOpenDir={dir => navigate(encodePath(dir))} />}
         </div>)}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 sm:mt-8">
           <div className="flex flex-wrap items-center gap-2">
@@ -1429,7 +1473,7 @@ function LibraryContent() {
               <ArrowsClockwiseIcon size={18} className={query.isFetching ? "motion-safe:animate-spin" : ""} />
             </button>}
             <button type="button" aria-label="海报墙设置" className="icon-btn" onClick={()=>setSettings(true)}><SlidersHorizontalIcon size={18}/></button>
-            {!isKids && !isGuest(me) && <button className="btn btn-line h-11 px-3 text-sm" onClick={()=>setUpdates(true)}>更新</button>}
+            {!isKids && !isGuest(me) && <button type="button" className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] text-muted hairline transition-colors hover:bg-[var(--hover)] hover:text-ink touch:h-11" onClick={()=>setUpdates(true)}>更新</button>}
             {hasActiveFilter && (
               <button type="button" onClick={resetFilters} className="text-[12.5px] text-accent-text hover:underline">
                 重置筛选
@@ -1445,11 +1489,13 @@ function LibraryContent() {
                   <ChartBarIcon size={13} />
                   <span>洞察</span>
                 </button>
-                <button type="button" onClick={() => setStrmOpen(true)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] text-muted hairline transition-colors hover:bg-[var(--hover)] hover:text-ink sm:hidden touch:h-11">
-                  <TelevisionSimpleIcon size={13} />
-                  <span>STRM</span>
-                </button>
+                {!isKids && (
+                  <button type="button" onClick={() => setStrmOpen(true)}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] text-muted hairline transition-colors hover:bg-[var(--hover)] hover:text-ink sm:hidden touch:h-11">
+                    <TelevisionSimpleIcon size={13} />
+                    <span>STRM</span>
+                  </button>
+                )}
               </>
             )}
             {recentCount > 0 && (
@@ -1488,14 +1534,22 @@ function LibraryContent() {
               title="系列的电影合成一张卡片">
               <StackIcon size={14} />按系列
             </button>
-            <Select variant="pill" label="排序" value={sort} className="h-8 rounded-full bg-surface px-3 text-[13px] text-ink hairline touch:h-11"
+            <Select variant="pill" label="排序" heading="排序方式" width={160} value={sort} className="h-8 rounded-full bg-surface px-3 text-[13px] text-ink hairline touch:h-11"
               options={SORTS}
               onChange={value => { setSort(value as LibrarySort); }} />
           </div>
         </div>
 
+        <AnimatePresence initial={false}>
         {all.length > 0 && moreFiltersOpen && (
-          <motion.div initial={reduce ? false : { opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} transition={spring.snappy} className="mt-3 space-y-2 rounded-[14px] bg-surface p-3.5 hairline">
+          <motion.div
+            key="library-more-filters"
+            initial={reduce ? false : { opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduce ? undefined : { opacity: 0, y: -6 }}
+            transition={{ duration: reduce ? 0 : 0.18, ease: [0.23, 1, 0.32, 1] }}
+            className="mt-3 space-y-2 rounded-[14px] bg-surface p-3.5 hairline"
+          >
             <div className="flex items-baseline gap-2" role="group" aria-label="观看状态">
               <span className="w-9 shrink-0 text-[12px] text-faint">状态</span>
               <div className="flex flex-1 flex-wrap items-center gap-1.5">
@@ -1633,6 +1687,7 @@ function LibraryContent() {
         )}
           </motion.div>
         )}
+        </AnimatePresence>
 
         {!isGuest(me) && (customLists.length > 0 || creatingList) && (
           <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto scroll-px-2 px-2 pb-0.5 text-[12.5px] [scrollbar-width:none] sm:flex-wrap sm:overflow-visible sm:px-0" role="group" aria-label="主题片单">
@@ -1654,7 +1709,7 @@ function LibraryContent() {
                 if (!name) return;
                 try {
                   const res = await libraryExtra.mutateList({ action: "create", name });
-                  client.setQueryData(["library-lists"], { lists: res.lists });
+                  client.setQueriesData({ queryKey: ["library-lists"] }, { lists: res.lists });
                   if (res.list) setListId(res.list.id);
                   setNewListName("");
                   setCreatingList(false);
@@ -1685,7 +1740,7 @@ function LibraryContent() {
                   if (!name) return;
                   try {
                     const res = await libraryExtra.mutateList({ action: "rename", id: activeList.id, name });
-                    client.setQueryData(["library-lists"], { lists: res.lists });
+                    client.setQueriesData({ queryKey: ["library-lists"] }, { lists: res.lists });
                     setRenamingList(false);
                   } catch (err) { toast.error("改名失败", err); }
                 }}>
@@ -1711,7 +1766,7 @@ function LibraryContent() {
               <button type="button" className="btn btn-ghost h-8 px-2.5 text-[12.5px] text-danger" onClick={async () => {
                 try {
                   const res = await libraryExtra.mutateList({ action: "delete", id: activeList.id });
-                  client.setQueryData(["library-lists"], { lists: res.lists });
+                  client.setQueriesData({ queryKey: ["library-lists"] }, { lists: res.lists });
                   setListId("");
                   toast.info("已删除片单", activeList.name);
                 } catch (err) { toast.error("删除失败", err); }
@@ -1784,28 +1839,37 @@ function LibraryContent() {
             <PosterGrid items={view} size={density} render={(entry,index)=>"members" in entry
               ? <ShelfCard key={entry.key} shelf={entry} index={index} onOpen={openShelf} />
               : <Card key={entry.path} item={entry} index={index} watchInfo={watchMap.get(entry.path)} onPrewarm={prewarmItem} onOpen={open}
-                  onContextMenu={(item,event)=>setCardMenu({x:event.clientX,y:event.clientY,item})} />} />
+                  onContextMenu={(item,event)=>setCardMenu({open:true,x:event.clientX,y:event.clientY,item})} />} />
           </div>
         )}
       </main>
-      {settings && <Sheet open title="海报墙设置" onClose={()=>setSettings(false)} width={440}>
+      <Sheet open={settings} title="海报墙设置" onClose={()=>setSettings(false)} width={440}>
         <h3 className="mb-2 font-medium">海报密度</h3>
-        <div role="group" aria-label="海报密度" className="mb-5 grid grid-cols-3 gap-1 rounded-[14px] bg-surface p-1">
-          {["紧凑","标准","宽松"].map((d,i)=><button key={d} aria-pressed={density===i} className={"btn h-11 "+(density===i?"btn-primary":"btn-ghost")}
-            onClick={()=>{setDensity(i);localStorage.setItem(viewKey+":size",String(i));}}>{d}</button>)}
+        <div role="group" aria-label="海报密度" className="mb-5 grid grid-cols-3 gap-1 rounded-[12px] bg-surface p-1 hairline">
+          {["紧凑","标准","宽松"].map((d,i)=>{
+            const active = density === i;
+            return (
+              <button key={d} type="button" aria-pressed={active}
+                className={`relative h-9 rounded-[9px] text-[13.5px] font-medium transition-colors touch:h-11 ${active ? "text-accent-ink" : "text-muted hover:text-ink"}`}
+                onClick={()=>{setDensity(i);localStorage.setItem(viewKey+":size",String(i));}}>
+                {active && <motion.span layoutId="library-density-pill" className="absolute inset-0 rounded-[9px] bg-accent" transition={spring.snappy} />}
+                <span className="relative">{d}</span>
+              </button>
+            );
+          })}
         </div>
         <h3 className="font-medium">首页顺序</h3>
         {order.map((name,i)=><div key={name} className="flex items-center border-b border-line py-1 text-sm">
           <span className="flex-1">{name}</span>
-          {[-1,1].map(dir=><button key={dir} aria-label={name+(dir<0?"上移":"下移")} disabled={!order[i+dir]}
-            className="btn btn-ghost h-11 disabled:opacity-30" onClick={()=>{
+          {[-1,1].map(dir=><button key={dir} type="button" aria-label={name+(dir<0?"上移":"下移")} disabled={!order[i+dir]}
+            className="btn btn-ghost h-10 disabled:opacity-30" onClick={()=>{
               const next=order.slice();next.splice(i,1);next.splice(i+dir,0,name);
               setOrder(next);localStorage.setItem(viewKey+":order",JSON.stringify(next));
             }}>{dir<0?"上移":"下移"}</button>)}
         </div>)}
-      </Sheet>}
-      {updates && <LibraryUpdates items={all} news={newsItems} scope={viewKey} describe={newsLine} admin={!!me && isAdmin(me) && !activeProfileId}
-        close={()=>setUpdates(false)} open={item=>{setUpdates(false);open(item);}}/>}
+      </Sheet>
+      <LibraryUpdates shown={updates} items={all} news={newsItems} scope={viewKey} describe={newsLine} admin={!!me && isAdmin(me) && !activeProfileId}
+        close={()=>setUpdates(false)} open={item=>{setUpdates(false);open(item);}}/>
       <LibraryDuplicatesSheet
         open={dupOpen && !isKids}
         groups={dupGroups}
@@ -1826,7 +1890,7 @@ function LibraryContent() {
         }}
       />
       <CinemaDetailSheet
-        key={cinemaTarget ? (cinemaTarget.kind === "collection" ? `col:${cinemaTarget.name}` : `item:${cinemaTarget.item.path}`) : "closed"}
+        key={detailKeyRef.current}
         target={cinemaTarget}
         allItems={all}
         onClose={() => setCinemaTarget(null)}
@@ -1857,7 +1921,7 @@ function LibraryContent() {
       />
       <AddToListSheet item={addListTarget} lists={customLists} onClose={() => setAddListTarget(null)} />
       <ShareListSheet list={shareListTarget} onClose={() => setShareListTarget(null)} />
-      {cardMenu && <Menu open={cardMenuEntries.length > 0} x={cardMenu.x} y={cardMenu.y} onClose={() => setCardMenu(null)} entries={cardMenuEntries} />}
+      {cardMenu && <Menu open={cardMenu.open && cardMenuEntries.length > 0} x={cardMenu.x} y={cardMenu.y} onClose={() => setCardMenu(prev => prev ? { ...prev, open: false } : null)} entries={cardMenuEntries} />}
       {/* The library is its own page: without this, 找资源 opened a dialog nothing showed. */}
       <Dialogs />
       {viewerWanted && <Suspense fallback={null}><Viewer /></Suspense>}

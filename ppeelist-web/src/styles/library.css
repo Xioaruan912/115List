@@ -37,7 +37,7 @@
 @media (max-width: 639px) {
   .library-tools > div:first-child { max-width: 100%; }
   .library-tools > div:last-child { width: 100%; }
-  .library-tools select { margin-left: auto; }
+  .library-tools > div:last-child > button:last-of-type { margin-left: auto; }
 }
 @media (prefers-reduced-motion: no-preference) {
   .library-search:focus-within { animation: library-focus .22s ease-out; }

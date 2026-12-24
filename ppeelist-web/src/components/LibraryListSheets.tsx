@@ -1,10 +1,12 @@
 import { CheckIcon, CopyIcon, FolderPlusIcon, PlusIcon, ShareNetworkIcon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { motion } from "motion/react";
+import { useEffect, useRef, useState } from "react";
 import { libraryExtra, type LibraryList } from "../api/libraryExtra";
 import type { LibraryItem } from "../api/posters";
 import { randomCode, shareUrl } from "../api/share";
 import { copyText } from "../lib/links";
+import { spring } from "../lib/motion";
 import { toast } from "../stores/toast";
 import { QrCode } from "./Share";
 import { Sheet } from "./Sheet";
@@ -21,16 +23,23 @@ export function AddToListSheet({
   const client = useQueryClient();
   const [newName, setNewName] = useState("");
   const [busy, setBusy] = useState(false);
+  const lastItemRef = useRef<LibraryItem | null>(item);
+  if (item) lastItemRef.current = item;
+  const shown = item ?? lastItemRef.current;
 
-  if (!item) return null;
-  const itemKey = `${item.kind}/${item.id}`;
+  useEffect(() => {
+    if (!item) setNewName("");
+  }, [item]);
+
+  if (!shown) return null;
+  const itemKey = `${shown.kind}/${shown.id}`;
 
   const toggle = async (list: LibraryList): Promise<void> => {
     setBusy(true);
     try {
       const res = await libraryExtra.mutateList({ action: "toggle_item", id: list.id, item: itemKey });
-      client.setQueryData(["library-lists"], { lists: res.lists });
-      toast.success(res.added ? `已加入「${list.name}」` : `已移出「${list.name}」`, item.title);
+      client.setQueriesData({ queryKey: ["library-lists"] }, { lists: res.lists });
+      toast.success(res.added ? `已加入「${list.name}」` : `已移出「${list.name}」`, shown.title);
     } catch (e) {
       toast.error("操作失败", e);
     } finally {
@@ -44,9 +53,9 @@ export function AddToListSheet({
     setBusy(true);
     try {
       const res = await libraryExtra.mutateList({ action: "create", name, item: itemKey });
-      client.setQueryData(["library-lists"], { lists: res.lists });
+      client.setQueriesData({ queryKey: ["library-lists"] }, { lists: res.lists });
       setNewName("");
-      toast.success(`已创建片单「${name}」并加入`, item.title);
+      toast.success(`已创建片单「${name}」并加入`, shown.title);
     } catch (e) {
       toast.error("创建失败", e);
     } finally {
@@ -55,7 +64,7 @@ export function AddToListSheet({
   };
 
   return (
-    <Sheet open onClose={onClose} width={440} title={`加入片单 · ${item.title}`}>
+    <Sheet open={!!item} onClose={onClose} width={440} title={`加入片单 · ${shown.title}`}>
       <div className="space-y-4">
         <form
           className="flex gap-2"
@@ -78,7 +87,7 @@ export function AddToListSheet({
         </form>
 
         {lists.length > 0 ? (
-          <ul className="divide-y divide-line rounded-[14px] bg-surface hairline">
+          <ul className="divide-y divide-line overflow-hidden rounded-[14px] bg-surface hairline">
             {lists.map(list => {
               const has = list.items.includes(itemKey);
               return (
@@ -130,14 +139,25 @@ export function ShareListSheet({ list, onClose }: { list: LibraryList | null; on
   const [busy, setBusy] = useState(false);
   const [made, setMade] = useState<{ id: string; pwd: string; count: number } | null>(null);
   const [copied, setCopied] = useState(false);
+  const lastListRef = useRef<LibraryList | null>(list);
+  if (list) lastListRef.current = list;
+  const shown = list ?? lastListRef.current;
 
-  if (!list) return null;
+  useEffect(() => {
+    if (list) {
+      setMade(null);
+      setCopied(false);
+      setPwd(randomCode());
+    }
+  }, [list?.id]);
+
+  if (!shown) return null;
 
   const create = async (): Promise<void> => {
     setBusy(true);
     try {
       const res = await libraryExtra.shareList({
-        id: list.id,
+        id: shown.id,
         days,
         pwd: locked ? pwd.trim() : "",
         max_accessed: 0,
@@ -153,33 +173,37 @@ export function ShareListSheet({ list, onClose }: { list: LibraryList | null; on
   const url = made ? shareUrl(made.id, made.pwd) : "";
   const copy = async (): Promise<void> => {
     if (!url) return;
-    await copyText(`${list.name} ${url}`);
+    await copyText(`${shown.name} ${url}`);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
   };
 
   return (
-    <Sheet open onClose={onClose} width={460} title={made ? "片单分享已生成" : `分享片单 · ${list.name}`}>
+    <Sheet open={!!list} onClose={onClose} width={460} title={made ? "片单分享已生成" : `分享片单 · ${shown.name}`}>
       {!made ? (
         <div className="space-y-4">
           <p className="text-[13px] text-muted">
-            生成可公开访问的片单海报墙链接（包含当前片单中 {list.items.length} 部可分享影视，访客可在线播放）。
+            生成可公开访问的片单海报墙链接（包含当前片单中 {shown.items.length} 部可分享影视，访客可在线播放）。
           </p>
           <div>
             <span className="label">有效期</span>
-            <div className="grid grid-cols-4 rounded-[12px] bg-surface p-1 hairline" role="radiogroup">
-              {EXPIRY_DAYS.map(([d, label]) => (
-                <button
-                  key={d}
-                  type="button"
-                  role="radio"
-                  aria-checked={days === d}
-                  onClick={() => setDays(d)}
-                  className={`h-9 rounded-[9px] text-[13px] font-medium transition-colors ${days === d ? "bg-raised text-ink" : "text-muted hover:text-ink"}`}
-                >
-                  {label}
-                </button>
-              ))}
+            <div className="grid grid-cols-4 rounded-[12px] bg-surface p-1 hairline" role="radiogroup" aria-label="有效期">
+              {EXPIRY_DAYS.map(([d, label]) => {
+                const active = days === d;
+                return (
+                  <button
+                    key={d}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => setDays(d)}
+                    className={`relative h-9 rounded-[9px] text-[13px] font-medium transition-colors ${active ? "text-ink" : "text-muted hover:text-ink"}`}
+                  >
+                    {active && <motion.span layoutId="share-list-expiry" className="absolute inset-0 rounded-[9px] bg-raised shadow-xs" transition={spring.snappy} />}
+                    <span className="relative">{label}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
           <div className="flex items-center justify-between gap-3 rounded-[12px] bg-surface p-3.5 hairline">

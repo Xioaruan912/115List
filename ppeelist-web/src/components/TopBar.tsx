@@ -1,7 +1,7 @@
 import { ArrowUUpLeftIcon, FilmReelIcon, FilmSlateIcon, CaretRightIcon, GearIcon, ListBulletsIcon, MagnifyingGlassIcon, MoonIcon, PushPinIcon, ShareNetworkIcon, SignOutIcon, SquaresFourIcon, StackIcon, SunIcon, UserIcon, HouseIcon, DesktopIcon, SparkleIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
-import { useState, type DragEvent } from "react";
+import { useRef, useState, type DragEvent } from "react";
 import { useLocation } from "wouter";
 import { adult } from "../api/adult";
 import { useIsMobile } from "../hooks/useMedia";
@@ -19,7 +19,7 @@ import { toast } from "../stores/toast";
 import { useUi } from "../stores/ui";
 import { Mark } from "./Mark";
 import { useLibraryScope } from "../hooks/useLibraryScope";
-import { Menu } from "./Menu";
+import { Menu, type MenuAnchorRect } from "./Menu";
 import { ProfileChip } from "./Profiles";
 import { switchTheme } from "./theme";
 import { MOTION_LABEL, useLite } from "../lib/lite";
@@ -122,7 +122,8 @@ function Account({ path }: { path: string }) {
   const me = useSession(state => state.me);
   const signOut = useSession(state => state.signOut);
   const [, navigate] = useLocation();
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<MenuAnchorRect | null>(null);
+  const accountBtnRef = useRef<HTMLButtonElement>(null);
   const mobile = useIsMobile();
   const { view, modes } = useViewMode(path);
   const theme = usePrefs(state => resolvedTheme(state.theme));
@@ -134,16 +135,26 @@ function Account({ path }: { path: string }) {
   return (
     <>
       <button
+        ref={accountBtnRef}
         className="grid size-8 place-items-center rounded-[10px] bg-raised text-[13px] touch:size-10 font-semibold hairline transition-transform active:scale-95"
         aria-label="账户"
-        onClick={event => { const r = event.currentTarget.getBoundingClientRect(); setMenu({ x: r.right, y: r.bottom + 8 }); }}
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        onClick={event => {
+          if (menu) { setMenu(null); return; }
+          const r = event.currentTarget.getBoundingClientRect();
+          setMenu({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+        }}
       >
         {initial}
       </button>
       <Menu
         open={!!menu}
-        x={menu?.x ?? 0}
-        y={menu?.y ?? 0}
+        align="right"
+        x={menu?.right ?? 0}
+        y={(menu?.bottom ?? 0) + 6}
+        anchorRect={menu}
+        triggerRef={accountBtnRef}
         onClose={() => setMenu(null)}
         entries={[
           { heading: guest ? "访客" : me.username },

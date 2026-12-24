@@ -59,3 +59,18 @@ func TestGroupLibraryDuplicatesFiltersAncestorAndExtractsTags(t *testing.T) {
 		t.Fatalf("expected 4K/REMUX/DV/中字 tags extracted, got %+v", groups[0].Copies[0].Tags)
 	}
 }
+
+func TestBetterWatchlistCandidatePrefersCanonicalWorkFolder(t *testing.T) {
+	if !betterWatchlistCandidate("/影视库/寄生虫.mp4", true, 0, "/影视库/寄生虫 (2019)", false, 0) {
+		t.Fatal("expected folder placement to beat loose video file")
+	}
+	if betterWatchlistCandidate("/影视库/寄生虫 (2019)", false, 0, "/影视库/寄生虫.mp4", true, 0) {
+		t.Fatal("expected loose video file not to beat folder placement")
+	}
+	if !betterWatchlistCandidate("/影视库/嗜血法医 (2006)/第一季", false, 1, "/影视库/嗜血法医 (2006)", false, 0) {
+		t.Fatal("expected series root (season 0) to beat season subfolder")
+	}
+	if !betterWatchlistCandidate("/影视库/合集/潜伏 (2010)", false, 0, "/影视库/潜伏 (2010)", false, 0) {
+		t.Fatal("expected shallower folder to beat deeper duplicate")
+	}
+}

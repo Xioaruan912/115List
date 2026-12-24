@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState, useEffect } from "react";
-import { Sheet } from "./Sheet";
-import { get } from "../lib/api";
+import { motion } from "motion/react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { LibraryItem, NewsItem } from "../api/posters";
+import { get } from "../lib/api";
+import { spring } from "../lib/motion";
+import { Sheet } from "./Sheet";
 
 type Change = { id: string; label: string; at: number };
 type History = { quality: Record<string, boolean>; gaps: Record<string, number[]>; events: Change[] };
@@ -58,6 +60,7 @@ export function useUpdateHistory(scope: string, items: LibraryItem[], gaps: Reco
 export const arrivalDate = (at: number) =>
   at > 0 ? new Date(at < 1e11 ? at * 1000 : at).toLocaleDateString("zh-CN") : "时间未知";
 export function LibraryUpdates({
+  shown = true,
   items,
   news,
   scope,
@@ -66,6 +69,7 @@ export function LibraryUpdates({
   close,
   describe,
 }: {
+  shown?: boolean;
   describe: (n: NewsItem) => { head: string; tail: string };
   items: LibraryItem[];
   news: NewsItem[];
@@ -77,45 +81,56 @@ export function LibraryUpdates({
   const [tab, setTab] = useState(0);
   const health = useQuery({
     queryKey: ["relay-health", scope],
-    enabled: admin && tab === 3,
+    enabled: shown && admin && tab === 3,
     retry: false,
     queryFn: () =>
       get<{ requests: number; failures: number; retries: number; bytes: number }>("/admin/ppeelist/playback-health"),
   });
   const h = health.data;
-  const lookup = new Map(items.map((item) => [key(item), item]));
-  const rows =
-    tab === 0
-      ? [...items]
-          .sort((a, b) => b.at - a.at)
-          .slice(0, 50)
-          .map((item) => ({ item, title: item.title, label: arrivalDate(item.at) }))
-      : tab === 1
-        ? news.map((n) => ({
-            item: items.find((i) => i.path === n.dir || (i.kind === "tv" && i.id === n.id && !!n.season)),
-            title: n.title,
-            label: [describe(n).head, describe(n).tail].filter(Boolean).join(" · "),
-          }))
-        : read(scope).events.flatMap((e) => {
-            const item = lookup.get(e.id);
-            return item ? [{ item, title: item.title, label: e.label }] : [];
-          });
+  const lastRowsRef = useRef<{ item?: LibraryItem; title: string; label: string }[]>([]);
+  const rows = useMemo(() => {
+    if (!shown) return lastRowsRef.current;
+    const lookup = new Map(items.map((item) => [key(item), item]));
+    const computed =
+      tab === 0
+        ? [...items]
+            .sort((a, b) => b.at - a.at)
+            .slice(0, 50)
+            .map((item) => ({ item, title: item.title, label: arrivalDate(item.at) }))
+        : tab === 1
+          ? news.map((n) => ({
+              item: items.find((i) => i.path === n.dir || (i.kind === "tv" && i.id === n.id && !!n.season)),
+              title: n.title,
+              label: [describe(n).head, describe(n).tail].filter(Boolean).join(" · "),
+            }))
+          : read(scope).events.flatMap((e) => {
+              const item = lookup.get(e.id);
+              return item ? [{ item, title: item.title, label: e.label }] : [];
+            });
+    lastRowsRef.current = computed;
+    return computed;
+  }, [shown, tab, items, news, scope, describe]);
+  const tabLabels = ["入库", "追剧", "补集与升级", ...(admin ? ["中转"] : [])];
   return (
-    <Sheet open onClose={close} title="更新中心" width={540}>
-      <div className="flex gap-1 overflow-x-auto rounded-[14px] bg-surface p-1">
-        {["入库", "追剧", "补集与升级", ...(admin ? ["中转"] : [])].map((label, i) => (
-          <button
-            key={i}
-            aria-pressed={tab === i}
-            onClick={() => setTab(i)}
-            className={
-              "btn min-w-fit h-11 flex-1 whitespace-nowrap px-1.5 text-sm " +
-              (i === tab ? "btn-primary" : "btn-ghost")
-            }
-          >
-            {label}
-          </button>
-        ))}
+    <Sheet open={shown} onClose={close} title="更新中心" width={540}>
+      <div role="group" aria-label="更新分类" className="flex gap-1 overflow-x-auto rounded-[12px] bg-surface p-1 hairline">
+        {tabLabels.map((label, i) => {
+          const active = tab === i;
+          return (
+            <button
+              key={label}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setTab(i)}
+              className={`relative h-9 min-w-fit flex-1 whitespace-nowrap rounded-[9px] px-2.5 text-[13px] font-medium transition-colors touch:h-11 ${
+                active ? "text-accent-ink" : "text-muted hover:text-ink"
+              }`}
+            >
+              {active && <motion.span layoutId="library-updates-tab" className="absolute inset-0 rounded-[9px] bg-accent" transition={spring.snappy} />}
+              <span className="relative">{label}</span>
+            </button>
+          );
+        })}
       </div>
       {tab === 3 ? (
         <div className="mt-4 text-sm">
@@ -135,25 +150,28 @@ export function LibraryUpdates({
               ))}
             </dl>
           ) : health.isError ? (
-            <button className="btn btn-line" onClick={() => void health.refetch()}>
+            <button className="btn btn-line mt-3" onClick={() => void health.refetch()}>
               重新加载
             </button>
           ) : (
-            "正在读取…"
+            <p className="mt-3 text-muted">正在读取…</p>
           )}
         </div>
       ) : rows.length ? (
-        rows.map(({ item, title, label }, i) => (
-          <button
-            key={i}
-            disabled={!item}
-            className="disabled:text-muted enabled:hover:bg-surface flex min-h-14 w-full items-center justify-between gap-4 border-b border-line py-3 text-left text-sm"
-            onClick={() => item && open(item)}
-          >
-            <span className="min-w-0 truncate font-medium">{title}</span>
-            <span className="max-w-[55%] text-right text-muted">{label}</span>
-          </button>
-        ))
+        <div className="mt-2 divide-y divide-line">
+          {rows.map(({ item, title, label }, i) => (
+            <button
+              key={i}
+              type="button"
+              disabled={!item}
+              className="flex min-h-13 w-full items-center justify-between gap-4 rounded-[10px] px-2 py-2.5 text-left text-sm transition-colors enabled:hover:bg-[var(--hover)] disabled:text-muted"
+              onClick={() => item && open(item)}
+            >
+              <span className="min-w-0 truncate font-medium">{title}</span>
+              <span className="max-w-[55%] shrink-0 truncate text-right text-[13px] text-muted tabular">{label}</span>
+            </button>
+          ))}
+        </div>
       ) : (
         <p className="py-10 text-center text-sm text-muted">
           {tab === 2 ? "本设备暂无补集或画质升级记录" : "暂无更新"}

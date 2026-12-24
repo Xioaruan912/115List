@@ -319,30 +319,78 @@ func (s *watchlistStore) clearProfile(uid uint, profileID string) {
 	}
 }
 
+func betterWatchlistCandidate(curShown string, curFile bool, curSeason int, candShown string, candFile bool, candSeason int) bool {
+	if curFile != candFile {
+		return !candFile
+	}
+	if (curSeason == 0) != (candSeason == 0) {
+		return candSeason == 0
+	}
+	curDepth, candDepth := strings.Count(curShown, "/"), strings.Count(candShown, "/")
+	if curDepth != candDepth {
+		return candDepth < curDepth
+	}
+	return candShown < curShown
+}
+
 // annotateWatchlist checks each saved item against the user's visible media library.
-func annotateWatchlist(user *model.User, items []WatchlistItem) []WatchlistItem {
+func annotateWatchlist(c *gin.Context, user *model.User, items []WatchlistItem) []WatchlistItem {
 	if len(items) == 0 {
 		return []WatchlistItem{}
 	}
-	owned := map[string]string{} // "kind:id" -> shown path
+	prof := activeProfileFrom(c)
+	onlyKidsCat := prof != nil && prof.OnlyKidsCat
+	allowed := map[string]bool{}
+	mayOpen := func(dir string) bool {
+		if ok, seen := allowed[dir]; seen {
+			return ok
+		}
+		meta, err := op.GetNearestMeta(dir)
+		ok := (err == nil || errors.Is(errors.Cause(err), errs.MetaNotFound)) && webCanAccess(user, meta, dir, "")
+		allowed[dir] = ok
+		return ok
+	}
+	type ownedPick struct {
+		shown  string
+		file   bool
+		season int
+	}
+	owned := map[string]ownedPick{} // "kind:id" -> best shown path
 	for _, entry := range posters().Library() {
-		if entry.None || entry.ID <= 0 || adultStore().Covers(entry.Dir) || !posters().InLibrary(entry.Dir) {
+		if entry.None || entry.ID <= 0 || entry.Dir == "" || entry.Name == "" {
 			continue
 		}
-		key := entry.Kind + ":" + strconv.Itoa(entry.ID)
-		if _, exists := owned[key]; exists {
+		if adultStore().Covers(entry.Dir) || shortsStore().Covers(entry.Dir) || !posters().InLibrary(entry.Dir) {
+			continue
+		}
+		if onlyKidsCat && entry.Cat != "anime" && entry.Cat != "documentary" {
 			continue
 		}
 		real := stdpath.Join(entry.Dir, entry.Name)
-		if shown, ok := user.ShowPath(real); ok {
-			owned[key] = shown
+		if isPrivateOrLockedRealPath(real) || !mayOpen(entry.Dir) {
+			continue
+		}
+		shown, ok := user.ShowPath(real)
+		if !ok {
+			continue
+		}
+		if prefix := stdpath.Base(entry.Dir) + " "; entry.Season > 0 && strings.HasPrefix(entry.Name, prefix) && entry.Dir != "/" {
+			continue
+		}
+		if !ppeelist.ShouldShowInLibrary(entry.Dir, entry.Name, shown, entry.Manual) {
+			continue
+		}
+		file := ppeelist.IsMediaFile(entry.Name)
+		key := entry.Kind + ":" + strconv.Itoa(entry.ID)
+		if cur, exists := owned[key]; !exists || betterWatchlistCandidate(cur.shown, cur.file, cur.season, shown, file, entry.Season) {
+			owned[key] = ownedPick{shown: shown, file: file, season: entry.Season}
 		}
 	}
 	out := make([]WatchlistItem, len(items))
 	for i, it := range items {
 		if p, ok := owned[it.Key]; ok {
 			it.InLibrary = true
-			it.LibraryPath = p
+			it.LibraryPath = p.shown
 		} else {
 			it.InLibrary = false
 			it.LibraryPath = ""
@@ -356,7 +404,7 @@ func annotateWatchlist(user *model.User, items []WatchlistItem) []WatchlistItem 
 func PpeelistWatchlistGet(c *gin.Context) {
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
 	profID := activeProfileID(c)
-	items := annotateWatchlist(user, watchlists().listForProfile(user.ID, profID))
+	items := annotateWatchlist(c, user, watchlists().listForProfile(user.ID, profID))
 	common.SuccessResp(c, gin.H{"items": items})
 }
 
@@ -406,7 +454,7 @@ func PpeelistWatchlistMutate(c *gin.Context) {
 		}
 		items = watchlists().removeForProfile(user.ID, profID, strings.TrimSpace(req.Key))
 	case "clear_owned":
-		cur := annotateWatchlist(user, watchlists().listForProfile(user.ID, profID))
+		cur := annotateWatchlist(c, user, watchlists().listForProfile(user.ID, profID))
 		drop := map[string]bool{}
 		for _, it := range cur {
 			if it.InLibrary {
@@ -468,7 +516,7 @@ func PpeelistWatchlistMutate(c *gin.Context) {
 		common.ErrorStrResp(c, "invalid action", 400)
 		return
 	}
-	resp := gin.H{"items": annotateWatchlist(user, items)}
+	resp := gin.H{"items": annotateWatchlist(c, user, items)}
 	if extraGrabbed != nil {
 		resp["grabbed"] = extraGrabbed
 	}

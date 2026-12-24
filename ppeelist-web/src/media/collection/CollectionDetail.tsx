@@ -8,8 +8,9 @@ import type { CollectionTarget } from "../core/detail";
 export type { CollectionTarget };
 
 export function CollectionDetail({
-  target, films, allItems, canFind, openFinder, openViewerAt, onOpenDir, handleClose, onSelect,
+  open = true, target, films, allItems, canFind, openFinder, openViewerAt, onOpenDir, handleClose, onSelect,
 }: {
+  open?: boolean;
   target: CollectionTarget;
   films?: Films | null;
   allItems: LibraryItem[];
@@ -49,7 +50,7 @@ export function CollectionDetail({
   const baseDir = target.dir || (members[0] ? parent(members[0].path) : "");
 
   return (
-    <Sheet open onClose={handleClose} width={860} title="系列合集">
+    <Sheet open={open} onClose={handleClose} width={860} title="系列合集">
       <div className="space-y-5">
         <div className="relative overflow-hidden rounded-[16px] bg-stage p-5 text-white sm:p-6" style={{ boxShadow: "inset 0 0 0 1px var(--line)" }}>
           {backdrop && (
@@ -107,7 +108,7 @@ export function CollectionDetail({
                 }}
                 className={`group/part text-left ${here ? "" : "opacity-55 enabled:hover:opacity-90"}`}
               >
-                <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] group-enabled/part:group-hover/part:-translate-y-1"
+                <div className="relative aspect-[2/3] overflow-hidden rounded-[12px] bg-surface transition-transform duration-300 ease-[var(--ease-expo)] [@media(hover:hover)]:group-enabled/part:group-hover/part:-translate-y-1"
                   style={{ boxShadow: "inset 0 0 0 1px var(--line)" }}>
                   {part.poster || owned?.poster
                     ? <img src={posterSrc(part.poster || owned?.poster, "w342")} alt="" loading="lazy" className="size-full object-cover" />

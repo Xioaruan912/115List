@@ -25,10 +25,10 @@
 .version-dot.selected { background:var(--accent); color:var(--accent-ink); border-color:transparent; }
 @media(max-width:639px) {
   .cinema-detail { margin-inline:-6px; }
-  .detail-hero { --gutter:16px; padding-top:84px; padding-bottom:16px; }
-  .detail-content { min-height:110px; }
-  .detail-console { margin-top:16px; }
-  .detail-hero::before { background:linear-gradient(0deg,#0b0d10 14%,rgb(11 13 16 / .86) 50%,rgb(11 13 16 / .52) 78%,transparent); }
+  .detail-hero { --gutter:16px; padding-top:clamp(42px, 12vw, 56px); padding-bottom:16px; }
+  .detail-content { min-height:96px; }
+  .detail-console { margin-top:14px; }
+  .detail-hero::before { background:linear-gradient(0deg,#0b0d10 14%,rgb(11 13 16 / .88) 54%,rgb(11 13 16 / .54) 82%,transparent); }
   .detail-depth { bottom:18%; }
 }
 @media(prefers-reduced-motion:no-preference) {

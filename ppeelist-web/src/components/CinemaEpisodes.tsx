@@ -1,10 +1,12 @@
 import { aired } from "../media/services/airDate";
 import { CheckIcon, EyeIcon, EyeSlashIcon, MagnifyingGlassIcon, MagnetIcon, PlayIcon, StarIcon } from "@phosphor-icons/react";
+import { motion } from "motion/react";
 import { useState, useSyncExternalStore } from "react";
 import type { SeriesEpisode } from "../api/series";
 import type { MediaKind } from "../media/core/types";
 import { resolveArtwork } from "../media/hooks/useMediaArtwork";
 import { extractTags } from "../media/shared/versions";
+import { spring } from "../lib/motion";
 import { clearProgress, markPathsWatched, subscribeProgress, watched } from "../lib/progress";
 import { join } from "../lib/path";
 import { useToasts } from "../stores/toast";
@@ -106,9 +108,10 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
             <Select
               variant="pill"
               label={unit + "数范围"}
+              heading={"切换" + unit + "数区间"}
               value={String(index)}
-              width={168}
-              className="h-9 rounded-[10px] bg-surface px-3 text-[13px] font-medium text-ink hairline"
+              width={184}
+              className="h-8 rounded-full bg-surface px-3 text-[12.5px] font-medium text-ink hairline touch:h-11"
               onChange={v => setPage(Number(v))}
               options={Array.from({ length: pages }, (_, i) => [
                 String(i),
@@ -173,13 +176,17 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
           )}
         </div>
         <div role="group" aria-label={unit === "期" ? "节目筛选" : "剧集筛选"} className="flex gap-1 rounded-[11px] bg-surface p-1 hairline sm:ml-auto">
-          {filters.map(label => (
-            <button key={label} type="button" aria-pressed={filter === label}
-              onClick={() => { setFilter(label); setPage(null); }}
-              className="h-8 rounded-[8px] px-3 text-[13px] text-muted transition-colors touch:h-11 aria-pressed:bg-raised aria-pressed:font-medium aria-pressed:text-ink aria-pressed:shadow-xs">
-              {label === "缺集" ? "缺" + unit : label} <span className="tabular">{groups[label].length}</span>
-            </button>
-          ))}
+          {filters.map(label => {
+            const active = filter === label;
+            return (
+              <button key={label} type="button" aria-pressed={active}
+                onClick={() => { setFilter(label); setPage(null); }}
+                className={`relative h-8 rounded-[8px] px-3 text-[13px] transition-colors touch:h-11 ${active ? "font-medium text-ink" : "text-muted hover:text-ink"}`}>
+                {active && <motion.span layoutId={`ep-filter-${unit}`} className="absolute inset-0 rounded-[8px] bg-raised shadow-xs" transition={spring.snappy} />}
+                <span className="relative">{label === "缺集" ? "缺" + unit : label} <span className="tabular">{groups[label].length}</span></span>
+              </button>
+            );
+          })}
         </div>
       </div>
       {!results.length && <p role="status" className="py-5 text-center text-sm text-muted">
@@ -228,7 +235,7 @@ export function CinemaEpisodes({ episodes, dir, current, canFind, backdrop, medi
                   {String(ep.episode).padStart(2, "0")}
                   {thumbSrc && (
                     <img
-                      className={`absolute inset-0 size-full object-cover transition-transform duration-300 group-hover:scale-105 ${
+                      className={`absolute inset-0 size-full object-cover transition-transform duration-300 [@media(hover:hover)]:group-hover:scale-105 ${
                         art.kind === "backdrop" ? "opacity-55" : ""
                       } ${hideSpoiler ? "scale-110 blur-md" : ""}`}
                       src={thumbSrc}
