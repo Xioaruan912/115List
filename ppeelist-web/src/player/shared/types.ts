@@ -8,7 +8,10 @@ import type { SessionMeta } from "../../hooks/useMediaSession";
 import type { SubtitleTrack } from "../../lib/subtitles";
 import type { NextEpisode } from "../../components/NextUp";
 
+import type { MiniReturn } from "../../stores/miniVideo";
+
 export type VideoPlayerProps = {
+  miniReturn?: MiniReturn;
   path: string;
   onLandscapeChange?: (on: boolean) => void;
   onControlsChange?: (shown: boolean) => void;
@@ -58,6 +61,7 @@ export type VideoPlayerProps = {
   onMinimize?: (state: {
     startTime: number;
     activeUrl: string;
+    paused: boolean;
     isHls: boolean;
     volume: number;
     muted: boolean;

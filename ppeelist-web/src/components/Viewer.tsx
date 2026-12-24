@@ -344,13 +344,17 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
   // subtitle saved beside the video, a rename, someone else's upload) must not
   // move the viewer to whatever now sits at the same position.
   const [shownName, setShownName] = useState(name);
+  const [miniReturn, setMiniReturn] = useState(session.miniReturn);
   const lastIndex = useRef(0);
   const found = files.findIndex(item => item.name === shownName);
   const current = found >= 0 ? found : Math.min(lastIndex.current, Math.max(0, files.length - 1));
   lastIndex.current = current;
   const setCurrent = useCallback((index: number): void => {
     const item = files[index];
-    if (item) setShownName(item.name);
+    if (item) {
+      setMiniReturn(undefined);
+      setShownName(item.name);
+    }
   }, [files]);
   const [direction, setDirection] = useState(0);
   useEffect(() => {
@@ -796,6 +800,7 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
             {kind === "image" && <ImageView key={obj.name} src={src} fallback={fallback} thumb={obj.thumb} zoom={zoom} panX={panX} panY={panY} onAspect={setAspect} />}
             {kind === "video" && <VideoPlayer key={obj.name} path={path} src={src} subtitles={subtitles}
               danmakuContext={{ password: passwordFor(dir), sidecarXmlUrl }}
+              miniReturn={obj.name === name && !isSensitiveMedia ? miniReturn : undefined}
               webFullscreen={effectiveWebFullscreen}
               onToggleWebFullscreen={toggleWebFullscreen}
               defaultLandscape={wantPhoneLandscape}

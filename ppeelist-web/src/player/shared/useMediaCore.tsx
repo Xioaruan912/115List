@@ -121,7 +121,11 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState<[number, number][]>([]);
-  const [{ volume, muted }, setSound] = useState(() => controls?.sound()??loadSound(space.speedScope));
+  const transfer = space.kind === "ordinary" ? props.miniReturn : undefined;
+  const [{ volume, muted }, setSound] = useState(() => {
+    const sound = controls?.sound() ?? loadSound(space.speedScope);
+    return transfer ? { ...sound, muted: transfer.muted } : sound;
+  });
   const [speed, setSpeed] = useState(() => controls?.get().longSpeed??loadSpeed(LONG_SPEEDS, 1, space.speedScope));
   const [fitMode, setFitMode] = useState<VideoFit>(() => controls?.get().longFit??loadFit(space.prefScope));
   const [mirrored, setMirrored] = useState(false);
@@ -190,11 +194,12 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   const [notice, setNotice] = useState("");
 
   const recovery = useRef<PlaybackRecovery>({
-    checkpoint: null, request: null, queued: false, restoring: false, attempted: false, waitForNetwork: false,
+    checkpoint: transfer ? { time: transfer.time, paused: transfer.paused } : null,
+    request: null, queued: !!transfer, restoring: false, attempted: false, waitForNetwork: false,
   });
   const cloudRef = useRef(cloud);
   cloudRef.current = cloud;
-  const shouldPlay = useRef(true);
+  const shouldPlay = useRef(!transfer?.paused);
   const lastPosition = useRef<number | null>(null);
   const initialResumeApplied = useRef(false);
   const attemptedCloud = useRef(false);
@@ -613,7 +618,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     let retryTimer = 0;
     const r = recovery.current;
     mediaVersion.current++;
-    r.restoring = r.queued;
+    r.restoring = r.queued || (r.restoring && !!r.checkpoint);
     r.queued = false;
     mediaClock.current = null;
     progressAt.current = performance.now();

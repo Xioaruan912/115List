@@ -320,16 +320,31 @@ describe("PC player features (Tiers 1-3)", () => {
     const exitButtons = screen.getAllByRole("button", { name: "退出全屏" });
     fireEvent.click(exitButtons[exitButtons.length - 1]);
     await waitFor(() => expect(fsEl).toBeNull());
+    const beforeMini = document.querySelector(".video-player video") as HTMLVideoElement;
+    beforeMini.currentTime = 43;
+    beforeMini.pause();
+    fireEvent.pause(beforeMini);
     const minButtons = await screen.findAllByRole("button", { name: "小窗播放" });
     fireEvent.click(minButtons[minButtons.length - 1]);
     expect(await screen.findByTestId("mini-video-player")).toBeDefined();
     expect(useUi.getState().viewer).toBeNull();
 
+    const mini = screen.getByTestId("mini-video-player").querySelector("video")!;
+    fireEvent.loadedMetadata(mini);
+    expect(mini.paused).toBe(true);
+    expect(mini.currentTime).toBe(43);
+    mini.currentTime = 0;
+    mini.muted = true;
     // Expand back to Viewer
     fireEvent.click(screen.getByRole("button", { name: "返回大屏" }));
     await waitFor(() => expect(useUi.getState().viewer?.name).toBe("ep02.mp4"));
     await waitFor(() => expect(screen.queryByTestId("mini-video-player")).toBeNull());
 
+    const restored = document.querySelector(".video-player video") as HTMLVideoElement;
+    fireEvent.loadedMetadata(restored);
+    expect(restored.paused).toBe(true);
+    expect(restored.muted).toBe(true);
+    expect(restored.currentTime).toBe(0);
     // Privacy guard: locking profile clears any active MiniVideoPlayer
     const minButtonsAfter = await screen.findAllByRole("button", { name: "小窗播放" });
     fireEvent.click(minButtonsAfter[minButtonsAfter.length - 1]);

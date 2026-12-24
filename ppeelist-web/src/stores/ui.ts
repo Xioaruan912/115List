@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { Magnet } from "../lib/magnets";
 import { makeTransferTaskLink, type TransferTaskLink } from "../lib/transferTaskLink";
 import { Role, type Obj } from "../lib/types";
+import type { MiniReturn } from "./miniVideo";
 import { useProfiles } from "./profiles";
 import { useSession } from "./session";
 
@@ -61,7 +62,7 @@ export function readDirectorySelection(dir: string, expected?: DirectorySelectio
 }
 
 interface UiState {
-  viewer: { dir: string; name: string; origin: Rect | null } | null;
+  viewer: { dir: string; name: string; origin: Rect | null; miniReturn?: MiniReturn } | null;
   palette: boolean;
   dialog: Dialog | null;
   menu: { x: number; y: number; dir: string; obj: Obj | null } | null;
@@ -75,7 +76,7 @@ interface UiState {
   publishDirectorySelection: (scope: DirectorySelectionScope) => void;
   suspendDirectorySelection: (owner: symbol) => void;
   releaseDirectorySelection: (owner: symbol) => void;
-  openViewer: (dir: string, name: string, origin: Rect | null) => void;
+  openViewer: (dir: string, name: string, origin: Rect | null, miniReturn?: MiniReturn) => void;
   closeViewer: () => void;
   setPalette: (open: boolean) => void;
   openDialog: (dialog: Dialog) => void;
@@ -125,7 +126,7 @@ export const useUi = create<UiState>((set, getState) => ({
   releaseDirectorySelection: owner => set(state => state.directorySelection?.owner === owner
     ? { directorySelection: null, selected: new Set(), selectionDir: "", selectionActor: null, menu: null }
     : state),
-  openViewer: (dir, name, origin) => set({ viewer: { dir, name, origin }, menu: null }),
+  openViewer: (dir, name, origin, miniReturn) => set({ viewer: { dir, name, origin, miniReturn }, menu: null }),
   closeViewer: () => set({ viewer: null }),
   setPalette: palette => set({ palette, menu: null }),
   openDialog: dialog => set({ dialog, menu: null, palette: false }),

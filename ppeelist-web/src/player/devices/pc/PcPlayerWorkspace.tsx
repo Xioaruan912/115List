@@ -72,7 +72,8 @@ export function PcPlayerWorkspace({
   const handleMinimize = useCallback((): void => {
     if (!canMinimize || !props.onMinimize) return;
     const v = core.ref.current;
-    const startTime = v?.currentTime || core.time || 0;
+    const startTime = v && v.readyState >= 1 ? v.currentTime : core.time || 0;
+    const paused = v?.paused ?? true;
     if (v && !v.paused) v.pause();
     const srcObj = core.source;
     const ticket = core.cloudInfo?.ticket;
@@ -83,6 +84,7 @@ export function PcPlayerWorkspace({
         : `${apiBase}/ppeelist/hls/${ticket}/auto/index.m3u8`)
       : (core.url || props.src);
     props.onMinimize({
+      paused,
       startTime,
       activeUrl,
       isHls: isCloudHls,

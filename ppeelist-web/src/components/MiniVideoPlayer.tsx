@@ -4,7 +4,7 @@ import {
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "wouter";
-import { isAdultPath, setSeekTarget } from "../api/adult";
+import { isAdultPath } from "../api/adult";
 import { cloudVideo } from "../api/fs";
 import { createOptimizedHls, preloadHlsModule } from "../lib/hlsPrewarm";
 import { spring } from "../lib/motion";
@@ -89,6 +89,7 @@ export function MiniVideoPlayer() {
 
     const targetSpeed = item.speed || 1;
     savedAtRef.current = item.startTime;
+    setPlaying(!item.paused);
     setMuted(item.muted);
     v.muted = item.muted;
     v.volume = Math.min(1, Math.max(0, item.volume));
@@ -104,7 +105,7 @@ export function MiniVideoPlayer() {
       v.src = url;
       v.defaultPlaybackRate = targetSpeed;
       v.playbackRate = targetSpeed;
-      void v.play().catch(() => setPlaying(false));
+      if (!item.paused) void v.play().catch(() => setPlaying(false));
     };
 
     const attachHls = async (url: string) => {
@@ -130,7 +131,7 @@ export function MiniVideoPlayer() {
       instance.loadSource(url);
       instance.attachMedia(v);
       hlsRef.current = instance;
-      void v.play().catch(() => setPlaying(false));
+      if (!item.paused) void v.play().catch(() => setPlaying(false));
     };
 
     if (item.isHls && item.activeUrl) {
@@ -169,11 +170,12 @@ export function MiniVideoPlayer() {
   const handleExpand = () => {
     if (!item) return;
     const v = videoRef.current;
-    const resume = v?.currentTime || time || item.startTime;
+    const resume = v && v.readyState >= 1 ? v.currentTime : time;
     flushCurrentProgress();
-    setSeekTarget(item.path, resume);
     stop();
-    useUi.getState().openViewer(item.dir, item.name, null);
+    useUi.getState().openViewer(item.dir, item.name, null, {
+      time: resume, paused: v?.paused ?? item.paused, muted: v?.muted ?? item.muted,
+    });
   };
 
   const togglePlay = () => {

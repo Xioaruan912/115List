@@ -1,6 +1,13 @@
 import { create } from "zustand";
 
+export interface MiniReturn {
+  time: number;
+  paused: boolean;
+  muted: boolean;
+}
+
 export interface MiniVideoItem {
+  paused: boolean;
   dir: string;
   name: string;
   path: string;
