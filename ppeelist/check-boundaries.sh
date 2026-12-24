@@ -2,6 +2,8 @@
 # Run from any directory after installing the frontend dependencies.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 -B ppeelist/features.py check
+python3 -B ppeelist/features_test.py
 for file in AGENTS.md GEMINI.md CLAUDE.md .agents/rules/115list.md .cursor/rules/115list.mdc .github/copilot-instructions.md \
   internal/ppeelist/{,media/,organize/}AGENTS.md internal/ppeelist/organize/{verification,completion}_test.go internal/ppeelist/media/series/completion_test.go server/handles/ppeelist_completion_test.go ppeelist-web/src/pages/manage/Completion.test.tsx ppeelist-web/{,src/player/,src/media/}AGENTS.md \
   internal/ppeelist/architecture_test.go internal/ppeelist/media/architecture_test.go \
