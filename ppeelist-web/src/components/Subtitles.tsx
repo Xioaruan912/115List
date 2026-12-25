@@ -6,9 +6,9 @@ import { createPortal } from "react-dom";
 import { spring } from "../lib/motion";
 import { DEFAULT_SUB_STYLE, type SubtitleBottom, type SubtitleSize, type SubtitleStyle } from "../lib/playerPrefs";
 import { formatClock } from "../lib/progress";
-import { cuesAt, decodeSubtitle, parseAssPreviewCues, parseCues, parseTranscriptCues, type Cue, type SubtitleTrack } from "../lib/subtitles";
+import { cuesAt, decodeSubtitle, normalizeAssScript, parseAssPreviewCues, parseCues, parseTranscriptCues, type Cue, type SubtitleTrack } from "../lib/subtitles";
 
-export { parseAssPreviewCues };
+export { normalizeAssScript, parseAssPreviewCues };
 
 /**
  * Subtitles over the player. ASS goes to ASS.js (loaded only when one is shown)
@@ -73,10 +73,29 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveT
   onFailed: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  const instance = useRef<{ delay: number; resize?: () => void; destroy: () => void } | null>(null);
+  const instance = useRef<{ delay: number; destroy: () => void } | null>(null);
   const delayRef = useRef(delay);
   delayRef.current = delay;
+  const normalizedContent = useMemo(() => normalizeAssScript(content), [content]);
   const previewCues = useMemo(() => parseAssPreviewCues(content), [content]);
+  const [videoResKey, setVideoResKey] = useState(() =>
+    video.videoWidth > 0 && video.videoHeight > 0 ? `${video.videoWidth}x${video.videoHeight}` : "",
+  );
+  useEffect(() => {
+    const syncVideoRes = () => {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        const next = `${video.videoWidth}x${video.videoHeight}`;
+        setVideoResKey(prev => (prev === next ? prev : next));
+      }
+    };
+    syncVideoRes();
+    video.addEventListener("loadedmetadata", syncVideoRes);
+    video.addEventListener("resize", syncVideoRes);
+    return () => {
+      video.removeEventListener("loadedmetadata", syncVideoRes);
+      video.removeEventListener("resize", syncVideoRes);
+    };
+  }, [video]);
   useEffect(() => {
     let live = true;
     let resyncing = false;
@@ -92,7 +111,7 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveT
     void import("assjs").then(({ default: ASS }) => {
       if (!live || !box.current) return;
       try {
-        const ass = new ASS(content, video, { container: box.current, resampling: "video_height" });
+        const ass = new ASS(normalizedContent, video, { container: box.current, resampling: "video_height" });
         ass.delay = delayRef.current;
         instance.current = ass;
         resync();
@@ -103,19 +122,14 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveT
     }, onFailed);
     video.addEventListener("seeked", resync);
     video.addEventListener("canplay", resync);
-    const resizeObserver = typeof ResizeObserver !== "undefined" && box.current
-      ? new ResizeObserver(() => { instance.current?.resize?.(); })
-      : null;
-    if (resizeObserver && box.current) resizeObserver.observe(box.current);
     return () => {
       live = false;
-      resizeObserver?.disconnect();
       video.removeEventListener("seeked", resync);
       video.removeEventListener("canplay", resync);
       instance.current?.destroy();
       instance.current = null;
     };
-  }, [video, content]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [video, normalizedContent, videoResKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (instance.current) instance.current.delay = delay; }, [delay]);
   useEffect(() => {
     if (!onActiveTextChange) return;
@@ -137,14 +151,40 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveT
     () => (previewTime !== null ? cuesAt(previewCues, previewTime - delay).map(c => c.text) : []),
     [previewCues, previewTime, delay],
   );
+  // Only lift ASS subtitles by the portion of the bottom control bar that actually intrudes
+  // into the rendered video frame; on portrait/letterboxed screens the black bar already clears it.
+  const [bottomPadPx, setBottomPadPx] = useState(0);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => {
+      const containerH = el.clientHeight;
+      const assBox = el.querySelector<HTMLElement>(".ASS-box");
+      const videoBoxH = assBox?.offsetHeight || containerH;
+      const letterboxBottom = Math.max(0, Math.round((containerH - videoBoxH) / 2));
+      setBottomPadPx(prev => (prev === letterboxBottom ? prev : letterboxBottom));
+    };
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    const mo = typeof MutationObserver !== "undefined" ? new MutationObserver(measure) : null;
+    mo?.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ["style"] });
+    return () => {
+      ro?.disconnect();
+      mo?.disconnect();
+    };
+  }, [videoResKey, normalizedContent]);
   const pos = lifted ? BOTTOM_CLASS[style.bottom].lifted : BOTTOM_CLASS[style.bottom].rest;
+  const liftTransform = lifted
+    ? `translateY(calc(-1 * max(0px, calc(max(74px, calc(var(--transport-height, 0px) + 12px)) - ${bottomPadPx}px))))`
+    : "translateY(0)";
   return (
     <>
       <div
         ref={box}
         data-backing={style.bg || undefined}
         className={`subtitle-ass pointer-events-none absolute inset-0 overflow-hidden transition-transform duration-300 ease-[var(--ease-expo)] ${previewTime !== null ? "invisible" : ""}`}
-        style={{ transform: lifted ? "translateY(calc(-1 * max(74px, calc(var(--transport-height, 0px) + 12px))))" : "translateY(0)" }}
+        style={{ transform: liftTransform }}
       />
       {previewTime !== null && previewLines.length > 0 && (
         <div className={`pointer-events-none absolute inset-x-0 flex flex-col items-center gap-1 px-[6%] text-center ${pos}`}>

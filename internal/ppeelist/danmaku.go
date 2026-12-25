@@ -901,6 +901,7 @@ func (s *DanmakuStore) MatchWithDuration(ctx context.Context, realPath string, p
 			if meta.EpisodeTitle == "" {
 				meta.EpisodeTitle = bound.EpisodeTitle
 			}
+			meta.Source = joinUniqueDanmakuSources([]string{meta.Source})
 			return meta, items, nil
 		}
 	} else if hasBinding && bound.Key != "" {
@@ -912,6 +913,7 @@ func (s *DanmakuStore) MatchWithDuration(ctx context.Context, realPath string, p
 			if meta.EpisodeTitle == "" {
 				meta.EpisodeTitle = bound.EpisodeTitle
 			}
+			meta.Source = joinUniqueDanmakuSources([]string{meta.Source})
 			return meta, items, nil
 		}
 	}
@@ -951,8 +953,12 @@ func (s *DanmakuStore) MatchWithDuration(ctx context.Context, realPath string, p
 	usedProv := map[string]bool{}
 	if len(candidates) > 0 {
 		minScore := candidates[0].score - 25
+		requireStrongTitle := candidates[0].titleScore >= 70
 		for _, cand := range candidates {
 			if cand.score < minScore || usedProv[cand.anime.Source] {
+				continue
+			}
+			if requireStrongTitle && cand.titleScore < 70 {
 				continue
 			}
 			usedProv[cand.anime.Source] = true
@@ -1130,15 +1136,32 @@ func (s *DanmakuStore) MatchWithDuration(ctx context.Context, realPath string, p
 		return primaryMeta, merged, nil
 	}
 	merged := mergeMultiSourceDanmakuWithPolicy(extTracks, usedSources, room, true)
-	primaryMeta.Source = strings.Join(usedSources, "+")
+	primaryMeta.Source = joinUniqueDanmakuSources(usedSources)
 	primaryMeta.Count = len(merged)
 	return primaryMeta, merged, nil
 }
 
 type scoredCandidate struct {
-	anime DanmakuAnime
-	ep    DanmakuEpisode
-	score int
+	anime      DanmakuAnime
+	ep         DanmakuEpisode
+	score      int
+	titleScore int
+}
+
+func joinUniqueDanmakuSources(sources []string) string {
+	seen := make(map[string]bool, len(sources))
+	out := make([]string, 0, len(sources))
+	for _, raw := range sources {
+		for _, part := range strings.Split(raw, "+") {
+			s := strings.TrimSpace(part)
+			if s == "" || seen[s] {
+				continue
+			}
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, "+")
 }
 
 func normDanmakuTitle(s string) string {
@@ -1380,6 +1403,16 @@ func isMovieOnlyEpisodeTitle(title string) bool {
 	return false
 }
 
+var reBareTvEpisodeTitle = regexp.MustCompile(`(?i)^(?:第\s*0*[1-9]\d*\s*[集话話期]|(?:ep?|s\d{1,2}[ ._-]*e)\s*0*[1-9]\d*)$`)
+
+func isTvEpisodeNumberOnlyTitle(title string) bool {
+	t := strings.TrimSpace(title)
+	if t == "" || isMovieOnlyEpisodeTitle(t) {
+		return false
+	}
+	return reBareTvEpisodeTitle.MatchString(t)
+}
+
 func tvSpinoffConflict(candTitle, targetTitle string) bool {
 	cBase, _ := StripSeasonSuffix(cleanMovieTitleForCompare(candTitle))
 	tBase, _ := StripSeasonSuffix(cleanMovieTitleForCompare(targetTitle))
@@ -1543,6 +1576,11 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 				if s < 80 && utf8.RuneCountInString(te.norm) <= 2 {
 					continue
 				}
+				// Never match a shorter candidate word into an unsubtitled movie name
+				// (e.g. candidate "复仇者" against movie "复仇者联盟", or "寄生" against "寄生虫").
+				if s < 80 && utf8.RuneCountInString(candNorm) < utf8.RuneCountInString(te.norm) && extractMovieSubtitle(cleanMovieTitleForCompare(te.raw)) == "" {
+					continue
+				}
 				if s < 70 && movieSequelConflict(anime.Title, te.raw) {
 					continue
 				}
@@ -1570,6 +1608,7 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 		if score == 0 {
 			continue
 		}
+		titleScore := score
 		// Reject clip/recap/lesson/promo UGC videos returned by any provider unless exact title match.
 		if score < 80 && isRecapOrClipTitle(anime.Title) {
 			continue
@@ -1598,38 +1637,79 @@ func rankDanmakuCandidates(animes []DanmakuAnime, id DanmakuIdentity) []scoredCa
 			if candSeason > 1 || len(anime.Episodes) > 3 {
 				continue
 			}
+			if len(anime.Episodes) > 1 {
+				allNumberedTvEps := true
+				for _, ep := range anime.Episodes {
+					if !isTvEpisodeNumberOnlyTitle(ep.Title) {
+						allNumberedTvEps = false
+						break
+					}
+				}
+				if allNumberedTvEps {
+					continue
+				}
+			} else if len(anime.Episodes) == 1 && titleScore < 80 && isTvEpisodeNumberOnlyTitle(anime.Episodes[0].Title) {
+				continue
+			}
 			score += 20
 		}
 
 		var epMatch DanmakuEpisode
-		for _, ep := range anime.Episodes {
-			if !id.IsMovie && isNonEpisodeClipTitle(ep.Title) {
-				continue
+		if id.IsMovie {
+			for _, ep := range anime.Episodes {
+				if isNonEpisodeClipTitle(ep.Title) {
+					continue
+				}
+				if isMovieOnlyEpisodeTitle(ep.Title) {
+					epMatch = ep
+					score += 30
+					break
+				}
 			}
-			if ep.Episode == id.Episode {
-				epMatch = ep
-				score += 40
-				break
+			if epMatch.Key == "" {
+				for _, ep := range anime.Episodes {
+					if isNonEpisodeClipTitle(ep.Title) {
+						continue
+					}
+					epMatch = ep
+					if isTvEpisodeNumberOnlyTitle(ep.Title) {
+						score += 10
+					} else {
+						score += 25
+					}
+					break
+				}
 			}
-		}
-		if epMatch.Key == "" && (id.IsMovie || (len(anime.Episodes) == 1 && id.Episode <= 1)) {
-			if id.IsMovie || !isNonEpisodeClipTitle(anime.Episodes[0].Title) {
-				epMatch = anime.Episodes[0]
-				score += 15
+		} else {
+			for _, ep := range anime.Episodes {
+				if isNonEpisodeClipTitle(ep.Title) {
+					continue
+				}
+				if ep.Episode == id.Episode {
+					epMatch = ep
+					score += 40
+					break
+				}
 			}
-		}
-		if epMatch.Key == "" && id.Episode > 0 && id.Episode <= len(anime.Episodes) {
-			candEp := anime.Episodes[id.Episode-1]
-			if (candEp.Episode == 0 || candEp.Episode == id.Episode) && (id.IsMovie || !isNonEpisodeClipTitle(candEp.Title)) {
-				epMatch = candEp
-				score += 10
+			if epMatch.Key == "" && len(anime.Episodes) == 1 && id.Episode <= 1 {
+				if !isNonEpisodeClipTitle(anime.Episodes[0].Title) {
+					epMatch = anime.Episodes[0]
+					score += 15
+				}
+			}
+			if epMatch.Key == "" && id.Episode > 0 && id.Episode <= len(anime.Episodes) {
+				candEp := anime.Episodes[id.Episode-1]
+				if (candEp.Episode == 0 || candEp.Episode == id.Episode) && !isNonEpisodeClipTitle(candEp.Title) {
+					epMatch = candEp
+					score += 10
+				}
 			}
 		}
 		if epMatch.Key == "" {
 			continue
 		}
 		score += providerMatchBonus(anime.Source)
-		out = append(out, scoredCandidate{anime: anime, ep: epMatch, score: score})
+		out = append(out, scoredCandidate{anime: anime, ep: epMatch, score: score, titleScore: titleScore})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].score > out[j].score
@@ -1920,7 +2000,7 @@ func (s *DanmakuStore) CommentsByKeys(ctx context.Context, realPath string, keys
 		return room, DanmakuMatch{Count: len(room)}, errors.New("所选弹幕源均无弹幕")
 	}
 	merged := mergeMultiSourceDanmakuWithPolicy(tracks, sources, room, false)
-	primary.Source = strings.Join(sources, "+")
+	primary.Source = joinUniqueDanmakuSources(sources)
 	primary.Count = len(merged)
 	if bind && realPath != "" {
 		s.mu.Lock()

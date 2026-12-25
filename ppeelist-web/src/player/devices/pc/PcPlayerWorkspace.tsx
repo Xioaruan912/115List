@@ -238,7 +238,7 @@ export function PcPlayerWorkspace({
       <Flash flash={core.flash} />
 
       <PausedPlayOrbit
-        show={!core.playing && core.phase === "ready" && !core.flash && !core.scrubbing && !core.locked && !core.activePreview}
+        show={!core.playing && !showBuffering && core.phase === "ready" && !core.flash && !core.scrubbing && !core.locked && !core.activePreview}
         time={core.time}
         duration={core.duration}
         onResume={core.resume}
@@ -306,6 +306,7 @@ export function PcPlayerWorkspace({
         time={core.time}
         duration={core.duration}
         introSkipped={core.introSkipped}
+        canSkipIntro={core.canSkipIntro}
         phase={core.phase}
         introSecs={core.introSecs}
         onPlayNext={core.playNext}

@@ -213,7 +213,7 @@ func (d *Pan115) rapidUpload(fileSize int64, fileName, dirID, preID, fileID stri
 		if bodyBytes, err = io.ReadAll(data); err != nil {
 			return nil, err
 		}
-		if decrypted, err = ecdhCipher.Decrypt(bodyBytes); err != nil {
+		if decrypted, err = safeECDHDecrypt(ecdhCipher, resp.StatusCode(), bodyBytes); err != nil {
 			return nil, err
 		}
 		if err = driver115.CheckErr(json.Unmarshal(decrypted, &result), &result, resp); err != nil {
@@ -233,6 +233,30 @@ func (d *Pan115) rapidUpload(fileSize int64, fileName, dirID, preID, fileID stri
 	}
 
 	return &result, nil
+}
+
+func safeECDHDecrypt(ecdhCipher interface{ Decrypt([]byte) ([]byte, error) }, statusCode int, bodyBytes []byte) (decrypted []byte, err error) {
+	trimmed := bytes.TrimSpace(bodyBytes)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("115 upload init returned empty body (HTTP %d)", statusCode)
+	}
+	if statusCode >= 400 || trimmed[0] == '{' || trimmed[0] == '<' {
+		preview := string(trimmed)
+		if len(preview) > 180 {
+			preview = preview[:180] + "..."
+		}
+		return nil, fmt.Errorf("115 upload init returned non-encrypted response (HTTP %d): %s", statusCode, preview)
+	}
+	if len(bodyBytes) < 16 || len(bodyBytes)%16 != 0 {
+		return nil, fmt.Errorf("115 upload init returned invalid ciphertext length %d (HTTP %d)", len(bodyBytes), statusCode)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			decrypted = nil
+			err = fmt.Errorf("115 upload init malformed ciphertext (len=%d, HTTP %d): %v", len(bodyBytes), statusCode, r)
+		}
+	}()
+	return ecdhCipher.Decrypt(bodyBytes)
 }
 
 func UploadDigestRange(stream model.FileStreamer, rangeSpec string) (result string, err error) {

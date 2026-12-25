@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cuesAt, decodeSubtitle, parseCues, parseTranscriptCues, rememberSubtitleTrack, rememberedSubtitleTrack, shiftSubtitleContent, subtitlesFor } from "./subtitles";
+import { cuesAt, decodeSubtitle, normalizeAssScript, parseCues, parseTranscriptCues, rememberSubtitleTrack, rememberedSubtitleTrack, shiftSubtitleContent, subtitlesFor } from "./subtitles";
 
 const file = (name: string, modified = "") => ({ name, is_dir: false, modified });
 
@@ -116,5 +116,45 @@ describe("shiftSubtitleContent & parseTranscriptCues", () => {
     expect(shifted).toContain("[Script Info]");
     expect(shifted).toContain("Dialogue: 0,0:00:05.25,0:00:07.75,Default,,0,0,0,,{\\an8}第一句\\N第二行");
     expect(parseTranscriptCues(shifted, "ass")).toEqual([{ start: 5.25, end: 7.75, text: "第一句\n第二行" }]);
+  });
+});
+
+describe("normalizeAssScript", () => {
+  it("replaces PlayResX/Y: 0 and missing WrapStyle with 640x360 16:9 defaults", () => {
+    const raw = [
+      "[Script Info]",
+      "ScriptType: v4.00+",
+      "Collisions: Normal",
+      "PlayResX: 0",
+      "PlayResY: 0",
+      "Timer: 100.0000",
+      "",
+      "[V4+ Styles]",
+      "Style: Default,Arial Narrow,13,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,1,2,3,3,3,1",
+    ].join("\r\n");
+    const out = normalizeAssScript(raw);
+    expect(out).toContain("PlayResX: 640\r\n");
+    expect(out).toContain("PlayResY: 360\r\n");
+    expect(out).toContain("WrapStyle: 0\r\n");
+    expect(out).not.toContain("PlayResX: 0");
+  });
+
+  it("injects 640x360 when PlayResX/Y are omitted and derives missing single axis", () => {
+    const missingBoth = "[Script Info]\nTitle: Avengers\n\n[Events]\n";
+    const normBoth = normalizeAssScript(missingBoth);
+    expect(normBoth).toContain("PlayResX: 640");
+    expect(normBoth).toContain("PlayResY: 360");
+    expect(normBoth).toContain("WrapStyle: 0");
+
+    const singleX = "[Script Info]\nPlayResX: 1280\nWrapStyle: 1\n\n[Events]\n";
+    const normSingle = normalizeAssScript(singleX);
+    expect(normSingle).toContain("PlayResX: 1280");
+    expect(normSingle).toContain("PlayResY: 1024");
+    expect(normSingle).toContain("WrapStyle: 1");
+  });
+
+  it("leaves valid authored HD script resolution and WrapStyle untouched", () => {
+    const authored = "[Script Info]\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 2\n\n[Events]\n";
+    expect(normalizeAssScript(authored)).toBe(authored);
   });
 });

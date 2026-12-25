@@ -373,6 +373,9 @@ button, a, [role="button"] { touch-action: manipulation; }
    Keep authored outlines, opaque boxes, SVG effects and drawings intact. */
 .subtitle-cue { overflow-wrap: anywhere; }
 .subtitle-cue, .subtitle-ass { --cue-edge: #080808; }
+.subtitle-ass .ASS-dialogue [data-text] {
+  line-height: max(1.12em, calc(var(--ass-scale) * var(--ass-tag-fs) * 1px));
+}
 .subtitle-cue,
 .subtitle-ass .ASS-dialogue [data-text]:not([data-stroke]),
 .subtitle-ass .ASS-dialogue [data-text][data-no-border]:not([data-stroke="svg"]) {

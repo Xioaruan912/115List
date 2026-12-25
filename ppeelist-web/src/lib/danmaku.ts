@@ -216,6 +216,35 @@ const SCARE_KEYWORDS = [
   "吓死", "吓一跳", "吓了我", "吓到", "吓哭", "核能", "突脸", "回头杀",
 ];
 
+/**
+ * Determines whether a centered static danmaku (`[pinnedStart, pinnedEnd]`, width `pinnedW`)
+ * and a right-to-left scrolling danmaku (`[scrollStart, scrollStart + scrollDur]`, width `scrollW`)
+ * on the same vertical row overlap horizontally at any moment >= `fromSec`.
+ */
+export function danmakuScrollPinnedOverlap(args: {
+  stageW: number;
+  pinnedW: number;
+  pinnedStart: number;
+  pinnedEnd: number;
+  scrollW: number;
+  scrollStart: number;
+  scrollDur: number;
+  fromSec: number;
+  gap?: number;
+}): boolean {
+  const { stageW, pinnedW, pinnedStart, pinnedEnd, scrollW, scrollStart, scrollDur, fromSec, gap = 16 } = args;
+  if (stageW <= 0 || scrollDur <= 0 || pinnedW <= 0 || scrollW <= 0) return false;
+  const t0 = Math.max(fromSec, pinnedStart, scrollStart);
+  const t1 = Math.min(pinnedEnd, scrollStart + scrollDur);
+  if (t1 <= t0) return false;
+  const cLeft = (stageW - pinnedW) / 2;
+  const cRight = cLeft + pinnedW;
+  const speed = (stageW + scrollW) / scrollDur;
+  const xAtStart = stageW - speed * (t0 - scrollStart);
+  const xAtEnd = stageW - speed * (t1 - scrollStart);
+  return xAtEnd < cRight + gap && xAtStart + scrollW > cLeft - gap;
+}
+
 /** Lightweight client-side jump-scare peak detector for locally imported danmaku files. */
 export function detectClientHighEnergy(comments: DanmakuComment[]): HighEnergyMarker[] {
   if (!comments.length) return [];

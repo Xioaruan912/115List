@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildShieldDanmaku, computeDanmakuHeatmap, detectClientHighEnergy, parseBilibiliXml, parseDanmakuFile, prepareDanmaku } from "./danmaku";
+import { buildShieldDanmaku, computeDanmakuHeatmap, danmakuScrollPinnedOverlap, detectClientHighEnergy, parseBilibiliXml, parseDanmakuFile, prepareDanmaku } from "./danmaku";
 import { DEFAULT_DANMAKU_PREFS } from "./playerPrefs";
 
 describe("danmaku parser, filter, and heatmap", () => {
@@ -66,5 +66,43 @@ describe("danmaku parser, filter, and heatmap", () => {
     const shield = buildShieldDanmaku(markers);
     expect(shield.length).toBeGreaterThanOrEqual(6);
     expect(shield.every(c => c.src === "shield" && c.t >= 0)).toBe(true);
+  });
+
+  it("detects horizontal collisions between top/bottom pinned and scrolling danmaku on the same row", () => {
+    // Pinned centered [400, 600] from t=10..13.8 on a 1000px stage; scrolling starts at t=9 (dur=8.5, w=200) -> crosses center ~12.5s
+    expect(danmakuScrollPinnedOverlap({
+      stageW: 1000,
+      pinnedW: 200,
+      pinnedStart: 10,
+      pinnedEnd: 13.8,
+      scrollW: 200,
+      scrollStart: 9,
+      scrollDur: 8.5,
+      fromSec: 10,
+    })).toBe(true);
+
+    // Pinned expires at t=10.5 before a newly spawned scrolling danmaku at t=10 can reach center [400, 600]
+    expect(danmakuScrollPinnedOverlap({
+      stageW: 1000,
+      pinnedW: 200,
+      pinnedStart: 7,
+      pinnedEnd: 10.5,
+      scrollW: 180,
+      scrollStart: 10,
+      scrollDur: 8.5,
+      fromSec: 10,
+    })).toBe(false);
+
+    // Scrolling danmaku has already moved past left of center before pinned danmaku spawns at t=16
+    expect(danmakuScrollPinnedOverlap({
+      stageW: 1000,
+      pinnedW: 160,
+      pinnedStart: 16,
+      pinnedEnd: 19.8,
+      scrollW: 140,
+      scrollStart: 10,
+      scrollDur: 8.5,
+      fromSec: 16,
+    })).toBe(false);
   });
 });

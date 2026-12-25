@@ -42,7 +42,7 @@ export function skipSuggestion(key: string, kind: "intro" | "outro", episode: st
 const SEQUENTIAL_DISC_RE = /(?:^|[\s._\-\[(])(?:cd|disc|disk|part|pt)[ ._-]*([1-9])(?:$|[\s._\-\])])/i;
 const SEQUENTIAL_HALF_RE = /(?:[(（]([上下])[)）]|\s([上下]))(?=\.[a-z0-9]{2,4}$|$)/;
 const SEQUENTIAL_EXTRA_RE = /(?:^|[\s._\-\[(])(samples?|trailers?|teasers?|featurettes?|behind[ ._-]*the[ ._-]*scenes|deleted[ ._-]*scenes?|making[ ._-]*of|interviews?|promos?|ncop|nced|pv\d*|menus?)(?:$|[\s._\-\]])|预告片?|花絮|幕后|特典|样片/i;
-const EPISODE_OR_DATE_RE = /(?:s\d{1,2}[ ._-]?e\d{1,4}|\bep?\d{1,4}\b|第\s*\d{1,4}\s*[集话話期]|\b(?:19|20)\d{2}[-.]?(?:0[1-9]|1[0-2])[-.]?(?:0[1-9]|[12]\d|3[01])\b|^\s*\d{1,3}(?:\s|$|\.)|[\[【(（]\s*\d{1,4}(?:v\d)?\s*[\]】)）])/i;
+const EPISODE_OR_DATE_RE = /(?:s\d{1,2}[ ._-]?e\d{1,4}|\bep?\d{1,4}\b|第\s*\d{1,4}\s*[集话話期]|\b(?:19|20)\d{2}[-.]?(?:0[1-9]|1[0-2])[-.]?(?:0[1-9]|[12]\d|3[01])\b|^\s*\d{1,3}(?:\s|$|\.)|[\[【]\s*(?!(?:19|20)\d{2}\s*[\]】]|(?:1080|2160)\s*[\]】])\d{1,4}(?:v\d)?\s*[\]】]|[(（]\s*\d{1,3}(?:v\d)?\s*[)）])/i;
 
 export function parseDiscPartNumber(name: string): number {
   const stem = name.replace(/\.[^.]+$/, "");
@@ -118,4 +118,22 @@ export function parseSeasonFolderNumber(folderName: string): number {
     return Number.isFinite(n) && n > 0 ? n : 0;
   }
   return 0;
+}
+
+/**
+ * Determines whether a video path represents an episodic work (TV series, anime,
+ * variety issue, or season folder entry) rather than a standalone or split-disc movie.
+ */
+export function isEpisodicPlayback(videoPath: string, hasNextSequential = false): boolean {
+  const clean = videoPath.replace(/\/+$/, "");
+  const slash = clean.lastIndexOf("/");
+  const fileName = slash >= 0 ? clean.slice(slash + 1) : clean;
+  const parentPath = slash > 0 ? clean.slice(0, slash) : "";
+  const parentSlash = parentPath.lastIndexOf("/");
+  const folderName = parentSlash >= 0 ? parentPath.slice(parentSlash + 1) : parentPath;
+  const stem = fileName.replace(/\.[^.]+$/, "");
+  if (EPISODE_OR_DATE_RE.test(stem)) return true;
+  if (folderName && parseSeasonFolderNumber(folderName) > 0) return true;
+  if (parseDiscPartNumber(fileName) > 0) return false;
+  return hasNextSequential;
 }

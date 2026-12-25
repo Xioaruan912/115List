@@ -2,8 +2,11 @@ package _115
 
 import (
 	"context"
+	"encoding/base32"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -28,6 +31,40 @@ type offlineAdded struct {
 // 115 answers 10008 for a link already in the list; the existing task is the one to follow.
 const offlineTaskExists = 10008
 
+var (
+	reMagnetBTIH = regexp.MustCompile(`(?i)(?:^|[?&])xt=urn:btih:([0-9a-f]{40}|[a-z2-7]{32})(?:$|&|#|\s)`)
+	reBareHex40  = regexp.MustCompile(`(?i)^[0-9a-f]{40}$`)
+)
+
+func extractMagnetBTIH(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if reBareHex40.MatchString(s) {
+		return strings.ToLower(s)
+	}
+	m := reMagnetBTIH.FindStringSubmatch(s)
+	if len(m) < 2 {
+		return ""
+	}
+	token := m[1]
+	if len(token) == 40 {
+		return strings.ToLower(token)
+	}
+	if len(token) == 32 {
+		dec, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.ToUpper(token))
+		if err == nil && len(dec) == 20 {
+			return hex.EncodeToString(dec)
+		}
+	}
+	return ""
+}
+
+func (a offlineAdded) isTaskExists() bool {
+	return a.Errcode == offlineTaskExists || a.Errno == offlineTaskExists
+}
+
 func (a offlineAdded) err() error {
 	code := a.Errcode
 	if code == 0 {
@@ -41,12 +78,30 @@ func (a offlineAdded) err() error {
 }
 
 // offlineHash is the task hash of a link from 115's answer, or the reason it was refused.
-func offlineHash(answer offlineAdded) (string, error) {
-	exists := answer.Errcode == offlineTaskExists || answer.Errno == offlineTaskExists
-	if answer.InfoHash == "" || (!answer.State && !exists) {
+// When 115 answers 10008 (task already exists) without echoing info_hash, fall back to
+// extracting the BitTorrent info-hash from answer.URL or the submitted magnet URI.
+func offlineHash(answer offlineAdded, fallbackURI ...string) (string, error) {
+	exists := answer.isTaskExists()
+	if !answer.State && !exists {
 		return "", answer.err()
 	}
-	return answer.InfoHash, nil
+	hash := strings.TrimSpace(answer.InfoHash)
+	if hash == "" && exists {
+		hash = extractMagnetBTIH(answer.URL)
+		for _, u := range fallbackURI {
+			if hash != "" {
+				break
+			}
+			hash = extractMagnetBTIH(u)
+		}
+	}
+	if hash == "" {
+		return "", answer.err()
+	}
+	if reBareHex40.MatchString(hash) {
+		hash = strings.ToLower(hash)
+	}
+	return hash, nil
 }
 
 const (
@@ -58,6 +113,29 @@ type offlineSpace struct {
 	State bool   `json:"state"`
 	Sign  string `json:"sign"`
 	Time  int64  `json:"time"`
+}
+
+func (d *Pan115) postOfflineTaskURL(ctx context.Context, space offlineSpace, uri, dirID string) (offlineAdded, error) {
+	if err := d.WaitLimit(ctx); err != nil {
+		return offlineAdded{}, err
+	}
+	resp, err := d.client.NewRequest().SetContext(ctx).
+		SetFormData(map[string]string{
+			"url":        uri,
+			"wp_path_id": dirID,
+			"uid":        strconv.FormatInt(d.client.UserID, 10),
+			"sign":       space.Sign,
+			"time":       strconv.FormatInt(space.Time, 10),
+		}).
+		Post(offlineAddURL)
+	if err != nil {
+		return offlineAdded{}, err
+	}
+	var answer offlineAdded
+	if err := json.Unmarshal(resp.Body(), &answer); err != nil {
+		return offlineAdded{}, fmt.Errorf("115 offline download: unreadable answer (HTTP %d)", resp.StatusCode())
+	}
+	return answer, nil
 }
 
 func (d *Pan115) addOfflineTasks(ctx context.Context, uris []string, dirID string) ([]string, error) {
@@ -86,28 +164,37 @@ func (d *Pan115) addOfflineTasks(ctx context.Context, uris []string, dirID strin
 	}
 	hashes := make([]string, 0, len(uris))
 	for _, uri := range uris {
-		if err := d.WaitLimit(ctx); err != nil {
-			return nil, err
-		}
-		resp, err := d.client.NewRequest().SetContext(ctx).
-			SetFormData(map[string]string{
-				"url":        uri,
-				"wp_path_id": dirID,
-				"uid":        strconv.FormatInt(d.client.UserID, 10),
-				"sign":       space.Sign,
-				"time":       strconv.FormatInt(space.Time, 10),
-			}).
-			Post(offlineAddURL)
+		answer, err := d.postOfflineTaskURL(ctx, space, uri, dirID)
 		if err != nil {
 			return nil, err
 		}
-		var answer offlineAdded
-		if err := json.Unmarshal(resp.Body(), &answer); err != nil {
-			return nil, fmt.Errorf("115 offline download: unreadable answer (HTTP %d)", resp.StatusCode())
-		}
-		hash, err := offlineHash(answer)
+		hash, err := offlineHash(answer, uri)
 		if err != nil {
 			return nil, err
+		}
+		// When 115 reports 10008 (task already exists), inspect OfflineList:
+		// if a finished/failed stale queue record from an older destination is blocking
+		// re-submission into the new staging dirID, drop the queue record (deleteFiles=false)
+		// and resubmit once so 115 materializes the files into dirID.
+		if answer.isTaskExists() {
+			if tasks, lErr := d.OfflineList(ctx); lErr == nil {
+				for _, t := range tasks {
+					if !strings.EqualFold(t.InfoHash, hash) {
+						continue
+					}
+					hash = t.InfoHash
+					if t.IsDone() || t.IsFailed() {
+						if d.DeleteOfflineTasks(ctx, []string{t.InfoHash}, false) == nil {
+							if retryAns, rErr := d.postOfflineTaskURL(ctx, space, uri, dirID); rErr == nil {
+								if retryHash, hErr := offlineHash(retryAns, uri); hErr == nil {
+									hash = retryHash
+								}
+							}
+						}
+					}
+					break
+				}
+			}
 		}
 		hashes = append(hashes, hash)
 	}

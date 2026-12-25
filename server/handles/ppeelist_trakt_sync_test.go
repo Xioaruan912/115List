@@ -262,3 +262,63 @@ func TestTraktScrobbleLifecyclePauseAndStatelessDone(t *testing.T) {
 		t.Fatalf("got calls %v, want %v", calls, want)
 	}
 }
+
+func TestTraktScrobbleSkipsSubOnePercentPause(t *testing.T) {
+	var calls []string
+	installTraktFixture(t, func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		if r.URL.Path == "/scrobble/pause" {
+			var payload struct {
+				Progress float64 `json:"progress"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+				t.Fatal(err)
+			}
+			if payload.Progress < 1.0 {
+				return &http.Response{
+					StatusCode: http.StatusUnprocessableEntity,
+					Header:     make(http.Header),
+					Body:       io.NopCloser(strings.NewReader(`{"error":"progress_too_low"}`)),
+				}, nil
+			}
+		}
+		return traktFixtureResponse(`{}`, 0, 0)
+	})
+
+	parentDir := "/115/影视库"
+	folderName := "Avengers (2012)"
+	dir := parentDir + "/" + folderName
+	file := dir + "/Avengers (2012).mkv"
+	p := posters()
+	p.Set(folderName, parentDir, &ppeelist.Poster{Kind: "movie", ID: 24428, Title: "复仇者联盟"})
+	traktWatchMu.Lock()
+	delete(traktStarted, file)
+	traktWatchMu.Unlock()
+	t.Cleanup(func() {
+		traktWatchMu.Lock()
+		delete(traktStarted, file)
+		traktWatchMu.Unlock()
+		p.Forget(dir)
+	})
+
+	now := time.Now().UnixMilli()
+	// Start at 20s / 8575s (0.23% < 1%): /scrobble/start is allowed.
+	scrobbleProgress(context.Background(), file, ppeelist.WatchEntry{Time: 20, Duration: 8575, At: now})
+	// Force lastPauseAt stale so a pause would fire if not gated by >= 1%.
+	traktWatchMu.Lock()
+	sess := traktStarted[file]
+	sess.lastPauseAt -= 60
+	traktStarted[file] = sess
+	traktWatchMu.Unlock()
+	// Pause at 45s / 8575s (0.52% < 1%): must NOT call /scrobble/pause.
+	scrobbleProgress(context.Background(), file, ppeelist.WatchEntry{Time: 45, Duration: 8575, At: now + 1000})
+	// Pause at 350s / 8575s (4.08% >= 1%): must call /scrobble/pause cleanly.
+	scrobbleProgress(context.Background(), file, ppeelist.WatchEntry{Time: 350, Duration: 8575, At: now + 2000})
+	// Rewind to 5s (< 15s and < 1%): clears local session without firing < 1% /scrobble/pause.
+	scrobbleProgress(context.Background(), file, ppeelist.WatchEntry{Time: 5, Duration: 8575, At: now + 3000})
+
+	want := []string{"POST /scrobble/start", "POST /scrobble/pause"}
+	if strings.Join(calls, ",") != strings.Join(want, ",") {
+		t.Fatalf("got calls %v, want %v", calls, want)
+	}
+}

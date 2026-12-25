@@ -2,12 +2,15 @@ package server
 
 import (
 	"crypto/subtle"
+	stderrors "errors"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"strings"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
@@ -22,11 +25,30 @@ import (
 
 var handler *webdav.Handler
 
+func isBenignWebDAVClientErr(request *http.Request, err error) bool {
+	if err == nil {
+		return true
+	}
+	if stderrors.Is(err, webdav.ErrLocked) {
+		return true
+	}
+	if request != nil && (request.Method == "PROPFIND" || request.Method == "HEAD" || request.Method == "GET") {
+		if os.IsNotExist(err) || errs.IsNotFoundError(err) {
+			return true
+		}
+	}
+	return false
+}
+
 func WebDav(dav *gin.RouterGroup) {
 	handler = &webdav.Handler{
 		Prefix:     path.Join(conf.URL.Path, "/dav"),
 		LockSystem: webdav.NewMemLS(),
 		Logger: func(request *http.Request, err error) {
+			if isBenignWebDAVClientErr(request, err) {
+				log.Debugf("%s %s %v", request.Method, request.URL.Path, err)
+				return
+			}
 			log.Errorf("%s %s %+v", request.Method, request.URL.Path, err)
 		},
 	}

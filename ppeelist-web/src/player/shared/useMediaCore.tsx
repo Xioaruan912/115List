@@ -10,7 +10,7 @@ import { buildExternalPlayers } from "../../lib/externalPlayers";
 import { createOptimizedHls, getCachedHls, preloadHlsModule, qualityShortSide } from "../../lib/hlsPrewarm";
 import { absolute } from "../../lib/links";
 import { bufferAhead, preloadLevel } from "../../lib/playbackHealth";
-import { preferredQualityFor, qualityKey } from "../../lib/playbackPolicy";
+import { isEpisodicPlayback, preferredQualityFor, qualityKey } from "../../lib/playbackPolicy";
 import {
   LONG_SPEEDS, loadFit, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, saveFit, saveSound, saveSpeed, saveSubStyle, type PreviewFrame, type SubtitleStyle, type VideoFit,
 } from "../../lib/playerPrefs";
@@ -20,13 +20,15 @@ import type { AudioTrackOption, Phase, SleepMode, Source, SpaceAdapter, VideoPla
 import { hasVideoAudioGraph, releaseVideoAudioGraph } from "./videoAudioGraph";
 
 export function buildScrubberSegments(
-  core: { duration: number; suggestion: { intro: number; outro: number } | null; introSecs: number; outroSecs: number },
+  core: { duration: number; suggestion: { intro: number; outro: number } | null; introSecs: number; outroSecs: number; canSkipIntro?: boolean },
   space: { next?: unknown },
-  props: { playlist?: { items: unknown[] } },
+  props: { path?: string; playlist?: { items: unknown[] } },
 ): Array<{ at: number; label: string }> {
   const segments: Array<{ at: number; label: string }> = [];
   if (core.duration > 180) {
-    const isSeries = !!space.next || (props.playlist && props.playlist.items.length > 1);
+    const isSeries = core.canSkipIntro ?? (props.path
+      ? isEpisodicPlayback(props.path, !!space.next)
+      : (!!space.next || Boolean(props.playlist && props.playlist.items.length > 1)));
     const introAt = core.suggestion?.intro || core.introSecs;
     if (isSeries && introAt > 0 && introAt < core.duration * 0.45) {
       segments.push({ at: introAt, label: "片头结束" });
@@ -354,6 +356,10 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   const suggestion = useMemo(
     () => space.readIntroOutroSuggestion(folderKey, path),
     [space, folderKey, path],
+  );
+  const canSkipIntro = useMemo(
+    () => isEpisodicPlayback(path, !!space.next),
+    [path, space.next],
   );
 
   const updateIntroSecs = (nextVal: number): void => {
@@ -1430,7 +1436,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     cloudInfo, source, setReloadKey, notice, setNotice, recovery, progressAt,
     tracks, urlOfTrack, embeddedHint, track, trackName, setTrackName, localSub, setLocalSub, savingLocalSub, subStyle, updateSubStyle,
     subDelay, setSubDelay, transcriptOpen, setTranscriptOpen, bakingDelay, bakeSubtitleDelay, onPickLocalSub, onSaveLocalSub,
-    introSecs, introSkipped, updateIntroSecs, outroSecs, updateOutroSecs, skipIntroNow, suggestion,
+    introSecs, introSkipped, canSkipIntro, updateIntroSecs, outroSecs, updateOutroSecs, skipIntroNow, suggestion,
     audioTracks, switchAudioTrack, abrHeight, loopRange, setLoopRange,
     previewFrames: effectivePreviewFrames, activeSpriteUrl,
     pip, pipActive, togglePiP, cast, players, showCover, activePreview, visible, visibleRef,

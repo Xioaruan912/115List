@@ -1002,5 +1002,50 @@ func TestMultiSeasonIdentityAndRankingHardening(t *testing.T) {
 	}
 }
 
+func TestMovieDanmakuRejectsShortPrefixSeriesAndDeduplicatesSources(t *testing.T) {
+	if got := joinUniqueDanmakuSources([]string{"bili", "bili"}); got != "bili" {
+		t.Fatalf("expected deduplicated bili, got %q", got)
+	}
+	if got := joinUniqueDanmakuSources([]string{"bili+bili", "renren"}); got != "bili+renren" {
+		t.Fatalf("expected bili+renren, got %q", got)
+	}
+
+	animes := []DanmakuAnime{
+		{
+			Title:  "复仇者",
+			Source: "renren",
+			Episodes: []DanmakuEpisode{
+				{Key: "renren:ep:1", Title: "第1集", Episode: 1},
+			},
+		},
+		{
+			Title:  "复仇者联盟",
+			Source: "renren",
+			Episodes: []DanmakuEpisode{
+				{Key: "renren:mini:1", Title: "第1集", Episode: 1},
+				{Key: "renren:mini:2", Title: "第2集", Episode: 2},
+			},
+		},
+		{
+			Title:  "复仇者联盟",
+			Source: "bili",
+			Episodes: []DanmakuEpisode{
+				{Key: "bili:ep:66886:254642", Title: "原版", Episode: 0},
+				{Key: "bili:ep:66887:254643", Title: "中文", Episode: 0},
+			},
+		},
+	}
+	ranked := rankDanmakuCandidates(animes, DanmakuIdentity{
+		Title:    "复仇者联盟",
+		AltTitle: "The Avengers",
+		IsMovie:  true,
+		Episode:  1,
+		TMDBID:   24428,
+	})
+	if len(ranked) != 1 || ranked[0].anime.Source != "bili" || ranked[0].ep.Key != "bili:ep:66886:254642" {
+		t.Fatalf("expected only bili movie 原版 to match 复仇者联盟, got %+v", ranked)
+	}
+}
+
 
 

@@ -211,6 +211,97 @@ export function parseAssPreviewCues(text: string): Cue[] {
   return cues.sort((a, b) => a.start - b.start);
 }
 
+/**
+ * Normalizes ASS/SSA [Script Info] defaults before handing off to ASS.js:
+ * - Missing or <= 0 PlayResX / PlayResY normalize to a 16:9 640x360 script canvas
+ *   (matching ppeelist's 34px desktop subtitle scale, or 4:3 / 1280x1024 when one
+ *   positive axis is authored) instead of ASS.js's raw videoWidth x videoHeight
+ *   fallback (which shrinks \fs18 6x-7.5x on 4K streams).
+ * - Omitted WrapStyle defaults to 0 (libass smart wrap) instead of ASS.js's 2 (no wrap).
+ */
+export function normalizeAssScript(text: string): string {
+  const hasCrLf = text.includes("\r\n");
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  let infoStart = -1;
+  let infoEnd = lines.length;
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].replace(/^\uFEFF/, "").trim();
+    if (/^\[script info\]$/i.test(trimmed)) {
+      infoStart = i;
+      continue;
+    }
+    if (infoStart >= 0 && /^\[[^\]]+\]$/.test(trimmed)) {
+      infoEnd = i;
+      break;
+    }
+  }
+  if (infoStart < 0) {
+    const header = ["[Script Info]", "PlayResX: 640", "PlayResY: 360", "WrapStyle: 0", ""];
+    return [...header, ...lines].join(hasCrLf ? "\r\n" : "\n");
+  }
+
+  let resXLine = -1;
+  let resYLine = -1;
+  let wrapLine = -1;
+  let rawX = NaN;
+  let rawY = NaN;
+  let validWrap = false;
+
+  for (let i = infoStart + 1; i < infoEnd; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed || trimmed.startsWith(";")) continue;
+    const m = /^([a-z0-9_]+)\s*:\s*(.*)$/i.exec(trimmed);
+    if (!m) continue;
+    const key = m[1].toLowerCase();
+    const val = m[2].trim();
+    if (key === "playresx") {
+      resXLine = i;
+      rawX = Number(val);
+    } else if (key === "playresy") {
+      resYLine = i;
+      rawY = Number(val);
+    } else if (key === "wrapstyle") {
+      wrapLine = i;
+      validWrap = /^[0-3]$/.test(val);
+    }
+  }
+
+  const hasValidX = Number.isFinite(rawX) && rawX > 0;
+  const hasValidY = Number.isFinite(rawY) && rawY > 0;
+  if (hasValidX && hasValidY && validWrap) {
+    return text;
+  }
+
+  let nextX = hasValidX ? Math.round(rawX) : 0;
+  let nextY = hasValidY ? Math.round(rawY) : 0;
+  if (nextX <= 0 && nextY <= 0) {
+    nextX = 640;
+    nextY = 360;
+  } else if (nextX > 0 && nextY <= 0) {
+    nextY = nextX === 1280 ? 1024 : Math.max(1, Math.round((nextX * 3) / 4));
+  } else if (nextY > 0 && nextX <= 0) {
+    nextX = nextY === 1024 ? 1280 : Math.max(1, Math.round((nextY * 4) / 3));
+  }
+
+  const inserts: string[] = [];
+  if (!hasValidX) {
+    if (resXLine >= 0) lines[resXLine] = `PlayResX: ${nextX}`;
+    else inserts.push(`PlayResX: ${nextX}`);
+  }
+  if (!hasValidY) {
+    if (resYLine >= 0) lines[resYLine] = `PlayResY: ${nextY}`;
+    else inserts.push(`PlayResY: ${nextY}`);
+  }
+  if (!validWrap) {
+    if (wrapLine >= 0) lines[wrapLine] = "WrapStyle: 0";
+    else inserts.push("WrapStyle: 0");
+  }
+  if (inserts.length > 0) {
+    lines.splice(infoStart + 1, 0, ...inserts);
+  }
+  return lines.join(hasCrLf ? "\r\n" : "\n");
+}
+
 /** Parse cues for any supported subtitle format (ASS, SRT, WebVTT). */
 export function parseTranscriptCues(text: string, format: SubtitleFormat): Cue[] {
   return format === "ass" ? parseAssPreviewCues(text) : parseCues(text);

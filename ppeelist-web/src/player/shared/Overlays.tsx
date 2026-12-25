@@ -362,6 +362,7 @@ export function SkipIntroOutroPills({
   time,
   duration,
   introSkipped,
+  canSkipIntro = true,
   phase,
   introSecs,
   onPlayNext,
@@ -374,6 +375,7 @@ export function SkipIntroOutroPills({
   time: number;
   duration: number;
   introSkipped: boolean;
+  canSkipIntro?: boolean;
   phase: Phase;
   introSecs: number;
   onPlayNext: () => void;
@@ -385,7 +387,7 @@ export function SkipIntroOutroPills({
         <button className="transport-skip absolute right-4 z-[3] h-11 rounded-full bg-black/80 px-4 text-sm text-white" onClick={onPlayNext}>跳过片尾 · 下一集</button>
       )}
       <AnimatePresence>
-        {!locked && !introSkipped && phase === "ready" && duration > 600 && time >= 2 && time < 210 && (
+        {canSkipIntro && !locked && !introSkipped && phase === "ready" && duration > 600 && time >= 2 && time < 210 && (
           <motion.button type="button" onClick={onSkipIntro}
             initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring.snappy}
             className="transport-skip absolute right-3 z-[3] inline-flex items-center gap-1.5 rounded-full bg-black/70 px-3.5 py-1.5 text-[12.5px] font-medium text-white backdrop-blur-md hover:bg-black/85 sm:right-5"

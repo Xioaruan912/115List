@@ -10,7 +10,7 @@ import {
   subscribeOrdinaryBookmarks,
   toggleOrdinaryBookmark,
 } from "../../../lib/ordinaryBookmarks";
-import { skipSuggestion } from "../../../lib/playbackPolicy";
+import { isEpisodicPlayback, skipSuggestion } from "../../../lib/playbackPolicy";
 import {
   clearVideoSubDelay,
   saveSkipIntro,
@@ -34,13 +34,14 @@ const EMPTY_BOOKMARKS: SpaceAdapter["bookmarks"] = [];
  */
 export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
   const { path, thumb, meta, next, cloud, danmakuContext } = props;
+  const hasCloud = Boolean(cloud);
   const [cloudInfo, setCloudInfo] = useState<CloudVideo | null | undefined>(() =>
-    cloud ? undefined : null,
+    hasCloud ? undefined : null,
   );
 
   useEffect(() => {
-    setCloudInfo(cloud ? undefined : null);
-  }, [path, cloud]);
+    setCloudInfo(hasCloud ? undefined : null);
+  }, [path, hasCloud]);
 
   const folderKey = path.slice(0, Math.max(1, path.lastIndexOf("/")));
   const cloudReady = cloudInfo !== undefined;
@@ -146,7 +147,7 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
       },
       rememberTrack,
       readIntroOutroSuggestion: (fk, p) => {
-        const learn = !!p.match(/S\d+E\d+|第\d+集/i) && !sensitiveMedia && cloudReady;
+        const learn = isEpisodicPlayback(p, !!next) && !sensitiveMedia && cloudReady;
         if (!learn) return null;
         return {
           intro: skipSuggestion(fk, "intro", p),
@@ -154,7 +155,7 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
         };
       },
       recordSkipSample: (fk, kind, p, seconds) => {
-        if (!p.match(/S\d+E\d+|第\d+集/i) || sensitiveMedia || !cloudReady) return;
+        if (!isEpisodicPlayback(p, !!next) || sensitiveMedia || !cloudReady) return;
         skipSuggestion(fk, kind, p, seconds);
       },
       saveIntroSecsPref: (fk, nextVal) =>

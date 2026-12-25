@@ -18,6 +18,9 @@ vi.mock("../api/series", () => ({ series: vi.fn().mockResolvedValue({ series: nu
 vi.mock("../api/fs", () => ({ listDir: vi.fn().mockResolvedValue({ content: [{ name: "Interstellar.2014.2160p.mkv", is_dir: false, size: 1024 }] }) }));
 vi.mock("../api/follow", () => ({ follow: { list: vi.fn().mockResolvedValue({ items: [] }) } }));
 vi.mock("../hooks/useResourceRoot", () => ({ useResourceRoot: () => ({ folder: "/影视库", enabled: true }) }));
+vi.mock("../hooks/useLibraryScope", () => ({
+  useLibraryScope: () => ({ enabled: true, paths: ["/影视库", "/115/影视库"], known: true, has: () => true }),
+}));
 vi.mock("./SeriesPanel", () => ({ cnNumeral: String, Strip: "div" }));
 vi.mock("./Sheet", () => ({ Sheet: ({ open, children }: { open: boolean; children: React.ReactNode }) => open ? <section>{children}</section> : null }));
 vi.mock("./Menu", () => ({
@@ -382,4 +385,43 @@ it("toggles 外部播放 and 更多操作 closed on second click and gates owner
   expect(screen.queryByRole("button", { name: "整理" })).toBeNull();
   expect(screen.queryByRole("button", { name: "更换封面" })).toBeNull();
   useProfiles.setState({ activeId: "", items: [], loaded: true, activeLocked: false, loadFailed: false });
+});
+
+it("resolves Person and Studio missing-work 找资源 to the library root instead of nesting inside a double-wrapped or single-file movie", async () => {
+  const { useUi } = await import("../stores/ui");
+  const { resolveFranchiseFindBase, resolveStandaloneFindBase } = await import("../media/services/resourceQuery");
+  expect(resolveStandaloneFindBase("/115/影视库/天气之子 (2019)/天气之子 (2019)", ["/115/影视库"], "/115/影视库")).toBe("/115/影视库");
+  expect(resolveStandaloneFindBase("/115/影视库/星际穿越 (2014).mkv", ["/115/影视库"], "/115/影视库")).toBe("/115/影视库");
+  expect(resolveFranchiseFindBase({
+    itemPath: "/115/影视库/天气之子 (2019)/天气之子 (2019)",
+    libraryPaths: ["/115/影视库"],
+    finderFolder: "/115/影视库",
+  })).toBe("/115/影视库");
+  expect(resolveFranchiseFindBase({
+    itemPath: "/115/影视库/漫威合集/复仇者联盟 (2012)",
+    libraryPaths: ["/115/影视库"],
+    finderFolder: "/115/影视库",
+  })).toBe("/115/影视库/漫威合集");
+
+  const dialog = vi.spyOn(useUi.getState(), "openDialog").mockImplementation(() => undefined);
+  const nestedMovie: LibraryItem = {
+    ...baseItem,
+    title: "天气之子",
+    path: "/115/影视库/天气之子 (2019)/天气之子 (2019)",
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}>
+    <CinemaDetailSheet target={{ kind: "item", item: nestedMovie }} allItems={[nestedMovie]} onClose={vi.fn()} onOpenDir={vi.fn()} />
+  </QueryClientProvider>);
+
+  fireEvent.click(await screen.findByText("克里斯托弗·诺兰"));
+  await screen.findByText("奥本海默");
+  fireEvent.click(screen.getByRole("button", { name: "找资源" }));
+  expect(dialog).toHaveBeenCalledWith({
+    kind: "resources",
+    query: "奥本海默",
+    base: "/115/影视库",
+    folder: undefined,
+  });
+  dialog.mockRestore();
 });

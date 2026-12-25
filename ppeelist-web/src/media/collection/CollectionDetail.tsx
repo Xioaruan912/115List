@@ -3,18 +3,21 @@ import { posterSrc, type LibraryItem } from "../../api/posters";
 import type { Films, FilmPart } from "../../api/series";
 import { basename, join, parent } from "../../lib/path";
 import { Sheet } from "../../components/Sheet";
+import { resolveFranchiseFindBase } from "../services/resourceQuery";
 
 import type { CollectionTarget } from "../core/detail";
 export type { CollectionTarget };
 
 export function CollectionDetail({
-  open = true, target, films, allItems, canFind, openFinder, openViewerAt, onOpenDir, handleClose, onSelect,
+  open = true, target, films, allItems, canFind, libraryPaths = [], finderFolder, openFinder, openViewerAt, onOpenDir, handleClose, onSelect,
 }: {
   open?: boolean;
   target: CollectionTarget;
   films?: Films | null;
   allItems: LibraryItem[];
   canFind: boolean;
+  libraryPaths?: readonly string[];
+  finderFolder?: string;
   openFinder: (title: string, base: string) => void;
   openViewerAt: (dir: string, name: string) => void;
   onOpenDir: (dir: string) => void;
@@ -47,7 +50,14 @@ export function CollectionDetail({
   const ownedCount = mergedParts.filter(x => x.owned || x.part.place).length;
   const missingParts = mergedParts.filter(x => !x.owned && !x.part.place && x.part.released);
   const backdrop = films?.backdrop || members.find(m => m.backdrop)?.backdrop || members[0]?.poster;
-  const baseDir = target.dir || (members[0] ? parent(members[0].path) : "");
+  const baseDir = target.dir || (members[0]
+    ? resolveFranchiseFindBase({
+        itemPath: members[0].path,
+        isFile: members[0].file,
+        libraryPaths,
+        finderFolder,
+      })
+    : (finderFolder || libraryPaths[0] || ""));
 
   return (
     <Sheet open={open} onClose={handleClose} width={860} title="系列合集">

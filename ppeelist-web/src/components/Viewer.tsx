@@ -447,7 +447,12 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
     return () => document.removeEventListener("fullscreenchange", sync);
   }, [fullscreenContainerRef]);
   const candidatePath = obj ? join(dir, obj.name) : dir;
-  const isSensitiveMedia = privateSession || isAdultPath(candidatePath) || hasExplicitPassword(dir) || Boolean(passwordFor(dir));
+  const dirPassword = passwordFor(dir);
+  const loadCloudVideo = useCallback(
+    (signal?: AbortSignal) => cloudVideo(candidatePath, dirPassword, undefined, undefined, signal),
+    [candidatePath, dirPassword],
+  );
+  const isSensitiveMedia = privateSession || isAdultPath(candidatePath) || hasExplicitPassword(dir) || Boolean(dirPassword);
   const curSeasonNum = kind === "video" && !isSensitiveMedia && !nextVideo ? parseSeasonFolderNumber(basename(dir)) : 0;
   const parentDir = curSeasonNum > 0 ? parent(dir) : "";
   const parentDirList = useDir(parentDir, curSeasonNum > 0 && parentDir !== "" && parentDir !== dir);
@@ -848,7 +853,7 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
                 ? { title: nextVideo.name.replace(/\.[^.]+$/, ""), thumb: nextVideo.thumb, play: () => { resetZoom(); setDirection(1); setCurrent(files.indexOf(nextVideo)); }, prewarm: cloudCapable ? signal => { void cloudVideo(join(dir, nextVideo.name), passwordFor(dir), true,undefined,signal).catch(()=>undefined); } : undefined }
                 : nextSeasonFirstVideo && nextSeasonDir
                   ? { title: `第 ${curSeasonNum + 1} 季 · ${nextSeasonFirstVideo.name.replace(/\.[^.]+$/, "")}`, thumb: nextSeasonFirstVideo.thumb, play: () => { useUi.getState().openViewer(nextSeasonDir, nextSeasonFirstVideo.name, null); }, prewarm: cloudCapable ? signal => { void cloudVideo(join(nextSeasonDir, nextSeasonFirstVideo.name), passwordFor(nextSeasonDir), true, undefined, signal).catch(() => undefined); } : undefined }
-                  : undefined} fallback={fallback} thumb={obj.thumb} chrome={chrome} onAspect={setAspect} cloud={cloudCapable ? signal => cloudVideo(path, passwordFor(dir), undefined, undefined, signal) : undefined} onDownload={() => actions.download(dir, obj)} onCopy={() => void actions.copyLinks(dir, [obj])} />}
+                  : undefined} fallback={fallback} thumb={obj.thumb} chrome={chrome} onAspect={setAspect} cloud={cloudCapable ? loadCloudVideo : undefined} onDownload={() => actions.download(dir, obj)} onCopy={() => void actions.copyLinks(dir, [obj])} />}
             {kind === "audio" && <AudioView dir={dir} obj={obj} src={src} onMinimize={() => closeViewer()} />}
             {(kind === "text" || kind === "code" || kind === "markdown") && <TextView obj={obj} url={fallback} kind={kind} />}
             {isIso && <IsoDiscView obj={obj} dir={dir} src={src} preferredExt={preferredExt}

@@ -491,6 +491,12 @@ var (
 	traktStarted = map[string]traktSession{} // realPath -> active scrobble session
 )
 
+// traktCanScrobblePause returns true only when playback progress meets Trakt's
+// >= 1.0% threshold for /scrobble/pause (otherwise Trakt returns HTTP 422 progress_too_low).
+func traktCanScrobblePause(pct float64) bool {
+	return !math.IsNaN(pct) && pct >= 0.01
+}
+
 // scrobbleProgress reports playback to Trakt: start once, throttled pause while
 // watching mid-stream, stop when finished, and stateless history push when a
 // completion arrives without an in-memory started session.
@@ -530,8 +536,11 @@ func scrobbleProgress(ctx context.Context, realPath string, entry ppeelist.Watch
 			traktWatchMu.Lock()
 			delete(traktStarted, realPath)
 			traktWatchMu.Unlock()
-			if err := traktCall(ctx, "/scrobble/pause", body); err != nil {
-				log.Warnf("[ppeelist] trakt pause reset %s: %v", realPath, err)
+			// Trakt /scrobble/pause rejects progress < 1.0% with HTTP 422 progress_too_low.
+			if traktCanScrobblePause(pct) {
+				if err := traktCall(ctx, "/scrobble/pause", body); err != nil {
+					log.Warnf("[ppeelist] trakt pause reset %s: %v", realPath, err)
+				}
 			}
 		}
 		return
@@ -548,6 +557,9 @@ func scrobbleProgress(ctx context.Context, realPath string, entry ppeelist.Watch
 			log.Warnf("[ppeelist] trakt start %s: %v", realPath, err)
 		}
 	case started && !done:
+		if !traktCanScrobblePause(pct) {
+			return
+		}
 		if now-sess.lastPauseAt >= 45 || math.Abs(pct-sess.lastPct) >= 0.03 {
 			if err := traktCall(ctx, "/scrobble/pause", body); err == nil {
 				traktWatchMu.Lock()

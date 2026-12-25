@@ -12,7 +12,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { DanmakuAnime, DanmakuComment, DanmakuMatch } from "../api/danmaku";
-import { prepareDanmaku, type RenderDanmaku } from "../lib/danmaku";
+import { danmakuScrollPinnedOverlap, prepareDanmaku, type RenderDanmaku } from "../lib/danmaku";
 import { spring } from "../lib/motion";
 import type { DanmakuArea, DanmakuDensity, DanmakuFontSize, DanmakuPrefs, DanmakuSpeed } from "../lib/playerPrefs";
 
@@ -209,6 +209,14 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
         sp.y = sp.item.m === 4
           ? Math.max(b.topPad, b.maxBottom - (slot + 1) * b.lineH)
           : b.topPad + slot * b.lineH;
+        if (sp.centered) {
+          const endAt = sp.startSec + sp.durationSec;
+          if (sp.item.m === 4) {
+            bottomTracks[slot] = Math.max(bottomTracks[slot] ?? -1, endAt);
+          } else {
+            topTracks[slot] = Math.max(topTracks[slot] ?? -1, endAt);
+          }
+        }
         kept.push(sp);
       }
       active = kept;
@@ -260,18 +268,43 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
       const rate = Math.max(0.5, video.playbackRate || 1);
       if (item.m === 5 || item.m === 4) {
         const pool = item.m === 5 ? topTracks : bottomTracks;
+        const staticDur = STATIC_DURATION_S * rate;
         let slot = -1;
+        let fallbackPinnedFree = -1;
         for (let i = 0; i < trackCount; i++) {
-          if ((pool[i] ?? -1) <= nowSec) {
+          if ((pool[i] ?? -1) > nowSec) continue;
+          if (fallbackPinnedFree < 0) fallbackPinnedFree = i;
+          const candY = item.m === 5
+            ? topPad + i * lineH
+            : Math.max(topPad, maxBottom - (i + 1) * lineH);
+          const hitsScroll = active.some(node =>
+            !node.centered
+            && Math.abs(node.y - candY) < lineH * 0.85
+            && danmakuScrollPinnedOverlap({
+              stageW: cssW,
+              pinnedW: sp.w,
+              pinnedStart: nowSec,
+              pinnedEnd: nowSec + staticDur,
+              scrollW: node.w,
+              scrollStart: node.startSec,
+              scrollDur: node.durationSec,
+              fromSec: nowSec,
+            }),
+          );
+          if (!hitsScroll) {
             slot = i;
             break;
           }
         }
         if (slot < 0) {
-          if (!item.self) return;
-          slot = 0;
+          if (fallbackPinnedFree >= 0) {
+            slot = fallbackPinnedFree;
+          } else if (item.self) {
+            slot = 0;
+          } else {
+            return;
+          }
         }
-        const staticDur = STATIC_DURATION_S * rate;
         pool[slot] = nowSec + staticDur;
         const y = item.m === 5
           ? topPad + slot * lineH
@@ -295,33 +328,55 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
       const dur = SCROLL_DURATION_S[p.speed] * rate;
       const speedNew = (cssW + sp.w) / dur;
       let slot = -1;
+      let scrollOnlyFallback = -1;
       for (let i = 0; i < trackCount; i++) {
         const occ = scrollTracks[i];
+        let scrollFree = false;
         if (!occ) {
-          slot = i;
-          break;
-        }
-        const elapsed = nowSec - occ.startSec;
-        if (elapsed >= occ.durationSec) {
-          slot = i;
-          break;
-        }
-        const occSpeed = (cssW + occ.w) / occ.durationSec;
-        const occLeft = cssW - occSpeed * elapsed;
-        const occRight = occLeft + occ.w;
-        // Must have cleared the right edge with margin, and if faster, must not catch up before exit
-        if (occRight + 24 <= cssW) {
-          const timeToExit = occRight / occSpeed;
-          const newAtExit = cssW - speedNew * timeToExit;
-          if (newAtExit >= 18) {
-            slot = i;
-            break;
+          scrollFree = true;
+        } else {
+          const elapsed = nowSec - occ.startSec;
+          if (elapsed >= occ.durationSec) {
+            scrollFree = true;
+          } else {
+            const occSpeed = (cssW + occ.w) / occ.durationSec;
+            const occLeft = cssW - occSpeed * elapsed;
+            const occRight = occLeft + occ.w;
+            // Must have cleared the right edge with margin, and if faster, must not catch up before exit
+            if (occRight + 24 <= cssW) {
+              const timeToExit = occRight / occSpeed;
+              const newAtExit = cssW - speedNew * timeToExit;
+              if (newAtExit >= 18) {
+                scrollFree = true;
+              }
+            }
           }
+        }
+        if (!scrollFree) continue;
+        if (scrollOnlyFallback < 0) scrollOnlyFallback = i;
+        const candY = topPad + i * lineH;
+        const hitsPinned = active.some(node =>
+          !!node.centered
+          && Math.abs(node.y - candY) < lineH * 0.85
+          && danmakuScrollPinnedOverlap({
+            stageW: cssW,
+            pinnedW: node.w,
+            pinnedStart: node.startSec,
+            pinnedEnd: node.startSec + node.durationSec,
+            scrollW: sp.w,
+            scrollStart: nowSec,
+            scrollDur: dur,
+            fromSec: nowSec,
+          }),
+        );
+        if (!hitsPinned) {
+          slot = i;
+          break;
         }
       }
       if (slot < 0) {
         if (!item.self) return;
-        slot = Math.floor(Math.random() * trackCount);
+        slot = scrollOnlyFallback >= 0 ? scrollOnlyFallback : Math.floor(Math.random() * trackCount);
       }
       const node: ActiveSprite = {
         item,

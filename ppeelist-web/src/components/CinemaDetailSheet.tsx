@@ -5,7 +5,7 @@ import { MediaDetail, MediaHeroControls } from "../media/MediaDetail";
 import { useMediaDetailState } from "../media/hooks/useMediaDetailState";
 import { extractTags } from "../media/shared/versions";
 import { launchPlayback } from "../media/services/playback";
-import { buildEpisodeFindQuery } from "../media/services/resourceQuery";
+import { buildEpisodeFindQuery, resolveFranchiseFindBase, resolveStandaloneFindBase } from "../media/services/resourceQuery";
 import { buildSubtitleQuery } from "../media/services/subtitleQuery";
 import { Rating } from "../media/shared/Rating";
 import { cnNumeral } from "./SeriesPanel";
@@ -45,6 +45,7 @@ import { posterSrc, type LibraryItem } from "../api/posters";
 import { watchlist } from "../api/watchlist";
 import { passwordFor } from "../hooks/useDir";
 import { explain } from "../lib/errors";
+import { useLibraryScope } from "../hooks/useLibraryScope";
 import { useResourceRoot } from "../hooks/useResourceRoot";
 import { copyText } from "../lib/links";
 import { buildExternalPlayers, downloadM3uPlaylist } from "../lib/externalPlayers";
@@ -107,6 +108,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const profileItems = useProfiles(state => state.items);
   const isKids = !!activeProfileOf({ activeId: activeProfileId, items: profileItems })?.kids;
   const finder = useResourceRoot();
+  const libraryScope = useLibraryScope();
   const reduce = useReducedMotion();
 
   const lastTargetRef = useRef<CinemaTarget | null>(target);
@@ -343,12 +345,20 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
 
   if (effectiveTarget.kind === "collection" && !currentItem) {
     return <CollectionDetail open={isOpen} target={effectiveTarget} films={seriesQuery.data?.films} allItems={allItems}
-      canFind={finder.enabled} openFinder={openFinder} openViewerAt={openViewerAt}
+      canFind={finder.enabled} libraryPaths={libraryScope.paths} finderFolder={finder.folder}
+      openFinder={openFinder} openViewerAt={openViewerAt}
       onOpenDir={onOpenDir} handleClose={handleClose} onSelect={setActiveMovie} />;
   }
 
   // 2. Single Movie or TV Series detail view
   const item = currentItem!;
+  const standaloneFindBase = resolveStandaloneFindBase(item.path, libraryScope.paths, finder.folder);
+  const franchiseFindBase = resolveFranchiseFindBase({
+    itemPath: item.path,
+    isFile: item.file,
+    libraryPaths: libraryScope.paths,
+    finderFolder: finder.folder,
+  });
   const film = seriesQuery.data?.films?.film;
   const backdrop = tv?.base?.backdrop || rootSeries?.base?.backdrop || tv?.subject?.backdrop || film?.backdrop || item.backdrop;
   const poster = tv?.subject?.poster || film?.poster || item.poster;
@@ -781,7 +791,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                 franchiseParts,
                 isBdmvStream,
                 onSwitchItem: switchToItem,
-                onFindTitle: q => openFinder(q, parent(seriesDir) || "/影视库"),
+                onFindTitle: q => openFinder(q, franchiseFindBase),
                 onOpenExternal: primaryVideoName && !isGuest(me) ? () => void openExternalMenu() : undefined,
                 onPlayAtTime: (file, timeSec) => {
                   stageOrdinarySeek(join(playDir, file), timeSec);
@@ -932,7 +942,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                               ? <img src={w.poster} alt="" className="size-full object-cover" />
                               : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={20} /></span>}
                             {finder.enabled && (
-                              <button type="button" onClick={() => openFinder(w.title, parent(seriesDir) || "/影视库")}
+                              <button type="button" onClick={() => openFinder(w.title, standaloneFindBase)}
                                 className="absolute inset-x-1.5 bottom-1.5 flex items-center justify-center gap-1 rounded-full bg-black/75 py-1 text-[11px] font-medium text-white backdrop-blur-md hover:bg-black">
                                 <MagnetIcon size={11} />找资源
                               </button>
@@ -1057,7 +1067,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
                               ? <img src={w.poster} alt="" className="size-full object-cover" />
                               : <span className="grid size-full place-items-center text-faint"><FilmSlateIcon size={20} /></span>}
                             {finder.enabled && (
-                              <button type="button" onClick={() => openFinder(w.title, parent(seriesDir) || "/影视库")}
+                              <button type="button" onClick={() => openFinder(w.title, standaloneFindBase)}
                                 className="absolute inset-x-1.5 bottom-1.5 flex items-center justify-center gap-1 rounded-full bg-black/75 py-1 text-[11px] font-medium text-white backdrop-blur-md hover:bg-black">
                                 <MagnetIcon size={11} />找资源
                               </button>
