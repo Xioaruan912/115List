@@ -112,7 +112,7 @@ func (p *Cloud115) Status(task *tool.DownloadTask) (*tool.Status, error) {
 		return nil, fmt.Errorf("unsupported storage driver for offline download, only 115 Cloud is supported")
 	}
 
-	tasks, err := driver115.OfflineList(context.Background())
+	t, err := driver115.FindOfflineTask(context.Background(), task.GID)
 	if err != nil {
 		return nil, err
 	}
@@ -124,18 +124,16 @@ func (p *Cloud115) Status(task *tool.DownloadTask) (*tool.Status, error) {
 		Status:    "the task has been deleted",
 		Err:       nil,
 	}
-	for _, t := range tasks {
-		if t.InfoHash == task.GID {
-			p.misses.Delete(task.GID)
-			s.Progress = t.Percent
-			s.Status = t.GetStatus()
-			s.Completed = t.IsDone()
-			s.TotalBytes = t.Size
-			if t.IsFailed() {
-				s.Err = errors.New(t.GetStatus())
-			}
-			return s, nil
+	if t != nil {
+		p.misses.Delete(task.GID)
+		s.Progress = t.Percent
+		s.Status = t.GetStatus()
+		s.Completed = t.IsDone()
+		s.TotalBytes = t.Size
+		if t.IsFailed() {
+			s.Err = errors.New(t.GetStatus())
 		}
+		return s, nil
 	}
 	// Not in 115's list: refused, or removed in 115 by hand. Say so instead of ending silently.
 	n, _ := p.misses.LoadOrStore(task.GID, new(int))

@@ -98,7 +98,9 @@ func TestOfflineDuplicateLifecycle(t *testing.T) {
 		want      string
 	}{
 		{"reuse same directory", "target", 2, nil, "abc"},
-		{"keep active", "old", 1, nil, "abc"},
+		{"keep active same dir", "target", 1, nil, "abc"},
+		{"keep active unknown dir", "", 0, nil, "abc"},
+		{"reject active different dir without deleting", "old", 1, nil, ""},
 		{"unknown status", "target", 5, nil, ""},
 		{"missing destination", "", 2, nil, ""},
 		{"reject failed list", "target", 9, nil, ""},
@@ -146,4 +148,74 @@ func TestOfflineDuplicateLifecycle(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOfflineDuplicateMultiPageAndRetryFallback(t *testing.T) {
+	const hexHash = "0123456789abcdef0123456789abcdef01234567"
+	magnet := "magnet:?xt=urn:btih:" + hexHash + "&dn=Demo"
+
+	t.Run("multi-page duplicate lookup with magnet hash fallback", func(t *testing.T) {
+		c := driver115.New()
+		c.UserID = 123
+		pages := []string{}
+		responses := []string{
+			`{"state":true,"sign":"fixture","time":1}`,
+			`{"errno":10008,"error_msg":"任务已存在"}`,
+			`{"state":true,"page":1,"page_count":2,"tasks":[{"info_hash":"other","status":2,"wp_path_id":"target"}]}`,
+			fmt.Sprintf(`{"state":true,"page":2,"page_count":2,"tasks":[{"info_hash":%q,"status":2,"wp_path_id":"old"}]}`, hexHash),
+			`{"state":true}`,
+			fmt.Sprintf(`{"state":true,"info_hash":%q}`, hexHash),
+		}
+		calls := 0
+		c.Client.SetTransport(offlineTransport(func(r *http.Request) (*http.Response, error) {
+			if calls >= len(responses) {
+				t.Fatalf("unexpected request %s %s", r.URL.Path, r.URL.RawQuery)
+			}
+			if calls == 2 || calls == 3 {
+				pages = append(pages, r.URL.Query().Get("page"))
+			}
+			if calls == 4 {
+				if err := r.ParseForm(); err != nil || r.Form.Get("flag") != "0" || r.Form.Get("hash") != hexHash {
+					t.Fatalf("unexpected delete form: %v", err)
+				}
+			}
+			if calls == 5 && r.FormValue("wp_path_id") != "target" {
+				t.Fatalf("retry changed destination: %q", r.FormValue("wp_path_id"))
+			}
+			s := responses[calls]
+			calls++
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(s)), Request: r}, nil
+		}))
+		d := &Pan115{client: c}
+		hashes, err := d.addOfflineTasks(context.Background(), []string{magnet}, "target")
+		if err != nil || len(hashes) != 1 || hashes[0] != hexHash {
+			t.Fatalf("hashes=%v err=%v", hashes, err)
+		}
+		if calls != len(responses) {
+			t.Fatalf("calls=%d want=%d", calls, len(responses))
+		}
+		if strings.Join(pages, ",") != "0,2" {
+			t.Fatalf("pages=%v want=[0 2]", pages)
+		}
+	})
+
+	t.Run("FindOfflineTask caps scan at maxOfflineTaskScanPages", func(t *testing.T) {
+		c := driver115.New()
+		c.UserID = 123
+		var pages []string
+		c.Client.SetTransport(offlineTransport(func(r *http.Request) (*http.Response, error) {
+			pages = append(pages, r.URL.Query().Get("page"))
+			body := `{"state":true,"page":1,"page_count":20,"tasks":[{"info_hash":"other","status":2,"wp_path_id":"target"}]}`
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		}))
+		d := &Pan115{client: c}
+		task, err := d.FindOfflineTask(context.Background(), hexHash)
+		if err != nil || task != nil {
+			t.Fatalf("task=%v err=%v", task, err)
+		}
+		want := "0,2,3,4,5,6,7,8"
+		if strings.Join(pages, ",") != want {
+			t.Fatalf("pages=%s want=%s", strings.Join(pages, ","), want)
+		}
+	})
 }

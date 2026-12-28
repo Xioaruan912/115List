@@ -183,46 +183,85 @@ func (d *Pan115) addOfflineTasks(ctx context.Context, uris []string, dirID strin
 	return hashes, nil
 }
 
+const maxOfflineTaskScanPages int64 = 8
+
+// FindOfflineTask searches 115's offline task list across up to maxOfflineTaskScanPages
+// pages, starting with page 0 (page 1) and continuing from page 2 only when needed.
+func (d *Pan115) FindOfflineTask(ctx context.Context, hash string) (*driver115.OfflineTask, error) {
+	target := strings.TrimSpace(hash)
+	if target == "" {
+		return nil, nil
+	}
+	if err := d.WaitLimit(ctx); err != nil {
+		return nil, err
+	}
+	resp, err := d.client.ListOfflineTask(0)
+	if err != nil {
+		return nil, err
+	}
+	for _, task := range resp.Tasks {
+		if task != nil && strings.EqualFold(task.InfoHash, target) {
+			return task, nil
+		}
+	}
+	maxPage := resp.PageCount
+	if maxPage > maxOfflineTaskScanPages {
+		maxPage = maxOfflineTaskScanPages
+	}
+	for page := int64(2); page <= maxPage; page++ {
+		if err := d.WaitLimit(ctx); err != nil {
+			return nil, err
+		}
+		nextResp, err := d.client.ListOfflineTask(page)
+		if err != nil {
+			return nil, err
+		}
+		for _, task := range nextResp.Tasks {
+			if task != nil && strings.EqualFold(task.InfoHash, target) {
+				return task, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
 // Only a confirmed failed task or a completed task at a different destination
 // can be replaced. A removed queue entry is never proof of a successful retry.
 func (d *Pan115) resolveOfflineDuplicate(ctx context.Context, space offlineSpace, uri, dirID, hash string) (string, error) {
-	if err := d.WaitLimit(ctx); err != nil {
-		return "", err
-	}
-	tasks, err := d.OfflineList(ctx)
+	task, err := d.FindOfflineTask(ctx, hash)
 	if err != nil {
 		return "", fmt.Errorf("115 offline: verify duplicate: %w", err)
 	}
-	for _, task := range tasks {
-		if task == nil || !strings.EqualFold(task.InfoHash, hash) {
-			continue
-		}
-		if task.IsDone() {
-			if task.DirId == "" || dirID == "" {
-				return "", fmt.Errorf("115 offline: cannot verify completed task destination")
-			}
-			if task.DirId == dirID {
-				return task.InfoHash, nil
-			}
-		} else if task.IsTodo() || task.IsRunning() {
-			return task.InfoHash, nil
-		} else if !task.IsFailed() {
-			return "", fmt.Errorf("115 offline: unexpected duplicate status %d", task.Status)
-		}
-		if err := d.WaitLimit(ctx); err != nil {
-			return "", err
-		}
-		if err := d.DeleteOfflineTasks(ctx, []string{task.InfoHash}, false); err != nil {
-			return "", fmt.Errorf("115 offline: remove stale queue entry: %w", err)
-		}
-		retry, err := d.postOfflineTaskURL(ctx, space, uri, dirID)
-		if err != nil {
-			return "", fmt.Errorf("115 offline: retry: %w", err)
-		}
-		if retry.isTaskExists() {
-			return "", fmt.Errorf("115 offline: duplicate persists after retry")
-		}
-		return offlineHash(retry)
+	if task == nil {
+		return "", fmt.Errorf("115 offline: duplicate not found in task list")
 	}
-	return "", fmt.Errorf("115 offline: duplicate not found in task list")
+	if task.IsDone() {
+		if task.DirId == "" || dirID == "" {
+			return "", fmt.Errorf("115 offline: cannot verify completed task destination")
+		}
+		if task.DirId == dirID {
+			return task.InfoHash, nil
+		}
+	} else if task.IsTodo() || task.IsRunning() {
+		if task.DirId != "" && dirID != "" && task.DirId != dirID {
+			return "", fmt.Errorf("115 offline: active task already downloading to another directory")
+		}
+		return task.InfoHash, nil
+	} else if !task.IsFailed() {
+		return "", fmt.Errorf("115 offline: unexpected duplicate status %d", task.Status)
+	}
+	if err := d.WaitLimit(ctx); err != nil {
+		return "", err
+	}
+	if err := d.DeleteOfflineTasks(ctx, []string{task.InfoHash}, false); err != nil {
+		return "", fmt.Errorf("115 offline: remove stale queue entry: %w", err)
+	}
+	retry, err := d.postOfflineTaskURL(ctx, space, uri, dirID)
+	if err != nil {
+		return "", fmt.Errorf("115 offline: retry: %w", err)
+	}
+	if retry.isTaskExists() {
+		return "", fmt.Errorf("115 offline: duplicate persists after retry")
+	}
+	return offlineHash(retry, uri)
 }
