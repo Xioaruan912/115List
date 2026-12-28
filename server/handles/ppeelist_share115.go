@@ -24,8 +24,8 @@ import (
 // items. The user needs write access to the folder.
 
 var (
-	shareCodeRe = regexp.MustCompile(`(?i)(?:115(?:cdn|an)?\.com|anxia\.com)/s/([a-z0-9]+)`)
-	sharePassRe = regexp.MustCompile(`(?i)(?:password=|pwd=|提取码|访问码|密码)[\s:：=]*([a-z0-9]{4})\b`)
+	shareCodeRe = regexp.MustCompile(`(?i)(?:115(?:cdn|an|vod)?\.com|anxia\.com)/s/([a-z0-9]+)`)
+	sharePassRe = regexp.MustCompile(`(?i)(?:password=|pwd=|receive_code=|提取码|访问码|密码|口令|取码)[\s:：=\[【]*([a-z0-9]{4})\b`)
 	shareTailRe = regexp.MustCompile(`^[#?]([a-zA-Z0-9]{4})(?:[^a-zA-Z0-9]|$)`)
 )
 
@@ -89,21 +89,31 @@ func share115(c *gin.Context, req *shareReq, write bool) (*_115.Pan115, string, 
 		return nil, "", "", "", "", false
 	}
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
-	reqPath, err := user.JoinPath(req.Path)
-	if err != nil {
-		common.ErrorResp(c, err, 403)
+	if user == nil || user.IsGuest() || user.Disabled || isSubProfileRequest(c) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return nil, "", "", "", "", false
 	}
-	if write {
-		meta, err := op.GetNearestMeta(reqPath)
-		if err != nil && !errors.Is(errors.Cause(err), errs.MetaNotFound) {
-			common.ErrorResp(c, err, 500, true)
-			return nil, "", "", "", "", false
-		}
-		if !common.CanWrite(user, meta, reqPath) {
-			common.ErrorResp(c, errs.PermissionDenied, 403)
-			return nil, "", "", "", "", false
-		}
+	if write && !user.IsAdmin() && !user.CanWriteContent() && !user.CanAddOfflineDownloadTasks() {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return nil, "", "", "", "", false
+	}
+	reqPath, err := user.JoinPath(req.Path)
+	if err != nil || isPrivateOrLockedRealPath(reqPath) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return nil, "", "", "", "", false
+	}
+	meta, metaErr := op.GetNearestMeta(reqPath)
+	if metaErr != nil && !errors.Is(errors.Cause(metaErr), errs.MetaNotFound) {
+		common.ErrorResp(c, metaErr, 500, true)
+		return nil, "", "", "", "", false
+	}
+	if !webCanAccess(user, meta, reqPath, "") {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return nil, "", "", "", "", false
+	}
+	if write && !common.CanWrite(user, meta, reqPath) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return nil, "", "", "", "", false
 	}
 	storage, actual, err := op.GetStorageAndActualPath(reqPath)
 	if err != nil {

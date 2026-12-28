@@ -504,8 +504,10 @@ function DialogFor({ dialog, onClose }: { dialog: Dialog; onClose: () => void })
       return <SharesDialog onClose={onClose} />;
     case "account":
       return <AccountDialog onClose={onClose} />;
-    case "resources":
-      return <ResourceFinder initialQuery={dialog.query} initialItems={dialog.items} base={dialog.base} folder={dialog.folder} onClose={onClose} />;
+    case "resources": {
+      const key = `${dialog.kind}:${dialog.query ?? ""}:${dialog.base ?? ""}:${dialog.folder ?? ""}:${dialog.items?.length ?? 0}`;
+      return <ResourceFinder key={key} initialQuery={dialog.query} initialItems={dialog.items} base={dialog.base} folder={dialog.folder} onClose={onClose} />;
+    }
     case "decompress":
       return <DecompressDialog dir={dialog.dir} obj={dialog.obj} innerPath={dialog.innerPath} archivePass={dialog.archivePass} onClose={onClose} />;
   }

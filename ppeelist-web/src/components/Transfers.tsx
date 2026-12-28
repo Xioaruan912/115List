@@ -14,7 +14,7 @@ import { toast, useToasts } from "../stores/toast";
 import { directorySelectionActor, useUi } from "../stores/ui";
 import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
-import { isAdmin } from "../lib/perm";
+import { isAdmin, isGuest } from "../lib/perm";
 import { isTerminalUploadTask, localUploadRows, useUploads, type UploadJob } from "../stores/uploads";
 import { KindIcon } from "./KindIcon";
 import { reason } from "../lib/errors";
@@ -117,23 +117,28 @@ function markClearing(actor: string, active: boolean) {
  */
 export function useServerTasks() {
   const client = useQueryClient();
+  const userId = useSession(state => state.me?.id ?? 0);
+  const profileId = useProfiles(state => state.activeId);
+  const canPoll = !useSession(state => !!state.me && isGuest(state.me)) && !profileId && !!useSession(state => !state.me || isAdmin(state.me));
   const actor = directorySelectionActor();
   const clearing = useSyncExternalStore(subscribeClearing, () => !!actor && clearingScopes.has(actor), () => false);
   const refreshType = useCallback((type: TaskType) =>
-    client.invalidateQueries({ queryKey: ["tasks", type] }, { cancelRefetch: false }), [client]);
+    client.invalidateQueries({ queryKey: ["tasks", userId, type] }, { cancelRefetch: false }), [client, userId]);
   const read = async (type: TaskType, kind: "done" | "undone", signal: AbortSignal) => {
     const result = await tasks[kind](type, signal);
     if (result !== null && !Array.isArray(result)) throw new Error("服务器任务响应格式不正确");
     return result ?? [];
   };
   const undone = useQueries({
-    queries: TASK_TYPES.map(([type]) => ({ queryKey: ["tasks", type, "undone"],
+    queries: TASK_TYPES.map(([type]) => ({ queryKey: ["tasks", userId, type, "undone"],
+      enabled: canPoll,
       queryFn: ({ signal }: { signal: AbortSignal }) => read(type, "undone", signal),
       refetchInterval: (q: { state: { status: string } }) => q.state.status === "error" ? false : 2000,
       retry: canRetryTaskRead, retryDelay: taskReadBackoff, refetchOnWindowFocus: false })),
   });
   const done = useQueries({
-    queries: TASK_TYPES.map(([type]) => ({ queryKey: ["tasks", type, "done"],
+    queries: TASK_TYPES.map(([type]) => ({ queryKey: ["tasks", userId, type, "done"],
+      enabled: canPoll,
       queryFn: ({ signal }: { signal: AbortSignal }) => read(type, "done", signal),
       refetchInterval: (q: { state: { status: string } }) => q.state.status === "error" ? false : 15_000,
       retry: canRetryTaskRead, retryDelay: taskReadBackoff, refetchOnWindowFocus: false })),
@@ -152,11 +157,11 @@ export function useServerTasks() {
       const next = new Set(result.data.map(task => task.id));
       const previous = lastRunning.current.ids.get(type);
       if (previous && [...previous].some(id => !next.has(id))) {
-        void client.invalidateQueries({ queryKey: ["tasks", type, "done"], exact: true }, { cancelRefetch: false });
+        void client.invalidateQueries({ queryKey: ["tasks", userId, type, "done"], exact: true }, { cancelRefetch: false });
       }
       lastRunning.current.ids.set(type, next);
     });
-  }, [undone, actor, client]);
+  }, [undone, actor, client, userId]);
   const groups = TASK_TYPES.map(([type, label], index) => {
     const byId = new Map<string, { task: TaskInfo; fresh: boolean; updated: number }>();
     // Prefer the newer observation. On an exact tie prefer undone so a race
@@ -198,7 +203,7 @@ export function useServerTasks() {
       try {
         const report = await clearSuccessfulGroups(successGroups.map(group => group.type), tasks.clearSucceeded, type => {
           if (actor !== directorySelectionActor()) return Promise.resolve();
-          return client.invalidateQueries({ queryKey: ["tasks", type] }, { cancelRefetch: true, throwOnError: true });
+          return client.invalidateQueries({ queryKey: ["tasks", userId, type] }, { cancelRefetch: true, throwOnError: true });
         });
         if (actor !== directorySelectionActor()) return;
         const labels = (types: readonly TaskType[]) => types.map(type => TASK_TYPES.find(([value]) => value === type)?.[1] ?? type).join("、");
@@ -280,7 +285,7 @@ export function TaskRow({ type, task, fresh, onChange, focused, rowRef }: {
             : <span className="size-2 rounded-full bg-faint" />}
         </span>
         <div className="min-w-0 flex-1">
-          <p className="break-all text-[13px] leading-snug">{taskName(task.name)}</p>
+          <p className="[overflow-wrap:anywhere] text-[13px] leading-snug">{taskName(task.name)}</p>
           {focused && <p className="mt-0.5 break-all text-[11.5px] text-muted">任务编号：{task.id}</p>}
           <p className={`mt-0.5 text-[12px] tabular ${failed ? "text-danger" : live ? "text-ink/80" : "text-muted"}`}>
             {live && task.state !== 1 ? `${STATE_LABEL[task.state]}，` : ""}{detail}{task.error ? <span title={task.error}>：{reason(task.error)}</span> : ""}
@@ -311,30 +316,45 @@ function OwnTaskList() {
 /** Downloads 找资源 made, as the server's organizer left them: organized, or waiting for a person. */
 export function AutoOrganized({ center = false }: { center?: boolean } = {}) {
   const me = useSession(state => state.me);
-  const recent = useQuery({ queryKey: ["organize-recent"], queryFn: organize.recent, retry: false,
-    refetchInterval: q => (q.state.data?.active.length ? 3000 : 15_000) });
+  const profileId = useProfiles(state => state.activeId);
+  const [cleaning, setCleaning] = useState(false);
+  const canPoll = !profileId && !!me && !isGuest(me) && isAdmin(me);
+  const recent = useQuery({
+    queryKey: ["organize-recent", me?.id ?? 0],
+    queryFn: organize.recent,
+    enabled: canPoll,
+    retry: false,
+    refetchInterval: q => (q.state.status === "error" ? false : q.state.data?.active.length ? 3000 : 15_000),
+  });
   const items = recent.data?.items ?? [];
   const active = recent.data?.active ?? [];
   const removed = recent.data?.removed ?? [];
+  if (!canPoll) return null;
   if (!items.length && !active.length && !removed.length) return center ? <section className="py-4"><h3 className="font-semibold">自动整理</h3>{recent.isError ? <button className="btn btn-line mt-3" onClick={() => void recent.refetch()}>读取失败，重试</button> : <p className="py-4 text-sm text-muted" role="status">{recent.isPending ? "正在读取" : "暂无整理任务"}</p>}</section> : null;
   const open = (path: string): void => { useUi.getState().setTasks(false); navigate(encodePath(path)); };
   // 115 refuses a link it already has a record of ("任务已存在"): clearing the
   // finished and failed records lets a re-download run.
   const clean = async (): Promise<void> => {
+    if (cleaning) return;
+    setCleaning(true);
     try {
       const out = await offlineClean(false);
       toast.success("已清理云下载记录", out.removed ? `${out.removed} 条（文件没动）` : "没有要清理的记录");
     } catch (error) {
       toast.error("没有清理成功", error);
+    } finally {
+      setCleaning(false);
     }
   };
   return (
     <section>
-      <div className="flex items-center justify-between px-2 pb-1">
+      <div className="flex items-center justify-between px-1 pb-2">
         <h3 className="text-base font-semibold text-ink">自动整理</h3>
         {me && isAdmin(me) && (
-          <button className="min-h-11 rounded-lg px-2 py-1 text-sm text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink"
-            onClick={() => void clean()}>清理云下载记录</button>
+          <button type="button" className="min-h-10 rounded-lg px-2.5 py-1 text-sm text-muted transition-colors hover:bg-[var(--hover)] hover:text-ink disabled:opacity-50"
+            disabled={cleaning} onClick={() => void clean()}>
+            {cleaning ? "清理中…" : "清理云下载记录"}
+          </button>
         )}
       </div>
       <OrganizeRows items={items} active={active} center={center} canEdit={!!me && isAdmin(me)} open={open}

@@ -4,6 +4,7 @@ import { Link } from "wouter";
 import { get } from "../../lib/api";
 import { formatDate } from "../../lib/format";
 import { useSession } from "../../stores/session";
+import { useUi } from "../../stores/ui";
 import { Help } from "./Sections";
 import "./records.css";
 import { PageHeader } from "./Form";
@@ -27,15 +28,15 @@ const SOURCES: { key: SourceKind; title: string; scope: string; href: string; li
     key: "organizer",
     title: "片库整理",
     scope: "近期自动整理记录，不扫描网盘",
-    href: "/@library",
-    link: "前往片库",
+    href: "/@manage/tasks?tab=review",
+    link: "查看整理",
     empty: "近期未记录整理异常",
   },
   {
     key: "subscriptions",
     title: "追番订阅",
     scope: "现有订阅最后一次检查的结果",
-    href: "/@manage/follow",
+    href: "/@manage/follow?filter=异常",
     link: "查看追番",
     empty: "未记录订阅检查失败",
   },
@@ -43,7 +44,7 @@ const SOURCES: { key: SourceKind; title: string; scope: string; href: string; li
     key: "offline",
     title: "离线下载",
     scope: "本账号保留在服务端的离线下载任务",
-    href: "/@manage/tasks",
+    href: "/@manage/tasks?filter=失败",
     link: "查看任务",
     empty: "未记录离线下载失败",
   },
@@ -52,7 +53,7 @@ const SOURCES: { key: SourceKind; title: string; scope: string; href: string; li
     title: "续传上传",
     scope: "超过 15 分钟未更新的上传才显示待继续",
     href: "/",
-    link: "返回文件",
+    link: "查看续传",
     empty: "未记录失败或待继续的上传",
   },
 ];
@@ -138,7 +139,11 @@ export default function Inbox() {
                       )}
                       {!counts.length && status === "ok" && <p className="text-muted">{spec.empty}</p>}
                     </div>
-                    <Link href={spec.href} className="btn btn-ghost">
+                    <Link
+                      href={spec.href}
+                      className="btn btn-ghost"
+                      onClick={spec.key === "uploads" ? () => useUi.getState().setUploads(true) : undefined}
+                    >
                       {spec.link}
                       <ArrowRightIcon size={16} aria-hidden />
                     </Link>

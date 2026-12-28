@@ -6,12 +6,16 @@ import (
 	"strings"
 	"time"
 
+	"errors"
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
+	pkgerrors "github.com/pkg/errors"
 )
 
 // TGVIO: resource search (internal/tgvio/resources.go). The browser opens the
@@ -26,8 +30,20 @@ type resourceSiteView struct {
 	Reader string `json:"reader,omitempty"`
 }
 
-// PpeelistResources: GET /api/tgvio/resources — the enabled sites, when the feature is on.
+func requireResourceUser(c *gin.Context) bool {
+	user, _ := c.Request.Context().Value(conf.UserKey).(*model.User)
+	if user == nil || user.IsGuest() || user.Disabled || isSubProfileRequest(c) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return false
+	}
+	return true
+}
+
+// PpeelistResources: GET /api/ppeelist/resources - the enabled sites, when the feature is on.
 func PpeelistResources(c *gin.Context) {
+	if !requireResourceUser(c) {
+		return
+	}
 	cfg := resourceSites().Config()
 	sites := []resourceSiteView{}
 	if cfg.Enabled {
@@ -52,9 +68,12 @@ func PpeelistResources(c *gin.Context) {
 	})
 }
 
-// PpeelistResourceSearch: POST /api/tgvio/resources/search {q, alt?} — unified direct search
+// PpeelistResourceSearch: POST /api/ppeelist/resources/search {q, alt?} - unified direct search
 // across built-in minimal PanSou, Cloudflare-free BT indexers, and Torznab sites.
 func PpeelistResourceSearch(c *gin.Context) {
+	if !requireResourceUser(c) {
+		return
+	}
 	var req struct {
 		Query string `json:"q"`
 		Alt   string `json:"alt"`
@@ -125,6 +144,9 @@ func parseIDSet(raw string) map[int]bool {
 // excluding library titles and previously displayed IDs.
 func PpeelistResourceDiscover(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
+	if !requireResourceUser(c) {
+		return
+	}
 	if !posters().Enabled() {
 		common.SuccessResp(c, gin.H{"enabled": false, "movies": []*posterOut{}, "tv": []*posterOut{}, "variety": []*posterOut{}})
 		return
@@ -202,6 +224,14 @@ func findLibraryMatches(c *gin.Context, q, alt string, tmdbHits []*ppeelist.Post
 		if !matched {
 			continue
 		}
+		if isPrivateOrLockedRealPath(entry.Dir) || adultStore().Covers(entry.Dir) || shortsStore().Covers(entry.Dir) {
+			continue
+		}
+		if meta, err := op.GetNearestMeta(entry.Dir); err != nil && !errors.Is(pkgerrors.Cause(err), errs.MetaNotFound) {
+			continue
+		} else if !webCanAccess(user, meta, entry.Dir, "") {
+			continue
+		}
 		shownDir, visible := user.ShowPath(entry.Dir)
 		if !visible {
 			continue
@@ -257,6 +287,9 @@ type resourceReadReq struct {
 
 // readerFor binds the request and finds the site's server-side reader.
 func readerFor(c *gin.Context) (ppeelist.Reader, *resourceReadReq, bool) {
+	if !requireResourceUser(c) {
+		return nil, nil, false
+	}
 	var req resourceReadReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ErrorResp(c, err, 400)
@@ -332,7 +365,12 @@ func showFolder(c *gin.Context, folder string) string {
 		return ""
 	}
 	user, ok := c.Request.Context().Value(conf.UserKey).(*model.User)
-	if !ok {
+	if !ok || user == nil || isPrivateOrLockedRealPath(folder) || adultStore().Covers(folder) || shortsStore().Covers(folder) {
+		return ""
+	}
+	if meta, err := op.GetNearestMeta(folder); err != nil && !errors.Is(pkgerrors.Cause(err), errs.MetaNotFound) {
+		return ""
+	} else if !webCanAccess(user, meta, folder, "") {
 		return ""
 	}
 	shown, ok := user.ShowPath(folder)

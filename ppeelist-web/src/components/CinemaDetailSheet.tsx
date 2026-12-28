@@ -205,7 +205,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     episodeLabel,
   } = useMediaDetailState({ target: isOpen ? effectiveTarget : null, currentItem: isOpen ? currentItem : null, pickedSeasonDir, pickedVirtualSeason, selection, progressTick });
 
-  const canFollow = !isGuest(me) && !isKids && (can(me, Perm.Write) || can(me, Perm.Offline));
+  const canFollow = !isGuest(me) && !activeProfileId && (can(me, Perm.Write) || can(me, Perm.Offline));
   const canRadar = !isGuest(me) && !activeProfileId && (can(me, Perm.Write) || can(me, Perm.Offline));
 
   const follows = useQuery({
@@ -1173,12 +1173,12 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
               icon: <FolderOpenIcon size={15} />,
               run: () => { handleClose(); onOpenDir(seriesDir); },
             },
-            ...(!isGuest(me) && !isKids && can(me, Perm.Rename) ? [{
+            ...(!isGuest(me) && !isKids && !activeProfileId && can(me, Perm.Rename) ? [{
               label: "整理",
               icon: <BroomIcon size={15} />,
               run: () => openOrganize(seriesDir),
             }] : []),
-            ...(!isGuest(me) && !isKids && (isAdmin(me) || can(me, Perm.Write) || can(me, Perm.Rename)) ? [{
+            ...(!isGuest(me) && !isKids && !activeProfileId && (isAdmin(me) || can(me, Perm.Write) || can(me, Perm.Rename)) ? [{
               label: "更换封面",
               icon: <FilmSlateIcon size={15} />,
               run: () => {

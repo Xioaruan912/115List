@@ -24,7 +24,7 @@ import * as flip from "../lib/flip";
 import { formatBytes } from "../lib/format";
 import { spring } from "../lib/motion";
 import { basename, encodePath, join } from "../lib/path";
-import { can, Perm } from "../lib/perm";
+import { can, isAdmin, isGuest, Perm } from "../lib/perm";
 import { sortByPoster, sortObjs } from "../lib/sort";
 import type { Obj } from "../lib/types";
 import { usePrefs, type SortKey } from "../stores/prefs";
@@ -177,16 +177,16 @@ export function DirectoryView({ path }: { path: string }) {
     [sorted, chosenCat, posterMap]);
   // 整理模式 (library folders only): just what 按 TMDB 整理命名 still has to do, and downloads not organized yet.
   const library = useLibraryScope();
-  const organizable = library.has(path) && path !== "/";
+  const organizable = library.has(path) && path !== "/" && !profileId && !!me && !isGuest(me) && (isAdmin(me) || (can(me, Perm.Rename) && can(me, Perm.Move)));
   const organizing = usePrefs(state => state.organizing) && organizable;
   const setOrganizing = usePrefs(state => state.setOrganizing);
-  const pendingQuery = useQuery({ queryKey: ["organize", path], queryFn: () => organize.pending(path), enabled: organizable, staleTime: 30_000, retry: false });
+  const pendingQuery = useQuery({ queryKey: ["organize", me?.id ?? 0, path], queryFn: () => organize.pending(path), enabled: organizable, staleTime: 30_000, retry: false });
   const pending = useMemo(() => new Set(pendingQuery.data?.names ?? []), [pendingQuery.data]);
   const done = useMemo(() => new Set(pendingQuery.data?.done ?? []), [pendingQuery.data]);
   // The names 按 TMDB 整理命名 would give, from the server (same rules), asked once posters have answered.
   const checkNames = useMemo(() => listed.filter(judged), [listed]);
   const wantsQuery = useQuery({
-    queryKey: ["organize-check", path, checkNames.length, Object.keys(posterMap).length],
+    queryKey: ["organize-check", me?.id ?? 0, path, checkNames.length, Object.keys(posterMap).length],
     queryFn: () => organize.check(path, checkNames.filter(item => item.is_dir).map(item => item.name), checkNames.filter(item => !item.is_dir).map(item => item.name)),
     enabled: organizing && checkNames.length > 0,
     staleTime: 60_000,
@@ -542,7 +542,7 @@ export function DirectoryView({ path }: { path: string }) {
     body = <PasswordGate path={path} onUnlock={() => void client.resetQueries({ queryKey: dirKey(path) })} />;
   } else if (query.isError) {
     body = <ErrorState className="mt-8" error={query.error} onRetry={() => actions.reload(path)} />;
-  } else if (organizing && !wants && checkNames.length > 0) {
+  } else if (organizing && (pendingQuery.isPending || (checkNames.length > 0 && !wants))) {
     body = <p className="mt-6 flex items-center gap-2 text-muted enter"><span className="loader-bars scale-50" aria-hidden><i /><i /><i /><i /></span>正在检查哪些还没整理好…</p>;
   } else if (items.length === 0 && organizing && listed.length > 0) {
     body = (

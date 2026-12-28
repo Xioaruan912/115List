@@ -309,7 +309,14 @@ func (t *TMDB) planSeriesVideos(ctx context.Context, b videoBatch, folder string
 			}
 		}
 	}
-	gather := (folderSeason == 0 && len(seasonDirs) > 0) || seasonFolder
+	distinctSeasons := map[int]bool{}
+	for _, f := range found {
+		if f.s > 0 {
+			distinctSeasons[f.s] = true
+		}
+	}
+	multiSeasonRoot := folderSeason == 0 && parsedSeason == 0 && !plan.Inherited && len(distinctSeasons) >= 2
+	gather := (folderSeason == 0 && len(seasonDirs) > 0) || seasonFolder || multiSeasonRoot
 	for _, f := range found {
 		stem := strings.TrimSuffix(f.old, stdpath.Ext(f.old))
 		newBase[stem] = f.name

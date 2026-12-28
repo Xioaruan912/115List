@@ -18,9 +18,11 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
 	_115 "github.com/OpenListTeam/OpenList/v4/drivers/115"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/offline_download/tool"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/organize"
+	"github.com/OpenListTeam/tache"
 	"github.com/gin-gonic/gin"
 )
 
@@ -252,5 +254,108 @@ func TestFillLanding(t *testing.T) {
 	data, _ := json.Marshal(fillRules(cat, c))
 	if strings.Contains(string(data), root) {
 		t.Fatal("internal path leak")
+	}
+
+	// Self-heal Review Case A: already landed and stage gone -> verified.
+	if _, err := resourceSites().Save(ppeelist.ResourceConfig{Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	jReviewA := organize.FillJob{
+		EpisodeKey: organize.EpisodeKey{ID: 42, Season: 2, Episode: 1},
+		State:      organize.Review,
+		Stage:      root + "/.ppeelist-fill-gone",
+		Started:    time.Now().Add(-48 * time.Hour).Unix(),
+	}
+	if err := saveFill(jReviewA); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileReviewFill(ctx, p, jReviewA); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = completionLedger.update(nil)
+	if c.Jobs[jReviewA.Key()].State != organize.Verified {
+		t.Fatalf("expected stageless landed review job to verify, got %+v", c.Jobs[jReviewA.Key()])
+	}
+
+	// LocateFill allows an unnumbered sibling dir when the target season dir already exists,
+	// while still rejecting missing target season dir (l.create == true).
+	if err := os.MkdirAll(filepath.Join(base, p.Name, "S********"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if l2, err := locateFill(ctx, p, organize.FillJob{EpisodeKey: organize.EpisodeKey{ID: 42, Season: 2, Episode: 1}}); err != nil || l2.create {
+		t.Fatalf("expected existing season dir to bypass unnumbered sibling, got %+v %v", l2, err)
+	}
+	if _, err := locateFill(ctx, p, organize.FillJob{EpisodeKey: organize.EpisodeKey{ID: 42, Season: 3, Episode: 1}}); err == nil {
+		t.Fatal("expected unnumbered sibling to block creating a new season dir")
+	}
+
+	// Self-heal Review Case B: late-finished staged video (>24h) transitions Review -> Downloading.
+	lateStage := root + "/.ppeelist-fill-late"
+	lateDir := filepath.Join(base, p.Name, ".ppeelist-fill-late", "release")
+	if err := os.MkdirAll(lateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeUndoFile(t, filepath.Join(lateDir, "River.S02E02.1080p.mkv"), "late video payload")
+	jReviewB := organize.FillJob{
+		EpisodeKey: organize.EpisodeKey{ID: 42, Season: 2, Episode: 2},
+		State:      organize.Review,
+		Stage:      lateStage,
+		Started:    time.Now().Add(-36 * time.Hour).Unix(),
+	}
+	if err := saveFill(jReviewB); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcileReviewFill(ctx, p, jReviewB); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = completionLedger.update(nil)
+	gotB := c.Jobs[jReviewB.Key()]
+	if gotB.State != organize.Downloading || gotB.Size <= 0 || gotB.File == "" {
+		t.Fatalf("expected late staged video to resume downloading, got %+v", gotB)
+	}
+
+	// Failed offline download fast-fails Downloading job, records opaque btih token, and filters it on retry.
+	oldMgr := tool.DownloadTaskManager
+	tool.DownloadTaskManager = tache.NewManager[*tool.DownloadTask](tache.WithWorks(0))
+	defer func() { tool.DownloadTaskManager = oldMgr }()
+	deadHash := "009ad2f9145e9f706dfe7981aa151f87d3bd38ef"
+	deadStage := root + "/.ppeelist-fill-dead"
+	if err := os.MkdirAll(filepath.Join(base, p.Name, ".ppeelist-fill-dead"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	deadTask := &tool.DownloadTask{
+		Url:        "magnet:?xt=urn:btih:" + deadHash + "&dn=River.S02E02",
+		DstDirPath: deadStage,
+	}
+	deadTask.SetState(tache.StateFailed)
+	tool.DownloadTaskManager.Add(deadTask)
+	jDead := organize.FillJob{
+		EpisodeKey: organize.EpisodeKey{ID: 42, Season: 2, Episode: 2},
+		State:      organize.Downloading,
+		Source:     "magnet",
+		Candidate:  "btih:" + deadHash,
+		Stage:      deadStage,
+		Started:    time.Now().Add(-2 * time.Minute).Unix(),
+	}
+	if err := saveFill(jDead); err != nil {
+		t.Fatal(err)
+	}
+	lDead, err := locateFill(ctx, p, jDead)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := finishFill(ctx, p, jDead, lDead); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = completionLedger.update(nil)
+	gotDead := c.Jobs[jDead.Key()]
+	if gotDead.State != organize.Waiting || gotDead.Reason != "empty" || !gotDead.HasFailed("btih:"+deadHash) {
+		t.Fatalf("expected dead download fast-fail and blacklist, got %+v", gotDead)
+	}
+	if got := fillCandidates(p, gotDead, []ppeelist.ResourceHit{
+		{Kind: "magnet", URL: "magnet:?xt=urn:btih:" + deadHash, Title: "River.S02E02.1080p"},
+		{Kind: "magnet", URL: "magnet:?xt=urn:btih:1111111111111111111111111111111111111111", Title: "River.S02E02.1080p"},
+	}, nil, ""); len(got) != 1 || !strings.Contains(got[0].URL, "111111") {
+		t.Fatalf("expected failed candidate filtered out, got %+v", got)
 	}
 }

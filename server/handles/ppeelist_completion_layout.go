@@ -70,6 +70,7 @@ func locateFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob) (fil
 		return l, err
 	}
 	structured := false
+	hasUnknownDir := false
 	var flat []ppeelist.NameEntry
 	for _, e := range entries {
 		if !e.Dir {
@@ -82,7 +83,11 @@ func locateFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob) (fil
 			continue
 		}
 		s := ppeelist.SeasonOf(e.Name)
-		if s <= 0 || !posters().AcceptSeasonChild(p, e.Name, s) {
+		if s <= 0 {
+			hasUnknownDir = true
+			continue
+		}
+		if !posters().AcceptSeasonChild(p, e.Name, s) {
 			return l, errUncertain
 		}
 		structured = true
@@ -92,6 +97,9 @@ func locateFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob) (fil
 			}
 			l.dir = path.Join(root, e.Name)
 		}
+	}
+	if hasUnknownDir && (!structured || l.dir == "" || p.Season > 0) {
+		return l, errUncertain
 	}
 	if p.Season > 0 && (structured || p.Season != j.Season) {
 		return l, errUncertain
@@ -266,6 +274,9 @@ func finishFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, l fi
 	}
 	if j.State == organize.Downloading {
 		if l.have {
+			if stageGoneOrEmpty(ctx, j.Stage) {
+				return verifyFill(j)
+			}
 			return reviewFill(j)
 		}
 		file, size, subs, err := stagedVideo(ctx, p, j)
@@ -273,8 +284,17 @@ func finishFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, l fi
 			return reviewFill(j)
 		}
 		if err != nil || size <= 0 {
+			if deadTok := failedStageDownload(j.Stage); deadTok != "" && stageGoneOrEmpty(ctx, j.Stage) {
+				j.NoteFailed(firstOf(j.Candidate, deadTok))
+				return retryFill(j, "empty")
+			}
+			if isNotFound(err) && !busyUnder(downloadingInto(), j.Stage) && time.Now().Unix()-j.Started > 15*60 {
+				j.NoteFailed(j.Candidate)
+				return retryFill(j, "empty")
+			}
 			if err == nil && time.Now().Unix()-j.Started > 3*3600 {
 				if removeEmptyOrganizeDir(ctx, j.Stage) == nil {
+					j.NoteFailed(j.Candidate)
 					return retryFill(j, "empty")
 				}
 			}

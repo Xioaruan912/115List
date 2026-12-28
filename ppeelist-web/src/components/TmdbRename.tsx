@@ -85,16 +85,29 @@ function inheritFor(path: string, list: Entry[], plans: Record<string, Loaded>):
  */
 export function TmdbRename({ targets, onClose }: { targets: RenameTarget[]; onClose: () => void }) {
   const one = targets.length === 1 && !targets[0].only ? targets[0].path : "";
-  const state = useQuery({ queryKey: ["organize", one], queryFn: () => organize.pending(one), enabled: !!one, retry: false, staleTime: 5_000 });
-  const recent = useQuery({ queryKey: ["organize-recent"], queryFn: organize.recent, enabled: !!one, retry: false, staleTime: 3_000 });
-  const [unlocked, setUnlocked] = useState(false);
-  const entered = useRef("");
-  const targetKey = targets.map(t => `${t.path}:${(t.only ?? []).join(",")}`).join("|");
   const accountKey = useSession(state => state.me?.id ?? 0);
   const profileKey = useProfiles(state => state.activeId);
   const profileLocked = useProfiles(state => state.activeLocked);
+  const actor = `${accountKey}:${profileKey}:${profileLocked}`;
+  const openedBy = useRef(actor);
+  const actorChanged = actor !== openedBy.current;
+  useEffect(() => {
+    if (actorChanged) onClose();
+  }, [actorChanged, onClose]);
+  const state = useQuery({ queryKey: ["organize", accountKey, one], queryFn: () => organize.pending(one), enabled: !!one && !actorChanged, retry: false, staleTime: 5_000 });
+  const recent = useQuery({ queryKey: ["organize-recent", accountKey], queryFn: organize.recent, enabled: !!one && !actorChanged, retry: false, staleTime: 3_000 });
+  const [unlocked, setUnlocked] = useState(false);
+  const entered = useRef("");
+  const targetKey = targets.map(t => `${t.path}:${(t.only ?? []).join(",")}`).join("|");
+  if (actorChanged) return null;
   if (entered.current !== targetKey) {
-    if (one && (state.isPending || recent.isPending)) return null;
+    if (one && (state.isPending || recent.isPending)) {
+      return (
+        <Sheet open onClose={onClose} title="整理" width={640}>
+          <PlanSkeleton />
+        </Sheet>
+      );
+    }
     const busy = one && recent.data?.active.some(a => a.state === "organizing" && (a.path === one || one.startsWith(a.path + "/") || a.path.startsWith(one + "/")));
     if (busy) {
       return (
@@ -117,7 +130,7 @@ export function TmdbRename({ targets, onClose }: { targets: RenameTarget[]; onCl
     }
     entered.current = targetKey;
   }
-  return <TmdbRenameSheet key={`${accountKey}:${profileKey}:${profileLocked}`} targets={targets} scope={accountKey + ":" + profileKey} onClose={onClose} />;
+  return <TmdbRenameSheet key={`${actor}:${targetKey}`} targets={targets} scope={accountKey + ":" + profileKey} onClose={onClose} />;
 }
 
 function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameTarget[]; scope: string; onClose: () => void }) {
@@ -134,6 +147,12 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
   const [off, setOff] = useState<Set<string>>(new Set());
   const [rows, setRows] = useState<Record<string, RowState>>({});
   const [running, setRunning] = useState(false);
+  const mountedRef = useRef(true);
+  const replanGen = useRef<Record<string, number>>({});
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const [recoveryResult, setRecoveryResult] = useState<Record<string, RenameRecoveryRun>>({});
   const [resumeID, setResumeID] = useState("");
   const recoveryHistory = useQuery({
@@ -367,8 +386,18 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
       if (failed === failedBefore && !target.only && !removedSelf && plan?.need !== "season") organized.push(finalPath);
     }
     await tmdbRename.finish(batch).catch(() => undefined); // an interrupted connection falls back to the idle lease
-    if (organized.length) void organize.mark([...new Set(organized)], false).then(() => client.invalidateQueries({ queryKey: ["organize"] })).catch(() => undefined);
+    if (organized.length) {
+      void organize.mark([...new Set(organized)], false)
+        .then(() => {
+          void client.invalidateQueries({ queryKey: ["organize"] });
+          void client.invalidateQueries({ queryKey: ["organize-recent"] });
+          void client.invalidateQueries({ queryKey: ["tgvio-inbox"] });
+        })
+        .catch(() => undefined);
+    }
     void client.invalidateQueries({ queryKey: ["organize-check"] });
+    void client.invalidateQueries({ queryKey: ["organize-recent"] });
+    void client.invalidateQueries({ queryKey: ["tgvio-inbox"] });
     setRunning(false);
     setFinished(true);
     for (const path of touched) void actions.reload(path, false);
@@ -396,11 +425,15 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
   const rootOf = (path: string): string => chosen.find(target => path === target.path || path.startsWith(target.path + "/"))?.path ?? path;
   const label = (target: Entry): string => target.depth > 0 ? basename(rootOf(target.path)) + target.path.slice(rootOf(target.path).length) : basename(target.path);
   const replan = (target: Entry, season: number): void => {
+    const gen = (replanGen.current[target.path] = (replanGen.current[target.path] ?? 0) + 1);
+    const alive = () => mountedRef.current && replanGen.current[target.path] === gen;
     const below = targets.filter(entry => entry.path.startsWith(target.path + "/") && plansRef.current[entry.path]?.status === "ok"
       && (plansRef.current[entry.path] as { plan: RenamePlan }).plan.inherited);
     const prefixes = [target, ...below].map(entry => entry.path + "\n");
     setOff(prev => new Set([...prev].filter(key => !prefixes.some(prefix => key.startsWith(prefix)))));
-    void load([target], targets, () => true, season).then(() => load(below, targets, () => true));
+    void load([target], targets, alive, season).then(() => {
+      if (alive()) return load(below, targets, alive);
+    });
   };
   // Which film a folder is: its cover, and what it is named after. Back here afterwards, planned again.
   const changeFilm = (target: Entry): void => useUi.getState().openDialog({ kind: "poster", name: basename(target.path), dir: parent(target.path), then: { kind: "tmdb-rename", targets: chosen } });
@@ -409,6 +442,8 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
     const paths = chosen.filter(target => !target.only).map(target => target.path);
     void organize.mark(paths, false).then(() => {
       void client.invalidateQueries({ queryKey: ["organize"] });
+      void client.invalidateQueries({ queryKey: ["organize-recent"] });
+      void client.invalidateQueries({ queryKey: ["tgvio-inbox"] });
       toast.success("不再提示整理", paths.length > 1 ? `${paths.length} 项` : basename(paths[0] ?? ""));
     }).catch(error => toast.error("没有标记成功", error));
     onClose();
@@ -431,25 +466,29 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
   };
   const unsettled = !finished && !running && chosen.some(target => !target.only);
   const footer = (multi ? ready > 0 : single?.plan && !single.plan.reason) && (anything || finished) ? (
-    <>
-      {!finished && keys.length > 1 && (
-        <button className="btn btn-ghost mr-auto" disabled={running}
-          onClick={() => setOff(off.size ? new Set() : new Set(keys))}>
-          {off.size ? "全选" : "全不选"}
-        </button>
-      )}
-      {unsettled && <button className="btn btn-ghost text-muted" onClick={settle} title="以后整理模式不再显示">不用整理</button>}
-      <button className="btn btn-ghost" onClick={close}>{finished ? "完成" : running ? "后台继续" : "取消"}</button>
-      {!finished && (
-        <button className="btn btn-primary" disabled={running || count === 0 || ready < targets.length} onClick={() => void apply()}>
-          {running ? "正在改名…" : ready < targets.length ? `查询中 ${ready}/${targets.length}` : `整理 ${count} 项`}
-        </button>
-      )}
-    </>
+    <div className="flex w-full flex-wrap items-center justify-end gap-2">
+      <div className="mr-auto flex items-center gap-1">
+        {!finished && keys.length > 1 && (
+          <button type="button" className="btn btn-ghost h-10 px-2.5 text-[13px]" disabled={running}
+            onClick={() => setOff(off.size ? new Set() : new Set(keys))}>
+            {off.size ? "全选" : "全不选"}
+          </button>
+        )}
+        {unsettled && <button type="button" className="btn btn-ghost h-10 px-2.5 text-[13px] text-muted" onClick={settle} title="以后整理模式不再显示">不用整理</button>}
+      </div>
+      <div className="flex items-center gap-2">
+        <button type="button" className="btn btn-ghost h-10 px-3 text-[13px]" onClick={close}>{finished ? "完成" : running ? "后台继续" : "取消"}</button>
+        {!finished && (
+          <button type="button" className="btn btn-primary h-10 px-3.5 text-[13px]" disabled={running || count === 0 || ready < targets.length} onClick={() => void apply()}>
+            {running ? "正在改名…" : ready < targets.length ? `查询中 ${ready}/${targets.length}` : `整理 ${count} 项`}
+          </button>
+        )}
+      </div>
+    </div>
   ) : unsettled && !expanding && ready === targets.length ? (
     <>
-      <button className="btn btn-ghost text-muted" onClick={settle} title="以后整理模式不再显示">不用整理</button>
-      <button className="btn btn-ghost" onClick={close}>关闭</button>
+      <button type="button" className="btn btn-ghost text-muted" onClick={settle} title="以后整理模式不再显示">不用整理</button>
+      <button type="button" className="btn btn-ghost" onClick={close}>关闭</button>
     </>
   ) : undefined;
 
@@ -657,16 +696,16 @@ function Row({ item, on, state, index, locked, onToggle }: { item: RenameItem; o
             </>
           ) : item.new ? (
             <span className="block [perspective:600px]">
-              <motion.span key={done ? "done" : "plan"} className="block origin-bottom truncate text-[14px] font-medium"
+              <motion.span key={done ? "done" : "plan"} title={item.into ? `${item.into} / ${item.new}` : item.new} className="block origin-bottom truncate text-[14px] font-medium"
                 initial={done ? { rotateX: 90, opacity: 0 } : false} animate={{ rotateX: 0, opacity: 1 }} transition={spring.pop}>
                 {item.into && <span className="text-muted">{item.into} / </span>}{item.new}
               </motion.span>
             </span>
           ) : (
-            <span className="block truncate text-[14px]">{item.old}</span>
+            <span className="block truncate text-[14px]" title={item.old}>{item.old}</span>
           )}
           {item.new && (
-            <span className={`mt-0.5 block truncate text-[12.5px] text-faint transition-opacity ${done ? "line-through opacity-60" : ""}`}>{item.old}</span>
+            <span title={item.old} className={`mt-0.5 block truncate text-[12.5px] text-faint transition-opacity ${done ? "line-through opacity-60" : ""}`}>{item.old}</span>
           )}
           {item.matched_by && <span className="mt-0.5 block text-[12px] text-faint">{item.matched_by === "file" ? "按文件自身匹配" : "按所在剧集文件夹匹配，请核对"}</span>}
           {item.reason && (!item.new || item.reason === "version") && (

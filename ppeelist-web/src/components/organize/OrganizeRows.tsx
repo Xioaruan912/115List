@@ -1,8 +1,10 @@
-import { useState } from "react";
-import { CaretDownIcon, CheckCircleIcon, CircleNotchIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import { useEffect, useState } from "react";
+import { motion } from "motion/react";
+import { CaretDownIcon, CheckCircleIcon, CheckIcon, CircleNotchIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { organize, needText, type AutoNote, type AutoState } from "../../api/organize";
 import { basename } from "../../lib/path";
 import { formatBytes, formatDate } from "../../lib/format";
+import { spring } from "../../lib/motion";
 import { toast } from "../../stores/toast";
 import { useUi } from "../../stores/ui";
 
@@ -25,7 +27,17 @@ type Props = {
 };
 
 export function OrganizeRows({ items, active, center, canEdit, open, refresh, undo }: Props) {
-  const [mode, setMode] = useState("全部");
+  const [mode, setMode] = useState(() => {
+    if (center && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab") === "review") {
+      return "待处理";
+    }
+    return "全部";
+  });
+  useEffect(() => {
+    if (center && typeof window !== "undefined" && new URLSearchParams(window.location.search).get("tab") === "review") {
+      document.getElementById("auto-organize-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [center]);
   const [expanded, setExpanded] = useState("");
   const [busy, setBusy] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
@@ -63,41 +75,57 @@ export function OrganizeRows({ items, active, center, canEdit, open, refresh, un
   return (
     <div className="min-w-0">
       {center && (
-        <div className="flex flex-wrap items-center gap-1 px-1 py-2" role="group" aria-label="整理状态">
-          {filters.map(([label, count]) => (
-            <button
-              type="button"
-              key={label}
-              aria-pressed={label === mode}
-              className="min-h-11 rounded-xl px-2.5 text-sm text-muted aria-pressed:bg-[var(--hover)] aria-pressed:font-semibold aria-pressed:text-ink"
-              onClick={() => {
-                setMode(label);
-                setExpanded("");
-              }}
-            >
-              {label} <span className="tabular-nums">{count}</span>
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-1 rounded-[14px] bg-surface p-1 hairline" role="group" aria-label="整理状态">
+          {filters.map(([label, count]) => {
+            const activeTab = label === mode;
+            return (
+              <button
+                type="button"
+                key={label}
+                aria-pressed={activeTab}
+                className={`relative min-h-10 rounded-[10px] px-3 text-sm transition-colors ${activeTab ? "font-semibold text-ink" : "text-muted hover:text-ink"}`}
+                onClick={() => {
+                  setMode(label);
+                  setExpanded("");
+                }}
+              >
+                {activeTab && (
+                  <motion.span
+                    layoutId="organize-filter-pill"
+                    className="absolute inset-0 rounded-[10px] bg-raised hairline"
+                    transition={spring.snappy}
+                  />
+                )}
+                <span className="relative z-10 inline-flex items-center gap-1.5">
+                  {label} <span className="tabular text-muted">{count}</span>
+                </span>
+              </button>
+            );
+          })}
         </div>
       )}
       {batch && issues.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
           <button
-            className="min-h-11 text-sm"
+            type="button"
+            className="min-h-10 rounded-[10px] px-3 text-sm text-muted hover:bg-[var(--hover)] hover:text-ink"
             onClick={() => setPicked(paths.length === issues.length ? [] : issues.map((n) => n.path))}
           >
             {paths.length === issues.length ? "取消全选" : "全选"}
           </button>
-          <button disabled={busy || !paths.length} className="btn btn-line min-h-11" onClick={() => review(paths)}>
-            检查方案
-          </button>
-          <button
-            disabled={busy || !paths.length}
-            className="btn btn-line min-h-11"
-            onClick={() => void retry(paths)}
-          >
-            重新整理{paths.length ? " (" + paths.length + ")" : ""}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" disabled={busy || !paths.length} className="btn btn-line min-h-10 px-3.5 text-[13px]" onClick={() => review(paths)}>
+              检查方案
+            </button>
+            <button
+              type="button"
+              disabled={busy || !paths.length}
+              className="btn btn-primary min-h-10 px-3.5 text-[13px]"
+              onClick={() => void retry(paths)}
+            >
+              重新整理{paths.length ? " (" + paths.length + ")" : ""}
+            </button>
+          </div>
         </div>
       )}
       <span className="sr-only" role="status" aria-atomic="true">
@@ -108,12 +136,13 @@ export function OrganizeRows({ items, active, center, canEdit, open, refresh, un
         {jobs.map((j) => (
           <li key={j.path}>
             <button
-              className="flex min-h-14 w-full items-center gap-3 px-2 text-left text-sm"
+              type="button"
+              className="flex min-h-14 w-full items-center gap-3 rounded-xl px-2 text-left text-sm hover:bg-[var(--hover)]"
               onClick={() => open(j.path)}
             >
               <CircleNotchIcon size={18} className="spin shrink-0 text-accent-text" />
               <span className="min-w-0 flex-1 truncate">{basename(j.path)}</span>
-              {labels[j.state]}
+              <span className="shrink-0 text-muted">{labels[j.state]}</span>
             </button>
           </li>
         ))}
@@ -122,24 +151,29 @@ export function OrganizeRows({ items, active, center, canEdit, open, refresh, un
             r = n.report,
             shown = expanded === n.path,
             retryLabel = !n.done && n.retry_at ? formatDate(n.retry_at) : "";
+          const isChecked = paths.includes(n.path);
           const Icon = n.done ? CheckCircleIcon : WarningCircleIcon;
           return (
             <li key={n.path}>
               <div className="flex min-w-0 items-center gap-1">
                 {batch && (
-                  <label className="grid min-h-11 min-w-11 place-items-center">
+                  <label className="group grid min-h-11 min-w-11 shrink-0 cursor-pointer place-items-center rounded-lg hover:bg-[var(--hover)]">
                     <input
                       type="checkbox"
-                      className="size-4"
+                      className="peer sr-only"
                       aria-label={"选择" + name}
-                      checked={paths.includes(n.path)}
+                      checked={isChecked}
                       onChange={(e) =>
                         setPicked(e.target.checked ? [...paths, n.path] : paths.filter((p) => p !== n.path))
                       }
                     />
+                    <span className={`grid size-5 place-items-center rounded-[6px] transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent ${isChecked ? "bg-accent text-accent-ink" : "border border-line-strong bg-transparent"}`}>
+                      {isChecked && <CheckIcon size={13} weight="bold" />}
+                    </span>
                   </label>
                 )}
                 <button
+                  type="button"
                   className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-2 py-3 text-left hover:bg-[var(--hover)]"
                   aria-expanded={shown}
                   onClick={() => setExpanded(shown ? "" : n.path)}
@@ -150,7 +184,7 @@ export function OrganizeRows({ items, active, center, canEdit, open, refresh, un
                     className={n.done ? "shrink-0 text-accent-text" : "shrink-0 text-danger"}
                   />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[15px] font-medium">{name}</span>
+                    <span className="block truncate text-[15px] font-medium" title={name}>{name}</span>
                     <span className="mt-1 block text-sm text-muted [overflow-wrap:anywhere]">
                       {!n.done
                         ? needText(n)
@@ -167,45 +201,47 @@ export function OrganizeRows({ items, active, center, canEdit, open, refresh, un
                           : "已整理"}
                     </span>
                   </span>
-                  <CaretDownIcon className={shown ? "shrink-0 rotate-180" : "shrink-0"} />
+                  <CaretDownIcon className={`shrink-0 text-muted transition-transform duration-200 ${shown ? "rotate-180" : ""}`} />
                 </button>
               </div>
               {shown && (
                 <div className="space-y-2 px-3 pt-2 pb-4 sm:pl-10 text-sm text-muted [overflow-wrap:anywhere]">
                   <p>{n.path}</p>
-                  <p>
+                  <p className="tabular">
                     {formatDate(n.at)}
                     {retryLabel && " · 下次重试 " + retryLabel}
                   </p>
                   {r && (
-                    <p>
+                    <p className="tabular">
                       {formatBytes(r.bytes)} · {r.changes} 项改动 · {r.episodes} 集 · {r.sidecars} 个配套文件 ·{" "}
                       {r.extras} 个附加视频
                     </p>
                   )}
-                  {!!r?.aired && <p>TMDB 已播 {r.aired} 集 · {r.missing ? "缺 " + r.missing_labels?.join("、") + (r.missing > 20 ? " 等 " + r.missing + " 集" : "") : "已核对的集数均已入库"}</p>}
+                  {!!r?.aired && <p className="tabular">TMDB 已播 {r.aired} 集 · {r.missing ? "缺 " + r.missing_labels?.join("、") + (r.missing > 20 ? " 等 " + r.missing + " 集" : "") : "已核对的集数均已入库"}</p>}
                   {!!r?.gaps?.length && <p>待核对 {r.gaps.join("、")}</p>}
-                  <div className="flex flex-wrap gap-2">
-                    <button className="btn btn-line min-h-11" onClick={() => open(n.path)}>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button type="button" className="btn btn-line min-h-10 px-3.5 text-[13px]" onClick={() => open(n.path)}>
                       打开目录
                     </button>
                     {canEdit && !n.done && (
                       <>
                         <button
-                          className="btn btn-line min-h-11"
+                          type="button"
+                          className="btn btn-line min-h-10 px-3.5 text-[13px]"
                           disabled={busy}
                           onClick={() => void retry([n.path])}
                         >
                           重试
                         </button>
-                        <button className="btn btn-line min-h-11" onClick={() => review([n.path])}>
+                        <button type="button" className="btn btn-line min-h-10 px-3.5 text-[13px]" onClick={() => review([n.path])}>
                           检查方案
                         </button>
                       </>
                     )}
                     {canEdit && n.batch && (
                       <button
-                        className="btn btn-line min-h-11"
+                        type="button"
+                        className="btn btn-line min-h-10 px-3.5 text-[13px]"
                         disabled={busy}
                         onClick={async () => {
                           setBusy(true);

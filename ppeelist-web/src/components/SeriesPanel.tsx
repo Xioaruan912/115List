@@ -1,6 +1,6 @@
 import { aired } from "../media/services/airDate";
 import { BellSimpleIcon, CaretLeftIcon, CaretRightIcon, CheckIcon, MagnetIcon, PlayIcon, StarIcon } from "@phosphor-icons/react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useLocation } from "wouter";
@@ -16,7 +16,7 @@ import { basename, encodePath, join, parent } from "../lib/path";
 import { can, isGuest, Perm } from "../lib/perm";
 import { getProgress, subscribeProgress, watched } from "../lib/progress";
 import type { Obj } from "../lib/types";
-import { activeProfileOf, useProfiles } from "../stores/profiles";
+import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
 import { toast } from "../stores/toast";
 import { useUi } from "../stores/ui";
@@ -177,19 +177,19 @@ export function Strip({ className, children }: { className: string; children: Re
 }
 
 export function SeriesPanel({ path, items }: { path: string; items: Obj[] }) {
+  const client = useQueryClient();
   const [, navigate] = useLocation();
   const finder = useResourceRoot();
   const share = useSharePanel();
   const me = useSession(s => s.me);
   const activeProfileId = useProfiles(s => s.activeId);
-  const profileItems = useProfiles(s => s.items);
-  const isKids = !!activeProfileOf({ activeId: activeProfileId, items: profileItems })?.kids;
-  const canFollow = !share && !isGuest(me) && !isKids && (can(me, Perm.Write) || can(me, Perm.Offline));
+  const canFollow = !share && !isGuest(me) && !activeProfileId && (can(me, Perm.Write) || can(me, Perm.Offline));
   const query = useTitlePanel(path, items);
   useSyncExternalStore(subscribeProgress, () => tick);
   const follows = useQuery({ queryKey: ["follow", me?.id, activeProfileId], queryFn: follow.list, staleTime: 60_000, enabled: canFollow });
   const [followOverride, setFollowOverride] = useState<boolean | null>(null);
   const [followBusy, setFollowBusy] = useState(false);
+  useEffect(() => { setFollowOverride(null); }, [path]);
   const followed = followOverride ?? !!follows.data?.items.some(f => f.path === path);
   const toggleFollow = async (): Promise<void> => {
     if (followBusy) return;
@@ -204,6 +204,7 @@ export function SeriesPanel({ path, items }: { path: string; items: Obj[] }) {
         setFollowOverride(true);
         toast.success("已追番", `${r.item.title} 有新集时自动下载`);
       }
+      void client.invalidateQueries({ queryKey: ["follow"] });
     } catch (e) {
       toast.error("追番失败", e);
     } finally {

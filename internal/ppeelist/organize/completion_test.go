@@ -49,3 +49,54 @@ func TestCompletionLedger(t *testing.T) {
 		t.Fatal("calendar cache loss cleared active job")
 	}
 }
+
+func TestCompletionReviewDoesNotDeadlockAndRetryClearsSource(t *testing.T) {
+	now := time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC)
+	c := NewCompletion()
+	c.Limit = 4
+	ep15 := EpisodeKey{ID: 338938, Season: 1, Episode: 15}
+	ep16 := EpisodeKey{ID: 338938, Season: 1, Episode: 16}
+	c.Sync([]EpisodeKey{ep15, ep16}, now)
+
+	// One episode stuck in Review must not freeze other missing episodes of the same show.
+	j15 := c.Jobs[ep15.Key()]
+	j15.State = Review
+	j15.Stage = ""
+	c.Jobs[ep15.Key()] = j15
+	due := c.Due(now)
+	if len(due) != 1 || due[0].Episode != 16 {
+		t.Fatalf("review job froze sibling episode: %+v", due)
+	}
+
+	// Sync retires Review jobs without a stage once the episode is no longer missing.
+	c.Sync([]EpisodeKey{ep16}, now)
+	if _, exists := c.Jobs[ep15.Key()]; exists {
+		t.Fatalf("expected stageless review job to retire when episode is present")
+	}
+
+	// Retry clears Source and Candidate while preserving opaque Failed tokens.
+	j16 := c.Jobs[ep16.Key()]
+	j16.Source = "115"
+	j16.Candidate = "115:abc123"
+	j16.NoteFailed("115:abc123")
+	j16.NoteFailed("magnet:?xt=urn:btih:shouldbeignored")
+	j16.NoteFailed("https://115.com/s/shouldbeignored?pwd=1234")
+	for i := 0; i < 20; i++ {
+		j16.NoteFailed("btih:00000000000000000000000000000000000000" + string(rune('a'+i)))
+	}
+	if len(j16.Failed) != maxFailedCandidates {
+		t.Fatalf("expected failed cap %d, got %d", maxFailedCandidates, len(j16.Failed))
+	}
+	j16.NoteFailed("btih:deadbeef00000000000000000000000000000000")
+	c.Retry(j16, now)
+	got := c.Jobs[ep16.Key()]
+	if got.Source != "" || got.Candidate != "" {
+		t.Fatalf("retry must clear Source and Candidate, got %+v", got)
+	}
+	if !got.HasFailed("btih:deadbeef00000000000000000000000000000000") {
+		t.Fatalf("retry lost failed token: %+v", got.Failed)
+	}
+	if got.HasFailed("115:abc123") {
+		t.Fatalf("expected oldest token to evict past cap")
+	}
+}

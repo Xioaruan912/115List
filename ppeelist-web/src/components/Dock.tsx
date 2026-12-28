@@ -231,7 +231,7 @@ export function Dock({ path }: { path: string }) {
     { label: "上传文件", icon: <UploadSimpleIcon size={18} />, run: () => pickFiles(upload => addUploads(path, upload)) },
     { label: "上传文件夹", icon: <FolderSimpleIcon size={18} />, run: () => pickFiles(upload => addUploads(path, upload), true) },
     ...(can(me, Perm.Offline) ? [{ label: "离线下载", icon: <CloudArrowDownIcon size={18} />, run: () => openDialog({ kind: "offline", dir: path }) }] : []),
-    ...(on115 ? [{ label: "转存 115 分享", icon: <LinkIcon size={18} />, run: () => openDialog({ kind: "share115", dir: path }) }] : []),
+    ...(on115 && !activeId ? [{ label: "转存 115 分享", icon: <LinkIcon size={18} />, run: () => openDialog({ kind: "share115", dir: path }) }] : []),
   ];
   const mobileEntries = panel === "selection" ? [
     ...(single && !single.is_dir ? [{ label: "下载", icon: <DownloadSimpleIcon size={18} />, run: () => actions.download(path, single) }] : []),
@@ -247,7 +247,7 @@ export function Dock({ path }: { path: string }) {
     { label: "刷新", icon: <ArrowClockwiseIcon size={18} />, run: () => void actions.reload(path, true, true) },
     ...(items.length ? [{ label: "选择文件", icon: <CheckSquareIcon size={18} />, run: pickFirst }] : []),
     ...(canTransfer ? [{ label: "传输", icon: <ListChecksIcon size={18} />, run: () => setUploads(!uploadsOpen) }] : []),
-    ...(!isGuest(me) && !isKids && resourceRoot.enabled ? [{ label: "找资源", icon: <MagnetIcon size={18} />, run: () => openDialog({ kind: "resources", base: resourceRoot.folder }) }] : []),
+    ...(!isGuest(me) && !isKids && !activeId && resourceRoot.enabled ? [{ label: "找资源", icon: <MagnetIcon size={18} />, run: () => openDialog({ kind: "resources", base: resourceRoot.folder }) }] : []),
     ...(admin ? [{ label: "管理", icon: <GearIcon size={18} />, run: () => navigate("/@manage") }] : []),
   ];
 

@@ -90,13 +90,18 @@ export function Browser({ path }: { path: string }) {
 
   // The 送回影视库 bookmarklet opens the library root with a site page's magnets in #resources= (never sent to a server).
   useEffect(() => {
-    const raw = /^#resources=(.+)$/.exec(location.hash)?.[1];
-    if (!raw) return;
-    history.replaceState(null, "", location.pathname + location.search);
-    try {
-      const items = fromList(JSON.parse(decodeURIComponent(raw)) as { u: string; t?: string; x?: string }[]);
-      if (items.length) useUi.getState().openDialog({ kind: "resources", items });
-    } catch { /* not ours */ }
+    const consumeResourcesHash = (): void => {
+      const raw = /^#resources=(.+)$/.exec(location.hash)?.[1];
+      if (!raw) return;
+      history.replaceState(null, "", location.pathname + location.search);
+      try {
+        const items = fromList(JSON.parse(decodeURIComponent(raw)) as { u: string; t?: string; x?: string }[]);
+        if (items.length) useUi.getState().openDialog({ kind: "resources", items });
+      } catch { /* not ours */ }
+    };
+    consumeResourcesHash();
+    window.addEventListener("hashchange", consumeResourcesHash);
+    return () => window.removeEventListener("hashchange", consumeResourcesHash);
   }, []);
 
   useEffect(() => {

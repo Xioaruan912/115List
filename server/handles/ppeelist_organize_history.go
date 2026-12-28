@@ -67,15 +67,26 @@ func pruneGoneNotes(ctx context.Context) {
 		return
 	}
 	notesPrunedAt = time.Now()
-	notes := append([]autoNote(nil), autoRecent...)
+	// Prioritize unresolved notes first so ghost pending/review items self-heal quickly.
+	ordered := make([]autoNote, 0, len(autoRecent))
+	for _, n := range autoRecent {
+		if !n.Done {
+			ordered = append(ordered, n)
+		}
+	}
+	for _, n := range autoRecent {
+		if n.Done {
+			ordered = append(ordered, n)
+		}
+	}
 	before := make(map[string]bool, len(noteGoneAt))
 	for path := range noteGoneAt {
 		before[path] = true
 	}
 	autoMu.Unlock()
 	gone, missing := map[string]bool{}, map[string]bool{}
-	for _, n := range notes[:min(len(notes), 20)] {
-		if !n.Done || isPrivateOrLockedRealPath(n.Path) {
+	for _, n := range ordered[:min(len(ordered), 40)] {
+		if isPrivateOrLockedRealPath(n.Path) {
 			continue
 		}
 		_, err := fs.Get(ctx, n.Path, &fs.GetArgs{NoLog: true})
@@ -104,7 +115,10 @@ func pruneGoneNotes(ctx context.Context) {
 	autoRecent = kept
 	saveRecentLocked()
 	autoMu.Unlock()
-	log.Infof("tgvio auto organize: %d notes forgotten (their folders are gone)", len(gone))
+	for p := range gone {
+		organizeStore().ForgetPending(p)
+	}
+	log.Infof("ppeelist auto organize: %d notes forgotten (their folders are gone)", len(gone))
 
 }
 

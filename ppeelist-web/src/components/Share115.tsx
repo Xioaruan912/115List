@@ -189,6 +189,10 @@ function ShareForm({ dir, onClose, owner, actor }: DialogProps & { owner: string
               ))}
             </nav>
             {loading && <span className="spin size-4 rounded-full border-2 border-line-strong border-t-accent" />}
+            <button type="button" className="btn btn-ghost h-8 shrink-0 px-2 text-[12.5px]" disabled={loading || saving}
+              onClick={() => { setPeek(null); setTrail([]); setError(null); setPickOpen(false); }}>
+              更换链接
+            </button>
           </div>
           {!!error && <p className="mt-2 text-[12.5px] text-danger">{reason(error)}</p>}
           {!items.length && <p className="py-10 text-center text-[13px] text-muted">这里是空的</p>}
@@ -196,10 +200,12 @@ function ShareForm({ dir, onClose, owner, actor }: DialogProps & { owner: string
             {items.map((item: ShareItem) => {
               const on = picked.has(item.id);
               return (
-                <li key={item.id} className="flex items-center gap-3 py-2.5">
+                <li key={item.id} className="flex items-center gap-2 py-1.5">
                   <button type="button" aria-pressed={on} aria-label={`选择 ${item.name}`} onClick={() => toggle(item.id)}
-                    className={`grid size-[18px] shrink-0 place-items-center rounded-full transition-colors ${on ? "bg-accent text-accent-ink" : "hairline"}`}>
-                    {on && <CheckIcon size={11} weight="bold" />}
+                    className="-ml-2 grid size-10 shrink-0 place-items-center rounded-full hover:bg-[var(--hover)]">
+                    <span className={`grid size-[18px] place-items-center rounded-full transition-colors ${on ? "bg-accent text-accent-ink" : "hairline"}`}>
+                      {on && <CheckIcon size={11} weight="bold" />}
+                    </span>
                   </button>
                   <span className="shrink-0 text-muted">
                     {item.is_dir ? <FolderSimpleIcon size={17} weight="fill" className="text-accent-text opacity-80" /> : <KindIcon kind={kindOf({ name: item.name, is_dir: false, type: 0 })} size={17} />}
@@ -216,7 +222,18 @@ function ShareForm({ dir, onClose, owner, actor }: DialogProps & { owner: string
           </ul>
           {peek.count > items.length && <p className="mt-2 text-[12px] text-faint">只列出了前 {items.length} 项（共 {peek.count} 项），可以进子文件夹分开转存。</p>}
           {picked.size > 500 && <p className="mt-2 text-[12px] text-danger">每次最多转存 500 项，请减少所选条目。</p>}
-          <p className="mt-2 text-[12px] text-faint">将保存到 {dirTo}</p>
+          <div className="mt-2 flex flex-wrap items-center gap-2 text-[12px] text-faint">
+            <span className="min-w-0 flex-1 truncate">将保存到 {dirTo}</span>
+            <button type="button" className="btn btn-ghost h-8 shrink-0 px-2 text-[12.5px]" disabled={saving}
+              onClick={() => setPickOpen(open => !open)}>
+              {pickOpen ? "收起" : "更改"}
+            </button>
+          </div>
+          {pickOpen && (
+            <div className="mt-2">
+              <FolderPicker start={dirTo} value={dirTo} onChange={path => { setTarget(path); setPickOpen(false); }} />
+            </div>
+          )}
         </>
       )}
     </Sheet>

@@ -181,18 +181,32 @@ func scanLibraryRoots(ctx context.Context) {
 		}
 		present := map[string]bool{}
 		var names []string
+		var rootFiles []string
 		all := make([]string, 0, len(objs))
 		for _, obj := range objs {
 			all = append(all, obj.GetName())
 			if obj.IsDir() && !ppeelist.SkipDir(obj.GetName()) {
 				names = append(names, obj.GetName())
 				present[obj.GetName()] = true
+			} else if !obj.IsDir() && ppeelist.IsVideo(obj.GetName()) && !strings.HasPrefix(obj.GetName(), ".") {
+				rootFiles = append(rootFiles, obj.GetName())
 			}
 		}
 		// A title deleted in the 115 app leaves a record behind: the listing is
 		// the truth, so what is not in it is forgotten.
 		posters().ForgetMissing(root, all)
-		holdLooseVideos(ctx, root, objs)
+		knownRoot := organizeStore().HasBaseline(root)
+		baselineFiles := organizeStore().SyncRootFiles(root, rootFiles)
+		if knownRoot {
+			var freshObjs []model.Obj
+			for _, obj := range objs {
+				if !obj.IsDir() && baselineFiles[obj.GetName()] {
+					continue
+				}
+				freshObjs = append(freshObjs, obj)
+			}
+			holdLooseVideos(ctx, root, freshObjs)
+		}
 		for _, p := range organizeStore().NewFolders(root, names) {
 			if !busyUnder(downloadingInto(), p) {
 				_ = organizeStore().Mark(p, true)

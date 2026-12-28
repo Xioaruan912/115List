@@ -2,6 +2,7 @@ package handles
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	stdpath "path"
 	"regexp"
@@ -11,11 +12,13 @@ import (
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
+	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/offline_download/tool"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
+	pkgerrors "github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -31,6 +34,7 @@ var (
 	radarSingleEpRe   = regexp.MustCompile(`(?i)\bs\d{1,2}e(\d{1,3})\b`)
 	radarPackRangeRe  = regexp.MustCompile(`(?i)(?:s\d{1,2}\s*[-~]\s*s?\d{1,2}|全\s*[一二三四五六七八九十\d]+\s*[季集期]|complete|全集|合集)`)
 	radarCheckMu      sync.Mutex
+	radarRunMu        sync.Mutex
 	lastRadarPatrolAt time.Time
 )
 
@@ -75,6 +79,8 @@ func scoreLibraryRadarHit(item WatchlistItem, hit ppeelist.ResourceHit) int {
 			if epNum > 1 {
 				return -1
 			}
+		} else if _, startEp, endEp := ppeelist.ParseEpisodeRange(title); startEp > 0 && endEp == startEp && startEp > 1 {
+			return -1
 		}
 	}
 
@@ -147,7 +153,10 @@ func resolveRadarTargetDir(user *model.User, preferred string) string {
 			return ""
 		}
 		meta, err := op.GetNearestMeta(p)
-		if err == nil && !commonCanWriteMeta(user, meta, p) {
+		if err != nil && !errors.Is(pkgerrors.Cause(err), errs.MetaNotFound) {
+			return ""
+		}
+		if !webCanAccess(user, meta, p, "") || !commonCanWriteMeta(user, meta, p) {
 			return ""
 		}
 		return p
@@ -185,6 +194,15 @@ func commonCanWriteMeta(user *model.User, meta *model.Meta, dir string) bool {
 }
 
 func patrolWatchlistRadar(ctx context.Context, onlyUserID uint, onlyKey string, force bool) ([]string, error) {
+	if !force {
+		if !radarRunMu.TryLock() {
+			return nil, nil
+		}
+		defer radarRunMu.Unlock()
+	} else {
+		radarRunMu.Lock()
+		defer radarRunMu.Unlock()
+	}
 	cfg := resourceSites().Config()
 	if !cfg.Enabled || !hasDirectSearchEngine(cfg) {
 		return nil, nil

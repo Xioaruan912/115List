@@ -345,6 +345,50 @@ func (t *TMDB) Wants(ctx context.Context, dir string, folders, files []string) m
 	return out
 }
 
+func (o *Organize) HasBaseline(root string) bool {
+	root = organizeKey(root)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, known := o.seen[root+"/\x00baseline"]
+	return known
+}
+
+// SyncRootFiles tracks pre-existing loose files on the initial baseline scan
+// and prunes entries for files that were removed from root so a later re-add
+// counts as new. Returns the set of filenames marked as pre-existing baseline.
+func (o *Organize) SyncRootFiles(root string, fileNames []string) map[string]bool {
+	root = organizeKey(root)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	_, known := o.seen[root+"/\x00baseline"]
+	prefix := root + "/\x00file:"
+	present := make(map[string]bool, len(fileNames))
+	baselineFiles := map[string]bool{}
+	changed := false
+	for _, name := range fileNames {
+		key := prefix + name
+		present[key] = true
+		first, ok := o.seen[key]
+		if !ok && !known {
+			o.seen[key] = time.Time{}
+			baselineFiles[name] = true
+			changed = true
+		} else if ok && first.IsZero() {
+			baselineFiles[name] = true
+		}
+	}
+	for key := range o.seen {
+		if strings.HasPrefix(key, prefix) && !present[key] {
+			delete(o.seen, key)
+			changed = true
+		}
+	}
+	if changed {
+		o.saveSeenLocked()
+	}
+	return baselineFiles
+}
+
 func (o *Organize) ForgetPending(p string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -353,6 +397,51 @@ func (o *Organize) ForgetPending(p string) {
 		delete(o.at, p)
 		_ = o.saveLocked()
 	}
+}
+
+// ForgetPath removes organizer marks and seen baseline records for a deleted path and its descendants.
+func (o *Organize) ForgetPath(p string) {
+	p = organizeKey(p)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	changed := false
+	for key := range o.at {
+		if key == p || strings.HasPrefix(key, p+"/") {
+			delete(o.at, key)
+			changed = true
+		}
+	}
+	if changed {
+		_ = o.saveLocked()
+	}
+	seenChanged := false
+	for key := range o.seen {
+		if key == p || strings.HasPrefix(key, p+"/") {
+			delete(o.seen, key)
+			seenChanged = true
+		}
+	}
+	if seenChanged {
+		o.saveSeenLocked()
+	}
+}
+
+// ClearFailureForRetry clears an automatic failure after a manual poster fix so
+// auto-organize re-evaluates the folder immediately. Manual protections stay intact.
+func (o *Organize) ClearFailureForRetry(p string) bool {
+	p = organizeKey(p)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	e, ok := o.at[p]
+	if !ok || e.Done || e.Manual || e.Failure == "" {
+		return false
+	}
+	e.Failure = ""
+	e.Attempts = 0
+	e.RetryAt = time.Time{}
+	e.At = time.Now().Add(-newFolderAge)
+	o.at[p] = e
+	return o.saveLocked() == nil
 }
 
 func (o *Organize) Tracked(p string) bool {

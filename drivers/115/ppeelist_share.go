@@ -92,6 +92,9 @@ func (d *Pan115) ShareReceive(ctx context.Context, shareCode, receiveCode string
 			return err
 		}
 		d.client.UserID = user.UserID
+		if err := d.WaitLimit(ctx); err != nil {
+			return err
+		}
 	}
 	result := driver115.BasicResp{}
 	resp, err := d.client.NewRequest().SetContext(ctx).

@@ -204,15 +204,30 @@ func completionRound() error {
 		return nil
 	}
 	var active []organize.FillJob
+	var reviews []organize.FillJob
+	nowUnix := time.Now().Unix()
 	for _, j := range c.Jobs {
-		if (j.State == organize.Downloading || j.State == organize.Organizing || j.State == organize.Moving) && j.Next <= time.Now().Unix() && !c.Paused[j.ID] && !cat.blocked[j.ID] {
+		if c.Paused[j.ID] || cat.blocked[j.ID] || j.Next > nowUnix {
+			continue
+		}
+		if j.State == organize.Downloading || j.State == organize.Organizing || j.State == organize.Moving {
 			active = append(active, j)
+		} else if j.State == organize.Review {
+			reviews = append(reviews, j)
 		}
 	}
 	sort.Slice(active, func(i, j int) bool { return active[i].Next < active[j].Next })
 	for _, j := range active[:min(len(active), 6)] {
 		if p, ok := cat.shows[j.ID]; ok && ctx.Err() == nil {
 			if err := processFill(ctx, p, j, false); err != nil {
+				return err
+			}
+		}
+	}
+	sort.Slice(reviews, func(i, j int) bool { return reviews[i].Next < reviews[j].Next })
+	for _, j := range reviews[:min(len(reviews), 2)] {
+		if p, ok := cat.shows[j.ID]; ok && ctx.Err() == nil {
+			if err := reconcileReviewFill(ctx, p, j); err != nil {
 				return err
 			}
 		}

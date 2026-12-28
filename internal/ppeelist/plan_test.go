@@ -809,6 +809,37 @@ func TestPlanMultiSeasonPackNeverRenamesToSeasonOne(t *testing.T) {
 	}
 }
 
+func TestPlanFlatMultiSeasonFolderGathersIntoSeasonDirs(t *testing.T) {
+	tm := planTMDB(t, nil, nil)
+	tm.http.Transport = rawTMDB{
+		"tv/66732": `{"id":66732,"name":"怪奇物语","first_air_date":"2016-07-15","seasons":[
+			{"season_number":1,"name":"第 1 季","episode_count":8,"air_date":"2016-07-15"},
+			{"season_number":2,"name":"第 2 季","episode_count":9,"air_date":"2017-10-27"}]}`,
+		"tv/66732/season/1": `{"episodes":[{"episode_number":1,"name":"威尔失踪"}]}`,
+		"tv/66732/season/2": `{"episodes":[{"episode_number":1,"name":"疯女麦克斯"}]}`,
+	}
+	tm.entries[Key("怪奇物语.S01-S02.1080p")] = &Poster{Kind: "tv", ID: 66732, Title: "怪奇物语", Year: 2016, Name: "怪奇物语.S01-S02.1080p", Dir: "/lib", Rev: cleanerRev}
+	plan, err := tm.PlanRenameIn(context.Background(), "/lib/怪奇物语.S01-S02.1080p", []RenameEntry{
+		{Name: "Stranger.Things.S01E01.1080p.mkv", Size: 1 << 30},
+		{Name: "Stranger.Things.S02E01.1080p.mkv", Size: 1 << 30},
+	}, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Season != 0 {
+		t.Fatalf("expected plan.Season = 0, got %d", plan.Season)
+	}
+	if got := find(plan, "怪奇物语.S01-S02.1080p"); got.New != "怪奇物语 (2016)" {
+		t.Fatalf("series folder -> %+v", got)
+	}
+	if got := find(plan, "Stranger.Things.S01E01.1080p.mkv"); got.Into != "怪奇物语 第一季 (2016)" {
+		t.Fatalf("S01E01 should gather into season 1, got %+v", got)
+	}
+	if got := find(plan, "Stranger.Things.S02E01.1080p.mkv"); got.Into != "怪奇物语 第二季 (2017)" {
+		t.Fatalf("S02E01 should gather into season 2, got %+v", got)
+	}
+}
+
 func TestPlanSingleSeasonCanonicalFolderDoesNotPingPong(t *testing.T) {
 	tm := filmsTMDB(t, nil, nil)
 	tm.http.Transport = rawTMDB{

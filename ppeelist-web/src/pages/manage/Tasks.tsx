@@ -84,7 +84,7 @@ export default function Tasks() {
           )}
         </Records>
       )}
-      <div className="records-tasks mt-4">
+      <div id="auto-organize-section" className="mt-6">
         <AutoOrganized center />
       </div>
     </div>

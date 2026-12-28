@@ -22,7 +22,11 @@ export function Records<T>({
   children: (items: T[]) => ReactNode;
   query?: { isPending: boolean; isError: boolean; error: unknown; refetch: () => unknown };
 }) {
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState(() => {
+    if (typeof window === "undefined") return "";
+    const param = new URLSearchParams(window.location.search).get("filter") ?? "";
+    return filters.some(([name]) => name === param) ? param : "";
+  });
   const [text, setText] = useState("");
   const term = text.trim().toLowerCase();
   const match = filters.find(([name]) => name === filter)?.[1];
@@ -163,12 +167,14 @@ export function EditActions({
 }
 
 export function ConfirmAction({
+  open = true,
   title,
   children,
   action,
   onClose,
   onConfirm,
 }: {
+  open?: boolean;
   title: string;
   children: ReactNode;
   action: string;
@@ -178,7 +184,7 @@ export function ConfirmAction({
   const [busy, setBusy] = useState(false);
   return (
     <Sheet
-      open
+      open={open}
       title={title}
       onClose={() => {
         if (!busy) onClose();

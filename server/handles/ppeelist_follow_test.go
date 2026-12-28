@@ -52,3 +52,33 @@ func TestEpisodeFromTitleInfersSeasonForAnime(t *testing.T) {
 		t.Fatalf("expected S01E09, got S%02dE%02d", s, e)
 	}
 }
+
+func TestFollowStoreMovedUpdatesPrefix(t *testing.T) {
+	dir := t.TempDir()
+	s := followStore{
+		path: dir + "/follows.json",
+		items: []followEntry{
+			{Path: "/115/影视库/旧剧名/第一季", TMDb: 1, Title: "旧剧名", Season: 1},
+			{Path: "/115/影视库/其他剧/第一季", TMDb: 2, Title: "其他剧", Season: 1},
+		},
+	}
+	s.moved("/115/影视库/旧剧名", "/115/影视库/新剧名 (2025)")
+	if s.items[0].Path != "/115/影视库/新剧名 (2025)/第一季" {
+		t.Fatalf("expected moved path, got %s", s.items[0].Path)
+	}
+	if s.items[1].Path != "/115/影视库/其他剧/第一季" {
+		t.Fatalf("unrelated follow mutated: %s", s.items[1].Path)
+	}
+}
+
+func TestWatchlistRadarRejectsSingleEpisodeFormats(t *testing.T) {
+	item := WatchlistItem{Kind: "tv", Title: "Demo", Year: 2024, TargetSpec: "any"}
+	for _, title := range []string{"Demo.2024.EP05.1080p.WEB-DL", "Demo.2024.第05集.1080p", "Demo.2024.1x05.1080p.WEB-DL"} {
+		if sc := scoreLibraryRadarHit(item, ppeelist.ResourceHit{Kind: "115", Title: title, URL: "https://115.com/s/abc"}); sc >= 0 {
+			t.Fatalf("expected single episode %q rejected by radar, got score %d", title, sc)
+		}
+	}
+	if sc := scoreLibraryRadarHit(item, ppeelist.ResourceHit{Kind: "115", Title: "Demo.2024.S01.1080p.全集", URL: "https://115.com/s/abc"}); sc <= 0 {
+		t.Fatalf("expected full season pack accepted by radar, got %d", sc)
+	}
+}

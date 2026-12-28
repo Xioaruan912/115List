@@ -73,7 +73,13 @@ func familyProofRoute(path string) bool {
 	if isAccountManagementRoute(path) || path == "/api/admin/ppeelist/inbox" || path == "/api/admin/ppeelist/completion" {
 		return true
 	}
-	for _, root := range []string{"/api/ppeelist/profiles", "/api/ppeelist/progress", "/api/ppeelist/watchlist", "/api/ppeelist/library", "/api/ppeelist/adult", "/api/ppeelist/shorts", "/api/ppeelist/rename/recovery"} {
+	for _, root := range []string{
+		"/api/ppeelist/profiles", "/api/ppeelist/progress", "/api/ppeelist/watchlist",
+		"/api/ppeelist/library", "/api/ppeelist/adult", "/api/ppeelist/shorts",
+		"/api/ppeelist/rename/recovery", "/api/ppeelist/rename",
+		"/api/ppeelist/115/share", "/api/ppeelist/follow",
+		"/api/ppeelist/resources", "/api/ppeelist/organize", "/api/ppeelist/posters/set",
+	} {
 		if path == root || strings.HasPrefix(path, root+"/") {
 			return true
 		}

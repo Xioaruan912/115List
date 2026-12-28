@@ -7,7 +7,10 @@ func TestParseShareLink(t *testing.T) {
 		{"https://115.com/s/swh1abcd2ef?password=x9k2#", "swh1abcd2ef", "x9k2"},
 		{"https://115cdn.com/s/sw3xyz?password=ab12&", "sw3xyz", "ab12"},
 		{"链接：https://115.com/s/swq7rt 提取码：Q8W2 复制这段内容后打开115App", "swq7rt", "Q8W2"},
-		{"115.com/s/swabc#Zz99", "swabc", "Zz99"},
+		{"https://115.com/s/swabc#Zz99", "swabc", "Zz99"},
+		{"https://115vod.com/s/swvod12?receive_code=AbCd", "swvod12", "AbCd"},
+		{"https://115.com/s/swcode 口令【xY12】", "swcode", "xY12"},
+		{"https://115.com/s/swtake 取码:[mN34]", "swtake", "mN34"},
 		{"https://115.com/s/swnopass", "swnopass", ""},
 	}
 	for _, c := range cases {

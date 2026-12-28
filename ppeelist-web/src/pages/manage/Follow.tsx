@@ -9,11 +9,11 @@ import {
   WarningCircleIcon,
 } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useLocation } from "wouter";
 import { follow, type Follow as FollowEntry } from "../../api/follow";
 import { formatDate } from "../../lib/format";
-import { seasonNumeral } from "../../lib/magnets";
+import { seasonNumeral, seasonOfTitle } from "../../lib/magnets";
 import { basename, encodePath, parent } from "../../lib/path";
 import { toast } from "../../stores/toast";
 import { Sheet } from "../../components/Sheet";
@@ -90,7 +90,13 @@ export default function Follow() {
     }
   };
 
-  const selected = items.find((item) => item.path === editing);
+  const selected = items.find((item) => item.path === editing) ?? null;
+  const lastSelectedRef = useRef<FollowEntry | null>(null);
+  if (selected) lastSelectedRef.current = selected;
+  const shownSelected = selected ?? lastSelectedRef.current;
+  const lastTargetRef = useRef<FollowEntry | null>(null);
+  if (target) lastTargetRef.current = target;
+  const shownTarget = target ?? lastTargetRef.current;
   const name = (item: FollowEntry) => item.title + (item.season > 0 ? " · 第 " + item.season + " 季" : "");
   return (
     <div className="records-page">
@@ -142,19 +148,20 @@ export default function Follow() {
                     <button
                       type="button"
                       className="btn btn-ghost"
-                      onClick={() =>
+                      onClick={() => {
+                        const baseQuery = item.query || item.title;
                         useUi
                           .getState()
                           .openDialog({
                             kind: "resources",
                             query:
-                              item.season > 0
-                                ? (item.query || item.title) + " 第" + seasonNumeral(item.season) + "季"
-                                : item.query || item.title,
+                              item.season > 0 && !seasonOfTitle(baseQuery)
+                                ? baseQuery + " 第" + seasonNumeral(item.season) + "季"
+                                : baseQuery,
                             base: parent(item.path),
                             folder: basename(item.path),
-                          })
-                      }
+                          });
+                      }}
                     >
                       <MagnifyingGlassIcon size={16} />
                       找资源
@@ -198,18 +205,18 @@ export default function Follow() {
           </ul>
         )}
       </Records>
-      {selected && (
+      {shownSelected && (
         <Sheet
-          open
+          open={!!selected}
           onClose={() => setEditing(null)}
-          title={"追番规则 · " + name(selected)}
+          title={"追番规则 · " + name(shownSelected)}
           width={540}
           footer={
             <>
               <button className="btn btn-ghost" onClick={() => setEditing(null)}>
                 取消
               </button>
-              <button className="btn btn-primary" disabled={!!busy} onClick={() => void saveEdit(selected.path)}>
+              <button className="btn btn-primary" disabled={!!busy} onClick={() => void saveEdit(shownSelected.path)}>
                 <CheckIcon size={16} />
                 保存规则
               </button>
@@ -218,9 +225,9 @@ export default function Follow() {
         >
           <div className="records-editor">
             <div className="text-muted">
-              {selected.path}
+              {shownSelected.path}
               <p className="mt-1 text-sm">
-                {!selected.site || selected.site === "multi" ? "多源直搜" : selected.site} · {day(selected.at)} 加入
+                {!shownSelected.site || shownSelected.site === "multi" ? "多源直搜" : shownSelected.site} · {day(shownSelected.at)} 加入
               </p>
             </div>
             <label>
@@ -229,7 +236,7 @@ export default function Follow() {
                 className="field"
                 value={draftQuery}
                 onChange={(e) => setDraftQuery(e.target.value)}
-                placeholder={selected.title}
+                placeholder={shownSelected.title}
               />
             </label>
             <label>
@@ -244,14 +251,15 @@ export default function Follow() {
           </div>
         </Sheet>
       )}
-      {target && (
+      {shownTarget && (
         <ConfirmAction
+          open={!!target}
           title="取消追番？"
           action="确认取消追番"
           onClose={() => setTarget(null)}
-          onConfirm={() => remove(target.path, target.title)}
+          onConfirm={() => remove(shownTarget.path, shownTarget.title)}
         >
-          将停止自动追更「{name(target)}」，已入库的文件会保留。<p className="mt-2 text-muted">{target.path}</p>
+          将停止自动追更「{name(shownTarget)}」，已入库的文件会保留。<p className="mt-2 text-muted">{shownTarget.path}</p>
         </ConfirmAction>
       )}
     </div>

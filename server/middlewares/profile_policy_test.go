@@ -21,9 +21,14 @@ func TestFamilyViewingPolicy(t *testing.T) {
 }
 
 func TestInboxRequiresPrimaryProfileProof(t *testing.T) {
-	for _, route := range []string{"/api/admin/ppeelist/inbox", "/api/admin/tgvio/inbox"} {
+	for _, route := range []string{
+		"/api/admin/ppeelist/inbox", "/api/admin/tgvio/inbox",
+		"/api/ppeelist/115/share/peek", "/api/ppeelist/115/share/save",
+		"/api/ppeelist/follow", "/api/ppeelist/resources",
+		"/api/ppeelist/organize", "/api/ppeelist/posters/set", "/api/ppeelist/rename",
+	} {
 		if !familyProofRoute(route) || isProfileExemptPath(route) || memberRouteAllowed(route, true) {
-			t.Fatalf("the admin inbox must require primary-profile proof: %s", route)
+			t.Fatalf("account-wide route must require primary-profile proof: %s", route)
 		}
 	}
 }

@@ -760,15 +760,19 @@ func (r *Resources) probe115ShareSnap(ctx context.Context, code, pass string) (c
 	if !ok {
 		return cachedShareSnap{}, false
 	}
-	if !snap.alive && errno == 4100008 && pass != "" && pass != strings.ToLower(pass) {
-		lowPass := strings.ToLower(pass)
-		retryURL := fmt.Sprintf("https://webapi.115.com/share/snap?share_code=%s&receive_code=%s&offset=0&limit=1",
-			url.QueryEscape(code), url.QueryEscape(lowPass))
-		if b2, err2 := r.fetchBytes(reqCtx, retryURL, 128<<10); err2 == nil {
-			if s2, _, ok2 := parse115ShareSnapJSON(b2); ok2 && s2.alive {
-				s2.resolvedPass = lowPass
-				s2.at = time.Now()
-				return s2, true
+	if !snap.alive && errno == 4100008 && pass != "" {
+		for _, alt := range []string{strings.ToLower(pass), strings.ToUpper(pass)} {
+			if alt == pass {
+				continue
+			}
+			retryURL := fmt.Sprintf("https://webapi.115.com/share/snap?share_code=%s&receive_code=%s&offset=0&limit=1",
+				url.QueryEscape(code), url.QueryEscape(alt))
+			if b2, err2 := r.fetchBytes(reqCtx, retryURL, 128<<10); err2 == nil {
+				if s2, _, ok2 := parse115ShareSnapJSON(b2); ok2 && s2.alive {
+					s2.resolvedPass = alt
+					s2.at = time.Now()
+					return s2, true
+				}
 			}
 		}
 	}

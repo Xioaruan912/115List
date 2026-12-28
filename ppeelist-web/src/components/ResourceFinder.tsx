@@ -36,17 +36,21 @@ import { Sheet } from "./Sheet";
 const PASTED = "粘贴的磁力";
 
 async function matchTMDB(title: string, year?: number, tv?: boolean, other = ""): Promise<Poster | null> {
-  if (!title) return null;
+  const cleanTitle = title
+    .replace(/\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部]|season\s*\d+|s\d{1,2}(?:e\d{1,3})?)\s*$/i, "")
+    .trim();
+  const lookup = cleanTitle || title.trim();
+  if (!lookup) return null;
   const norm = (text = "") => text.toLowerCase().replace(/[\s:：·.,!?'"-]+/g, "");
   try {
-    const { results } = await posters.search(title);
+    const { results } = await posters.search(lookup);
     let best: Poster | null = null;
     let top = 0;
     for (const r of results) {
       if (tv !== undefined && (r.kind === "tv") !== tv) continue;
       if (year && r.year && Math.abs(r.year - year) > 1) continue;
       let score = 1;
-      if (norm(r.title) === norm(title) || norm(r.original) === norm(title)) score += 2;
+      if (norm(r.title) === norm(lookup) || norm(r.original) === norm(lookup)) score += 2;
       if (other && r.original && norm(r.original) === norm(other)) score += 4;
       if (year && r.year === year) score += 3;
       if (score > top) { top = score; best = r; }
@@ -165,7 +169,7 @@ function HitRow({ item, checked, saving, done, multi, locked, onToggle, onQuickS
         </button>
       ) : <>
         {info}
-        <div className="flex shrink-0 flex-col-reverse items-stretch gap-1 sm:flex-row sm:items-center sm:gap-2">
+        <div className="flex shrink-0 flex-row items-center gap-1.5 sm:gap-2">
           {onPeek && <button type="button" disabled={locked} data-peek={item.id} onClick={onPeek} aria-label={`选文件 ${item.title}`}
             className="btn btn-line h-10 px-2.5 text-[13px]">
             <FolderOpenIcon size={16} />选文件
@@ -337,8 +341,9 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     if (listRef.current) listRef.current.scrollTop = 0;
   }, [searched, filter, subsOnly, sortMode]);
 
-  // Reset per-query selection when query changes.
+  // Reset per-query selection when query changes, and submitted markers when query or target folder changes.
   useEffect(() => { setFilter("all"); setSortMode("best"); setSubsOnly(false); setMulti(false); clearSelection(); setPeekHit(null); }, [searched]);
+  useEffect(() => { setDoneIds(new Set()); }, [searched, base]);
 
   // Reset selection when drilling into another folder of a 115 share.
   useEffect(() => { setPeekSelected(new Set()); }, [peekHit?.id, peekDir]);
@@ -618,30 +623,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
         ? <button ref={panelButton} disabled={locked} className="-ml-1.5 inline-flex items-center gap-1 rounded-[8px] py-0.5 pl-1 pr-2 hover:bg-[var(--hover)]" onClick={() => setPastedGroup(null)} aria-label="返回搜索">
             <CaretLeftIcon size={16} className="shrink-0" /><span className="max-w-[50vw] truncate sm:max-w-[420px]">{pastedGroup.title}</span>
           </button>
-        : <span className="flex flex-wrap items-center gap-x-3">
-            找资源
-            {tmdbQuery.data && !inLibrary.length && searched && (() => {
-              const subject = tmdbQuery.data;
-              const active = savedKeys.has(`${subject.kind}:${subject.id}`);
-              const radarOn = radarKeys.has(`${subject.kind}:${subject.id}`);
-              return (
-                <>
-                  <button type="button" className="inline-flex min-h-10 items-center gap-1 text-sm font-medium text-muted hover:text-ink"
-                    title={subject.title} aria-pressed={active} onClick={() => void toggleWatchlist(subject)}>
-                    <BookmarkSimpleIcon size={16} weight={active ? "fill" : "regular"} />{active ? "已想看" : "加入想看"}
-                  </button>
-                  <button type="button" className={`inline-flex min-h-10 items-center gap-1 text-sm font-medium ${radarOn ? "text-accent-text" : "text-muted hover:text-ink"}`}
-                    title="有高清或 4K 资源后自动转存入库" aria-pressed={radarOn} onClick={() => void toggleWatchlist(subject, true)}>
-                    <BroadcastIcon size={15} />{radarOn ? "蹲守中" : "想看并自动蹲守"}
-                  </button>
-                </>
-              );
-            })()}
-            <button type="button" disabled={locked} className="inline-flex min-h-10 items-center gap-1 text-sm font-medium text-muted hover:text-ink"
-              onClick={() => setMoreOpen(open => !open)} aria-expanded={moreOpen}>
-              <MagnetIcon size={16} />磁力与外站
-            </button>
-          </span>}
+        : "找资源"}
       footer={where ? (
         <button ref={panelButton} className="btn btn-primary h-11" onClick={() => {
           setWhere(false);
@@ -685,6 +667,29 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                   {!directEnabled && !sites.isPending ? "外站" : searchQuery.isFetching && query.trim() === searched ? "搜索中" : "搜索"}
                 </button>
               </form>
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
+                {tmdbQuery.data && !inLibrary.length && searched && (() => {
+                  const subject = tmdbQuery.data;
+                  const active = savedKeys.has(`${subject.kind}:${subject.id}`);
+                  const radarOn = radarKeys.has(`${subject.kind}:${subject.id}`);
+                  return (
+                    <>
+                      <button type="button" className="inline-flex min-h-9 items-center gap-1 rounded-[8px] px-1.5 text-[13px] font-medium text-muted hover:bg-[var(--hover)] hover:text-ink"
+                        title={subject.title} aria-pressed={active} onClick={() => void toggleWatchlist(subject)}>
+                        <BookmarkSimpleIcon size={15} weight={active ? "fill" : "regular"} />{active ? "已想看" : "加入想看"}
+                      </button>
+                      <button type="button" className={`inline-flex min-h-9 items-center gap-1 rounded-[8px] px-1.5 text-[13px] font-medium hover:bg-[var(--hover)] ${radarOn ? "text-accent-text" : "text-muted hover:text-ink"}`}
+                        title="有高清或 4K 资源后自动转存入库" aria-pressed={radarOn} onClick={() => void toggleWatchlist(subject, true)}>
+                        <BroadcastIcon size={15} />{radarOn ? "蹲守中" : "想看并自动蹲守"}
+                      </button>
+                    </>
+                  );
+                })()}
+                <button type="button" disabled={locked} className="ml-auto inline-flex min-h-9 items-center gap-1 rounded-[8px] px-1.5 text-[13px] font-medium text-muted hover:bg-[var(--hover)] hover:text-ink"
+                  onClick={() => setMoreOpen(open => !open)} aria-expanded={moreOpen}>
+                  <MagnetIcon size={15} />磁力与外站
+                </button>
+              </div>
 
                 {moreOpen && (
                   <div className="my-3 space-y-3">
@@ -717,8 +722,11 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                       .filter(([key, , n]) => n > 0 || filter === key).map(([key, label, n]) => (
                       <button key={key} type="button" aria-pressed={filter === key} disabled={locked}
                         onClick={() => { if (filter !== key) { setFilter(key); clearSelection(); } }}
-                        className={`min-h-9 rounded-[10px] px-3 text-[13px] tabular ${filter === key ? "bg-raised text-accent-text font-medium hairline" : "text-muted hover:text-ink"}`}>
-                        {label} {n}
+                        className={`relative min-h-9 rounded-[10px] px-3 text-[13px] tabular transition-colors ${filter === key ? "text-accent-text font-medium" : "text-muted hover:text-ink"}`}>
+                        {filter === key && (
+                          <motion.span layoutId="resource-kind-pill" className="absolute inset-0 rounded-[10px] bg-raised hairline" transition={spring.snappy} />
+                        )}
+                        <span className="relative z-10">{label} {n}</span>
                       </button>
                     ))}
                   </div>
@@ -808,15 +816,18 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                           <ArrowsClockwiseIcon size={12} className={discoverQuery.isFetching ? "animate-spin" : ""} />换一批
                         </button>
                       </div>
-                      <div className="flex gap-1">
+                      <div className="flex gap-1 rounded-[12px] bg-surface p-1 hairline">
                         {([
                           ["movies", "高分电影"],
                           ["tv", "高分剧集"],
                           ["variety", "热门综艺"],
                         ] as const).map(([key, label]) => (
                           <button key={key} type="button" aria-pressed={discoverTab === key} onClick={() => setDiscoverTab(key)}
-                            className={`min-h-10 rounded-[10px] px-2 text-[13px] transition-colors ${discoverTab === key ? "bg-accent text-accent-ink font-medium" : "text-muted hairline hover:text-ink"}`}>
-                            {label}
+                            className={`relative min-h-9 rounded-[9px] px-2.5 text-[13px] transition-colors ${discoverTab === key ? "text-accent-ink font-medium" : "text-muted hover:text-ink"}`}>
+                            {discoverTab === key && (
+                              <motion.span layoutId="resource-discover-pill" className="absolute inset-0 rounded-[9px] bg-accent" transition={spring.snappy} />
+                            )}
+                            <span className="relative z-10">{label}</span>
                           </button>
                         ))}
                       </div>

@@ -84,14 +84,27 @@ func CachedEpisodeCounts(id int) []int {
 
 func episodeCounts(seasons []SeasonInfo) []int {
 	var counts []int
+	expected := 0
+	stopped := false
 	for _, season := range seasons {
 		if season.Season == 0 {
 			continue // specials do not count toward series completion
 		}
-		if season.Season != len(counts)+1 || season.Episodes <= 0 {
-			return nil // numbering gaps or incomplete metadata
+		expected++
+		if season.Season != expected {
+			return nil // numbering gaps or out-of-order metadata
+		}
+		if season.Episodes <= 0 {
+			stopped = true
+			continue // announced trailing season with no episodes yet
+		}
+		if stopped {
+			return nil // intermediate season missing episode count before a later aired season
 		}
 		counts = append(counts, season.Episodes)
+	}
+	if len(counts) == 0 {
+		return nil
 	}
 	return counts
 }

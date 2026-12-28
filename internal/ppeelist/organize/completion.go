@@ -3,6 +3,7 @@ package organize
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -15,21 +16,59 @@ type EpisodeKey struct {
 
 func (e EpisodeKey) Key() string { return fmt.Sprintf("%d/S%02dE%02d", e.ID, e.Season, e.Episode) }
 
+const maxFailedCandidates = 16
+
 type FillJob struct {
 	EpisodeKey
-	Reason   string           `json:"reason,omitempty"`
-	State    string           `json:"state"`
-	Source   string           `json:"source,omitempty"`
-	Next     int64            `json:"next,omitempty"`
-	Attempts int              `json:"attempts,omitempty"`
-	Started  int64            `json:"started,omitempty"`
-	Stage    string           `json:"stage,omitempty"`
-	Target   string           `json:"target,omitempty"`
-	LastTry  int64            `json:"last_try,omitempty"`
-	Sidecars map[string]int64 `json:"sidecars,omitempty"`
-	File     string           `json:"file,omitempty"`
-	Size     int64            `json:"size,omitempty"`
-	Queued   int64            `json:"queued,omitempty"`
+	Reason    string           `json:"reason,omitempty"`
+	State     string           `json:"state"`
+	Source    string           `json:"source,omitempty"`
+	Candidate string           `json:"candidate,omitempty"`
+	Failed    []string         `json:"failed,omitempty"`
+	Next      int64            `json:"next,omitempty"`
+	Attempts  int              `json:"attempts,omitempty"`
+	Started   int64            `json:"started,omitempty"`
+	Stage     string           `json:"stage,omitempty"`
+	Target    string           `json:"target,omitempty"`
+	LastTry   int64            `json:"last_try,omitempty"`
+	Sidecars  map[string]int64 `json:"sidecars,omitempty"`
+	File      string           `json:"file,omitempty"`
+	Size      int64            `json:"size,omitempty"`
+	Queued    int64            `json:"queued,omitempty"`
+}
+
+// NoteFailed records an opaque candidate token ("btih:<hash>" or "115:<code>").
+// Raw URLs, queries, and credentials are rejected.
+func (j *FillJob) NoteFailed(tok string) {
+	tok = strings.ToLower(strings.TrimSpace(tok))
+	if tok == "" || strings.Contains(tok, "://") || strings.ContainsAny(tok, "?&# ") {
+		return
+	}
+	if !strings.HasPrefix(tok, "btih:") && !strings.HasPrefix(tok, "115:") {
+		return
+	}
+	for _, existing := range j.Failed {
+		if existing == tok {
+			return
+		}
+	}
+	j.Failed = append(j.Failed, tok)
+	if len(j.Failed) > maxFailedCandidates {
+		j.Failed = append([]string(nil), j.Failed[len(j.Failed)-maxFailedCandidates:]...)
+	}
+}
+
+func (j FillJob) HasFailed(tok string) bool {
+	tok = strings.ToLower(strings.TrimSpace(tok))
+	if tok == "" {
+		return false
+	}
+	for _, existing := range j.Failed {
+		if existing == tok {
+			return true
+		}
+	}
+	return false
 }
 
 const (
@@ -71,7 +110,7 @@ func (c *Completion) Sync(missing []EpisodeKey, now time.Time) {
 		}
 	}
 	for k, j := range c.Jobs {
-		if !live[k] && (j.State == Waiting || j.State == Searching) || j.State == Verified && now.Unix()-j.Started > 7*86400 {
+		if !live[k] && (j.State == Waiting || j.State == Searching || (j.State == Review && j.Stage == "")) || j.State == Verified && now.Unix()-j.Started > 7*86400 {
 			delete(c.Jobs, k)
 		}
 	}
@@ -84,7 +123,7 @@ func (c Completion) Due(now time.Time) []FillJob {
 	last := map[int]int64{}
 	for _, j := range c.Jobs {
 		last[j.ID] = max(last[j.ID], j.LastTry)
-		if j.State == Downloading || j.State == Moving || j.State == Organizing || j.State == Review {
+		if j.State == Downloading || j.State == Moving || j.State == Organizing {
 			busy[j.ID] = true
 		}
 	}
@@ -124,6 +163,8 @@ func (c *Completion) Retry(j FillJob, now time.Time) {
 	j.Attempts++
 	j.Next = now.Add(15 * time.Minute * time.Duration(1<<min(j.Attempts-1, 6))).Unix()
 	j.State = Waiting
+	j.Source = ""
+	j.Candidate = ""
 	j.Stage = ""
 	j.File = ""
 	j.Target = ""

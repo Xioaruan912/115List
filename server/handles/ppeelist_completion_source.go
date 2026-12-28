@@ -14,7 +14,44 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/organize"
+	"github.com/OpenListTeam/tache"
 )
+
+func extractBTIHToken(rawURL string) string {
+	low := strings.ToLower(rawURL)
+	idx := strings.Index(low, "xt=urn:btih:")
+	if idx < 0 {
+		return ""
+	}
+	rest := low[idx+len("xt=urn:btih:"):]
+	end := 0
+	for end < len(rest) && end < 40 {
+		c := rest[end]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') {
+			end++
+			continue
+		}
+		break
+	}
+	if end < 32 {
+		return ""
+	}
+	return rest[:end]
+}
+
+func fillCandidateKey(kind, rawURL string) string {
+	switch kind {
+	case "magnet":
+		if h := extractBTIHToken(rawURL); h != "" {
+			return "btih:" + h
+		}
+	case "115":
+		if code, _, ok := parseShareLink(rawURL); ok {
+			return "115:" + strings.ToLower(code)
+		}
+	}
+	return ""
+}
 
 func fillCandidates(p ppeelist.Poster, j organize.FillJob, hits []ppeelist.ResourceHit, local []string, filter string) []ppeelist.ResourceHit {
 	affinity := ppeelist.ReleaseAffinity(local)
@@ -22,6 +59,10 @@ func fillCandidates(p ppeelist.Poster, j organize.FillJob, hits []ppeelist.Resou
 	seen := map[string]bool{}
 	for _, h := range hits {
 		if h.URL == "" || seen[h.URL] || !followFilterMatches(h.Title, filter) {
+			continue
+		}
+		tok := fillCandidateKey(h.Kind, h.URL)
+		if tok != "" && j.HasFailed(tok) {
 			continue
 		}
 		switch h.Kind {
@@ -79,11 +120,11 @@ func shareEpisode(snap *_115.ShareSnapshot, p ppeelist.Poster, j organize.FillJo
 	}
 	return ids
 }
-func chooseFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, pan *_115.Pan115, local []string, filter string) (string, fillSubmit) {
+func chooseFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, pan *_115.Pan115, local []string, filter string) (string, string, fillSubmit) {
 	query := p.Title
 	alt := p.Original
+	suffix := fmt.Sprintf(" S%02dE%02d", j.Season, j.Episode)
 	if j.Attempts%2 == 1 {
-		suffix := fmt.Sprintf(" S%02dE%02d", j.Season, j.Episode)
 		query += suffix
 		if alt != "" {
 			alt += suffix
@@ -91,21 +132,35 @@ func chooseFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, pan 
 	}
 	res, err := resourceSites().SearchWithAlt(ctx, query, alt)
 	if err != nil {
-		return "unavailable", nil
+		return "unavailable", "", nil
+	}
+	cands := fillCandidates(p, j, res.Items, local, filter)
+	// On the first attempt, if bare title yields zero eligible candidates, fall back once to SxxEyy.
+	if len(cands) == 0 && j.Attempts%2 == 0 && ctx.Err() == nil {
+		q2 := p.Title + suffix
+		alt2 := ""
+		if p.Original != "" {
+			alt2 = p.Original + suffix
+		}
+		if res2, err2 := resourceSites().SearchWithAlt(ctx, q2, alt2); err2 == nil {
+			res = res2
+			cands = fillCandidates(p, j, res2.Items, local, filter)
+		}
 	}
 	affinity := ppeelist.ReleaseAffinity(local)
 	tried := 0
-	for _, h := range fillCandidates(p, j, res.Items, local, filter) {
+	for _, h := range cands {
+		tok := fillCandidateKey(h.Kind, h.URL)
 		if h.Kind == "magnet" {
 			if tool.DownloadTaskManager == nil {
 				continue
 			}
-			return "magnet", func(ctx context.Context, stage string) error {
+			return "magnet", tok, func(ctx context.Context, stage string) error {
 				_, err := tool.AddURL(ctx, &tool.AddURLArgs{URL: h.URL, DstDirPath: stage, Tool: "115 Cloud"})
 				return err
 			}
 		}
-		if tried >= 3 || j.Source == "115" {
+		if tried >= 3 {
 			continue
 		}
 		tried++
@@ -142,7 +197,7 @@ func chooseFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, pan 
 				continue
 			}
 		}
-		return "115", func(ctx context.Context, stage string) error {
+		return "115", tok, func(ctx context.Context, stage string) error {
 			storage, actual, err := op.GetStorageAndActualPath(stage)
 			if err != nil || storage != pan {
 				return errUncertain
@@ -154,12 +209,99 @@ func chooseFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, pan 
 	if len(res.Items) == 0 {
 		for _, status := range res.Sources {
 			if status.Error != "" {
-				return "unavailable", nil
+				return "unavailable", "", nil
 			}
 		}
-		return "notfound", nil
+		return "notfound", "", nil
 	}
-	return "mismatch", nil
+	return "mismatch", "", nil
+}
+
+func stageGoneOrEmpty(ctx context.Context, stage string) bool {
+	if stage == "" {
+		return true
+	}
+	obj, err := optionalOrganizeObj(ctx, stage)
+	if err != nil {
+		return false
+	}
+	if obj == nil {
+		return true
+	}
+	return removeEmptyOrganizeDir(ctx, stage) == nil
+}
+
+func failedStageDownload(stage string) string {
+	if tool.DownloadTaskManager == nil || stage == "" {
+		return ""
+	}
+	target := path.Clean(stage)
+	hasActive := false
+	failedTok := ""
+	for _, t := range tool.DownloadTaskManager.GetAll() {
+		if path.Clean(t.DstDirPath) != target {
+			continue
+		}
+		s := t.GetState()
+		if s == tache.StateFailed || s == tache.StateCanceled {
+			if tok := fillCandidateKey("magnet", t.Url); tok != "" {
+				failedTok = tok
+			} else if failedTok == "" {
+				failedTok = "failed"
+			}
+		} else if s != tache.StateSucceeded {
+			hasActive = true
+		}
+	}
+	if hasActive {
+		return ""
+	}
+	return failedTok
+}
+
+func reconcileReviewFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob) error {
+	if !acquisitionMu.TryLock() {
+		return nil
+	}
+	defer acquisitionMu.Unlock()
+	if !fillActive(j.ID) {
+		return nil
+	}
+	root := path.Join(p.Dir, p.Name)
+	if !fillSafe(root) || busyUnder(downloadingInto(), root) {
+		return nil
+	}
+	release, ok := acquireOrganize([]string{root}, "", false)
+	if !ok {
+		return nil
+	}
+	defer release()
+	deferLater := func() error {
+		j.Next = time.Now().Add(30 * time.Minute).Unix()
+		return saveFill(j)
+	}
+	l, err := locateFill(ctx, p, j)
+	if err != nil {
+		return deferLater()
+	}
+	validStage := j.Stage == "" || (path.Dir(j.Stage) == root && strings.HasPrefix(path.Base(j.Stage), ".ppeelist-fill-") && !isPrivateOrLockedRealPath(j.Stage))
+	if validStage && organizeStore().FillAllowed(root, l.dir) {
+		if l.have && stageGoneOrEmpty(ctx, j.Stage) {
+			return verifyFill(j)
+		}
+		if !l.have && j.Stage != "" {
+			if file, size, subs, sErr := stagedVideo(ctx, p, j); sErr == nil && file != "" && size > 0 {
+				j.State = organize.Downloading
+				j.Started = time.Now().Unix()
+				j.File = file
+				j.Size = size
+				j.Sidecars = subs
+				j.Next = time.Now().Add(time.Minute).Unix()
+				return saveFill(j)
+			}
+		}
+	}
+	return deferLater()
 }
 
 func processFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, start bool) error {
@@ -228,9 +370,10 @@ func processFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, sta
 	}
 	search, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
-	source, submit := chooseFill(search, p, j, pan, l.local, filter)
+	source, candidate, submit := chooseFill(search, p, j, pan, l.local, filter)
 	if submit == nil || ctx.Err() != nil {
 		j.Source = ""
+		j.Candidate = ""
 		if submit != nil {
 			source = "unavailable"
 		}
@@ -247,6 +390,7 @@ func processFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, sta
 		return verifyFill(j)
 	}
 	j.Source = source
+	j.Candidate = candidate
 	j.Stage = path.Join(root, fmt.Sprintf(".ppeelist-fill-%d-%d-%d-%d", j.ID, j.Season, j.Episode, time.Now().UnixNano()))
 	if isPrivateOrLockedRealPath(j.Stage) || organizeWritable(ctx, j.Stage) != nil || requireVacant(ctx, j.Stage) != nil {
 		return retryFill(j, "stage")
@@ -270,7 +414,8 @@ func processFill(ctx context.Context, p ppeelist.Poster, j organize.FillJob, sta
 	}
 	// Unknown submission outcomes are reconciled in the stage. Do not also start a magnet.
 	if err := submit(ctx, j.Stage); err != nil {
-		if source == "magnet" && removeEmptyOrganizeDir(ctx, j.Stage) == nil {
+		if removeEmptyOrganizeDir(ctx, j.Stage) == nil {
+			j.NoteFailed(candidate)
 			return retryFill(j, "submit")
 		}
 	}

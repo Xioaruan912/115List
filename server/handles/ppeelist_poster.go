@@ -12,9 +12,12 @@ import (
 	"strings"
 
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
+	"github.com/OpenListTeam/OpenList/v4/internal/errs"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
+	pkgerrors "github.com/pkg/errors"
 )
 
 // Posters for films and series, from TMDB (see internal/tgvio/tmdb.go).
@@ -231,6 +234,10 @@ func PpeelistPosterSet(c *gin.Context) {
 	}
 	// The folder it is in, as the user sees it: recorded with the choice (片库 lists it by it).
 	user := currentUser(c)
+	if user == nil || user.IsGuest() || user.Disabled || isSubProfileRequest(c) || (!user.IsAdmin() && !user.CanWriteContent() && !user.CanRename()) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return
+	}
 	dir := ""
 	if req.Dir != "" {
 		real, err := user.JoinPath(req.Dir)
@@ -246,8 +253,15 @@ func PpeelistPosterSet(c *gin.Context) {
 			return
 		}
 	}
-	if adultStore().Covers(dir) {
+	if adultStore().Covers(dir) || shortsStore().Covers(dir) || isPrivateOrLockedRealPath(dir) {
 		common.ErrorStrResp(c, "该目录不属于普通影视库", 403)
+		return
+	}
+	if meta, err := op.GetNearestMeta(dir); err != nil && !errors.Is(pkgerrors.Cause(err), errs.MetaNotFound) {
+		common.ErrorResp(c, err, 500)
+		return
+	} else if !webCanAccess(user, meta, dir, "") || !common.CanWrite(user, meta, dir) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}
 	if req.None {
@@ -268,6 +282,11 @@ func PpeelistPosterSet(c *gin.Context) {
 		posters().ApplySeason(c.Request.Context(), p, req.Season)
 	}
 	posters().Set(req.Name, dir, p)
+	target := stdpath.Join(dir, req.Name)
+	forgetAutoTries(target)
+	if organizeStore().ClearFailureForRetry(target) {
+		KickAutoOrganize()
+	}
 	common.SuccessResp(c, gin.H{"item": toPosterOut(p)})
 }
 

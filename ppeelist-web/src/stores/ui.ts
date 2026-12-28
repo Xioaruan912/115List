@@ -164,3 +164,21 @@ export function rectOf(element: Element | null | undefined): Rect | null {
   const { x, y, width, height } = element.getBoundingClientRect();
   return { x, y, width, height };
 }
+
+// Close overlays whenever account or active profile changes or locks.
+let prevOverlayActor = "";
+function syncOverlayActor() {
+  const me = useSession.getState().me;
+  const p = useProfiles.getState();
+  const next = `${me?.id ?? 0}:${p.activeId}:${p.activeLocked}`;
+  if (prevOverlayActor && prevOverlayActor !== next) {
+    useUi.setState(s =>
+      s.dialog || s.menu || s.palette || s.tasks || s.uploads || s.transferTaskTarget
+        ? { dialog: null, menu: null, palette: false, tasks: false, uploads: false, transferTaskTarget: null }
+        : s,
+    );
+  }
+  prevOverlayActor = next;
+}
+useSession.subscribe(syncOverlayActor);
+useProfiles.subscribe(syncOverlayActor);

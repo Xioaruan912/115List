@@ -152,7 +152,7 @@ func PpeelistRenameJournal(c *gin.Context) {
 	list := []out{}
 	for i := len(journal) - 1; i >= 0; i-- {
 		b := journal[i]
-		if b.User != user.ID || len(b.Ops) == 0 {
+		if b.User != user.ID || len(b.Ops) == 0 || isPrivateOrLockedRealPath(b.Root) || !canReadOrganizeDir(user, b.Root) {
 			continue
 		}
 		root, ok := user.ShowPath(b.Root)
@@ -177,7 +177,7 @@ func PpeelistRenameUndo(c *gin.Context) {
 		return
 	}
 	user := c.Request.Context().Value(conf.UserKey).(*model.User)
-	if !user.CanRename() || !user.CanMove() {
+	if user == nil || user.IsGuest() || user.Disabled || isSubProfileRequest(c) || (!user.IsAdmin() && (!user.CanRename() || !user.CanMove())) {
 		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}
@@ -207,14 +207,24 @@ func PpeelistRenameUndo(c *gin.Context) {
 	}
 	paths := make([]string, 0, total)
 	for _, op := range b.Ops {
-		if !user.Sees(op.Dir) {
+		if !user.Sees(op.Dir) || isPrivateOrLockedRealPath(op.Dir) || !canReadOrganizeDir(user, op.Dir) {
+			journalMu.Unlock()
+			common.ErrorResp(c, errs.PermissionDenied, 403)
+			return
+		}
+		if (op.Op == "unwrap" || op.Op == "up") && !user.IsAdmin() && !user.CanWriteContent() {
 			journalMu.Unlock()
 			common.ErrorResp(c, errs.PermissionDenied, 403)
 			return
 		}
 		paths = append(paths, op.Dir)
+		if op.Into != "" && isPrivateOrLockedRealPath(op.Into) {
+			journalMu.Unlock()
+			common.ErrorResp(c, errs.PermissionDenied, 403)
+			return
+		}
 		if op.Op == "bundle" {
-			if !user.IsAdmin() || !user.Sees(op.Into) || isPrivateOrLockedRealPath(op.Into) || isPrivateOrLockedRealPath(op.Dir) {
+			if !user.IsAdmin() || !user.Sees(op.Into) || !canReadOrganizeDir(user, op.Into) {
 				journalMu.Unlock()
 				common.ErrorResp(c, errs.PermissionDenied, 403)
 				return
@@ -537,5 +547,10 @@ func followPaths() {
 		}
 		journalMu.Unlock()
 		moveAutoNotes(oldPath, newPath)
+		follows().moved(oldPath, newPath)
+	})
+	ppeelist.OnPathRemoved(func(p string) {
+		forgetNotes(p)
+		organizeStore().ForgetPath(p)
 	})
 }

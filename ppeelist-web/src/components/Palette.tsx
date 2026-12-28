@@ -264,7 +264,7 @@ function PaletteBody({ path }: { path: string }) {
         { id: "upload", label: "上传文件", icon: <UploadSimpleIcon size={16} />, run: () => { close(); pickFiles(files => useUploads.getState().add(path, files)); } },
       ] : []),
       ...(can(me, Perm.Offline) ? [{ id: "offline", label: "离线下载", icon: <CloudArrowDownIcon size={16} />, run: () => useUi.getState().openDialog({ kind: "offline", dir: path }) }] : []),
-      ...(writable && /115/.test(list.data?.provider ?? "") ? [{ id: "share115", label: "转存 115 分享", icon: <LinkIcon size={16} />, run: () => useUi.getState().openDialog({ kind: "share115", dir: path }) }] : []),
+      ...(writable && !profileId && /115/.test(list.data?.provider ?? "") ? [{ id: "share115", label: "转存 115 分享", icon: <LinkIcon size={16} />, run: () => useUi.getState().openDialog({ kind: "share115", dir: path }) }] : []),
       ...(path !== "/" ? [{
         id: "pin-dir",
         label: pinned.includes(path) ? "取消置顶当前目录" : "置顶当前目录",

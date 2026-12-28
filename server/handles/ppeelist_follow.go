@@ -3,6 +3,7 @@ package handles
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/OpenListTeam/tache"
 	"github.com/gin-gonic/gin"
+	pkgerrors "github.com/pkg/errors"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -80,8 +82,61 @@ func (s *followStore) saveLocked() {
 	followDiskMu.Lock()
 	defer followDiskMu.Unlock()
 	if raw, err := json.Marshal(s.items); err == nil {
-		_ = os.WriteFile(s.path, raw, 0o600)
+		tmp := s.path + ".tmp"
+		if err := os.WriteFile(tmp, raw, 0o600); err == nil {
+			_ = os.Rename(tmp, s.path)
+		}
 	}
+}
+
+func (s *followStore) moved(oldPath, newPath string) {
+	if oldPath == "" || newPath == "" || oldPath == newPath {
+		return
+	}
+	oldPath, newPath = stdpath.Clean(oldPath), stdpath.Clean(newPath)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := false
+	for i := range s.items {
+		p := stdpath.Clean(s.items[i].Path)
+		if p == oldPath || strings.HasPrefix(p, oldPath+"/") {
+			s.items[i].Path = newPath + strings.TrimPrefix(p, oldPath)
+			changed = true
+		}
+	}
+	if changed {
+		s.saveLocked()
+	}
+}
+
+func requireFollowPerm(c *gin.Context, write bool) (*model.User, bool) {
+	user, _ := c.Request.Context().Value(conf.UserKey).(*model.User)
+	if user == nil || user.IsGuest() || user.Disabled || isSubProfileRequest(c) {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return nil, false
+	}
+	if write && !user.IsAdmin() && !user.CanWriteContent() && !user.CanAddOfflineDownloadTasks() {
+		common.ErrorResp(c, errs.PermissionDenied, 403)
+		return nil, false
+	}
+	return user, true
+}
+
+func canAccessFollowPath(user *model.User, real string, write bool) bool {
+	if real == "" || real == "/" || isPrivateOrLockedRealPath(real) || adultStore().Covers(real) || shortsStore().Covers(real) {
+		return false
+	}
+	meta, err := op.GetNearestMeta(real)
+	if err != nil && !errors.Is(pkgerrors.Cause(err), errs.MetaNotFound) {
+		return false
+	}
+	if !webCanAccess(user, meta, real, "") {
+		return false
+	}
+	if write && !common.CanWrite(user, meta, real) {
+		return false
+	}
+	return true
 }
 
 func (s *followStore) find(path string) int {
@@ -115,11 +170,17 @@ func (s *followStore) list() []followEntry {
 	return out
 }
 
-// PpeelistFollowList: GET /api/tgvio/follow — the seasons followed.
+// PpeelistFollowList: GET /api/ppeelist/follow - the seasons followed.
 func PpeelistFollowList(c *gin.Context) {
-	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	user, ok := requireFollowPerm(c, false)
+	if !ok {
+		return
+	}
 	out := []followEntry{}
 	for _, it := range follows().list() {
+		if !canAccessFollowPath(user, it.Path, false) {
+			continue
+		}
 		if shown, ok := user.ShowPath(it.Path); ok {
 			it.Path = shown
 			out = append(out, it)
@@ -132,16 +193,19 @@ type followReq struct {
 	Path string `json:"path"`
 }
 
-// PpeelistFollowAdd: POST /api/tgvio/follow {path} — follow that season.
+// PpeelistFollowAdd: POST /api/ppeelist/follow {path} - follow that season.
 func PpeelistFollowAdd(c *gin.Context) {
 	var req followReq
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Path) == "" {
 		common.ErrorStrResp(c, "path is required", 400)
 		return
 	}
-	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	user, ok := requireFollowPerm(c, true)
+	if !ok {
+		return
+	}
 	real, err := user.JoinPath(req.Path)
-	if err != nil || real == "/" {
+	if err != nil || real == "/" || !canAccessFollowPath(user, real, true) {
 		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}
@@ -176,16 +240,19 @@ type followUpdateReq struct {
 	Filter *string `json:"filter"`
 }
 
-// PpeelistFollowUpdate: POST /api/tgvio/follow/update {path, query?, filter?}
+// PpeelistFollowUpdate: POST /api/ppeelist/follow/update {path, query?, filter?}
 func PpeelistFollowUpdate(c *gin.Context) {
 	var req followUpdateReq
 	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Path) == "" {
 		common.ErrorStrResp(c, "path is required", 400)
 		return
 	}
-	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	user, ok := requireFollowPerm(c, true)
+	if !ok {
+		return
+	}
 	real, err := user.JoinPath(req.Path)
-	if err != nil {
+	if err != nil || !canAccessFollowPath(user, real, true) {
 		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}
@@ -216,16 +283,19 @@ func PpeelistFollowUpdate(c *gin.Context) {
 	common.SuccessResp(c, gin.H{"item": entry})
 }
 
-// PpeelistFollowRemove: POST /api/tgvio/follow/remove {path}
+// PpeelistFollowRemove: POST /api/ppeelist/follow/remove {path}
 func PpeelistFollowRemove(c *gin.Context) {
 	var req followReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ErrorStrResp(c, "path is required", 400)
 		return
 	}
-	user := c.Request.Context().Value(conf.UserKey).(*model.User)
+	user, ok := requireFollowPerm(c, true)
+	if !ok {
+		return
+	}
 	real, err := user.JoinPath(req.Path)
-	if err != nil {
+	if err != nil || !canAccessFollowPath(user, real, false) {
 		common.ErrorResp(c, errs.PermissionDenied, 403)
 		return
 	}
@@ -239,8 +309,11 @@ func PpeelistFollowRemove(c *gin.Context) {
 	common.SuccessResp(c)
 }
 
-// PpeelistFollowCheck: POST /api/tgvio/follow/check — look now.
+// PpeelistFollowCheck: POST /api/ppeelist/follow/check - look now.
 func PpeelistFollowCheck(c *gin.Context) {
+	if _, ok := requireFollowPerm(c, true); !ok {
+		return
+	}
 	parts, err := checkFollows(c.Request.Context(), true)
 	if err != nil {
 		common.ErrorResp(c, err, 500)
@@ -522,26 +595,54 @@ func receiveFollow115(ctx context.Context, seasonDir, link string, wantSeason, w
 	if !ok {
 		return false
 	}
-	snap, err := pan.ShareSnap(ctx, code, pass, "")
-	if err != nil || len(snap.Items) == 0 {
+	snap, pass, err := shareSnapWithCaseFallback(ctx, pan, code, pass, "")
+	if err != nil || snap == nil || len(snap.Items) == 0 {
 		return false
 	}
-	var matchedIDs []string
-	var videoIDs []string
-	for _, item := range snap.Items {
-		if item.IsDir || !ppeelist.IsVideo(item.Name) {
-			continue
+	pickShareItems := func(cur *_115.ShareSnapshot) []string {
+		var matchedIDs []string
+		var videoIDs []string
+		for _, item := range cur.Items {
+			if item.IsDir || !ppeelist.IsVideo(item.Name) {
+				continue
+			}
+			videoIDs = append(videoIDs, item.ID)
+			s, e := episodeFromTitle(item.Name, wantSeason, counts)
+			if e == wantEp && (wantSeason == 0 || s == wantSeason) {
+				matchedIDs = append(matchedIDs, item.ID)
+			}
 		}
-		videoIDs = append(videoIDs, item.ID)
-		s, e := episodeFromTitle(item.Name, wantSeason, counts)
-		if e == wantEp && (wantSeason == 0 || s == wantSeason) {
-			matchedIDs = append(matchedIDs, item.ID)
+		if len(matchedIDs) > 0 {
+			return matchedIDs
 		}
+		if len(videoIDs) == 1 && len(cur.Items) <= 3 {
+			return videoIDs
+		}
+		return nil
 	}
-	ids := matchedIDs
-	// Single-video share whose share title already matched the episode.
-	if len(ids) == 0 && len(videoIDs) == 1 && len(snap.Items) <= 3 {
-		ids = videoIDs
+	ids := pickShareItems(snap)
+	if len(ids) == 0 {
+		child := ""
+		for _, item := range snap.Items {
+			if !item.IsDir || !organize.SafeTarget(item.Name) {
+				continue
+			}
+			if len(snap.Items) == 1 || ppeelist.SeasonOf(item.Name) == wantSeason {
+				if child != "" {
+					child = ""
+					break
+				}
+				child = item.ID
+			}
+		}
+		if child != "" {
+			if sub, sErr := pan.ShareSnap(ctx, code, pass, child); sErr == nil && sub != nil {
+				if subIDs := pickShareItems(sub); len(subIDs) > 0 {
+					snap = sub
+					ids = subIDs
+				}
+			}
+		}
 	}
 	if len(ids) == 0 {
 		return false
@@ -555,31 +656,59 @@ func receiveFollow115(ctx context.Context, seasonDir, link string, wantSeason, w
 	return true
 }
 
-func scanExistingEpisodes(ctx context.Context, dir string, wantSeason int, counts map[int]int) map[[2]int]bool {
+func recordExistingEpisode(have map[[2]int]bool, name string, wantSeason int, counts map[int]int) {
+	if m := episodeInName.FindStringSubmatch(name); m != nil {
+		season, _ := strconv.Atoi(m[1])
+		ep, _ := strconv.Atoi(m[2])
+		have[[2]int{season, ep}] = true
+		return
+	}
+	if s, ep := episodeFromTitle(name, wantSeason, counts); ep > 0 {
+		have[[2]int{s, ep}] = true
+	}
+}
+
+func scanExistingEpisodes(ctx context.Context, dir string, wantSeason int, counts map[int]int) (map[[2]int]bool, error) {
 	have := map[[2]int]bool{}
 	objs, err := fs.List(ctx, dir, &fs.ListArgs{Refresh: true})
 	if err != nil {
-		return have
+		return nil, err
 	}
 	for _, o := range objs {
+		name := o.GetName()
 		if o.IsDir() {
+			if ppeelist.IsInternalName(name) || ppeelist.SkipDir(name) {
+				continue
+			}
+			// Check the folder name and passively cached 1-level child entries without extra drive lists.
+			recordExistingEpisode(have, name, wantSeason, counts)
+			for _, child := range names().Entries(stdpath.Join(dir, name)) {
+				if !child.Dir && ppeelist.IsVideo(child.Name) {
+					recordExistingEpisode(have, child.Name, wantSeason, counts)
+				}
+			}
 			continue
 		}
-		name := o.GetName()
 		if !ppeelist.IsVideo(name) {
 			continue
 		}
-		if m := episodeInName.FindStringSubmatch(name); m != nil {
-			season, _ := strconv.Atoi(m[1])
-			ep, _ := strconv.Atoi(m[2])
-			have[[2]int{season, ep}] = true
-			continue
-		}
-		if s, ep := episodeFromTitle(name, wantSeason, counts); ep > 0 {
-			have[[2]int{s, ep}] = true
+		recordExistingEpisode(have, name, wantSeason, counts)
+	}
+	if tool.DownloadTaskManager != nil {
+		target := stdpath.Clean(dir)
+		for _, t := range tool.DownloadTaskManager.GetAll() {
+			st := t.GetState()
+			if st == tache.StateSucceeded || st == tache.StateFailed || st == tache.StateCanceled {
+				continue
+			}
+			dst := stdpath.Clean(t.DstDirPath)
+			if dst == target || strings.HasPrefix(dst, target+"/") {
+				recordExistingEpisode(have, t.GetName(), wantSeason, counts)
+				recordExistingEpisode(have, t.Url, wantSeason, counts)
+			}
 		}
 	}
-	return have
+	return have, nil
 }
 
 // checkFollows: for every followed season, checks the built-in multi-source engine
@@ -619,7 +748,12 @@ func checkFollows(ctx context.Context, force bool) ([]string, error) {
 		it.LastError = ""
 		addedThisSeason := []string{}
 		counts := seasonCounts(ctx, it.TMDb)
-		have := scanExistingEpisodes(ctx, it.Path, it.Season, counts)
+		have, scanErr := scanExistingEpisodes(ctx, it.Path, it.Season, counts)
+		if scanErr != nil {
+			it.LastError = "读取季目录失败：" + scanErr.Error()
+			log.Warnf("ppeelist follow scan %s: %v", it.Title, scanErr)
+			continue
+		}
 
 		useMulti := it.Site == followSiteMulti || it.Site == "" || it.SeedTitle == ""
 		if !useMulti {
