@@ -172,31 +172,57 @@ func (d *Pan115) addOfflineTasks(ctx context.Context, uris []string, dirID strin
 		if err != nil {
 			return nil, err
 		}
-		// When 115 reports 10008 (task already exists), inspect OfflineList:
-		// if a finished/failed stale queue record from an older destination is blocking
-		// re-submission into the new staging dirID, drop the queue record (deleteFiles=false)
-		// and resubmit once so 115 materializes the files into dirID.
 		if answer.isTaskExists() {
-			if tasks, lErr := d.OfflineList(ctx); lErr == nil {
-				for _, t := range tasks {
-					if !strings.EqualFold(t.InfoHash, hash) {
-						continue
-					}
-					hash = t.InfoHash
-					if t.IsDone() || t.IsFailed() {
-						if d.DeleteOfflineTasks(ctx, []string{t.InfoHash}, false) == nil {
-							if retryAns, rErr := d.postOfflineTaskURL(ctx, space, uri, dirID); rErr == nil {
-								if retryHash, hErr := offlineHash(retryAns, uri); hErr == nil {
-									hash = retryHash
-								}
-							}
-						}
-					}
-					break
-				}
+			hash, err = d.resolveOfflineDuplicate(ctx, space, uri, dirID, hash)
+			if err != nil {
+				return nil, err
 			}
 		}
 		hashes = append(hashes, hash)
 	}
 	return hashes, nil
+}
+
+// Only a confirmed failed task or a completed task at a different destination
+// can be replaced. A removed queue entry is never proof of a successful retry.
+func (d *Pan115) resolveOfflineDuplicate(ctx context.Context, space offlineSpace, uri, dirID, hash string) (string, error) {
+	if err := d.WaitLimit(ctx); err != nil {
+		return "", err
+	}
+	tasks, err := d.OfflineList(ctx)
+	if err != nil {
+		return "", fmt.Errorf("115 offline: verify duplicate: %w", err)
+	}
+	for _, task := range tasks {
+		if task == nil || !strings.EqualFold(task.InfoHash, hash) {
+			continue
+		}
+		if task.IsDone() {
+			if task.DirId == "" || dirID == "" {
+				return "", fmt.Errorf("115 offline: cannot verify completed task destination")
+			}
+			if task.DirId == dirID {
+				return task.InfoHash, nil
+			}
+		} else if task.IsTodo() || task.IsRunning() {
+			return task.InfoHash, nil
+		} else if !task.IsFailed() {
+			return "", fmt.Errorf("115 offline: unexpected duplicate status %d", task.Status)
+		}
+		if err := d.WaitLimit(ctx); err != nil {
+			return "", err
+		}
+		if err := d.DeleteOfflineTasks(ctx, []string{task.InfoHash}, false); err != nil {
+			return "", fmt.Errorf("115 offline: remove stale queue entry: %w", err)
+		}
+		retry, err := d.postOfflineTaskURL(ctx, space, uri, dirID)
+		if err != nil {
+			return "", fmt.Errorf("115 offline: retry: %w", err)
+		}
+		if retry.isTaskExists() {
+			return "", fmt.Errorf("115 offline: duplicate persists after retry")
+		}
+		return offlineHash(retry)
+	}
+	return "", fmt.Errorf("115 offline: duplicate not found in task list")
 }

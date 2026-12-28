@@ -392,3 +392,24 @@ describe("Device × Space workspace isolation", () => {
     expect(screen.getByText("左侧竖滑调节亮度")).toBeDefined();
   });
 });
+
+it.each(["pc", "ipad", "phone"] as const)("hides paused play during a seek and restores it afterwards on %s", async device => {
+  stubDevice(device);
+  render(<VideoPlayer path="/series/S01E01.mp4" src={playable} fallback={playable}
+    thumb="" onToggleWebFullscreen={vi.fn()} onDownload={vi.fn()} onCopy={vi.fn()} />);
+  const video = document.querySelector("video")!;
+  await waitFor(() => expect(video.src).toContain(playable));
+  fireEvent.loadedMetadata(video);
+  fireEvent.playing(video);
+  video.pause();
+  fireEvent.pause(video);
+  const orbit = () => document.querySelector(".transport-orbit");
+  const seeking = vi.spyOn(video, "seeking", "get").mockReturnValue(true);
+  await waitFor(() => expect(orbit()).toBeTruthy());
+  fireEvent.seeking(video);
+  expect(screen.getByTestId("buffering-loader")).toBeDefined();
+  await waitFor(() => expect(orbit()).toBeNull());
+  seeking.mockReturnValue(false);
+  fireEvent.seeked(video);
+  await waitFor(() => expect(orbit()).toBeTruthy());
+});

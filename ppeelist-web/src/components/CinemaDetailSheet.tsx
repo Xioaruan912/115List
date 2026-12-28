@@ -1,3 +1,4 @@
+import { beginListWrite, profileListKey } from "../media/services/profileLists";
 import { gsap } from "gsap";
 import { useLite } from "../lib/lite";
 import { CollectionDetail, type CollectionTarget } from "../media/collection/CollectionDetail";
@@ -215,7 +216,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   });
   const [followBusy, setFollowBusy] = useState(false);
   const watchlistQuery = useQuery({
-    queryKey: ["watchlist", me?.id, activeProfileId],
+    queryKey: profileListKey("watchlist", me?.id, activeProfileId),
     queryFn: watchlist.list,
     staleTime: 60_000,
     enabled: isOpen && !isGuest(me),
@@ -376,6 +377,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
     setRadarBusy(true);
     try {
       const nextOn = !radarActive;
+      const applyResult = beginListWrite(client, profileListKey("watchlist", me?.id, activeProfileId));
       const res = await watchlist.setRadar({
         key: radarKey,
         auto_grab: nextOn,
@@ -391,7 +393,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
           cat: item.cat,
         },
       });
-      client.setQueriesData({ queryKey: ["watchlist"] }, res);
+      if (!applyResult(res)) return;
       toast.success(nextOn ? "已订阅 4K 洗版蹲守" : "已取消 4K 洗版蹲守", displayTitle);
     } catch (e) {
       toast.error("操作失败", e);

@@ -1,3 +1,4 @@
+import { beginListWrite, useProfileListKey } from "../media/services/profileLists";
 import { CheckIcon, CopyIcon, FolderPlusIcon, PlusIcon, ShareNetworkIcon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
@@ -21,6 +22,7 @@ export function AddToListSheet({
   onClose: () => void;
 }) {
   const client = useQueryClient();
+  const scopedKey = useProfileListKey("library-lists");
   const [newName, setNewName] = useState("");
   const [busy, setBusy] = useState(false);
   const lastItemRef = useRef<LibraryItem | null>(item);
@@ -37,8 +39,9 @@ export function AddToListSheet({
   const toggle = async (list: LibraryList): Promise<void> => {
     setBusy(true);
     try {
+      const applyResult = beginListWrite(client, scopedKey);
       const res = await libraryExtra.mutateList({ action: "toggle_item", id: list.id, item: itemKey });
-      client.setQueriesData({ queryKey: ["library-lists"] }, { lists: res.lists });
+      if (!applyResult({ lists: res.lists })) return;
       toast.success(res.added ? `已加入「${list.name}」` : `已移出「${list.name}」`, shown.title);
     } catch (e) {
       toast.error("操作失败", e);
@@ -52,8 +55,9 @@ export function AddToListSheet({
     if (!name) return;
     setBusy(true);
     try {
+      const applyResult = beginListWrite(client, scopedKey);
       const res = await libraryExtra.mutateList({ action: "create", name, item: itemKey });
-      client.setQueriesData({ queryKey: ["library-lists"] }, { lists: res.lists });
+      if (!applyResult({ lists: res.lists })) return;
       setNewName("");
       toast.success(`已创建片单「${name}」并加入`, shown.title);
     } catch (e) {

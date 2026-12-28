@@ -1,3 +1,5 @@
+import { useProfiles } from "../stores/profiles";
+import { useSession } from "../stores/session";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -17,7 +19,7 @@ const hits: ResourceHit[] = [
 
 function mount(direct = true) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  client.setQueryData(["watchlist"], { items: [] });
+  client.setQueryData(["watchlist", useSession.getState().me?.id, useProfiles.getState().activeId], { items: [] });
   client.setQueryData(["resources"], { folder: "/电影", sites: [], enabled: true, direct_search: direct });
   render(<QueryClientProvider client={client}><ResourceFinder initialQuery="山海" onClose={vi.fn()} /></QueryClientProvider>);
 }

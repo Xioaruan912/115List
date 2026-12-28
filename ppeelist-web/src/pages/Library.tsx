@@ -1,3 +1,4 @@
+import { beginListWrite, profileListKey } from "../media/services/profileLists";
 import { PosterGrid } from "../components/PosterGrid";
 import { useLibraryChanges } from "../hooks/useLibraryChanges";
 import { LibraryUpdates, useUpdateHistory } from "../components/LibraryUpdates";
@@ -533,7 +534,7 @@ function WatchlistRow({
   const client = useQueryClient();
   const resourceRoot = useResourceRoot();
   const me = useSession(state => state.me);
-  const query = useQuery({ queryKey: ["watchlist", me?.id, activeProfileId], queryFn: watchlist.list, staleTime: 60_000, retry: false });
+  const query = useQuery({ queryKey: profileListKey("watchlist", me?.id, activeProfileId), queryFn: watchlist.list, staleTime: 60_000, retry: false });
   const [checkingRadar, setCheckingRadar] = useState(false);
   const [busyKey, setBusyKey] = useState("");
   const items: WatchlistItem[] = query.data?.items ?? [];
@@ -558,15 +559,17 @@ function WatchlistRow({
 
   const removeOne = async (item: WatchlistItem): Promise<void> => {
     try {
+      const applyResult = beginListWrite(client, profileListKey("watchlist", me?.id, activeProfileId));
       const res = await watchlist.remove(item.key);
-      client.setQueriesData({ queryKey: ["watchlist"] }, res);
+      if (!applyResult(res)) return;
       toast.info("已移出想看清单", item.title);
     } catch (e) { toast.error("操作失败", e); }
   };
   const clearOwned = async (): Promise<void> => {
     try {
+      const applyResult = beginListWrite(client, profileListKey("watchlist", me?.id, activeProfileId));
       const res = await watchlist.clearOwned();
-      client.setQueriesData({ queryKey: ["watchlist"] }, res);
+      if (!applyResult(res)) return;
       toast.success(`已清理 ${ownedCount} 部已入库影片`);
     } catch (e) { toast.error("操作失败", e); }
   };
@@ -577,12 +580,13 @@ function WatchlistRow({
     const currentIdx = item.auto_grab ? order.indexOf(item.target_spec ?? "any") : -1;
     const next = order[(currentIdx + 1) % order.length];
     try {
+      const applyResult = beginListWrite(client, profileListKey("watchlist", me?.id, activeProfileId));
       const res = await watchlist.setRadar({
         key: item.key,
         auto_grab: next !== null,
         target_spec: next ?? undefined,
       });
-      client.setQueriesData({ queryKey: ["watchlist"] }, res);
+      if (!applyResult(res)) return;
       toast.success(next ? `已开启自动蹲守（${RADAR_SPEC_LABELS[next]}）` : "已关闭自动蹲守", item.title);
     } catch (e) {
       toast.error("设置蹲守失败", e);
@@ -594,8 +598,9 @@ function WatchlistRow({
     if (checkingRadar) return;
     setCheckingRadar(true);
     try {
+      const applyResult = beginListWrite(client, profileListKey("watchlist", me?.id, activeProfileId));
       const res = await watchlist.checkNow();
-      client.setQueriesData({ queryKey: ["watchlist"] }, { items: res.items });
+      if (!applyResult({ items: res.items })) return;
       const n = res.grabbed?.length ?? 0;
       if (n > 0) toast.success(`蹲守命中 ${n} 部资源`, res.grabbed!.join("；"));
       else toast.info("巡检完成", "暂未发现符合规格的新资源");
@@ -1090,7 +1095,7 @@ function LibraryContent() {
   const [renamingList, setRenamingList] = useState(false);
   const [renameListValue, setRenameListValue] = useState("");
   const listsQuery = useQuery({
-    queryKey: ["library-lists", userId, activeProfileId],
+    queryKey: profileListKey("library-lists", userId, activeProfileId),
     queryFn: libraryExtra.lists,
     enabled: !isGuest(me),
     staleTime: 60_000,
@@ -1708,8 +1713,9 @@ function LibraryContent() {
                 const name = newListName.trim();
                 if (!name) return;
                 try {
+                  const applyResult = beginListWrite(client, profileListKey("library-lists", userId, activeProfileId));
                   const res = await libraryExtra.mutateList({ action: "create", name });
-                  client.setQueriesData({ queryKey: ["library-lists"] }, { lists: res.lists });
+                  if (!applyResult({ lists: res.lists })) return;
                   if (res.list) setListId(res.list.id);
                   setNewListName("");
                   setCreatingList(false);
@@ -1739,8 +1745,9 @@ function LibraryContent() {
                   const name = renameListValue.trim();
                   if (!name) return;
                   try {
+                    const applyResult = beginListWrite(client, profileListKey("library-lists", userId, activeProfileId));
                     const res = await libraryExtra.mutateList({ action: "rename", id: activeList.id, name });
-                    client.setQueriesData({ queryKey: ["library-lists"] }, { lists: res.lists });
+                    if (!applyResult({ lists: res.lists })) return;
                     setRenamingList(false);
                   } catch (err) { toast.error("改名失败", err); }
                 }}>
@@ -1765,8 +1772,9 @@ function LibraryContent() {
               <button type="button" className="btn btn-ghost h-8 px-2.5 text-[12.5px]" onClick={() => { setRenameListValue(activeList.name); setRenamingList(true); }}>改名</button>
               <button type="button" className="btn btn-ghost h-8 px-2.5 text-[12.5px] text-danger" onClick={async () => {
                 try {
+                  const applyResult = beginListWrite(client, profileListKey("library-lists", userId, activeProfileId));
                   const res = await libraryExtra.mutateList({ action: "delete", id: activeList.id });
-                  client.setQueriesData({ queryKey: ["library-lists"] }, { lists: res.lists });
+                  if (!applyResult({ lists: res.lists })) return;
                   setListId("");
                   toast.info("已删除片单", activeList.name);
                 } catch (err) { toast.error("删除失败", err); }

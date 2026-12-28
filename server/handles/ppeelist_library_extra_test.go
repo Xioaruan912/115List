@@ -63,3 +63,19 @@ func TestLibraryListStoreIsolationAndDedup(t *testing.T) {
 		t.Fatalf("unexpected kid lists: %#v", kidLists)
 	}
 }
+
+func TestLibraryListEmptyItemsSurviveReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lists.json")
+	s := newLibraryListStore(path)
+	s.buckets["1"] = []LibraryList{{ID: "empty", Items: []string{}}, {ID: "legacy"}, {ID: "filled", Items: []string{"movie/1"}}}
+	s.saveLocked()
+	reloaded := newLibraryListStore(path)
+	got := reloaded.list(1, "")
+	if len(got) != 3 || got[0].Items == nil || got[1].Items == nil || len(got[0].Items)+len(got[1].Items) != 0 {
+		t.Fatalf("empty lists must serialize items as []: %#v", got)
+	}
+	got[2].Items[0] = "changed"
+	if reloaded.list(1, "")[2].Items[0] != "movie/1" || len(reloaded.list(1, "child")) != 0 {
+		t.Fatal("list snapshots must remain isolated")
+	}
+}

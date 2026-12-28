@@ -1,3 +1,4 @@
+import { beginListWrite, useProfileListKey } from "../media/services/profileLists";
 import { syncLibrary } from "../lib/librarySync";
 import {
   ArrowSquareOutIcon, ArrowsClockwiseIcon, BookmarkSimpleIcon, BroadcastIcon, CaretDownIcon, CaretLeftIcon, CaretRightIcon, CheckCircleIcon, CheckIcon, ClipboardTextIcon, CloudArrowDownIcon, DownloadSimpleIcon, FileIcon, FolderOpenIcon, FolderSimpleIcon, LightningIcon, MagnetIcon, MagnifyingGlassIcon,
@@ -193,15 +194,17 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   initialQuery?: string; initialItems?: Magnet[]; base?: string; folder?: string; onClose: () => void;
 }) {
   const client = useQueryClient();
+  const scopedKey = useProfileListKey("watchlist");
   const library = useLibraryScope();
   const sites = useQuery({ queryKey: ["resources"], queryFn: resources.list, staleTime: 5 * 60_000 });
-  const watchlistQuery = useQuery({ queryKey: ["watchlist"], queryFn: watchlist.list, staleTime: 60_000, retry: false });
+  const watchlistQuery = useQuery({ queryKey: scopedKey, queryFn: watchlist.list, staleTime: 60_000, retry: false });
   const savedKeys = useMemo(() => new Set((watchlistQuery.data?.items ?? []).map(i => i.key)), [watchlistQuery.data]);
   const radarKeys = useMemo(() => new Set((watchlistQuery.data?.items ?? []).filter(i => i.auto_grab).map(i => i.key)), [watchlistQuery.data]);
   const toggleWatchlist = async (item: Poster, autoGrab = false): Promise<void> => {
     const key = `${item.kind}:${item.id}`;
     const has = savedKeys.has(key);
     try {
+      const applyResult = beginListWrite(client, scopedKey);
       const res = autoGrab
         ? await watchlist.setRadar({
             key,
@@ -230,7 +233,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
               rating: item.rating,
               cat: item.cat,
             });
-      client.setQueryData(["watchlist"], res);
+      if (!applyResult(res)) return;
       if (autoGrab) toast.success(!radarKeys.has(key) ? "已加入想看并开启自动蹲守" : "已关闭自动蹲守", item.title);
       else toast.success(has ? "已移出想看" : "已加入想看清单", item.title);
     } catch (e) {

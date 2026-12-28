@@ -2,13 +2,18 @@ package _115
 
 import (
 	"bytes"
+	"context"
 	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
 	cipher "github.com/SheltonZhu/115driver/pkg/crypto/ec115"
+	driver115 "github.com/SheltonZhu/115driver/pkg/driver"
 )
 
 func TestOfflineHash(t *testing.T) {
@@ -76,4 +81,69 @@ func TestSafeECDHDecryptRejectsPlaintextAndMalformedPayloadsWithoutPanic(t *test
 	}
 	// Note: Encrypt uses client request key while Decrypt uses server response key, so we only verify no panic.
 	_, _ = safeECDHDecrypt(c, 200, enc)
+}
+
+type offlineTransport func(*http.Request) (*http.Response, error)
+
+func (f offlineTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestOfflineDuplicateLifecycle(t *testing.T) {
+	const duplicate = `{"errno":10008,"info_hash":"abc"}`
+	const ok = `{"state":true}`
+	const denied = `{"state":false,"errno":123,"error_msg":"denied"}`
+	for _, tc := range []struct {
+		name, dir string
+		status    int
+		extra     []string
+		want      string
+	}{
+		{"reuse same directory", "target", 2, nil, "abc"},
+		{"keep active", "old", 1, nil, "abc"},
+		{"unknown status", "target", 5, nil, ""},
+		{"missing destination", "", 2, nil, ""},
+		{"reject failed list", "target", 9, nil, ""},
+		{"never delete unknown", "target", 8, nil, ""},
+		{"cleanup denied", "old", 2, []string{denied}, ""},
+		{"retry denied", "old", 2, []string{ok, denied}, ""},
+		{"retry malformed", "old", 2, []string{ok, "invalid"}, ""},
+		{"retry still duplicate", "old", 2, []string{ok, duplicate}, ""},
+		{"retry missing hash", "old", 2, []string{ok, ok}, ""},
+		{"resubmit stale", "old", 2, []string{ok, `{"state":true,"info_hash":"new"}`}, "new"},
+		{"retry failed", "target", -1, []string{ok, `{"state":true,"info_hash":"new"}`}, "new"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := driver115.New()
+			c.UserID = 123
+			list := fmt.Sprintf(`{"state":true,"tasks":[{"info_hash":"abc","status":%d,"wp_path_id":%q}]}`, tc.status, tc.dir)
+			if tc.status == 9 {
+				list = denied
+			}
+			if tc.status == 8 {
+				list = `{"state":true,"tasks":[]}`
+			}
+			responses := append([]string{`{"state":true,"sign":"fixture","time":1}`, duplicate, list}, tc.extra...)
+			calls := 0
+			c.Client.SetTransport(offlineTransport(func(r *http.Request) (*http.Response, error) {
+				if calls >= len(responses) {
+					t.Fatalf("unexpected request %s", r.URL.Query().Get("ac"))
+				}
+				if calls == 3 {
+					if err := r.ParseForm(); err != nil || r.Form.Get("flag") != "0" || r.Form.Get("hash") != "abc" {
+						t.Fatalf("must preserve files: %v", err)
+					}
+				}
+				if calls == 4 && r.FormValue("wp_path_id") != "target" {
+					t.Fatal("retry changed destination")
+				}
+				s := responses[calls]
+				calls++
+				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(s)), Request: r}, nil
+			}))
+			d := &Pan115{client: c}
+			hashes, err := d.addOfflineTasks(context.Background(), []string{"fixture"}, "target")
+			if calls != len(responses) || (tc.want == "" && (err == nil || len(hashes) != 0)) || (tc.want != "" && (err != nil || len(hashes) != 1 || hashes[0] != tc.want)) {
+				t.Fatalf("calls=%d hashes=%v err=%v", calls, hashes, err)
+			}
+		})
+	}
 }

@@ -353,6 +353,18 @@ func newLibraryListStore(path string) *libraryListStore {
 	if raw, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(raw, &s.buckets)
 	}
+	// Older snapshots may contain null. All responses, including mutations,
+	// expose an array so an empty list can be rendered after a reload.
+	if s.buckets == nil {
+		s.buckets = make(map[string][]LibraryList)
+	}
+	for _, lists := range s.buckets {
+		for i := range lists {
+			if lists[i].Items == nil {
+				lists[i].Items = []string{}
+			}
+		}
+	}
 	return s
 }
 
@@ -379,7 +391,7 @@ func (s *libraryListStore) list(uid uint, profileID string) []LibraryList {
 	src := s.buckets[s.bucketKey(uid, profileID)]
 	out := make([]LibraryList, len(src))
 	for i, l := range src {
-		l.Items = append([]string(nil), l.Items...)
+		l.Items = append([]string{}, l.Items...)
 		out[i] = l
 	}
 	return out
