@@ -34,3 +34,4 @@ output/
 
 .VSCodeCounter
 *.syso
+/ppeelist/__pycache__/

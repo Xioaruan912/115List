@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo=$(git rev-parse --show-toplevel)
+python3 -B "$repo/ppeelist/features.py" gate
 exec bash "$repo/ppeelist/check-boundaries.sh"

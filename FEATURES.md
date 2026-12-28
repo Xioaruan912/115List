@@ -58,3 +58,5 @@ python3 ppeelist/features.py check
 分册标题是根路径，二级标题是下级分支。表格的节点编号固定，分支名后每个顿号分隔的动作都是一个可认领叶子。用 `编号/动作` 引用，禁止只写组件名。新增行为先在最接近的分支补叶子，独立职责另分配新编号。不要复用已删除编号。改名、拆分、废弃时在[协作告知](AI-COLLAB.md)约定的日志写明旧路径和去向，保留历史引用。修改文件位置、接口或验收行为时同步更新分册链接。
 
 检查器核对编号、路径、本地文件链接与已纳入 Git 的自研源码。覆盖范围为前端 src、internal/ppeelist、server/handles 以及 ppeelist 命名的 Go 扩展等，排除测试和类型声明。OpenList 通用驱动、依赖、协议和构建工具按职责导航，具体驱动名和操作由任务补充。文件被索引不代表行为测试已通过。测试证据记到任务日志，不在树中写易过期的“已完成”。
+
+提交前用 `python3 -B ppeelist/features.py board` 查同一动作的并行认领与待复查版本，再用 `python3 -B ppeelist/features.py gate` 核对已暂存文件和送审记录。见[协作规则](AI-COLLAB.md)与[工具入口](docs/features/platform.md)。

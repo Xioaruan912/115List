@@ -5,11 +5,11 @@ import re
 import subprocess
 from pathlib import Path
 
+from collaboration import (LOGS, STATES, cells, collect, dashboard, gate, history, read_logs)
+
 ROOT = Path(__file__).resolve().parents[1]
-LOGS = ("docs/agents/codex.md", "docs/agents/agy.md")
 LINK = re.compile(r"\]\(([^)#]+)(?:#[^)]*)?\)")
 NODE = re.compile(r"[A-Z]+-[0-9]{2,}")
-STATES = {"在做", "阻塞", "待复查", "已复查", "发现问题", "完成"}
 
 
 def git(root, *args):
@@ -19,16 +19,14 @@ def git(root, *args):
     ).stdout
 
 
-def cells(line):
-    return [s.strip() for s in line.strip("|").split("|")]
-
-
-def entries(root):
+def entries(root, docs=None):
     seen = set()
     paths = set()
-    for doc in sorted((root / "docs/features").glob("*.md")):
+    if docs is None:
+        docs = {p: p.read_text(encoding="utf-8") for p in (root / "docs/features").glob("*.md")}
+    for doc in sorted(docs):
         title = group = ""
-        for number, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+        for number, line in enumerate(docs[doc].splitlines(), 1):
             if line.startswith("# "):
                 title = line[2:].replace(" / ", "/")
             if line.startswith("## "):
@@ -129,15 +127,6 @@ def tree(root, query):
     emit(branches)
 
 
-def recent(text):
-    latest = {}
-    for line in text.splitlines():
-        event = cells(line)
-        if len(event) == 7 and event[2] in STATES:
-            latest[event[1]] = line
-    return latest
-
-
 def board(root):
     peer = subprocess.run(["git", "-C", str(root), "config", "--local", "--get", "ppeelist.peer"],
                           text=True, stdout=subprocess.PIPE).stdout.strip()
@@ -152,7 +141,15 @@ def board(root):
         print("未配置 ppeelist.peer，仅查看本仓库及本地远端引用")
     mapping = list(entries(root))
     touched = set()
-    shown = set()
+    records = {}
+    try:
+        records.update(read_logs(root, git, "origin/main"))
+        print("origin/main（本地快照，使用前先 fetch）")
+        print(git(root, "log", "-1", "--format=%h %s", "origin/main").strip())
+        for line in git(root, "log", "--format=%h %s", "HEAD..origin/main").splitlines():
+            print("远端新提交", line)
+    except subprocess.CalledProcessError:
+        print("未获取远端引用")
     for label, repo in workspaces:
         head = git(repo, "log", "-1", "--format=%h %s").strip()
         print(f"\n{label}  {head}")
@@ -166,35 +163,15 @@ def board(root):
         if common:
             print("注意，共同改动", *sorted(common))
         touched.update(names)
+        versions = history(repo, git, "HEAD")
         for log in LOGS:
             file = repo / log
             if not file.is_file():
                 print(f"{log} 尚未在此工作区建立")
                 continue
-            records = recent(file.read_text(encoding="utf-8"))
-            if not records:
-                print(f"{log} 暂无事件")
-            for line in records.values():
-                if (log, line) not in shown:
-                    print(Path(log).stem, line)
-                    shown.add((log, line))
-    print("\norigin/main（本地快照，使用前先 fetch）")
-    try:
-        print(git(root, "log", "-1", "--format=%h %s", "origin/main").strip())
-    except subprocess.CalledProcessError:
-        print("未获取远端引用")
-        return
-    for log in LOGS:
-        try:
-            remote = recent(git(root, "show", f"origin/main:{log}"))
-        except subprocess.CalledProcessError:
-            print(f"远端尚无 {log}")
-            continue
-        local = root / log
-        history = local.read_text(encoding="utf-8").splitlines() if local.exists() else []
-        for line in remote.values():
-            if line not in history:
-                print("本地日志未收录", Path(log).stem, line)
+            for event, sha in collect(log, file.read_text(encoding="utf-8"), versions).items():
+                records[event] = sha or records.get(event, "")
+    dashboard(records)
 
 
 def main():
@@ -204,9 +181,18 @@ def main():
     sub.add_parser("find", help="查找编号、动作、树路径或源码").add_argument("query")
     sub.add_parser("tree", help="展开全部或指定分支").add_argument("query", nargs="?")
     sub.add_parser("board", help="查看协作日志和文件交集")
+    guard = sub.add_parser("gate", help="检查暂存区，或从指定基线逐提交复查")
+    guard.add_argument("--base")
     opts = parser.parse_args()
     try:
-        if opts.action == "find":
+        if opts.action == "gate":
+            if opts.base:
+                base = git(ROOT, "rev-parse", "--verify", "--end-of-options", opts.base + "^{commit}").strip()
+                for tip in git(ROOT, "rev-list", "--first-parent", "--reverse", base + "..HEAD").splitlines():
+                    gate(ROOT, git, entries, tip + "^1", tip)
+            else:
+                gate(ROOT, git, entries)
+        elif opts.action == "find":
             find(ROOT, opts.query)
         elif opts.action == "tree":
             tree(ROOT, opts.query)
