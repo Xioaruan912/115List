@@ -13,13 +13,16 @@ import { toast } from "../../stores/toast";
 import { LibraryHeading,Metric,Panel,Row,Help } from "./Sections";
 export default function AdultSettings() {
   const client = useQueryClient();
+  const [writing, setWriting] = useState(false);
+  const [writingShorts, setWritingShorts] = useState(false);
   const query = useQuery({
+    enabled: !writing,
     queryKey: ["adult-admin"],
     queryFn: adultAdmin.get,
     refetchInterval: q => (q.state.data && q.state.data.stats.total > q.state.data.stats.scraped && q.state.data.config.auto_scrape ? 5000 : false),
   });
   const shortsQuery = useQuery({
-    queryKey: ["shorts-admin"],
+    queryKey: ["shorts-admin"], enabled: !writingShorts,
     queryFn: shortsAdmin.get,
   });
   const [picking, setPicking] = useState<null | "long" | "shorts">(null);
@@ -43,8 +46,15 @@ export default function AdultSettings() {
   const { config, stats } = query.data;
   const paths = config.paths ?? [];
   const save = async (patch: Parameters<typeof adultAdmin.save>[0], msg: string): Promise<boolean> => {
+    if (writing) return false;
+    setWriting(true);
     try {
       const next = await adultAdmin.save(patch);
+      await client.cancelQueries({ queryKey: ["adult-admin"] });
+      if (patch.paths) {
+        void client.invalidateQueries({ queryKey: ["adult-library"] });
+        void client.invalidateQueries({ queryKey: ["library-scope"] });
+      }
       client.setQueryData(["adult-admin"], next);
       void client.invalidateQueries({ queryKey: ["adult-status"] });
       toast.success(msg);
@@ -52,7 +62,20 @@ export default function AdultSettings() {
     } catch (error) {
       toast.error("没有保存", error);
       return false;
-    }
+    } finally { setWriting(false); }
+  };
+
+  const saveShorts = async (paths: string[]): Promise<boolean> => {
+    if (writingShorts) return false;
+    setWritingShorts(true);
+    try {
+      const next = await shortsAdmin.save(paths);
+      await client.cancelQueries({ queryKey: ["shorts-admin"] });
+      client.setQueryData(["shorts-admin"], next);
+      void client.invalidateQueries({ queryKey: ["shorts-list"] });
+      void client.invalidateQueries({ queryKey: ["library-scope"] });
+      return true;
+    } finally { setWritingShorts(false); }
   };
 
   const shortsPaths = shortsQuery.data?.config.paths ?? [];
@@ -63,9 +86,7 @@ export default function AdultSettings() {
     if (picking === "shorts") {
       if (shortsPaths.includes(clean)) { toast.info("这个短视频目录已经在列表里了"); setPicking(null); return; }
       try {
-        await shortsAdmin.save([...shortsPaths, clean]);
-        void client.invalidateQueries({ queryKey: ["shorts-admin"] });
-        void client.invalidateQueries({ queryKey: ["shorts-list"] });
+        if (!await saveShorts([...shortsPaths, clean])) return;
         toast.success("已添加短视频目录并开始限速扫描", clean);
         setPicking(null);
       } catch (e) { toast.error("保存失败", e); }
@@ -81,9 +102,7 @@ export default function AdultSettings() {
 
   const removeShortsPath = async (p: string): Promise<void> => {
     try {
-      await shortsAdmin.save(shortsPaths.filter(x => x !== p));
-      void client.invalidateQueries({ queryKey: ["shorts-admin"] });
-      void client.invalidateQueries({ queryKey: ["shorts-list"] });
+      if (!await saveShorts(shortsPaths.filter(x => x !== p))) return;
       toast.success("已移除短视频目录", p);
     } catch (e) { toast.error("移除失败", e); }
   };
@@ -110,7 +129,7 @@ export default function AdultSettings() {
               <span key={p} className="manage-path inline-flex items-center gap-1.5 rounded-[10px] bg-surface px-3 py-1.5 text-[13px] hairline">
                 <FolderSimpleIcon size={15} weight="duotone" className="text-accent-text" />
                 <span className="font-mono text-[12.5px]">{p}</span>
-                <button className="ml-1 text-faint hover:text-danger" aria-label={`移除 ${p}`} onClick={() => removePath(p)}>
+                <button className="ml-1 text-faint hover:text-danger" aria-label={`移除 ${p}`} disabled={writing} onClick={() => removePath(p)}>
                   <XIcon size={13} />
                 </button>
               </span>
@@ -132,7 +151,7 @@ export default function AdultSettings() {
               <span key={p} className="manage-path inline-flex items-center gap-1.5 rounded-[10px] bg-surface px-3 py-1.5 text-[13px] hairline">
                 <FolderSimpleIcon size={15} weight="duotone" className="text-accent-text" />
                 <span className="font-mono text-[12.5px]">{p}</span>
-                <button className="ml-1 text-faint hover:text-danger" aria-label={`移除 ${p}`} onClick={() => void removeShortsPath(p)}>
+                <button className="ml-1 text-faint hover:text-danger" aria-label={`移除 ${p}`} disabled={writingShorts} onClick={() => void removeShortsPath(p)}>
                   <XIcon size={13} />
                 </button>
               </span>
@@ -346,7 +365,7 @@ export default function AdultSettings() {
 
       <Sheet open={picking !== null} onClose={() => setPicking(null)} width={520} title={picking === "shorts" ? "选择短视频目录" : "选择私密片库目录"}
         footer={<><button className="btn btn-ghost" onClick={() => setPicking(null)}>取消</button>
-          <button className="btn btn-primary" onClick={() => void addPath()}>添加这个目录</button></>}>
+          <button className="btn btn-primary" disabled={picking === "shorts" ? writingShorts : writing} onClick={() => void addPath()}>添加这个目录</button></>}>
         <FolderPicker start="/" value={target} onChange={setTarget} />
         <p className="mt-2 font-mono text-[12px] text-faint">{target}</p>
       </Sheet>

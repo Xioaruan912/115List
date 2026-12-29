@@ -27,10 +27,13 @@ const day = (at: number): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
+import { useProfiles } from "../../stores/profiles";
+import { useSession } from "../../stores/session";
+
 export default function Follow() {
   const [, navigate] = useLocation();
   const client = useQueryClient();
-  const query = useQuery({ queryKey: ["follow"], queryFn: follow.list, staleTime: 30_000 });
+  const query = useQuery({ queryKey: ["follow", useSession(s => s.me?.id), useProfiles(s => s.activeId)], queryFn: follow.list, staleTime: 30_000 });
   const [busy, setBusy] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
   const [target, setTarget] = useState<FollowEntry | null>(null);
@@ -42,9 +45,11 @@ export default function Follow() {
     setBusy("check");
     try {
       const r = await follow.check();
-      if (r.parts.length) toast.success("已触发追更", r.parts.join("、"));
+      if (r.parts?.length) toast.success("已触发追更", r.parts.join("、"));
       else toast.info("没有新集", "多源搜索暂未发现库里缺少的新集");
       await client.invalidateQueries({ queryKey: ["follow"] });
+      void client.invalidateQueries({ queryKey: ["admin", "completion"] });
+      void client.invalidateQueries({ queryKey: ["tgvio-inbox"] });
     } catch (e) {
       toast.error("检查失败", e);
     } finally {
@@ -67,6 +72,8 @@ export default function Follow() {
     try {
       await follow.update(path, { query: draftQuery.trim(), filter: draftFilter.trim() });
       await client.invalidateQueries({ queryKey: ["follow"] });
+      void client.invalidateQueries({ queryKey: ["admin", "completion"] });
+      void client.invalidateQueries({ queryKey: ["tgvio-inbox"] });
       setEditing(null);
       toast.success("追番规则已更新");
     } catch (e) {
@@ -81,6 +88,8 @@ export default function Follow() {
     try {
       await follow.remove(path);
       await client.invalidateQueries({ queryKey: ["follow"] });
+      void client.invalidateQueries({ queryKey: ["admin", "completion"] });
+      void client.invalidateQueries({ queryKey: ["tgvio-inbox"] });
       setTarget(null);
       toast.success("已取消追番", title);
     } catch (e) {

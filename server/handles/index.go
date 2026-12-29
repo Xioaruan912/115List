@@ -2,7 +2,6 @@ package handles
 
 import (
 	"context"
-	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
@@ -20,74 +19,37 @@ type UpdateIndexReq struct {
 }
 
 func BuildIndex(c *gin.Context) {
-	if search.Running() {
-		common.ErrorStrResp(c, "index is running", 400)
-		return
-	}
-	go func() {
-		ctx := context.Background()
-		err := search.Clear(ctx)
-		if err != nil {
-			log.Errorf("clear index error: %+v", err)
-			return
-		}
-		err = search.BuildIndex(context.Background(), []string{"/"},
-			conf.SlicesMap[conf.IgnorePaths], setting.GetInt(conf.MaxIndexDepth, 20), true)
-		if err != nil {
-			log.Errorf("build index error: %+v", err)
-		}
-	}()
-	common.SuccessResp(c)
+	startIndex(c, UpdateIndexReq{Paths: []string{"/"}, MaxDepth: setting.GetInt(conf.MaxIndexDepth, 20)}, true)
 }
-
 func UpdateIndex(c *gin.Context) {
 	var req UpdateIndexReq
 	if err := c.ShouldBind(&req); err != nil {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	if search.Running() {
-		common.ErrorStrResp(c, "index is running", 400)
+	if len(req.Paths) == 0 {
+		common.ErrorStrResp(c, "missing index paths", 400)
 		return
 	}
-	if !search.Config(c).AutoUpdate {
+	startIndex(c, req, false)
+}
+func startIndex(c *gin.Context, req UpdateIndexReq, full bool) {
+	run, err := search.BeginIndex()
+	if err != nil {
+		common.ErrorResp(c, err, 400)
+		return
+	}
+	if !full && !search.Config(c).AutoUpdate {
+		run.Close()
 		common.ErrorStrResp(c, "update is not supported for current index", 400)
 		return
 	}
+	ignored := append([]string(nil), conf.SlicesMap[conf.IgnorePaths]...)
 	go func() {
-		ctx := context.Background()
-		progress, err := search.Progress()
-		if err != nil {
-			log.Errorf("get index progress error: %+v", err)
-			progress = &model.IndexProgress{}
+		defer run.Close()
+		if err := run.Build(context.Background(), req.Paths, ignored, req.MaxDepth, full); err != nil {
+			log.Errorf("build index error: %+v", err)
 		}
-		for _, path := range req.Paths {
-			err = search.Del(ctx, path)
-			if err != nil {
-				log.Errorf("delete index on %s error: %+v", path, err)
-				return
-			}
-		}
-		err = search.BuildIndex(context.Background(), req.Paths,
-			conf.SlicesMap[conf.IgnorePaths], req.MaxDepth, false)
-		if err != nil {
-			log.Errorf("update index error: %+v", err)
-			now := time.Now()
-			search.WriteProgress(&model.IndexProgress{
-				ObjCount:     progress.ObjCount,
-				IsDone:       true,
-				LastDoneTime: &now,
-				Error:        err.Error(),
-			})
-			return
-		}
-		now := time.Now()
-		search.WriteProgress(&model.IndexProgress{
-			ObjCount:     progress.ObjCount,
-			IsDone:       true,
-			LastDoneTime: &now,
-			Error:        "",
-		})
 	}()
 	common.SuccessResp(c)
 }
@@ -106,11 +68,16 @@ func StopIndex(c *gin.Context) {
 }
 
 func ClearIndex(c *gin.Context) {
-	if search.Running() {
-		common.ErrorStrResp(c, "index is running", 400)
+	run, err := search.BeginIndex()
+	if err != nil {
+		common.ErrorResp(c, err, 400)
 		return
 	}
-	search.Clear(c)
+	defer run.Close()
+	if err = search.Clear(c); err != nil {
+		common.ErrorResp(c, err, 500)
+		return
+	}
 	search.WriteProgress(&model.IndexProgress{
 		ObjCount:     0,
 		IsDone:       true,

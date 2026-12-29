@@ -287,10 +287,23 @@ function ShareVisit({ sid, path, go, search }: { sid: string; path: string; go: 
   const panel = useMemo(() => ({ sid, code, play: (p: string) => setPlaying(p), openDir: (p: string) => go(p) }), [sid, code, go]);
   const titleQuery = useTitlePanel(isDir ? path : "/", items, panel);
   const isTitle = isDir && hasTitlePanel(titleQuery.data);
-  const view = (mode ?? sessionStorage.getItem(modeKey) ?? (isTitle || !scope.data?.enabled ? "files" : "library")) as "library" | "files";
-  const choose = (next: "library" | "files"): void => { sessionStorage.setItem(modeKey, next); setMode(next); };
+  const preference = useMemo(() => {
+    try { return sessionStorage.getItem(modeKey); } catch { return null; }
+  }, [modeKey]);
+  const view = (mode ?? preference ?? (isTitle || !scope.data?.enabled ? "files" : "library")) as "library" | "files";
+  const choose = (next: "library" | "files"): void => { setMode(next); try { sessionStorage.setItem(modeKey, next); } catch { /* memory only */ } };
   const showLibrary = isDir && view === "library" && !!scope.data?.enabled && !isTitle;
   const asObj = (file: string): Obj => ({ name: basename(file), size: 0, is_dir: false, modified: "", created: "", sign: "", thumb: "", type: 0, hashinfo: "" });
+
+  // Release URLs only after React has detached the old tracks.
+  const activeFile = playing ?? (open ? join(path, open.name) : !isDir ? path : null);
+  useEffect(() => {
+    setSubFor(null);
+    setOnline([]);
+  }, [sid, code, activeFile]);
+  useEffect(() => () => {
+    for (const item of online) URL.revokeObjectURL(item.url);
+  }, [online]);
 
   const addOnline = (file: string, picked: { name: string; text: string; lang: string }): void => {
     const ext = (picked.name.split(".").pop() ?? "srt").toLowerCase();
@@ -299,7 +312,7 @@ function ShareVisit({ sid, path, go, search }: { sid: string; path: string; go: 
     const track: SubtitleTrack = { name: label, format, label, rank: 99 };
     const url = URL.createObjectURL(new Blob([picked.text], { type: "text/plain;charset=utf-8" }));
     preferSubtitle(track.name);
-    setOnline(items => [...items.filter(item => item.path !== file), { path: file, track, url }]);
+    setOnline([{ path: file, track, url }]);
   };
 
   useEffect(() => {
@@ -451,7 +464,7 @@ function ShareVisit({ sid, path, go, search }: { sid: string; path: string; go: 
         </AnimatePresence>
       </main>
       {subFor && (
-        <ShareSubtitleSearch share={{ sid, code, path: subFor }} onClose={() => setSubFor(null)}
+        <ShareSubtitleSearch key={JSON.stringify([sid, code, subFor])} share={{ sid, code, path: subFor }} onClose={() => setSubFor(null)}
           onUse={picked => addOnline(subFor, picked)} />
       )}
     </div>

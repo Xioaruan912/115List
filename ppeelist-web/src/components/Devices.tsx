@@ -56,7 +56,7 @@ export function DeviceList({ userId }: { userId?: number }) {
   const client = useQueryClient();
   const key = ["devices", userId ?? "me"];
   const query = useQuery({ queryKey: key, queryFn: () => userId === undefined ? devices.mine() : devices.ofUser(userId), staleTime: 15_000 });
-  const refresh = (): Promise<void> => client.invalidateQueries({ queryKey: key });
+  const refresh = (): Promise<void> => client.invalidateQueries({ queryKey: ["devices"] });
   const list = query.data?.devices ?? [];
   const others = list.filter(item => !item.current).length;
   const revoke = async (item: Device): Promise<void> => {
@@ -101,6 +101,7 @@ const IDLE: [number, string][] = [[30, "30 天"], [90, "90 天"], [180, "半年"
 export function SessionSettings() {
   const client = useQueryClient();
   const query = useQuery({ queryKey: ["session-config"], queryFn: devices.config });
+  const [saving, setSaving] = useState(false);
   const current = query.data?.idle_days ?? 90;
   return (
     <section className="rounded-[var(--radius-sheet)] bg-surface px-5 py-5 hairline">
@@ -110,11 +111,19 @@ export function SessionSettings() {
         {IDLE.map(([days, label]) => {
           const active = current === days;
           return (
-            <button key={days} type="button" role="radio" aria-checked={active} className={`relative h-8 rounded-[9px] text-[12.5px] font-medium transition-colors ${active ? "text-ink" : "text-muted hover:text-ink"}`}
+            <button key={days} disabled={saving || !query.data} type="button" role="radio" aria-checked={active} className={`relative h-8 rounded-[9px] text-[12.5px] font-medium transition-colors ${active ? "text-ink" : "text-muted hover:text-ink"}`}
               onClick={async () => {
-                if (active) return;
-                try { client.setQueryData(["session-config"], await devices.setConfig(days)); toast.success("已保存", `不用超过 ${label === "不过期" ? "十年" : label}才要重新登录`); }
-                catch (error) { toast.error("没有保存", error); }
+                if (active || saving) return;
+                setSaving(true);
+                try {
+                  await client.cancelQueries({ queryKey: ["session-config"] });
+                  const config = await devices.setConfig(days);
+                  await client.cancelQueries({ queryKey: ["session-config"] });
+                  client.setQueryData(["session-config"], config);
+                  void client.invalidateQueries({ queryKey: ["devices"] });
+                  toast.success("已保存", `不用超过 ${label === "不过期" ? "十年" : label}才要重新登录`); }
+                catch (error) { toast.error("没有保存", error); void query.refetch(); }
+                finally { setSaving(false); }
               }}>
               {active && <motion.span layoutId="idle-days" className="absolute inset-0 rounded-[9px] bg-raised" style={{ boxShadow: "var(--shadow-lift)" }} transition={spring.pop} />}
               <span className="relative">{label}</span>

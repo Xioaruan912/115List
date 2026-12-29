@@ -27,7 +27,16 @@ export interface ShareInput {
 }
 
 export const shares = {
-  list: () => get<Page<Share>>("/share/list", { page: 1, per_page: 500 }),
+  list: async (signal?: AbortSignal): Promise<Page<Share>> => {
+    const unique = new Map<string, Share>();
+    const per_page = 500;
+    for (let page = 1; ; page++) {
+      const { content, total } = await get<Page<Share>>("/share/list", { page, per_page }, signal);
+      for (const item of content ?? []) unique.set(item.id, item);
+      if (!content?.length || page * per_page >= total) break;
+    }
+    return { content: [...unique.values()], total: unique.size };
+  },
   create: (input: ShareInput) => post<Share>("/share/create", { ...input, readme: "", header: "", disabled: false, accessed: 0 }),
   update: (share: Share) => post<Share>("/share/update", share),
   remove: (id: string) => post<null>("/share/delete", undefined, { id }),

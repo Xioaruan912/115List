@@ -75,7 +75,7 @@ const sections: { title: string; items: Entry[] }[] = [
         icon: PaintBrushIcon,
         terms: "外观 主题 图标 Logo favicon 主色 自定义 head body",
       },
-      { id: 3, path: "preview", label: "预览", icon: PlayCircleIcon, terms: "视频 音频 图片 文本 自动播放 格式" },
+      { id: 3, path: "preview", label: "预览", icon: PlayCircleIcon, terms: "视频 音频 图片 文本 自动播放 格式 外部预览 嵌入 分享 压缩包" },
       {
         id: 4,
         path: "global",
@@ -89,18 +89,18 @@ const sections: { title: string; items: Entry[] }[] = [
     title: "登录与认证",
     items: [
       { id: 101, path: "login", label: "登录与设备", icon: DesktopIcon, terms: "登录 会话 有效期 设备 安全" },
-      { id: 7, path: "sso", label: "单点登录", icon: KeyIcon, terms: "SSO OAuth 客户端" },
-      { id: 8, path: "ldap", label: "LDAP", icon: UsersThreeIcon, terms: "目录服务 身份认证 用户" },
+      { id: 7, path: "sso", label: "单点登录", icon: KeyIcon, terms: "SSO OAuth OIDC 客户端 默认目录 权限 回调 密钥" },
+      { id: 8, path: "ldap", label: "LDAP", icon: UsersThreeIcon, terms: "目录服务 身份认证 用户 默认目录 权限 搜索过滤 密码" },
     ],
   },
   {
     title: "文件与传输",
     items: [
       { id: 11, path: "traffic", label: "流量", icon: ArrowsLeftRightIcon, terms: "限速 带宽 传输" },
-      { id: 6, path: "index", label: "索引", icon: StackIcon, terms: "文件搜索 深度 忽略路径 自动更新" },
+      { id: 6, path: "index", label: "索引", icon: StackIcon, terms: "文件搜索 深度 忽略路径 自动更新 忽略目录" },
       { id: 5, path: "offline", label: "离线下载", icon: CloudArrowDownIcon, terms: "下载器 aria2 qBittorrent" },
       { id: 9, path: "s3", label: "S3", icon: HardDrivesIcon, terms: "对象存储" },
-      { id: 10, path: "ftp", label: "FTP", icon: PlugsConnectedIcon, terms: "服务端口 文件传输" },
+      { id: 10, path: "ftp", label: "FTP", icon: PlugsConnectedIcon, terms: "服务端口 文件传输 SFTP TLS 被动模式" },
     ],
   },
 ];

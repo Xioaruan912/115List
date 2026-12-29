@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
@@ -19,6 +20,9 @@ func (l blockBurstLimiter) WaitN(ctx context.Context, total int) error {
 		n := l.Burst()
 		if l.Limiter.Limit() == rate.Inf || n > total {
 			n = total
+		}
+		if n <= 0 {
+			return errors.New("invalid zero stream burst")
 		}
 		err := l.Limiter.WaitN(ctx, n)
 		if err != nil {

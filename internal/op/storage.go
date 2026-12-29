@@ -2,6 +2,8 @@ package op
 
 import (
 	"context"
+	"encoding/json"
+	stderrors "errors"
 	"fmt"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"reflect"
@@ -47,6 +49,8 @@ func GetStorageByMountPath(mountPath string) (driver.Driver, error) {
 // CreateStorage Save the storage to database so storage can get an id
 // then instantiate corresponding driver and save it in memory
 func CreateStorage(ctx context.Context, storage model.Storage) (uint, error) {
+	storageEdit.Lock()
+	defer storageEdit.Unlock()
 	storage.Modified = time.Now()
 	storage.MountPath = utils.FixAndCleanPath(storage.MountPath)
 	var err error
@@ -100,7 +104,8 @@ func initStorage(ctx context.Context, storage model.Storage, storageDriver drive
 	storageDriver.SetStorage(storage)
 	driverStorage := storageDriver.GetStorage()
 	defer func() {
-		if err := recover(); err != nil {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("failed init storage: %v", recovered)
 			errInfo := fmt.Sprintf("[panic] err: %v\nstack: %s\n", err, getCurrentGoroutineStack())
 			log.Errorf("panic init storage: %s", errInfo)
 			driverStorage.SetStatus(errInfo)
@@ -170,6 +175,8 @@ func IsUseOnlineAPI(storageDriver driver.Driver) bool {
 }
 
 func EnableStorage(ctx context.Context, id uint) error {
+	storageEdit.Lock()
+	defer storageEdit.Unlock()
 	storage, err := db.GetStorageById(id)
 	if err != nil {
 		return errors.WithMessage(err, "failed get storage")
@@ -190,6 +197,8 @@ func EnableStorage(ctx context.Context, id uint) error {
 }
 
 func DisableStorage(ctx context.Context, id uint) error {
+	storageEdit.Lock()
+	defer storageEdit.Unlock()
 	storage, err := db.GetStorageById(id)
 	if err != nil {
 		return errors.WithMessage(err, "failed get storage")
@@ -217,10 +226,11 @@ func DisableStorage(ctx context.Context, id uint) error {
 	return nil
 }
 
-// UpdateStorage update storage
-// get old storage first
-// drop the storage then reinitialize
+var storageEdit sync.Mutex
+
 func UpdateStorage(ctx context.Context, storage model.Storage) error {
+	storageEdit.Lock()
+	defer storageEdit.Unlock()
 	oldStorage, err := db.GetStorageById(storage.ID)
 	if err != nil {
 		return errors.WithMessage(err, "failed get old storage")
@@ -228,41 +238,73 @@ func UpdateStorage(ctx context.Context, storage model.Storage) error {
 	if oldStorage.Driver != storage.Driver {
 		return errors.Errorf("driver cannot be changed")
 	}
+	if storage.Disabled != oldStorage.Disabled {
+		return errors.New("use enable/disable to change storage state")
+	}
+	makeDriver, err := GetDriver(storage.Driver)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(strings.TrimSpace(storage.Addition), "{") || utils.Json.UnmarshalFromString(storage.Addition, makeDriver().GetAddition()) != nil {
+		return errors.New("invalid driver settings")
+	}
 	storage.Modified = time.Now()
 	storage.MountPath = utils.FixAndCleanPath(storage.MountPath)
-	err = db.UpdateStorage(&storage)
-	if err != nil {
-		return errors.WithMessage(err, "failed update storage in database")
-	}
+	moved := storage.MountPath != oldStorage.MountPath
 	if storage.Disabled {
+		if err = db.UpdateStorage(&storage); err != nil {
+			return err
+		}
+		if moved {
+			ppeelist.MountMoved(oldStorage.MountPath, storage.MountPath)
+		}
 		return nil
 	}
-	storageDriver, err := GetStorageByMountPath(oldStorage.MountPath)
+	previous, err := GetStorageByMountPath(oldStorage.MountPath)
 	if err != nil {
 		return errors.WithMessage(err, "failed get storage driver")
 	}
-	// Storage settings may change which objects are exposed at the same mount
-	// path, so cached entries must be discarded before reinitializing the driver.
-	Cache.DeleteDirectoryTree(storageDriver, "/")
-	Cache.InvalidateStorageDetails(storageDriver)
-	if oldStorage.MountPath != storage.MountPath {
-		// mount path renamed, need to drop the storage
-		storagesMap.Delete(oldStorage.MountPath)
-		// TGVIO: posters and 整理 marks follow the new path ("/115/我要看" -> "/115/影视库").
+	// Reserve the destination before stopping the old driver (unique mount path).
+	if err = db.UpdateStorage(&storage); err != nil {
+		return errors.WithMessage(err, "failed update storage in database")
+	}
+	if err = previous.Drop(ctx); err != nil {
+		return stderrors.Join(errors.Wrap(err, "failed drop storage"), db.UpdateStorage(oldStorage))
+	}
+	Cache.DeleteDirectoryTree(previous, "/")
+	Cache.InvalidateStorageDetails(previous)
+	storagesMap.Delete(oldStorage.MountPath)
+	next := makeDriver()
+	if err = initStorage(ctx, storage, next); err != nil {
+		// initStorage also records failed mounts. Restore both indexes even if
+		// the caller disconnected while the replacement was starting.
+		storagesMap.Delete(storage.MountPath)
+		recovery := context.WithoutCancel(ctx)
+		dropErr := dropFailedStorage(recovery, next)
+		restoreErr := db.UpdateStorage(oldStorage)
+		reloadErr := initStorage(recovery, *oldStorage, makeDriver())
+		return stderrors.Join(err, dropErr, restoreErr, reloadErr)
+	}
+	if moved {
 		ppeelist.MountMoved(oldStorage.MountPath, storage.MountPath)
 	}
-	err = storageDriver.Drop(ctx)
-	if err != nil {
-		return errors.Wrapf(err, "failed drop storage")
-	}
+	go callStorageHooks("update", next)
+	return nil
+}
 
-	err = initStorage(ctx, storage, storageDriver)
-	go callStorageHooks("update", storageDriver)
-	log.Debugf("storage %+v is update", storageDriver)
-	return err
+// An incompletely initialized driver may not have set up its cleanup handles.
+func dropFailedStorage(ctx context.Context, d driver.Driver) (err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("failed to clean up replacement driver")
+		}
+	}()
+	return d.Drop(ctx)
 }
 
 func DeleteStorageById(ctx context.Context, id uint) error {
+	storageEdit.Lock()
+	defer storageEdit.Unlock()
 	storage, err := db.GetStorageById(id)
 	if err != nil {
 		return errors.WithMessage(err, "failed get storage")
@@ -304,6 +346,33 @@ func saveDriverStorage(driver driver.Driver) error {
 	str, err := utils.Json.MarshalToString(addition)
 	if err != nil {
 		return errors.Wrap(err, "error while marshal addition")
+	}
+	// Preserve extension keys unknown to the currently loaded driver. Known
+	// fields, including omitted zero values, belong to the driver.
+	var original, fields map[string]json.RawMessage
+	if json.Unmarshal([]byte(storage.Addition), &original) == nil && json.Unmarshal([]byte(str), &fields) == nil && fields != nil {
+		typ := reflect.Indirect(reflect.ValueOf(addition))
+		if typ.IsValid() && typ.Kind() == reflect.Struct {
+			for _, field := range reflect.VisibleFields(typ.Type()) {
+				key := strings.Split(field.Tag.Get("json"), ",")[0]
+				if key == "" {
+					key = field.Name
+				}
+				delete(original, key)
+			}
+			if len(original) > 0 {
+				for key, v := range original {
+					if _, exists := fields[key]; !exists {
+						fields[key] = v
+					}
+				}
+				merged, mergeErr := json.Marshal(fields)
+				if mergeErr != nil {
+					return mergeErr
+				}
+				str = string(merged)
+			}
+		}
 	}
 	storage.Addition = str
 	err = db.UpdateStorage(storage)

@@ -32,16 +32,23 @@ const LANGUAGES: [PosterLanguage, string][] = [["zh-CN", "简体中文"], ["zh-T
  * 射手网 (assrt.net) token for the player's 在线搜索字幕: write-only like the
  * TMDB one, tested against the remaining quota.
  */
+function safeTestError(error: unknown): string {
+  const text = reason(error);
+  return /https?:|token|secret|api[_-]?key|bearer|[a-z0-9_-]{24}/i.test(text)
+    ? "连接失败，请检查服务地址和凭据" : text;
+}
+
 function SubtitleTokenRow() {
   const client = useQueryClient();
   const query = useQuery({ queryKey: ["subtitle-admin"], queryFn: subtitleAdmin.get });
   const [editing, setEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [value, setValue] = useState("");
   const [state, setState] = useState<{ kind: "idle" | "busy" | "ok" | "bad"; text?: string }>({ kind: "idle" });
   const test = async (): Promise<void> => {
     setState({ kind: "busy" });
     try { const { quota } = await subtitleAdmin.test(); setState({ kind: "ok", text: `连接正常，本分钟还能查 ${quota} 次` }); }
-    catch (error) { setState({ kind: "bad", text: reason(error) }); }
+    catch (error) { setState({ kind: "bad", text: safeTestError(error) }); }
   };
   if (query.isError) return <ErrorState compact error={query.error} onRetry={()=>query.refetch()}/>;
   if (query.isPending) return <div role="status" aria-label="读取中" className="skeleton my-3 h-16 rounded-xl"/>;
@@ -52,10 +59,10 @@ function SubtitleTokenRow() {
         ? <>已设置，末尾 <span className="font-mono">{data.token_hint}</span>。播放器的字幕菜单里会出现「在线搜索字幕」。</>
         : <>在 <a className="underline" href="https://assrt.net/usercp.php" target="_blank" rel="noreferrer">assrt.net 用户面板</a> 免费注册后复制令牌。每分钟最多查 20 次。</>}>
         <div className="flex flex-wrap items-center gap-2">
-          <button className="btn btn-line h-9 px-3.5 text-[13px]" disabled={!data?.token_set || state.kind === "busy"} onClick={() => void test()}>
+          <button className="btn btn-line h-9 px-3.5 text-[13px]" disabled={editing || saving || !data?.token_set || state.kind === "busy"} onClick={() => void test()}>
             {state.kind === "busy" ? <><ArrowsClockwiseIcon size={15} className="spin" />测试中</> : state.kind === "ok" ? <><CheckIcon size={15} weight="bold" className="text-accent-text" />连接正常</> : <><PlugsConnectedIcon size={15} />测试连接</>}
           </button>
-          <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => setEditing(open => !open)}><KeyIcon size={15} />{data?.token_set ? "更换" : "填写"}</button>
+          <button className="btn btn-line h-9 px-3.5 text-[13px]" disabled={saving || state.kind === "busy"} onClick={() => { setState({ kind: "idle" }); setEditing(open => !open); }}><KeyIcon size={15} />{data?.token_set ? "更换" : "填写"}</button>
         </div>
       </Row>
       <AnimatePresence initial={false}>
@@ -68,14 +75,19 @@ function SubtitleTokenRow() {
           <motion.form key="form" className="flex gap-2 overflow-hidden pb-5" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={spring.soft}
             onSubmit={async event => {
               event.preventDefault();
+              if (saving) return;
+              setSaving(true);
+              setState({ kind: "idle" });
               try {
                 const out = await subtitleAdmin.set(value.trim());
+                await client.cancelQueries({ queryKey: ["subtitle-admin"] });
                 client.setQueryData(["subtitle-admin"], out);
                 void client.invalidateQueries({ queryKey: ["subtitles-online"] });
                 toast.success(value.trim() ? "已保存字幕令牌" : "已移除字幕令牌");
                 setValue(""); setEditing(false);
                 if (out.token_set) void test();
               } catch (error) { toast.error("没有保存", error); }
+              finally { setSaving(false); }
             }}>
             <input className="field font-mono text-[12.5px]" type="password" autoComplete="off" spellCheck={false} placeholder="粘贴令牌（留空保存即移除）" value={value} onChange={event => setValue(event.target.value)} autoFocus />
             <button className="btn btn-primary shrink-0">保存</button>
@@ -98,9 +110,12 @@ function DanmakuSettingsSection() {
 
   const st = query.data;
   const apply = async (patch: DanmakuPatch, okText: string): Promise<boolean> => {
+    if (saving || testState.kind === "busy") return false;
+    setTestState({ kind: "idle" });
     setSaving(true);
     try {
       const next = await danmakuAdmin.save(patch);
+      await client.cancelQueries({ queryKey: ["danmaku-admin"] });
       client.setQueryData(["danmaku-admin"], next);
       toast.success(okText);
       return true;
@@ -118,7 +133,7 @@ function DanmakuSettingsSection() {
       const res = await danmakuAdmin.test();
       setTestState({ kind: "ok", text: res.message });
     } catch (error) {
-      setTestState({ kind: "bad", text: reason(error) });
+      setTestState({ kind: "bad", text: safeTestError(error) });
     }
   };
 
@@ -140,7 +155,7 @@ function DanmakuSettingsSection() {
           <button
             type="button"
             className="btn btn-line h-9 px-3.5 text-[13px]"
-            disabled={testState.kind === "busy"}
+            disabled={editing || saving || testState.kind === "busy"}
             onClick={() => void runTest()}
           >
             {testState.kind === "busy" ? <><ArrowsClockwiseIcon size={15} className="spin" />测试中</> : <><PlugsConnectedIcon size={15} />测试连接</>}
@@ -148,7 +163,9 @@ function DanmakuSettingsSection() {
           <button
             type="button"
             className="btn btn-line h-9 px-3.5 text-[13px]"
+            disabled={saving || testState.kind === "busy"}
             onClick={() => {
+              setTestState({ kind: "idle" });
               setCustomUrl(st?.custom_api_url ?? "");
               setAppId(st?.dandan_app_id ?? "");
               setAppSecret("");
@@ -238,9 +255,11 @@ function AutoSubtitleAndNotifySection() {
 
   const st: NotifyStatus | undefined = query.data;
   const apply = async (patch: NotifyPatch, okText: string): Promise<boolean> => {
+    if (saving || testing) return false;
     setSaving(true);
     try {
       const next = await notifyAdmin.save(patch);
+      await client.cancelQueries({ queryKey: ["notify-admin"] });
       client.setQueryData(["notify-admin"], next);
       toast.success(okText);
       return true;
@@ -258,7 +277,7 @@ function AutoSubtitleAndNotifySection() {
       await notifyAdmin.test();
       toast.success("测试消息已发送");
     } catch (error) {
-      toast.error("发送测试消息失败", error);
+      toast.error("发送测试消息失败", safeTestError(error));
     } finally {
       setTesting(false);
     }
@@ -309,7 +328,7 @@ function AutoSubtitleAndNotifySection() {
           <button
             type="button"
             className="btn btn-line h-9 px-3.5 text-[13px]"
-            disabled={testing || (!st?.bark_set && !st?.telegram_set && !st?.webhook_set)}
+            disabled={editing || saving || testing || (!st?.bark_set && !st?.telegram_set && !st?.webhook_set)}
             onClick={() => void runTest()}
           >
             <PaperPlaneTiltIcon size={15} />
@@ -548,7 +567,8 @@ function formatReviewReason(reason?: string): string {
 
 export default function PosterSettings() {
   const client = useQueryClient();
-  const query = useQuery({ queryKey: ["poster-settings"], queryFn: posterAdmin.get, refetchInterval: q => (q.state.data?.stats.pending ? 2500 : false) });
+  const [saving, setSaving] = useState(false);
+  const query = useQuery({ enabled: !saving, queryKey: ["poster-settings"], queryFn: posterAdmin.get, refetchInterval: q => (q.state.data?.stats.pending ? 2500 : false) });
   const [editingToken, setEditingToken] = useState(false);
   const [token, setToken] = useState("");
   const [strmOpen, setStrmOpen] = useState(false);
@@ -558,21 +578,28 @@ export default function PosterSettings() {
   const [test, setTest] = useState<{ state: "idle" | "busy" | "ok" | "bad"; message?: string }>({ state: "idle" });
 
   const apply = (next: Settings): void => {
+    // Cancellation reverts the in-flight read synchronously before publishing the write.
+    void client.cancelQueries({ queryKey: ["poster-settings"] });
     client.setQueryData(["poster-settings"], next);
     void client.invalidateQueries({ queryKey: ["library"] });
     void client.invalidateQueries({ queryKey: ["posters"] });
   };
   const save = async (change: Parameters<typeof posterAdmin.save>[0], done: string): Promise<boolean> => {
+    if (saving || test.state === "busy") return false;
+    setSaving(true);
+    setTest({ state: "idle" });
     try {
       apply(await posterAdmin.save(change));
+      if (change.config) void client.invalidateQueries({ queryKey: ["library-scope"] });
       toast.success(done);
       return true;
     } catch (error) { toast.error("没有保存", error); return false; }
+    finally { setSaving(false); }
   };
   const runTest = async (): Promise<void> => {
     setTest({ state: "busy" });
     try { await posterAdmin.test(); setTest({ state: "ok" }); }
-    catch (error) { setTest({ state: "bad", message: reason(error) }); }
+    catch (error) { setTest({ state: "bad", message: safeTestError(error) }); }
   };
 
   if (query.isPending) return <div className="space-y-3">{[0, 1, 2, 3].map(i => <div key={i} className="skeleton h-20 rounded-xl" />)}</div>;
@@ -636,7 +663,7 @@ export default function PosterSettings() {
         <PathsEditor paths={config.paths ?? ["/"]} onSave={paths => save({ config: { ...config, paths } }, "已保存生效目录")} />
         <Row title="TMDB 令牌" status={data.token_set?"已配置"+(data.token_hint?" · "+data.token_hint:""):"未配置"} hint={data.token_set ? <>已设置，末尾 <span className="font-mono">{data.token_hint}</span>。只存在服务器上，不会再显示。</> : "在 themoviedb.org 的 设置 › API 里申请，填「API 读取访问令牌」或 API 密钥都行。"}>
           <div className="flex flex-wrap items-center gap-2">
-            <button className="btn btn-line h-9 px-3.5 text-[13px]" disabled={!data.token_set || test.state === "busy"} onClick={() => void runTest()}>
+            <button className="btn btn-line h-9 px-3.5 text-[13px]" disabled={editingToken || saving || !data.token_set || test.state === "busy"} onClick={() => void runTest()}>
               <AnimatePresence mode="popLayout" initial={false}>
                 <motion.span key={test.state} className="inline-flex items-center gap-1.5" initial={{ scale: 0.6, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.6, opacity: 0 }} transition={spring.pop}>
                   {test.state === "busy" ? <><ArrowsClockwiseIcon size={15} className="spin" />测试中</>
@@ -645,7 +672,7 @@ export default function PosterSettings() {
                 </motion.span>
               </AnimatePresence>
             </button>
-            <button className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => setEditingToken(open => !open)}><KeyIcon size={15} />{data.token_set ? "更换" : "填写"}</button>
+            <button className="btn btn-line h-9 px-3.5 text-[13px]" disabled={saving || test.state === "busy"} onClick={() => { setTest({ state: "idle" }); setEditingToken(open => !open); }}><KeyIcon size={15} />{data.token_set ? "更换" : "填写"}</button>
           </div>
         </Row>
         <AnimatePresence initial={false}>

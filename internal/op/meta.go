@@ -17,7 +17,7 @@ import (
 )
 
 var metaCache = cache.NewMemCache(cache.WithShards[*model.Meta](2))
-var metaSnapshotMu sync.Mutex
+var metaSnapshotMu sync.RWMutex
 var metaSnapshot []model.Meta
 var metaSnapshotLoaded bool
 
@@ -84,6 +84,8 @@ func GetMetaByPath(path string) (*model.Meta, error) {
 	return getMetaByPath(utils.FixAndCleanPath(path))
 }
 func getMetaByPath(path string) (*model.Meta, error) {
+	metaSnapshotMu.RLock()
+	defer metaSnapshotMu.RUnlock()
 	meta, ok := metaCache.Get(path)
 	if ok {
 		if meta == nil {
@@ -111,8 +113,8 @@ func DeleteMetaById(id uint) error {
 	if err != nil {
 		return err
 	}
-	metaCache.Del(old.Path)
 	metaSnapshotMu.Lock()
+	metaCache.Del(old.Path)
 	defer metaSnapshotMu.Unlock()
 	err = db.DeleteMetaById(id)
 	metaSnapshot = nil
@@ -126,9 +128,9 @@ func UpdateMeta(u *model.Meta) error {
 	if err != nil {
 		return err
 	}
+	metaSnapshotMu.Lock()
 	metaCache.Del(old.Path)
 	metaCache.Del(u.Path)
-	metaSnapshotMu.Lock()
 	defer metaSnapshotMu.Unlock()
 	err = db.UpdateMeta(u)
 	metaSnapshot = nil
@@ -138,8 +140,8 @@ func UpdateMeta(u *model.Meta) error {
 
 func CreateMeta(u *model.Meta) error {
 	u.Path = utils.FixAndCleanPath(u.Path)
-	metaCache.Del(u.Path)
 	metaSnapshotMu.Lock()
+	metaCache.Del(u.Path)
 	defer metaSnapshotMu.Unlock()
 	err := db.CreateMeta(u)
 	metaSnapshot = nil

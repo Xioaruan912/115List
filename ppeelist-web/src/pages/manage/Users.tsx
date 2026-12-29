@@ -11,6 +11,7 @@ import { Help, Panel } from "./Sections";
 import { hasBit, PERM_LABELS } from "../../lib/perm";
 import { Role, type User } from "../../lib/types";
 import { toast } from "../../stores/toast";
+import { useSession } from "../../stores/session";
 import { useProfiles } from "../../stores/profiles";
 import { PageHeader } from "./Form";
 import { ErrorState } from "../../components/ErrorState";
@@ -46,6 +47,14 @@ function Editor({ user, onClose }: { user: User | null; onClose: () => void }) {
       else await users.create(form);
       toast.success(user ? "已保存用户" : "已创建用户", form.username);
       await client.invalidateQueries({ queryKey: ["users"] });
+      if (user) {
+        void client.invalidateQueries({ queryKey: ["devices", user.id] });
+        if (user.id === useSession.getState().me?.id) {
+          await useSession.getState().boot();
+          void client.invalidateQueries({ queryKey: ["list"] });
+          void client.invalidateQueries({ queryKey: ["library"] });
+        }
+      }
       onClose();
     } catch (error) {
       toast.error("保存失败", error);

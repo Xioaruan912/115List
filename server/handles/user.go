@@ -64,21 +64,16 @@ func UpdateUser(c *gin.Context) {
 		common.ErrorStrResp(c, "role can not be changed", 400)
 		return
 	}
-	if req.Password == "" {
-		req.PwdHash = user.PwdHash
-		req.Salt = user.Salt
-	} else {
+	passwordChanged := req.Password != ""
+	if passwordChanged {
 		req.SetPassword(req.Password)
 		req.Password = ""
-	}
-	if req.OtpSecret == "" {
-		req.OtpSecret = user.OtpSecret
 	}
 	if req.Disabled && req.IsAdmin() {
 		common.ErrorStrResp(c, "admin user can not be disabled", 400)
 		return
 	}
-	if err := op.UpdateUser(&req); err != nil {
+	if err := op.UpdateManagedUser(&req, user.Username, passwordChanged); err != nil {
 		common.ErrorResp(c, err, 500)
 	} else {
 		common.SuccessResp(c)

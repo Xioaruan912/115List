@@ -23,12 +23,31 @@ import { Mount115Sheet, PickRoot115 } from "./Mount115";
 
 type Values = Record<string, unknown>;
 
+function savedAddition(storage: Storage | null): Values {
+  if (!storage) return {};
+  let value: unknown;
+  try { value = JSON.parse(storage.addition); }
+  catch { throw new Error("存储配置格式错误，已阻止覆盖"); }
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("存储配置格式错误，已阻止覆盖");
+  return value as Values;
+}
+
+function storageValue(type: string, value: unknown): unknown {
+  if ((type === "number" || type === "float") && value != null && String(value).trim()) {
+    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(String(value).trim())) throw new Error("请检查数字格式");
+    const n = Number(value);
+    if (!Number.isFinite(n) || (type === "number" && !Number.isSafeInteger(n))) throw new Error("请检查数字格式");
+    return n;
+  }
+  return coerce(type, value);
+}
+
 function initialValues(info: DriverInfo, storage: Storage | null): { common: Values; addition: Values } {
   const common: Values = {};
   const addition: Values = {};
   let saved: Values = {};
   try {
-    saved = storage?.addition ? (JSON.parse(storage.addition) as Values) : {};
+    saved = savedAddition(storage);
   } catch {
     saved = {};
   }
@@ -72,18 +91,20 @@ function Editor({ storage, onClose }: { storage: Storage | null; onClose: () => 
     setBusy(true);
     try {
       const body: Partial<Storage> = { ...(storage ?? {}), driver };
-      for (const item of info.common) (body as Values)[item.name] = coerce(item.type, current.common[item.name]);
-      const addition: Values = {};
-      for (const item of info.additional) addition[item.name] = coerce(item.type, current.addition[item.name]);
+      for (const item of info.common) (body as Values)[item.name] = storageValue(item.type, current.common[item.name]);
+      const addition = savedAddition(storage);
+      for (const item of info.additional) addition[item.name] = storageValue(item.type, current.addition[item.name]);
       body.addition = JSON.stringify(addition);
       if (storage) await storages.update(body);
       else await storages.create(body);
       toast.success(storage ? "已保存存储" : "已添加存储", String(body.mount_path));
       await client.invalidateQueries({ queryKey: ["storages"] });
+      void client.invalidateQueries({ queryKey: ["list"] });
       onClose();
     } catch (error) {
       toast.error("保存失败", error);
       await client.invalidateQueries({ queryKey: ["storages"] });
+      void client.invalidateQueries({ queryKey: ["list"] });
     } finally {
       setBusy(false);
     }
@@ -278,6 +299,7 @@ export default function Storages() {
       toast.error("操作失败", error);
     } finally {
       await client.invalidateQueries({ queryKey: ["storages"] });
+      void client.invalidateQueries({ queryKey: ["list"] });
       setPending(null);
     }
   };
@@ -395,6 +417,7 @@ export default function Storages() {
                 toast.success("已删除", confirm.mount_path);
                 setConfirm(null);
                 await client.invalidateQueries({ queryKey: ["storages"] });
+                void client.invalidateQueries({ queryKey: ["list"] });
               } catch (error) {
                 toast.error("删除失败", error);
               }

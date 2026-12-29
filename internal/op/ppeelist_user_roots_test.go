@@ -66,3 +66,56 @@ func TestUserRootNormalization(t *testing.T) {
 		})
 	}
 }
+
+func TestManageUserIndependentFields(t *testing.T) {
+	u := &model.User{Username: t.Name(), BasePath: "/old", Authn: "registered", OtpSecret: "otp", PwdTS: 42}
+	if err := op.CreateUser(u); err != nil {
+		t.Fatal(err)
+	}
+	defer db.GetDb().Delete(u)
+	edit := &model.User{ID: u.ID, Username: u.Username, BasePath: "/new", Permission: 8}
+	if err := op.UpdateManagedUser(edit, u.Username, false); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := db.GetUserById(u.ID)
+	if err != nil || stored.Authn != "registered" || stored.OtpSecret != "otp" || stored.PwdTS != 42 {
+		t.Fatal("credentials overwritten")
+	}
+	if err := op.Cancel2FAByUser(u); err != nil {
+		t.Fatal(err)
+	}
+	stored, err = db.GetUserById(u.ID)
+	if err != nil || stored.BasePath != "/new" || stored.Permission != 8 || stored.Authn != "registered" || stored.OtpSecret != "" {
+		t.Fatal("OTP reset restored stale permissions")
+	}
+}
+
+func TestManageMetaInheritance(t *testing.T) {
+	parent := &model.Meta{Path: "/manage-meta", Password: "one", PSub: true}
+	child := &model.Meta{Path: parent.Path + "/item", Password: "two"}
+	if err := op.CreateMeta(parent); err != nil {
+		t.Fatal(err)
+	}
+	defer op.DeleteMetaById(parent.ID)
+	check := func(want string) {
+		t.Helper()
+		m, err := op.GetNearestMeta(child.Path + "/video")
+		if err != nil || m.Password != want {
+			t.Fatalf("unexpected inherited rule: %v", err)
+		}
+	}
+	check("one")
+	if err := op.CreateMeta(child); err != nil {
+		t.Fatal(err)
+	}
+	check("two")
+	if err := op.DeleteMetaById(child.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("one")
+	parent.Password = "three"
+	if err := op.UpdateMeta(parent); err != nil {
+		t.Fatal(err)
+	}
+	check("three")
+}

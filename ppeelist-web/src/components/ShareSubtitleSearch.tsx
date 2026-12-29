@@ -1,6 +1,6 @@
 import { ArrowDownIcon, CaretLeftIcon, MagnifyingGlassIcon, StarIcon, SubtitlesIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { shareSubtitles, type ShareSubtitleFile, type ShareSubtitleResult } from "../api/share";
 import { basename } from "../lib/path";
 import { toast } from "../stores/toast";
@@ -22,14 +22,16 @@ export function ShareSubtitleSearch({ share, onClose, onUse }: {
   const [chosen, setChosen] = useState<ShareSubtitleResult | null>(null);
   const [busy, setBusy] = useState("");
 
+  const request = useRef(0);
+  useEffect(() => () => { request.current++; }, []);
   const results = useQuery({
-    queryKey: ["share-sub-search", share.sid, share.path, query],
+    queryKey: ["share-sub-search", share.sid, share.code, share.path, query],
     queryFn: () => shareSubtitles.search(share.sid, share.code, share.path, query),
     staleTime: 10 * 60_000,
     retry: false,
   });
   const files = useQuery({
-    queryKey: ["share-sub-files", share.sid, chosen?.id],
+    queryKey: ["share-sub-files", share.sid, share.code, share.path, chosen?.id],
     queryFn: () => shareSubtitles.files(share.sid, share.code, share.path, chosen!.id),
     enabled: !!chosen,
     staleTime: 5 * 60_000,
@@ -37,16 +39,18 @@ export function ShareSubtitleSearch({ share, onClose, onUse }: {
   });
 
   const use = async (result: ShareSubtitleResult, file: ShareSubtitleFile): Promise<void> => {
+    const id = ++request.current;
     setBusy(file.name);
     try {
       const got = await shareSubtitles.text(share.sid, share.code, share.path, result.id, file.name, result.lang ?? "");
+      if (request.current !== id) return;
       onUse({ name: got.name, text: got.text, lang: result.lang ?? "" });
       toast.success("字幕已加进播放器", got.name);
       onClose();
     } catch (error) {
-      toast.error("没有取到字幕", error);
+      if (request.current === id) toast.error("没有取到字幕", error);
     } finally {
-      setBusy("");
+      if (request.current === id) setBusy("");
     }
   };
 

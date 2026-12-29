@@ -15,8 +15,18 @@ export function markLetter(title: string | undefined): string {
  * iOS ignores SVG touch icons, so draw the mark into a PNG for "Add to Home
  * Screen". The browser tab already gets the server's SVG mark.
  */
+let iconVersion = 0;
 export async function applyTouchIcon(settings: Settings): Promise<void> {
-  if (!isStockLogo(settings.logo?.split("\n")[0]) || typeof document === "undefined") return;
+  if (typeof document === "undefined") return;
+  const version = ++iconVersion;
+  const logo = settings.logo?.split("\n")[0]?.trim();
+  if (logo && !isStockLogo(logo)) {
+    const icon = document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]') ?? document.createElement("link");
+    icon.rel = "apple-touch-icon";
+    icon.href = logo;
+    if (!icon.isConnected) document.head.append(icon);
+    return;
+  }
   const size = 180;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size;
@@ -24,6 +34,7 @@ export async function applyTouchIcon(settings: Settings): Promise<void> {
   if (!ctx) return;
   const font = `700 ${Math.round(size * 0.58)}px "Geist Variable", -apple-system, "PingFang SC", sans-serif`;
   try { await document.fonts.load(font); } catch { /* fall back to system fonts */ }
+  if (version !== iconVersion) return;
   ctx.fillStyle = "#c4ec5c";
   ctx.beginPath();
   if (ctx.roundRect) ctx.roundRect(0, 0, size, size, size * 0.234);

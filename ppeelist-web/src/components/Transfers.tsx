@@ -133,7 +133,11 @@ export function useServerTasks() {
     queries: TASK_TYPES.map(([type]) => ({ queryKey: ["tasks", userId, type, "undone"],
       enabled: canPoll,
       queryFn: ({ signal }: { signal: AbortSignal }) => read(type, "undone", signal),
-      refetchInterval: (q: { state: { status: string } }) => q.state.status === "error" ? false : 2000,
+      refetchInterval: (q: { state: { status: string; data?: unknown; dataUpdateCount: number } }) => {
+        const { status, data, dataUpdateCount } = q.state;
+        if (status === "error") return false;
+        return Array.isArray(data) && !data.length ? Math.min(30_000, 5000 * dataUpdateCount) : 2000;
+      },
       retry: canRetryTaskRead, retryDelay: taskReadBackoff, refetchOnWindowFocus: false })),
   });
   const done = useQueries({

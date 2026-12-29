@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Router } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
 import { settings } from "../../api/admin";
-import { useSession } from "../../stores/session";
+import * as auth from "../../api/auth";
 import Settings from "./Settings";
 
 function mount(path = "/@manage/settings") {
@@ -34,6 +34,8 @@ it("filters directory links locally and resets an empty search", () => {
   fireEvent.change(field, { target: { value: "tmDb" } });
   expect(screen.getByRole("link", { name: "影视库" }).getAttribute("href")).toBe("/@manage/settings/library");
   expect(screen.getAllByRole("link")).toHaveLength(1);
+  fireEvent.change(field, { target: { value: "SFTP" } });
+  expect(screen.getByRole("link", { name: "FTP" }).getAttribute("href")).toBe("/@manage/settings/ftp");
   fireEvent.change(field, { target: { value: "no-item" } });
   fireEvent.click(screen.getByRole("button", { name: "显示全部" }));
   expect(screen.getAllByRole("link")).toHaveLength(16);
@@ -63,7 +65,7 @@ it("preserves drafts across filters and category changes and saves only edited f
   }));
   const list = vi.spyOn(settings, "list").mockResolvedValue(data);
   const save = vi.spyOn(settings, "save").mockResolvedValue(null);
-  vi.spyOn(useSession.getState(), "boot").mockResolvedValue(undefined);
+  vi.spyOn(auth, "publicSettings").mockResolvedValue({});
   mount("/@manage/settings/site");
   const title = await screen.findByLabelText("站点标题");
   expect(list).toHaveBeenCalledWith([1]);

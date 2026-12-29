@@ -14,6 +14,18 @@ import { toast } from "../../stores/toast";
 import { Records, RecordRow, EditActions, ConfirmAction } from "./Records";
 import { PageHeader } from "./Form";
 
+function useRefreshRules() {
+  const client = useQueryClient();
+  return (...paths: (string | undefined)[]) => {
+    const roots = paths.filter((p): p is string => !!p).map(p => p.toLowerCase().replace(/\/+$/, ""));
+    void client.invalidateQueries({ queryKey: ["list"], predicate: ({ queryKey }) => {
+      const path = typeof queryKey[1] === "string" ? queryKey[1].toLowerCase() : null;
+      return typeof path === "string" && roots.some(root => path === root || path.startsWith(root + "/") ||
+        path === (root.slice(0, root.lastIndexOf("/")) || "/"));
+    } });
+  };
+}
+
 const EMPTY: Partial<Meta> = {
   path: "/",
   password: "",
@@ -46,6 +58,7 @@ function Sub({ on, onChange, label }: { label: string; on: boolean; onChange: (o
 
 function Editor({ meta, onClose }: { meta: Meta | null; onClose: () => void }) {
   const client = useQueryClient();
+  const refreshRules = useRefreshRules();
   const [form, setForm] = useState<Partial<Meta>>(meta ?? EMPTY);
   const set = (patch: Partial<Meta>): void => setForm((state) => ({ ...state, ...patch }));
   const [visible, setVisible] = useState(false);
@@ -55,6 +68,7 @@ function Editor({ meta, onClose }: { meta: Meta | null; onClose: () => void }) {
       setBusy(true);
       if (meta) await metas.update(form);
       else await metas.create(form);
+      refreshRules(meta?.path, form.path);
       toast.success("已保存元信息", form.path);
       await client.invalidateQueries({ queryKey: ["metas"] });
       onClose();
@@ -201,6 +215,7 @@ function AdminBypass() {
 
 export default function Metas() {
   const client = useQueryClient();
+  const refreshRules = useRefreshRules();
   const query = useQuery({ queryKey: ["metas"], queryFn: metas.list });
   const [editing, setEditing] = useState<Meta | null | "new">(null);
   const list = query.data?.content ?? [];
@@ -256,6 +271,7 @@ export default function Metas() {
             onConfirm={async () => {
               try {
                 await metas.remove(target.id);
+                refreshRules(target.path);
                 toast.success("已删除规则", target.path);
                 setTarget(null);
                 await client.invalidateQueries({ queryKey: ["metas"] });

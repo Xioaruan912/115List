@@ -49,6 +49,15 @@ func UpdateUser(u *model.User) error {
 	return errors.WithStack(db.Save(u).Error)
 }
 
+// Administrative edits never overwrite independently managed OTP or passkeys.
+func UpdateManagedUser(u *model.User, passwordChanged bool) error {
+	fields := []string{"Username", "BasePath", "Permission", "Disabled", "SsoID", "AllowLdap"}
+	if passwordChanged {
+		fields = append(fields, "PwdHash", "Salt", "PwdTS")
+	}
+	return errors.WithStack(db.Model(&model.User{ID: u.ID}).Select(fields).Updates(u).Error)
+}
+
 func GetUsers(pageIndex, pageSize int) (users []model.User, count int64, err error) {
 	userDB := db.Model(&model.User{})
 	if err := userDB.Count(&count).Error; err != nil {

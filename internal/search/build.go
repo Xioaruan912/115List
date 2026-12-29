@@ -16,175 +16,147 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/search/searcher"
 	"github.com/OpenListTeam/OpenList/v4/internal/setting"
-	"github.com/OpenListTeam/OpenList/v4/pkg/mq"
-	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
+
 	mapset "github.com/deckarep/golang-set/v2"
 	log "github.com/sirupsen/logrus"
 )
 
-var (
-	Quit = atomic.Pointer[chan struct{}]{}
-)
+// Reserve the job before clearing anything. The owner releases it only
+// after the last batch and progress write, including on stop or failure.
+var indexStart sync.Mutex
+var Quit atomic.Pointer[chan struct{}]
 
-func Running() bool {
-	return Quit.Load() != nil
+func Running() bool { return Quit.Load() != nil }
+
+type IndexRun struct{ stop chan struct{} }
+
+func BeginIndex() (*IndexRun, error) {
+	indexStart.Lock()
+	defer indexStart.Unlock()
+	if instance == nil {
+		return nil, errs.SearchNotAvailable
+	}
+	run := &IndexRun{stop: make(chan struct{}, 1)}
+	if !Quit.CompareAndSwap(nil, &run.stop) {
+		return nil, errs.BuildIndexIsRunning
+	}
+	return run, nil
+}
+func (r *IndexRun) Close() { Quit.CompareAndSwap(&r.stop, nil) }
+func (r *IndexRun) check(ctx context.Context) error {
+	select {
+	case <-r.stop:
+		return context.Canceled
+	default:
+		return ctx.Err()
+	}
 }
 
-func BuildIndex(ctx context.Context, indexPaths, ignorePaths []string, maxDepth int, count bool) error {
-	var (
-		err      error
-		objCount uint64 = 0
-		fi       model.Obj
-	)
-	log.Infof("build index for: %+v", indexPaths)
-	log.Infof("ignore paths: %+v", ignorePaths)
-	quit := make(chan struct{}, 1)
-	if !Quit.CompareAndSwap(nil, &quit) {
-		// other goroutine is running
-		return errs.BuildIndexIsRunning
+// WalkFS is synchronous. Flush bounded batches on the walker's goroutine
+// so a failed write cannot race a successful final progress report.
+func (r *IndexRun) Build(ctx context.Context, indexPaths, ignorePaths []string, maxDepth int, full bool) (err error) {
+	progress, _ := Progress()
+	if progress == nil {
+		progress = &model.IndexProgress{}
 	}
-	var (
-		indexMQ = mq.NewInMemoryMQ[ObjWithParent]()
-		running = atomic.Bool{} // current goroutine running
-		wg      = &sync.WaitGroup{}
-	)
-	running.Store(true)
-	wg.Add(1)
-	go func() {
-		ticker := time.NewTicker(time.Second)
-		defer func() {
-			Quit.Store(nil)
-			wg.Done()
-			// notify walk to exit when StopIndex api called
-			running.Store(false)
-			ticker.Stop()
-		}()
-		tickCount := 0
-		for {
-			select {
-			case <-ticker.C:
-				tickCount += 1
-				if indexMQ.Len() < 1000 && tickCount != 5 {
-					continue
-				} else if tickCount >= 5 {
-					tickCount = 0
-				}
-				log.Infof("index obj count: %d", objCount)
-				indexMQ.ConsumeAll(func(messages []mq.Message[ObjWithParent]) {
-					if len(messages) != 0 {
-						log.Debugf("current index: %s", messages[len(messages)-1].Content.Parent)
-					}
-					if err = BatchIndex(ctx, utils.MustSliceConvert(messages,
-						func(src mq.Message[ObjWithParent]) ObjWithParent {
-							return src.Content
-						})); err != nil {
-						log.Errorf("build index in batch error: %+v", err)
-					} else {
-						objCount = objCount + uint64(len(messages))
-					}
-					if count {
-						WriteProgress(&model.IndexProgress{
-							ObjCount:     objCount,
-							IsDone:       false,
-							LastDoneTime: nil,
-						})
-					}
-				})
-
-			case <-quit:
-				log.Debugf("build index for %+v received quit", indexPaths)
-				eMsg := ""
-				now := time.Now()
-				originErr := err
-				indexMQ.ConsumeAll(func(messages []mq.Message[ObjWithParent]) {
-					if err = BatchIndex(ctx, utils.MustSliceConvert(messages,
-						func(src mq.Message[ObjWithParent]) ObjWithParent {
-							return src.Content
-						})); err != nil {
-						log.Errorf("build index in batch error: %+v", err)
-					} else {
-						objCount = objCount + uint64(len(messages))
-					}
-					if originErr != nil {
-						log.Errorf("build index error: %+v", originErr)
-						eMsg = originErr.Error()
-					} else {
-						log.Infof("success build index, count: %d", objCount)
-					}
-					if count {
-						WriteProgress(&model.IndexProgress{
-							ObjCount:     objCount,
-							IsDone:       true,
-							LastDoneTime: &now,
-							Error:        eMsg,
-						})
-					}
-				})
-				log.Debugf("build index for %+v quit success", indexPaths)
-				return
-			}
-		}
-	}()
+	progress.IsDone = false
+	progress.Error = ""
 	defer func() {
-		if !running.Load() || Quit.Load() != &quit {
-			log.Debugf("build index for %+v stopped by StopIndex", indexPaths)
-			return
+		now := time.Now()
+		progress.IsDone = true
+		if err != nil {
+			progress.Error = err.Error()
+		} else {
+			progress.LastDoneTime = &now
 		}
-		select {
-		// avoid goroutine leak
-		case quit <- struct{}{}:
-		default:
-		}
-		wg.Wait()
+		WriteProgress(progress)
 	}()
 	admin, err := op.GetAdmin()
 	if err != nil {
 		return err
 	}
-	if count {
-		WriteProgress(&model.IndexProgress{
-			ObjCount: 0,
-			IsDone:   false,
-		})
+	if err = r.check(ctx); err != nil {
+		return err
 	}
-	for _, indexPath := range indexPaths {
-		walkFn := func(indexPath string, info model.Obj) error {
-			if !running.Load() {
-				return filepath.SkipDir
+	if full {
+		if err = Clear(ctx); err != nil {
+			return err
+		}
+		progress.ObjCount = 0
+	} else {
+		for _, p := range indexPaths {
+			if err = r.check(ctx); err != nil {
+				return err
 			}
-			for _, avoidPath := range ignorePaths {
-				if strings.HasPrefix(indexPath, avoidPath) {
-					return filepath.SkipDir
-				}
+			if err = Del(ctx, p); err != nil {
+				return err
 			}
-			if storage, _, err := op.GetStorageAndActualPath(indexPath); err == nil {
-				if storage.GetStorage().DisableIndex {
-					return filepath.SkipDir
-				}
-			}
-			// ignore root
-			if indexPath == "/" {
-				return nil
-			}
-			indexMQ.Publish(mq.Message[ObjWithParent]{
-				Content: ObjWithParent{
-					Obj:    info,
-					Parent: path.Dir(indexPath),
-				},
-			})
+		}
+	}
+	WriteProgress(progress)
+	batch := make([]ObjWithParent, 0, 1000)
+	last := time.Now()
+	flush := func() error {
+		if err := r.check(ctx); err != nil {
+			return err
+		}
+		if len(batch) == 0 {
 			return nil
 		}
-		fi, err = fs.Get(ctx, indexPath, &fs.GetArgs{})
+		if err := BatchIndex(ctx, batch); err != nil {
+			return err
+		}
+		if full {
+			progress.ObjCount += uint64(len(batch))
+		}
+		clear(batch)
+		batch = batch[:0]
+		if time.Since(last) >= 5*time.Second {
+			WriteProgress(progress)
+			last = time.Now()
+		}
+		return nil
+	}
+	walk := func(p string, info model.Obj) error {
+		if err := r.check(ctx); err != nil {
+			return err
+		}
+		for _, prefix := range ignorePaths {
+			if strings.HasPrefix(p, prefix) {
+				if info.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+		}
+		if storage, _, err := op.GetStorageAndActualPath(p); err == nil && storage.GetStorage().DisableIndex {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if p == "/" {
+			return nil
+		}
+		batch = append(batch, ObjWithParent{Obj: info, Parent: path.Dir(p)})
+		if len(batch) == cap(batch) || time.Since(last) >= 5*time.Second {
+			return flush()
+		}
+		return nil
+	}
+	for _, p := range indexPaths {
+		if err = r.check(ctx); err != nil {
+			return err
+		}
+		fi, err := fs.Get(ctx, p, &fs.GetArgs{})
 		if err != nil {
 			return err
 		}
-		// TODO: run walkFS concurrently
-		err = fs.WalkFS(context.WithValue(ctx, conf.UserKey, admin), maxDepth, indexPath, fi, walkFn)
-		if err != nil {
+		if err = fs.WalkFS(context.WithValue(ctx, conf.UserKey, admin), maxDepth, p, fi, walk); err != nil {
 			return err
 		}
 	}
-	return nil
+	return flush()
 }
 
 func Del(ctx context.Context, prefix string) error {

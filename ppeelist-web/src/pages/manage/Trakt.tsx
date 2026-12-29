@@ -6,7 +6,7 @@ import {
   ArrowUpIcon,
   ArrowDownIcon,
 } from "@phosphor-icons/react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { trakt as api } from "../../api/trakt";
 import { copyText } from "../../lib/links";
@@ -29,6 +29,7 @@ const dateTime = (sec?: number): string => {
 };
 
 export default function Trakt() {
+  const client = useQueryClient();
   const query = useQuery({ queryKey: ["trakt"], queryFn: api.get, staleTime: 30_000 });
   const [id, setId] = useState("");
   const [busy, setBusy] = useState(false);
@@ -49,6 +50,7 @@ export default function Trakt() {
     setBusy(true);
     try {
       await api.setId(id.trim());
+      setSyncResult("");
       await query.refetch();
       toast.success("已保存 Client ID");
     } catch (e) {
@@ -70,6 +72,8 @@ export default function Trakt() {
   };
 
   const sync = async (direction: "push" | "pull" | "both"): Promise<void> => {
+    if (syncing || busy) return;
+    setSyncResult("");
     setSyncing(direction);
     try {
       const r = await api.sync(direction);
@@ -85,8 +89,10 @@ export default function Trakt() {
             : pullText,
       );
       await query.refetch();
+      if (direction !== "push") void client.invalidateQueries({ queryKey: ["library"] });
       toast.success("同步完成");
     } catch (e) {
+      setSyncResult("本次同步失败");
       toast.error("同步失败", e);
     } finally {
       setSyncing(null);
@@ -235,9 +241,9 @@ export default function Trakt() {
                 </button>
               </div>
             </Row>
-            {connected && (syncResult || status.last_sync_detail) && (
+            {connected && !syncing && (syncResult || status.last_sync_detail) && (
               <p role="status" className="pb-4 text-sm text-muted">
-                {syncResult || status.last_sync_detail}
+                {syncResult || "上次同步 · " + status.last_sync_detail}
               </p>
             )}
           </Panel>

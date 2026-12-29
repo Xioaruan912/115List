@@ -1,7 +1,8 @@
 import { Panel } from "./Sections";
 import { settingsPath } from "./Directory";
 import { ArrowClockwiseIcon, ArrowUpRightIcon, ChartBarIcon, FilmSlateIcon, LockKeyIcon, SubtitlesIcon, MagnifyingGlassIcon, BroomIcon, CheckCircleIcon, CheckIcon, CloudArrowDownIcon, HardDrivesIcon, RecycleIcon, TrashIcon, WarningCircleIcon } from "@phosphor-icons/react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSession } from "../../stores/session";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion, useAnimate } from "motion/react";
 import { useMemo, useState } from "react";
 import { Link,useLocation } from "wouter";
@@ -50,35 +51,55 @@ function Stat({ label, value, index }: { label: string; value: React.ReactNode; 
 
 function Recycle() {
   const client = useQueryClient();
-  const query = useQuery({ queryKey: ["recycle"], queryFn: () => tgvio.recycle(0, 200), retry: false, staleTime: 60_000 });
+  const [expanded, setExpanded] = useState(false);
+  const query = useInfiniteQuery({
+    queryKey: ["recycle"], enabled: expanded, initialPageParam: 0,
+    queryFn: ({ pageParam }) => tgvio.recycle(pageParam, 200),
+    getNextPageParam: (last, _pages, offset) =>
+      last.has_more && last.items?.length ? offset + last.items.length : undefined,
+    retry: false, staleTime: 60_000,
+  });
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<RecycleItem[] | null>(null);
   const [busy, setBusy] = useState(false);
-  const items = useMemo(() => query.data?.items ?? [], [query.data]);
+  const items = useMemo(() => {
+    const unique = new Map<string, RecycleItem>();
+    for (const page of query.data?.pages ?? []) for (const item of page.items ?? []) unique.set(item.id, item);
+    return [...unique.values()];
+  }, [query.data]);
   const chosen = items.filter(item => selected.has(item.id));
-  const bytes = chosen.reduce((sum, item) => sum + item.size, 0);
-  const toggle = (item: RecycleItem): void => setSelected(state => { const next = new Set(state); if (next.has(item.id)) next.delete(item.id); else next.add(item.id); return next; });
-  if (query.isError) return <ErrorState compact error={query.error} title="回收站暂时打不开" onRetry={() => query.refetch()} />;
+  const bytes = (confirm ?? []).reduce((sum, item) => sum + item.size, 0);
+  const toggle = (item: RecycleItem): void => {
+    if (chosen.length >= 1000 && !selected.has(item.id)) { toast.info("每次最多选择 1000 项"); return; }
+    const next = new Set(chosen.map(row => row.id));
+    if (!next.delete(item.id)) next.add(item.id);
+    setSelected(next);
+  };
+
   return (
-    <Panel title="115 回收站" icon={RecycleIcon} fold summary={query.isError?"读取失败":query.data?items.length+" 项"+(query.data.has_more?"以上":""):"读取中"}>
+    <Panel title="115 回收站" icon={RecycleIcon} fold onOpenChange={setExpanded} summary={query.isError?"读取失败":query.data?items.length+" 项"+(query.hasNextPage?"以上":""):expanded?"读取中":"展开读取"}>
       <div className="py-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
 
-          <p className="text-[12.5px] text-muted">{query.data ? `本页 ${items.length} 项，${formatBytes(query.data.page_bytes)}${query.data.has_more ? "，还有更多" : ""}` : "读取中"}</p>
+          <p className="text-[12.5px] text-muted">{query.data ? `已加载 ${items.length} 项，${formatBytes(items.reduce((sum, item) => sum + item.size, 0))}${query.hasNextPage ? "，还有更多" : ""}` : "读取中"}</p>
         </div>
         <div className="flex gap-2">
-          <button className="btn btn-line" onClick={() => setSelected(selected.size === items.length ? new Set() : new Set(items.map(item => item.id)))} disabled={!items.length}>
-            {selected.size === items.length && items.length ? "全不选" : "全选本页"}
+          <button className="btn btn-line" onClick={() => setSelected(chosen.length === Math.min(items.length, 1000) ? new Set() : new Set(items.slice(0, 1000).map(item => item.id)))} disabled={!items.length}>
+            {chosen.length === Math.min(items.length, 1000) && items.length ? "全不选" : items.length > 1000 ? "选择前 1000 项" : "全选已加载"}
           </button>
-          <button className="btn btn-danger" disabled={!chosen.length || busy} onClick={() => setConfirm(true)}>
+          <button className="btn btn-danger" disabled={!chosen.length || busy} onClick={() => setConfirm(chosen)}>
             <BroomIcon size={16} />清理{chosen.length ? ` ${chosen.length} 项` : ""}
           </button>
         </div>
       </div>
       {query.isPending && <div className="space-y-1.5">{[0, 1, 2, 3].map(i => <div key={i} className="skeleton h-11 rounded-xl" />)}</div>}
+      {query.isError && <ErrorState compact error={query.error} title="回收站暂时打不开" onRetry={() => query.isFetchNextPageError ? query.fetchNextPage() : query.refetch()} />}
       {query.data && !items.length && <p className="py-6 text-muted">回收站是空的。</p>}
-      <ul className="max-h-[420px] overflow-y-auto rounded-[var(--radius-tile)] hairline">
+      <ul onScroll={({ currentTarget: el }) => {
+        if (query.hasNextPage && !query.isFetching && !query.isError && el.scrollHeight - el.scrollTop - el.clientHeight < 120)
+          void query.fetchNextPage();
+      }} className="max-h-[420px] overflow-y-auto rounded-[var(--radius-tile)] hairline">
         <AnimatePresence initial={false}>
           {items.map((item, index) => {
             const on = selected.has(item.id);
@@ -98,14 +119,14 @@ function Recycle() {
       </ul>
       <AnimatePresence>
         {confirm && (
-          <CleanSheet key="confirm" count={chosen.length} bytes={bytes} onClose={() => setConfirm(false)}
+          <CleanSheet key="confirm" count={confirm.length} bytes={bytes} onClose={() => setConfirm(null)}
             onClean={async password => {
               setBusy(true);
               try {
-                await tgvio.clean(chosen.map(item => item.id), password);
+                await tgvio.clean(confirm.map(item => item.id), password);
                 toast.success("已清理", formatBytes(bytes));
                 setSelected(new Set());
-                setConfirm(false);
+                setConfirm(null);
               } finally {
                 setBusy(false);
                 void client.invalidateQueries({ queryKey: ["recycle"] });
@@ -126,7 +147,7 @@ const KEY_STORE = "ppeelist:115-key";
  * session only, and sent straight through to the drive.
  */
 function CleanSheet({ count, bytes, onClose, onClean }: { count: number; bytes: number; onClose: () => void; onClean: (password: string) => Promise<void> }) {
-  const [key, setKey] = useState(() => sessionStorage.getItem(KEY_STORE) ?? "");
+  const [key, setKey] = useState(() => { try { return sessionStorage.getItem(KEY_STORE) ?? ""; } catch { return ""; } });
   const [problem, setProblem] = useState("");
   const [working, setWorking] = useState(false);
   const [scope, animateField] = useAnimate<HTMLLabelElement>();
@@ -135,11 +156,11 @@ function CleanSheet({ count, bytes, onClose, onClean }: { count: number; bytes: 
     setProblem("");
     try {
       await onClean(key.trim());
-      if (key.trim()) sessionStorage.setItem(KEY_STORE, key.trim());
+      try { if (key.trim()) sessionStorage.setItem(KEY_STORE, key.trim()); } catch { /* optional */ }
     } catch (error) {
       const wrongKey = /密钥|key/i.test(rawMessage(error));
       setProblem(wrongKey ? (key ? "安全密钥不对，再输入一次" : "这个 115 账户设了安全密钥，请先输入") : reason(error));
-      if (wrongKey) sessionStorage.removeItem(KEY_STORE);
+      try { if (wrongKey) sessionStorage.removeItem(KEY_STORE); } catch { /* optional */ }
       if (scope.current) void animateField(scope.current, { x: [0, -10, 9, -6, 3, 0] }, { duration: 0.45 });
     }
     setWorking(false);
@@ -171,11 +192,12 @@ const CACHE_CAPS: [number, string][] = [
 
 function LocalCacheCard() {
   const client = useQueryClient();
-  const query = useQuery({ queryKey: ["tgvio-cache"], queryFn: tgvio.cacheStatus, staleTime: 60_000, retry: false });
+  const [expanded, setExpanded] = useState(false);
+  const query = useQuery({ enabled: expanded, queryKey: ["tgvio-cache"], queryFn: tgvio.cacheStatus, staleTime: 60_000, retry: false });
   const [busy, setBusy] = useState("");
   const [confirmBucket, setConfirmBucket] = useState("");
 
-  if (query.isError) return <Panel title="本地缓存" icon={HardDrivesIcon} fold summary="读取失败"><ErrorState compact error={query.error} onRetry={()=>query.refetch()}/></Panel>;
+  if (query.isError) return <Panel title="本地缓存" onOpenChange={setExpanded} icon={HardDrivesIcon} fold summary="读取失败"><ErrorState compact error={query.error} onRetry={()=>query.refetch()}/></Panel>;
   const data: CacheStatus | undefined = query.data;
   const maxBytes = (data?.policy.max_cache_mb ?? 2048) * 1024 * 1024;
   const overCap = !!data && maxBytes > 0 && data.total_bytes > maxBytes;
@@ -204,7 +226,7 @@ function LocalCacheCard() {
   };
 
   return (
-    <Panel title="本地缓存" icon={HardDrivesIcon} fold summary={data?(overCap?"超过上限 · ":"")+formatBytes(data.total_bytes):"读取中"}>
+    <Panel title="本地缓存" onOpenChange={setExpanded} icon={HardDrivesIcon} fold summary={data?(overCap?"超过上限 · ":"")+formatBytes(data.total_bytes):expanded?"读取中":"展开读取"}>
       <div className="py-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -308,8 +330,9 @@ export default function Overview() {
   const [, navigate] = useLocation();
   const stats = useQuery({ queryKey: ["tgvio-stats"], queryFn: tgvio.stats, refetchInterval: 15_000, retry: false });
   const mounts = useQuery({ queryKey: ["storages"], queryFn: storages.list, retry: false });
-  const offlineUndone = useQuery({ queryKey: ["overview-offline-undone"], queryFn: () => tasks.undone("offline_download"), refetchInterval: 15_000, retry: false });
-  const offlineDone = useQuery({ queryKey: ["overview-offline-done"], queryFn: () => tasks.done("offline_download"), staleTime: 30_000, retry: false });
+  const userId = useSession(s => s.me?.id ?? 0);
+  const offlineUndone = useQuery({ queryKey: ["tasks", userId, "offline_download", "undone"], queryFn: async ({ signal }) => (await tasks.undone("offline_download", signal)) ?? [], refetchInterval: 15_000, retry: false });
+  const offlineDone = useQuery({ queryKey: ["tasks", userId, "offline_download", "done"], queryFn: async ({ signal }) => (await tasks.done("offline_download", signal)) ?? [], staleTime: 30_000, retry: false });
   const client = useQueryClient();
   const list = mounts.data?.content ?? [];
   const enabledMounts = list.filter(item => !item.disabled);
@@ -325,12 +348,13 @@ export default function Overview() {
     <div className="manage-overview">
       <PageHeader title="概览" detail={stats.data ? `运行 ${formatDuration(stats.data.uptime_seconds)}` : " "}>
         <button className="btn btn-line" onClick={() => {
+          void client.invalidateQueries({ queryKey: ["devices"] });
           void client.invalidateQueries({ queryKey: ["recycle"] });
           void client.invalidateQueries({ queryKey: ["tgvio-stats"] });
           void client.invalidateQueries({ queryKey: ["tgvio-cache"] });
           void client.invalidateQueries({ queryKey: ["storages"] });
-          void client.invalidateQueries({ queryKey: ["overview-offline-undone"] });
-          void client.invalidateQueries({ queryKey: ["overview-offline-done"] });
+          void client.invalidateQueries({ queryKey: ["tasks", userId, "offline_download", "undone"] });
+          void client.invalidateQueries({ queryKey: ["tasks", userId, "offline_download", "done"] });
         }}><ArrowClockwiseIcon size={16} />刷新</button>
       </PageHeader>
 

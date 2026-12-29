@@ -34,12 +34,17 @@ export function ResourceSettings() {
   useEffect(() => { if (query.data && !draft) setDraft(query.data.config); }, [query.data, draft]);
 
   const save = async (config: ResourceConfig, done: string): Promise<boolean> => {
-    if (saving) return false;
+    if (saving || probe.busy) return false;
+    setProbe({ busy: false, results: [] });
     setSaving(true);
     try {
-      const saved = await resourceAdmin.save({...config,pansou_channels:config.pansou_channels?.flatMap(value=>value.split(/\s+/)).filter(Boolean)});
+      const instant = config !== draft;
+      const saved = await resourceAdmin.save(instant ? config : {
+        ...config, pansou_channels: config.pansou_channels?.flatMap(value => value.split(/\s+/)).filter(Boolean),
+      });
+      await client.cancelQueries({ queryKey: ["resource-admin"] });
       // Instant switches and folder selection must not discard unsaved site edits.
-      setDraft(previous => previous && config !== draft && previous !== query.data?.config ? {
+      setDraft(previous => previous && (previous !== draft || (instant && previous !== query.data?.config)) ? {
         ...previous, enabled:saved.config.enabled,manual_organize:saved.config.manual_organize,folder:saved.config.folder
       } : saved.config);
       client.setQueryData(["resource-admin"], saved);
@@ -50,7 +55,7 @@ export function ResourceSettings() {
     finally { setSaving(false); }
   };
   const runProbe = async (): Promise<void> => {
-    setProbe(state => ({ ...state, busy: true }));
+    setProbe({ results: [], busy: true });
     try { setProbe({ busy: false, results: (await resourceAdmin.probe()).results }); }
     catch (error) { setProbe({ busy: false, results: [] }); toast.error("检测失败", error); }
   };
@@ -70,8 +75,8 @@ export function ResourceSettings() {
       <div className="flex items-center gap-3">
         <MagnetIcon size={21} weight="duotone" className="text-accent-text"/>
         <h3 className="flex-1 font-semibold">启用资源搜索</h3>
-        <button type="button" role="switch" aria-checked={draft.enabled} aria-label="启用资源搜索" className="switch mt-1 shrink-0" disabled={saving}
-          onClick={() => void save({ ...draft, enabled: !draft.enabled }, draft.enabled ? "已关闭资源搜索" : "已打开资源搜索")} />
+        <button type="button" role="switch" aria-checked={draft.enabled} aria-label="启用资源搜索" className="switch mt-1 shrink-0" disabled={saving || probe.busy}
+          onClick={() => void save({ ...saved, enabled: !draft.enabled }, draft.enabled ? "已关闭资源搜索" : "已打开资源搜索")} />
       </div>
 
       {/* Where downloads go: each title gets a folder of its own name inside. */}
@@ -93,12 +98,12 @@ export function ResourceSettings() {
           <p className="font-medium">新片自动整理</p>
           <p className="mt-1 text-sm text-muted">会重命名新片、删除广告文件并精简目录。</p>
         </div>
-        <button type="button" role="switch" aria-checked={!draft.manual_organize} aria-label="新片自动整理" className="switch shrink-0" disabled={saving}
-          onClick={() => void save({ ...draft, manual_organize: !draft.manual_organize }, draft.manual_organize ? "新片会自动整理" : "新片不再自动整理")} />
+        <button type="button" role="switch" aria-checked={!draft.manual_organize} aria-label="新片自动整理" className="switch shrink-0" disabled={saving || probe.busy}
+          onClick={() => void save({ ...saved, manual_organize: !draft.manual_organize }, draft.manual_organize ? "新片会自动整理" : "新片不再自动整理")} />
       </div>
       <Sheet open={picking} onClose={() => setPicking(false)} width={520} title="默认保存位置"
         footer={<><button className="btn btn-ghost" onClick={() => setPicking(false)}>取消</button>
-          <button className="btn btn-primary" disabled={saving} onClick={async () => { if (await save({ ...draft, folder: target }, "已保存默认保存位置")) setPicking(false); }}>保存到这里</button></>}>
+          <button className="btn btn-primary" disabled={saving || probe.busy} onClick={async () => { if (await save({ ...saved, folder: target }, "已保存默认保存位置")) setPicking(false); }}>保存到这里</button></>}>
         <FolderPicker start={saved.folder || library.paths[0] || "/"} value={target} onChange={setTarget} />
         <p className="mt-2 text-sm text-muted">{target}</p>
       </Sheet>
@@ -140,7 +145,7 @@ export function ResourceSettings() {
       <h3 className="mt-6 font-semibold">搜索网站<Help label="搜索网站">搜索地址中的 {"{q}"} 会替换为片名，也可填写 Prowlarr 或 Jackett 的 Torznab 地址。</Help></h3>
       <ul className="mt-2 space-y-2">
         {draft.sites.map((site, index) => {
-          const result = probe.results.find(item => item.id === site.id);
+          const result = dirty ? undefined : probe.results.find(item => item.id === site.id);
           const state = result ? STATE[result.state] : null;
           return (
             <li key={site.id || index} className="rounded-[14px] p-3 hairline">
@@ -169,7 +174,7 @@ export function ResourceSettings() {
 
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" className="btn btn-line h-9 px-3.5 text-[13px]" onClick={() => setDraft({ ...draft, sites: [...draft.sites, { id: "site-" + Date.now().toString(36) + "-" + draft.sites.length, name: "", search: "https://", enabled: true }] })}><PlusIcon size={15} />添加网站</button>
-        <button type="button" className="btn btn-line h-9 px-3.5 text-[13px]" disabled={probe.busy || dirty || !saved.sites.length} onClick={() => void runProbe()} title={dirty ? "先保存再检测" : undefined}>
+        <button type="button" className="btn btn-line h-9 px-3.5 text-[13px]" disabled={saving || probe.busy || dirty || !saved.sites.length} onClick={() => void runProbe()} title={dirty ? "先保存再检测" : undefined}>
           <ArrowsClockwiseIcon size={15} className={probe.busy ? "spin" : ""} />{probe.busy ? "检测中" : "检测网站"}
         </button>
         {!saved.sites.some(site => site.search.includes("seedhub")) && (
@@ -178,8 +183,8 @@ export function ResourceSettings() {
         {dirty && (
           <>
             <span className="flex-1" />
-            <button type="button" className="btn btn-ghost h-9 px-3 text-[13px]" disabled={saving} onClick={() => setDraft(saved)}>还原</button>
-            <button type="button" className="btn btn-primary h-9 px-4 text-[13px]" disabled={saving} onClick={() => void save(draft, "已保存资源网站")}>{saving ? "保存中…" : "保存"}</button>
+            <button type="button" className="btn btn-ghost h-9 px-3 text-[13px]" disabled={saving || probe.busy} onClick={() => setDraft(saved)}>还原</button>
+            <button type="button" className="btn btn-primary h-9 px-4 text-[13px]" disabled={saving || probe.busy} onClick={() => void save(draft, "已保存资源网站")}>{saving ? "保存中…" : "保存"}</button>
           </>
         )}
       </div>

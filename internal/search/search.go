@@ -16,27 +16,28 @@ var instance searcher.Searcher = nil
 
 // Init or reset index
 func Init(mode string) error {
+	indexStart.Lock()
+	defer indexStart.Unlock()
+	if instance != nil && instance.Config().Name == mode {
+		return nil
+	}
+	if Running() {
+		return fmt.Errorf("index is running")
+	}
+	s, ok := searcher.NewMap[mode]
+	if mode != "none" && !ok {
+		return fmt.Errorf("not support index: %s", mode)
+	}
 	if instance != nil {
-		// unchanged, do nothing
-		if instance.Config().Name == mode {
-			return nil
-		}
 		err := instance.Release(context.Background())
 		if err != nil {
 			log.Errorf("release instance err: %+v", err)
 		}
 		instance = nil
 	}
-	if Running() {
-		return fmt.Errorf("index is running")
-	}
 	if mode == "none" {
 		log.Warnf("not enable search")
 		return nil
-	}
-	s, ok := searcher.NewMap[mode]
-	if !ok {
-		return fmt.Errorf("not support index: %s", mode)
 	}
 	i, err := s()
 	if err != nil {

@@ -54,6 +54,7 @@ export function Panel({
   children,
   fold = false,
   initial = false,
+  onOpenChange,
 }: {
   title: string;
   icon: Icon;
@@ -61,6 +62,7 @@ export function Panel({
   children: ReactNode;
   fold?: boolean;
   initial?: boolean;
+  onOpenChange?: (open: boolean) => void;
 }) {
   const [open, setOpen] = useState(initial);
   const id = useId();
@@ -86,7 +88,7 @@ export function Panel({
             aria-expanded={open}
             aria-controls={id}
             className="manage-panel-title"
-            onClick={() => setOpen(!open)}
+            onClick={() => { setOpen(!open); onOpenChange?.(!open); }}
           >
             {header}
           </button>

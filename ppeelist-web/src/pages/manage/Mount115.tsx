@@ -37,8 +37,10 @@ export function FolderBrowser115({ source, onChange }: { source: number; onChang
   };
 
   const refresh = async (): Promise<void> => {
-    const data = await mount115.folders(source, here.id, true).catch(error => { toast.error("没有读到文件夹", error); return null; });
-    if (data) client.setQueryData(["115-folders", source, here.id], data);
+    await client.fetchQuery({
+      queryKey: ["115-folders", source, here.id],
+      queryFn: () => mount115.folders(source, here.id, true), staleTime: 0, retry: false,
+    }).catch(error => toast.error("没有读到文件夹", error));
   };
 
   return (
@@ -56,7 +58,7 @@ export function FolderBrowser115({ source, onChange }: { source: number; onChang
             </span>
           ))}
         </nav>
-        <button type="button" className="icon-btn size-8" aria-label="重新读取" onClick={() => void refresh()}><ArrowClockwiseIcon size={15} /></button>
+        <button type="button" className="icon-btn size-8" disabled={query.isFetching} aria-label="重新读取" onClick={() => void refresh()}><ArrowClockwiseIcon size={15} /></button>
       </div>
       <div className="relative h-[min(46dvh,340px)] overflow-y-auto">
         <AnimatePresence mode="popLayout" initial={false} custom={direction}>
@@ -114,6 +116,8 @@ export function Mount115Sheet({ onClose }: { onClose: () => void }) {
       toast.success("已挂载", out.mount_path);
       await client.invalidateQueries({ queryKey: ["storages"] });
       void client.invalidateQueries({ queryKey: ["115-sources"] });
+      void client.invalidateQueries({ queryKey: ["115-folders", source], refetchType: "none" });
+      void client.invalidateQueries({ queryKey: ["list"] });
       onClose();
     } catch (error) {
       toast.error("挂载失败", error);
@@ -179,7 +183,7 @@ export function PickRoot115({ prefer, onPick, onClose }: { prefer?: number; onPi
       {sources.isPending && <div className="skeleton h-[380px] rounded-[14px]" />}
       {sources.isError && <ErrorState compact error={sources.error} onRetry={() => sources.refetch()} />}
       {sources.data && !source && <p className="text-[13.5px] text-muted">先保存一次这个存储（填好 Cookie），再回来点选文件夹。</p>}
-      {source > 0 && <FolderBrowser115 source={source} onChange={setFolder} />}
+      {source > 0 && <FolderBrowser115 key={source} source={source} onChange={setFolder} />}
     </Sheet>
   );
 }

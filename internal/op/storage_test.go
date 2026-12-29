@@ -2,6 +2,7 @@ package op_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
@@ -86,5 +87,37 @@ func setupStorages(t *testing.T) {
 		if err != nil {
 			t.Fatalf("failed to create storage: %+v", err)
 		}
+	}
+}
+
+func TestManageStorageRecovery(t *testing.T) {
+	ctx := context.Background()
+	old := model.Storage{Driver: "Local", MountPath: "/manage-old", Addition: `{"root_folder_path":".","future":{"v":7}}`}
+	id, err := op.CreateStorage(ctx, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer op.DeleteStorageById(ctx, id)
+	old.ID = id
+	next := old
+	next.MountPath = "/manage-new"
+	next.Addition = `{"root_folder_path":"/nonexistent-manage-root-769094"}`
+	if op.UpdateStorage(ctx, next) == nil {
+		t.Fatal("invalid root accepted")
+	}
+	restored, err := db.GetStorageById(id)
+	if err != nil || restored.MountPath != old.MountPath || !op.HasStorage(old.MountPath) || op.HasStorage(next.MountPath) {
+		t.Fatal("old mount not restored")
+	}
+	old.MountPath = "/manage-new"
+	if err := op.UpdateStorage(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetStorageById(id)
+	if err != nil || !strings.Contains(got.Addition, `"future"`) || op.HasStorage("/manage-old") {
+		t.Fatal("lost driver fields or stale mount")
+	}
+	if err := op.DisableStorage(ctx, id); err != nil || op.HasStorage(old.MountPath) {
+		t.Fatal("still mounted")
 	}
 }

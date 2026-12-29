@@ -106,9 +106,24 @@ func UpdateUser(u *model.User) error {
 	return db.UpdateUser(u)
 }
 
+func UpdateManagedUser(u *model.User, previousName string, passwordChanged bool) error {
+	if err := model.ValidateBasePath(u.BasePath); err != nil {
+		return err
+	}
+	u.BasePath = model.CleanBasePath(u.BasePath)
+	if err := db.UpdateManagedUser(u, passwordChanged); err != nil {
+		return err
+	}
+	if u.IsGuest() {
+		guestUser = nil
+	}
+	clearSelfAccountCache(u, previousName)
+	return nil
+}
+
 func Cancel2FAByUser(u *model.User) error {
 	u.OtpSecret = ""
-	return UpdateUser(u)
+	return UpdateSelfOTP(u)
 }
 
 func Cancel2FAById(id uint) error {

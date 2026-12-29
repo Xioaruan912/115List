@@ -1,6 +1,9 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { publicSettings } from "../../api/auth";
+import { applyTouchIcon } from "../../lib/brand";
+import { useProfiles } from "../../stores/profiles";
 import { settings } from "../../api/admin";
 import { ArrowLeftIcon, CaretDownIcon } from "@phosphor-icons/react";
 import { Link, useLocation } from "wouter";
@@ -138,7 +141,9 @@ function Group({ group, draft, setDraft }: { group: number; draft: Draft; setDra
   const client = useQueryClient();
   const query = useQuery({ queryKey: ["settings", group], queryFn: () => settings.list([group]) });
 
-  const [busy, setBusy] = useState(false);
+  const mutationKey = ["save-settings", group];
+  const mutation = useMutation({ mutationKey, mutationFn: (items: SettingItem[]) => settings.save(items), gcTime: 0, networkMode: "always" });
+  const busy = useIsMutating({ mutationKey }) > 0;
 
   const items = useMemo(
     () => (query.data ?? []).filter((item) => item.flag !== 3).sort((a, b) => a.index - b.index),
@@ -152,18 +157,39 @@ function Group({ group, draft, setDraft }: { group: number; draft: Draft; setDra
   );
   const dirty = changes.length;
   const save = async (): Promise<void> => {
-    setBusy(true);
+    if (busy) return;
     try {
       const changed: SettingItem[] = changes.map((item) => ({ ...item, value: draft[item.key] }));
-      await settings.save(changed);
+      for (const item of changed) {
+        if (item.type !== "number") continue;
+        const n = Number(item.value);
+        if (!/^-?\d+$/.test(item.value) || !Number.isSafeInteger(n) || (item.key === "default_page_size" && n < 1))
+          throw new Error((NAMES[item.key] ?? item.key) + " 数值无效");
+        if (/^max_(client|server)_(upload|download)_speed$/.test(item.key) && n === 0)
+          throw new Error("限速不能为 0，请填写正整数或用 -1 表示不限速");
+      }
+      const me = useSession.getState().me;
+      await mutation.mutateAsync(changed);
+      if (useSession.getState().me !== me) return;
+      client.setQueryData<SettingItem[]>(["settings", group], previous =>
+        previous?.map(item => changed.find(entry => entry.key === item.key) ?? item));
       setDraft({});
       toast.success("已保存设置", `${changed.length} 项`);
       await client.invalidateQueries({ queryKey: ["settings", group] });
-      void useSession.getState().boot();
+      if (changed.some(item => item.flag === 0)) {
+        try {
+          const latest = await publicSettings();
+          if (useSession.getState().me === me) {
+            useSession.setState({ settings: latest });
+            if (latest.site_title) document.title = latest.site_title;
+            void applyTouchIcon(latest);
+          }
+        } catch (error) { toast.error("已保存，刷新站点设置失败", error); }
+      }
     } catch (error) {
       toast.error("保存失败", error);
+      await client.invalidateQueries({ queryKey: ["settings", group] });
     }
-    setBusy(false);
   };
   if (query.isPending)
     return (
@@ -240,7 +266,11 @@ export default function Settings() {
   const [location] = useLocation();
   const entry = settingsEntries.find((e) => e.path === location.split("/")[3]);
   const [chooser, setChooser] = useState(false);
-  const [drafts, setDrafts] = useState<Record<number, Draft>>({});
+  // Account-scoped, in-memory only. Session changes clear the query client.
+  const client = useQueryClient();
+  const key = ["manage-drafts", useSession(s => s.me?.id), useProfiles(s => s.activeId)];
+  type Drafts = Record<number, Draft>;
+  const { data: drafts } = useQuery<Drafts>({ queryKey: key, initialData: {}, enabled: false, gcTime: 30 * 60_000 });
   const dirty = Object.values(drafts).some((d) => Object.keys(d).length > 0);
   useEffect(() => {
     setChooser(false);
@@ -296,7 +326,12 @@ export default function Settings() {
             <Group
               group={id}
               draft={drafts[id] ?? {}}
-              setDraft={(draft) => setDrafts((previous) => ({ ...previous, [id]: draft }))}
+              setDraft={(draft) => client.setQueryData<Drafts>(key, previous => {
+                const next = { ...previous };
+                if (Object.keys(draft).length) next[id] = draft;
+                else if (previous?.[id] === drafts[id]) delete next[id];
+                return next;
+              })}
             />
           )}
         </div>

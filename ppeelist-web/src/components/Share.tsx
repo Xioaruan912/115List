@@ -160,7 +160,12 @@ export function ShareDialog({ dir, names, onClose }: { dir: string; names: strin
 
   const copy = async (): Promise<void> => {
     if (!made) return;
-    await copyText(clipboardText(made, withName));
+    try { await copyText(clipboardText(made, withName)); }
+    catch {
+      setCopied(false);
+      toast.info("没有复制链接", "请检查浏览器的剪贴板权限后重试。");
+      return;
+    }
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1600);
   };
@@ -247,7 +252,7 @@ export function ShareDialog({ dir, names, onClose }: { dir: string; names: strin
                     复制时带上文件名
                   </label>
                   <p className="text-[12.5px] text-muted">
-                    {describeExpiry(made.expires).text}{made.max_accessed ? `，最多 ${made.max_accessed} 人访问` : ""}。在 账户 › 我的分享 里随时停用。
+                    {describeExpiry(made.expires).text}{made.max_accessed ? `，最多 ${made.max_accessed} 次访问` : ""}。在 账户 › 我的分享 里随时停用。
                   </p>
                 </div>
               </div>
@@ -267,12 +272,16 @@ function ShareRow({ share, index, now, refreshClock }: { share: Share; index: nu
   const [confirm, setConfirm] = useState(false);
   const expiry = describeExpiry(share.expires, now);
   const remaining = share.max_accessed > 0 ? Math.max(0, share.max_accessed - share.accessed) : null;
-  const live = !share.disabled && !expiry.over && remaining !== 0;
+  const [pending, setPending] = useState(false);
+  const live = !pending && !share.disabled && !expiry.over && remaining !== 0;
   const status = share.disabled ? "已停用" : expiry.over ? expiry.text : remaining === 0 ? "次数已用完" : expiry.text;
   const refresh = (): Promise<void> => client.invalidateQueries({ queryKey: ["shares"] });
   const action = async (task: () => Promise<unknown>, done: string): Promise<void> => {
+    if (pending) return;
+    setPending(true);
     try { await task(); toast.success(done); } catch (error) { toast.error("操作失败", error); }
     await refresh();
+    setPending(false);
   };
   const copy = async (): Promise<void> => {
     const checkedAt = Date.now();
@@ -310,7 +319,7 @@ function ShareRow({ share, index, now, refreshClock }: { share: Share; index: nu
       <div className="col-span-2 flex min-w-0 items-center justify-end gap-2 sm:col-span-1">
         <button type="button" className="icon-btn disabled:opacity-40" aria-label="复制链接" aria-describedby={!live ? statusId : undefined}
           title={live ? "复制链接" : `${status}，不能复制`} disabled={!live} onClick={() => void copy()}><CopyIcon size={17} /></button>
-        <button type="button" role="switch" aria-checked={!share.disabled} aria-label={share.disabled ? "启用" : "停用"} className="switch"
+        <button type="button" role="switch" disabled={pending} aria-checked={!share.disabled} aria-label={share.disabled ? "启用" : "停用"} className="switch"
           onClick={() => void action(() => shares.setEnabled(share.id, share.disabled), share.disabled ? "已启用分享" : "已停用分享")} />
         <AnimatePresence mode="popLayout" initial={false}>
           {confirm ? (
@@ -335,7 +344,7 @@ export function SharesDialog({ onClose }: { onClose: () => void }) {
     const id = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(id);
   }, []);
-  const query = useQuery({ queryKey: ["shares"], queryFn: shares.list });
+  const query = useQuery({ queryKey: ["shares"], queryFn: ({ signal }) => shares.list(signal) });
   const list = useMemo(() => [...(query.data?.content ?? [])].reverse(), [query.data]);
   return (
     <Sheet open onClose={onClose} width={620} title="我的分享">
