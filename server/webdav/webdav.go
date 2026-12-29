@@ -336,6 +336,16 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request) (status i
 	return http.StatusNoContent, nil
 }
 
+func putErrorStatus(err error) int {
+	if errs.IsNotFoundError(err) {
+		return http.StatusNotFound
+	}
+	if errors.Is(err, errs.UploadResultUnknown) {
+		return http.StatusBadGateway
+	}
+	return http.StatusMethodNotAllowed
+}
+
 func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request) (status int, err error) {
 	defer func() {
 		if n, _ := io.ReadFull(r.Body, []byte{0}); n == 1 {
@@ -425,13 +435,8 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request) (status int,
 		fsStream.Mimetype = utils.GetMimeType(reqPath)
 	}
 	err = fs.PutDirectly(ctx, path.Dir(reqPath), fsStream)
-	if errs.IsNotFoundError(err) {
-		return http.StatusNotFound, err
-	}
-
-	// TODO(rost): Returning 405 Method Not Allowed might not be appropriate.
 	if err != nil {
-		return http.StatusMethodNotAllowed, err
+		return putErrorStatus(err), err
 	}
 	fi, err = fs.Get(ctx, reqPath, &fs.GetArgs{})
 	if err != nil {

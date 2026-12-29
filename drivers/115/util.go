@@ -19,6 +19,7 @@ import (
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/driver"
+	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	netutil "github.com/OpenListTeam/OpenList/v4/internal/net"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
@@ -150,7 +151,7 @@ func (c *Pan115) GenerateToken(fileID, preID, timeStamp, fileSize, signKey, sign
 	return hex.EncodeToString(tokenMd5[:])
 }
 
-func (d *Pan115) rapidUpload(fileSize int64, fileName, dirID, preID, fileID string, stream model.FileStreamer) (*driver115.UploadInitResp, error) {
+func (d *Pan115) rapidUpload(ctx context.Context, fileSize int64, fileName, dirID, preID, fileID string, stream model.FileStreamer) (*driver115.UploadInitResp, error) {
 	var (
 		ecdhCipher   *cipher.EcdhCipher
 		encrypted    []byte
@@ -159,7 +160,7 @@ func (d *Pan115) rapidUpload(fileSize int64, fileName, dirID, preID, fileID stri
 		err          error
 		target       = "U_1_" + dirID
 		bodyBytes    []byte
-		result       = driver115.UploadInitResp{}
+		result       *driver115.UploadInitResp
 		fileSizeStr  = strconv.FormatInt(fileSize, 10)
 	)
 	if ecdhCipher, err = cipher.NewEcdhCipher(); err != nil {
@@ -178,7 +179,10 @@ func (d *Pan115) rapidUpload(fileSize int64, fileName, dirID, preID, fileID stri
 	form.Set("sig", d.client.GenerateSignature(fileID, target))
 
 	signKey, signVal := "", ""
-	for retry := true; retry; {
+	for round := 0; ; round++ {
+		if round >= 3 {
+			return nil, fmt.Errorf("115 upload init repeated challenge")
+		}
 		t := driver115.NowMilli()
 
 		if encodedToken, err = ecdhCipher.EncodeToken(t.ToInt64()); err != nil {
@@ -199,7 +203,7 @@ func (d *Pan115) rapidUpload(fileSize int64, fileName, dirID, preID, fileID stri
 			return nil, err
 		}
 
-		req := d.client.NewRequest().
+		req := d.client.Client.R().SetContext(ctx).
 			SetQueryParams(params).
 			SetBody(encrypted).
 			SetHeaderVerbatim("Content-Type", "application/x-www-form-urlencoded").
@@ -213,55 +217,60 @@ func (d *Pan115) rapidUpload(fileSize int64, fileName, dirID, preID, fileID stri
 		bodyBytes, err = io.ReadAll(data)
 		_ = data.Close()
 		if err != nil {
-			return nil, err
+			if resp.IsSuccess() {
+				return nil, fmt.Errorf("%w: 115 upload init incomplete body (HTTP %d)", errs.UploadResultUnknown, resp.StatusCode())
+			}
+			return nil, fmt.Errorf("115 upload init read failed (HTTP %d)", resp.StatusCode())
 		}
 		if decrypted, err = safeECDHDecrypt(ecdhCipher, resp.StatusCode(), bodyBytes); err != nil {
 			return nil, err
 		}
-		if err = driver115.CheckErr(json.Unmarshal(decrypted, &result), &result, resp); err != nil {
+		if result, err = parseUploadInit(decrypted); err != nil {
 			return nil, err
 		}
-		if result.Status == 7 {
-			// Update signKey & signVal
-			signKey = result.SignKey
-			signVal, err = UploadDigestRange(stream, result.SignCheck)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			retry = false
+		if result.Status != 7 {
+			result.SHA1 = fileID
+			return result, nil
 		}
-		result.SHA1 = fileID
+		signKey = result.SignKey
+		signVal, err = UploadDigestRange(stream, result.SignCheck)
+		if err != nil {
+			return nil, err
+		}
 	}
-
-	return &result, nil
 }
 
 func safeECDHDecrypt(ecdhCipher interface{ Decrypt([]byte) ([]byte, error) }, statusCode int, bodyBytes []byte) (decrypted []byte, err error) {
 	text := bytes.TrimSpace(bodyBytes)
 	text = bytes.TrimSpace(bytes.TrimPrefix(text, []byte("\xef\xbb\xbf")))
+	if statusCode < 200 || statusCode >= 300 {
+		return nil, fmt.Errorf("115 upload init returned HTTP %d", statusCode)
+	}
 	if len(text) == 0 {
-		return nil, fmt.Errorf("115 upload init returned empty body (HTTP %d)", statusCode)
+		return nil, fmt.Errorf("%w: 115 upload init returned empty body (HTTP %d)", errs.UploadResultUnknown, statusCode)
 	}
 	// Binary responses can start with a JSON or HTML delimiter. Only use
 	// the text probe for error detection, and never log the response body.
-	if statusCode < 200 || statusCode >= 300 || ((text[0] == '{' || text[0] == '[' || text[0] == '<') && utf8.Valid(text)) {
+	if (text[0] == '{' || text[0] == '[' || text[0] == '<') && utf8.Valid(text) {
 		return nil, fmt.Errorf("115 upload init returned non-encrypted response (HTTP %d)", statusCode)
 	}
 	if len(bodyBytes) < 16 {
-		return nil, fmt.Errorf("115 upload init returned short response (len=%d, HTTP %d)", len(bodyBytes), statusCode)
+		return nil, fmt.Errorf("%w: 115 upload init returned short response (len=%d, HTTP %d)", errs.UploadResultUnknown, len(bodyBytes), statusCode)
 	}
 	defer func() {
 		if recover() != nil {
 			decrypted = nil
-			err = fmt.Errorf("115 upload init malformed response (len=%d, HTTP %d)", len(bodyBytes), statusCode)
+			err = fmt.Errorf("%w: 115 upload init malformed response (len=%d, HTTP %d)", errs.UploadResultUnknown, len(bodyBytes), statusCode)
 		}
 	}()
 	// The SDK consumes the entire HTTP envelope, whose size need not be
 	// block-aligned. Leave framing and decoding to the SDK.
 	decrypted, err = ecdhCipher.Decrypt(bodyBytes)
-	if err != nil || !json.Valid(decrypted) {
-		return nil, fmt.Errorf("115 upload init invalid response (len=%d, HTTP %d)", len(bodyBytes), statusCode)
+	if err != nil {
+		return nil, fmt.Errorf("%w: 115 upload init SDK decode failed (len=%d, HTTP %d)", errs.UploadResultUnknown, len(bodyBytes), statusCode)
+	}
+	if !json.Valid(decrypted) {
+		return nil, fmt.Errorf("%w: 115 upload init invalid JSON (len=%d, HTTP %d)", errs.UploadResultUnknown, len(bodyBytes), statusCode)
 	}
 	return decrypted, nil
 }

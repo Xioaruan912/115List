@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/driver"
+	"github.com/OpenListTeam/OpenList/v4/internal/errs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	streamPkg "github.com/OpenListTeam/OpenList/v4/internal/stream"
 	"github.com/OpenListTeam/OpenList/v4/pkg/http_range"
@@ -211,7 +212,10 @@ func (d *Pan115) Put(ctx context.Context, dstDir model.Obj, stream model.FileStr
 	// rapid-upload
 	// note that 115 add timeout for rapid-upload,
 	// and "sig invalid" err is thrown even when the hash is correct after timeout.
-	if fastInfo, err = d.rapidUpload(stream.GetSize(), stream.GetName(), dirID, preHash, fullHash, stream); err != nil {
+	if fastInfo, err = d.rapidUpload(ctx, stream.GetSize(), stream.GetName(), dirID, preHash, fullHash, stream); err != nil {
+		if errors.Is(err, errs.UploadResultUnknown) {
+			return d.verifyUpload(ctx, dirID, stream.GetName(), stream.GetSize(), fullHash, err)
+		}
 		return nil, err
 	}
 	if matched, err := fastInfo.Ok(); err != nil {

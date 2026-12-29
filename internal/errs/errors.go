@@ -21,6 +21,7 @@ var (
 	TemporaryCapacity  = errors.New("temporary capacity unavailable")
 	MoveRequiresCopy   = errors.New("cross-storage or non-native move requires copy and verification; source retained")
 
+	UploadResultUnknown      = errors.New("storage did not confirm upload")
 	TransferTargetUnverified = errors.New("destination conflicts could not be checked")
 	CopyIntoSelf             = errors.New("cannot copy to the same path or into a source folder")
 
