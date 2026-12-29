@@ -1,6 +1,7 @@
 package ppeelist
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -108,3 +109,72 @@ func TestParse115ShareSnapJSONRejectsExpiredWithPopulatedList(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchTargetStrictFilteringForShortHomonym(t *testing.T) {
+	target := SearchTarget{
+		Kind:          "tv",
+		ID:            135340,
+		Title:         "幸福",
+		Original:      "해피니스",
+		English:       "Happiness",
+		Aliases:       []string{"毒楼", "疫楼"},
+		Year:          2021,
+		StrictSubject: true,
+	}
+	rejected := []string{
+		"永远超级幸福 (2024)",
+		"[7³ACG] 幸福甜蜜生活/Happy Sugar Life S01 | 01-12 [简繁字幕] BDrip 1080p AV1 OPUS 2.0",
+		"[7³ACG] 我的幸福婚约/Watashi no Shiawase na Kekkon S01 | 01-12+SPx1 [简繁字幕] BDrip 1080p",
+		"小幸福.EP33-34.2021.1080p.国语中字.WEBrip.H265.mp4",
+		"幸福初级班",
+		"【酷吧电影 www.kubady.com】毒楼风云.Na.Plech.2025.WEB-Rip.DDP2.0.H264.CHS - 1080P.捷克语简体中字.mp4",
+		"Chernobyl.S01E04.The.Happiness.of.All.Mankind.1080p.AMZN.WEB-DL",
+		"Ranma 1-2 2024 S03E10 The Soap of Happiness 1080p NF WEB-DL",
+		"Happiness.1998.Criterion.1080p.BluRay.x265.HEVC.EAC3-SARTRE",
+		"Three Days of Happiness - The Complete Omnibus (2026)",
+		"The Cyanide&Happiness Show S01E03 Grandpas War Stories 1080p",
+	}
+	for _, title := range rejected {
+		if matchesTargetForSeason(title, "幸福", "Happiness", "", 0, target) {
+			t.Errorf("expected REJECT for %q", title)
+		}
+	}
+	accepted := []string{
+		"2021韩国悬疑惊悚《幸福毒楼》更新08.HD1080P.韩语中字",
+		"幸福.Happiness.2021.EP03-04.HD1080P.X264.AAC.Korean.CHS.Mp4er",
+		"Happiness.S01.COMPLETE.KOREAN.720p.WEBRip.x264-GalaxyTV",
+		"Happiness (2021) S01 VOSTFR 1080p WEB x264 AAC -Tsundere-Raws (NF)",
+	}
+	for _, title := range accepted {
+		if !matchesTargetForSeason(title, "幸福", "Happiness", "", 0, target) {
+			t.Errorf("expected ACCEPT for %q", title)
+		}
+	}
+	// Even in non-strict mode, episode titles after SxxEyy must not match unrelated searches.
+	if matchesTargetForSeason("Chernobyl.S01E04.The.Happiness.of.All.Mankind.1080p", "幸福", "Happiness", "", 0, SearchTarget{}) {
+		t.Error("expected non-strict mode to reject post-episode title match")
+	}
+}
+
+func TestSearchIdentityPrefersUSTitleAndCleanCJKAliases(t *testing.T) {
+	tm := filmsTMDB(t, nil, nil)
+	tm.http.Transport = rawTMDB{
+		"tv/135340": `{"id":135340,"name":"Happiness","original_name":"해피니스","first_air_date":"2021-11-05","alternative_titles":{"results":[
+			{"iso_3166_1":"KR","title":"Haepiniseu"},
+			{"iso_3166_1":"CN","title":"幸福"},
+			{"iso_3166_1":"CN","title":"毒楼"},
+			{"iso_3166_1":"TW","title":"毒樓Happiness"},
+			{"iso_3166_1":"SG","title":"疫楼"},
+			{"iso_3166_1":"US","title":"Happiness"}
+		]}}`,
+	}
+	base := &Poster{Kind: "tv", ID: 135340, Title: "幸福", Original: "해피니스", Year: 2021}
+	en, aliases := tm.SearchIdentity(context.Background(), "tv", 135340, base)
+	if en != "Happiness" {
+		t.Fatalf("expected enTitle=Happiness, got %q", en)
+	}
+	if len(aliases) != 2 || aliases[0] != "毒楼" || aliases[1] != "疫楼" {
+		t.Fatalf("unexpected cjkAliases: %+v", aliases)
+	}
+}
+

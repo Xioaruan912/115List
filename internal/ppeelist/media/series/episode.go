@@ -90,6 +90,9 @@ func ParseEpisodeRange(name string) (season, startEp, endEp int) {
 		if endStr == "" {
 			endStr = m[4]
 		}
+		if endStr == "" {
+			endStr = m[5]
+		}
 		b, _ := strconv.Atoi(endStr)
 		if plausibleRangeEnd(a, b) {
 			return s, a, b

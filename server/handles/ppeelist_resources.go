@@ -68,15 +68,19 @@ func PpeelistResources(c *gin.Context) {
 	})
 }
 
-// PpeelistResourceSearch: POST /api/ppeelist/resources/search {q, alt?} - unified direct search
+// PpeelistResourceSearch: POST /api/ppeelist/resources/search {q, alt?, kind?, tmdb_id?, year?, raw?} - unified direct search
 // across built-in minimal PanSou, Cloudflare-free BT indexers, and Torznab sites.
 func PpeelistResourceSearch(c *gin.Context) {
 	if !requireResourceUser(c) {
 		return
 	}
 	var req struct {
-		Query string `json:"q"`
-		Alt   string `json:"alt"`
+		Query  string `json:"q"`
+		Alt    string `json:"alt"`
+		Kind   string `json:"kind"`
+		TMDBID int    `json:"tmdb_id"`
+		Year   int    `json:"year"`
+		Raw    bool   `json:"raw"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ErrorResp(c, err, 400)
@@ -84,37 +88,81 @@ func PpeelistResourceSearch(c *gin.Context) {
 	}
 	q := strings.TrimSpace(req.Query)
 	alt := strings.TrimSpace(req.Alt)
+	target := ppeelist.SearchTarget{English: alt}
 	var tmdbHits []*ppeelist.Poster
 	// When the user searches a title, resolve TMDB metadata so international BT engines
-	// can search by English/Latin original title and we can detect existing library copies.
+	// can search by English title/CJK aliases and we can detect existing library copies.
 	if q != "" && posters().Enabled() {
-		tctx, cancel := context.WithTimeout(c.Request.Context(), 2500*time.Millisecond)
+		tctx, cancel := context.WithTimeout(c.Request.Context(), 3500*time.Millisecond)
 		clean, year, _, _ := ppeelist.CleanName(q)
 		if clean == "" {
 			clean = q
 		}
+		if req.Year > 0 {
+			year = req.Year
+		}
 		if results, err := posters().Search(tctx, clean, year); err == nil {
 			tmdbHits = results
-			if alt == "" && !ppeelist.IsLatinTitle(q) && len(results) > 0 {
-				top := results[0]
-				if top != nil && ppeelist.Fold(top.Title) == ppeelist.Fold(clean) && !ppeelist.IsLatinTitle(top.Original) {
-					// Native CJK film/show (e.g. "再见爱人"); do not hijack an unrelated lower-ranked hit's English title.
-					alt = ""
-				} else if top != nil && ppeelist.IsLatinTitle(top.Original) {
-					alt = strings.TrimSpace(top.Original)
+		}
+		if !req.Raw {
+			var chosen *ppeelist.Poster
+			if req.TMDBID > 0 && (req.Kind == "movie" || req.Kind == "tv") {
+				if d, err := posters().Details(tctx, req.Kind, req.TMDBID); err == nil && d != nil && !d.None {
+					chosen = d
 				} else {
-					for _, p := range results {
-						if p != nil && ppeelist.Fold(p.Title) == ppeelist.Fold(clean) && ppeelist.IsLatinTitle(p.Original) {
-							alt = strings.TrimSpace(p.Original)
+					for _, p := range tmdbHits {
+						if p != nil && p.Kind == req.Kind && p.ID == req.TMDBID {
+							chosen = p
 							break
 						}
 					}
+					if chosen == nil {
+						chosen = &ppeelist.Poster{Kind: req.Kind, ID: req.TMDBID, Title: clean, Year: year}
+					}
+				}
+			} else if len(tmdbHits) > 0 {
+				wantFold := ppeelist.Fold(clean)
+				for i, p := range tmdbHits {
+					if i >= 3 || p == nil {
+						break
+					}
+					if ppeelist.Fold(p.Title) == wantFold || ppeelist.Fold(p.Original) == wantFold {
+						if year > 0 && p.Year == year {
+							chosen = p
+							break
+						}
+						if chosen == nil {
+							chosen = p
+						}
+					}
+				}
+			}
+			if chosen != nil && chosen.ID > 0 && (chosen.Kind == "movie" || chosen.Kind == "tv") {
+				enTitle, cjkAliases := posters().SearchIdentity(tctx, chosen.Kind, chosen.ID, chosen)
+				if alt == "" && enTitle != "" && !ppeelist.IsLatinTitle(q) {
+					alt = enTitle
+				}
+				target = ppeelist.SearchTarget{
+					Kind:          chosen.Kind,
+					ID:            chosen.ID,
+					Title:         chosen.Title,
+					Original:      chosen.Original,
+					English:       alt,
+					Aliases:       cjkAliases,
+					Year:          chosen.Year,
+					StrictSubject: true,
+				}
+			} else if alt == "" && !ppeelist.IsLatinTitle(q) && len(tmdbHits) > 0 {
+				top := tmdbHits[0]
+				if top != nil && ppeelist.IsLatinTitle(top.Original) {
+					alt = strings.TrimSpace(top.Original)
+					target.English = alt
 				}
 			}
 		}
 		cancel()
 	}
-	res, err := resourceSites().SearchWithAlt(c.Request.Context(), q, alt)
+	res, err := resourceSites().SearchWithTarget(c.Request.Context(), q, target)
 	if err != nil {
 		common.ErrorResp(c, err, 502)
 		return

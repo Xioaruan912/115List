@@ -8,7 +8,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import * as fs from "../api/fs";
 import { organize } from "../api/organize";
-import { posters, type Poster } from "../api/posters";
+import { CATEGORY_LABEL, categoryOf, posters, type Poster } from "../api/posters";
 import { resources, searchURL, type ResourceHit, type ResourceSite } from "../api/resources";
 import { share115, type ShareItem } from "../api/share115";
 import { watchlist } from "../api/watchlist";
@@ -35,27 +35,57 @@ import { Sheet } from "./Sheet";
 
 const PASTED = "粘贴的磁力";
 
-async function matchTMDB(title: string, year?: number, tv?: boolean, other = ""): Promise<Poster | null> {
-  const cleanTitle = title
+function stripSeasonSuffix(text: string): string {
+  return text
+    .replace(/\s*[（(](?:19|20)\d{2}[)）]\s*$/g, "")
     .replace(/\s*(?:第\s*[0-9一二三四五六七八九十]+\s*[季部]|season\s*\d+|s\d{1,2}(?:e\d{1,3})?)\s*$/i, "")
+    .replace(/\s*[（(](?:19|20)\d{2}[)）]\s*$/g, "")
     .trim();
-  const lookup = cleanTitle || title.trim();
+}
+
+function normTitleText(text = ""): string {
+  return text.toLowerCase().replace(/[\s:：·.,!?'"-]+/g, "");
+}
+
+function titlePlausiblyMatchesSubject(titleHint: string, subject: Poster): boolean {
+  const hint = normTitleText(titleHint);
+  if (!hint) return false;
+  const candidates = [subject.title, subject.original, ...(subject.aliases ?? [])]
+    .map(normTitleText)
+    .filter(s => s.length >= 2);
+  return candidates.some(c => hint.includes(c));
+}
+
+function scoreCandidate(r: Poster, lookup: string, year?: number, tv?: boolean, other = ""): number {
+  if (tv !== undefined && (r.kind === "tv") !== tv) return 0;
+  if (year && r.year && Math.abs(r.year - year) > 1) return 0;
+  const nl = normTitleText(lookup);
+  let score = 1;
+  if (nl && (normTitleText(r.title) === nl || normTitleText(r.original) === nl)) score += 2;
+  if (other && r.original && normTitleText(r.original) === normTitleText(other)) score += 4;
+  if (year && r.year === year) score += 3;
+  return score;
+}
+
+function pickBestCandidate(results: Poster[], lookup: string, year?: number, tv?: boolean, other = ""): Poster | null {
+  let best: Poster | null = null;
+  let top = 0;
+  for (const r of results) {
+    const score = scoreCandidate(r, lookup, year, tv, other);
+    if (score > top) {
+      top = score;
+      best = r;
+    }
+  }
+  return best;
+}
+
+async function matchTMDB(title: string, year?: number, tv?: boolean, other = ""): Promise<Poster | null> {
+  const lookup = stripSeasonSuffix(title) || title.trim();
   if (!lookup) return null;
-  const norm = (text = "") => text.toLowerCase().replace(/[\s:：·.,!?'"-]+/g, "");
   try {
     const { results } = await posters.search(lookup);
-    let best: Poster | null = null;
-    let top = 0;
-    for (const r of results) {
-      if (tv !== undefined && (r.kind === "tv") !== tv) continue;
-      if (year && r.year && Math.abs(r.year - year) > 1) continue;
-      let score = 1;
-      if (norm(r.title) === norm(lookup) || norm(r.original) === norm(lookup)) score += 2;
-      if (other && r.original && norm(r.original) === norm(other)) score += 4;
-      if (year && r.year === year) score += 3;
-      if (score > top) { top = score; best = r; }
-    }
-    return best;
+    return pickBestCandidate(results, lookup, year, tv, other);
   } catch { return null; }
 }
 
@@ -246,14 +276,73 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   };
   const [query, setQuery] = useState(initialQuery);
   const [searched, setSearched] = useState(initialQuery.trim());
+  const [selectedSubjectKey, setSelectedSubjectKey] = useState<"auto" | "raw" | string>("auto");
   useEffect(() => { if (!query.trim()) setSearched(""); }, [query]);
+  useEffect(() => { setSelectedSubjectKey("auto"); }, [searched]);
+
+  // Resolve TMDB work candidates first so users can distinguish homonyms with poster thumbnails
+  // and search queries can lock to the exact work (using its English title and CJK aliases).
+  const candidateLookup = useMemo(() => stripSeasonSuffix(searched) || searched.trim(), [searched]);
+  const tmdbCandidatesQuery = useQuery({
+    queryKey: ["resource-tmdb-candidates", candidateLookup],
+    queryFn: async () => {
+      try {
+        const { results } = await posters.search(candidateLookup);
+        return results;
+      } catch {
+        return [] as Poster[];
+      }
+    },
+    enabled: !!candidateLookup,
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
+
+  const tmdbCandidates = useMemo(
+    () => (tmdbCandidatesQuery.data ?? []).filter(item => !!item.poster).slice(0, 8),
+    [tmdbCandidatesQuery.data],
+  );
+  const bestCandidate = useMemo(() => {
+    const list = tmdbCandidatesQuery.data ?? [];
+    if (!list.length || !candidateLookup) return null;
+    const best = pickBestCandidate(list, candidateLookup);
+    if (!best) return null;
+    const nl = normTitleText(candidateLookup);
+    const exact = !!nl && (normTitleText(best.title) === nl || normTitleText(best.original) === nl);
+    return exact || list.length === 1 ? best : null;
+  }, [tmdbCandidatesQuery.data, candidateLookup]);
+
+  const activeSubject = useMemo<Poster | null>(() => {
+    if (selectedSubjectKey === "raw") return null;
+    if (selectedSubjectKey !== "auto") {
+      const picked = (tmdbCandidatesQuery.data ?? []).find(item => `${item.kind}:${item.id}` === selectedSubjectKey);
+      if (picked) return picked;
+    }
+    return bestCandidate;
+  }, [selectedSubjectKey, tmdbCandidatesQuery.data, bestCandidate]);
+
+  const searchScopeKey = activeSubject
+    ? `${activeSubject.kind}:${activeSubject.id}`
+    : selectedSubjectKey === "raw"
+      ? "raw"
+      : "open";
+  const searchRaw = selectedSubjectKey === "raw" || (!activeSubject && tmdbCandidates.length > 0);
+  const searchOpts = useMemo(
+    () => activeSubject
+      ? { kind: activeSubject.kind, tmdb_id: activeSubject.id, year: activeSubject.year }
+      : searchRaw
+        ? { raw: true }
+        : undefined,
+    [activeSubject, searchRaw],
+  );
 
   // Direct in-page unified search (triggered explicitly on submit or initialQuery, never mid-IME typing).
   const directEnabled = !!sites.data && sites.data.direct_search !== false;
+  const searchReady = !!searched && directEnabled && (selectedSubjectKey === "raw" || tmdbCandidatesQuery.isFetched);
   const searchQuery = useQuery({
-    queryKey: ["resource-direct-search", searched],
-    queryFn: () => resources.search(searched),
-    enabled: !!searched && directEnabled,
+    queryKey: ["resource-direct-search", searched, searchScopeKey],
+    queryFn: () => resources.search(searched, searchOpts),
+    enabled: searchReady,
     staleTime: 5 * 60_000,
     retry: false,
   });
@@ -356,15 +445,6 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     retry: false,
   });
 
-  // Pre-match TMDB once for the searched title so 1-click saves get instant folder name + poster.
-  const tmdbQuery = useQuery({
-    queryKey: ["resource-tmdb", searched],
-    queryFn: () => matchTMDB(searched),
-    enabled: !!searched,
-    staleTime: 10 * 60_000,
-    retry: false,
-  });
-
   const enrichedHits = useMemo(() => {
     const raw = searchQuery.data?.items ?? [];
     return raw.map(enrichHit);
@@ -407,16 +487,23 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
   const inSeries = !!fixedBase && !!fixedFolder;
   const resolvedFolderName = (titleHint: string): string => {
     if (customName !== null) return customName.trim();
-    if (inSeries && fixedFolder) return fixedFolder;
-    const subject = tmdbQuery.data;
+    const hintSeason = seasonOfTitle(titleHint);
+    if (inSeries && fixedFolder) {
+      const fixedSeason = seasonOfTitle(fixedFolder);
+      if (hintSeason > 0 && fixedSeason > 0 && hintSeason !== fixedSeason) {
+        const seriesBase = stripSeasonSuffix(fixedFolder);
+        if (seriesBase) return folderName(`${seriesBase} 第${seasonNumeral(hintSeason)}季`);
+      }
+      return fixedFolder;
+    }
+    const subject = activeSubject;
     if (subject) {
-      const season = seasonOfTitle(titleHint);
-      if (season > 0 && !seasonOfTitle(subject.title)) {
-        return folderName(`${subject.title} 第${seasonNumeral(season)}季`, subject.year);
+      if (hintSeason > 0 && !seasonOfTitle(subject.title)) {
+        return folderName(`${subject.title} 第${seasonNumeral(hintSeason)}季`, hintSeason === 1 ? subject.year : undefined);
       }
       return folderName(subject.title, subject.year);
     }
-    return folderName(searched || plainTitle(titleHint));
+    return folderName(selectedSubjectKey === "raw" ? plainTitle(titleHint) : (searched || plainTitle(titleHint)));
   };
 
   const selectedHits = filteredHits.filter(hit => checkedIds.has(hit.id) && !doneIds.has(hit.id));
@@ -441,7 +528,18 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
 
   const afterSubmission = async (target: string, titleHint: string, accepted: boolean) => {
     if (accepted && target !== base) {
-      const subject = tmdbQuery.data ?? await matchTMDB(searched || plainTitle(titleHint));
+      let subject: Poster | null = null;
+      if (activeSubject) {
+        const explicitLock = selectedSubjectKey !== "auto";
+        if (explicitLock || titlePlausiblyMatchesSubject(titleHint, activeSubject)) {
+          subject = activeSubject;
+        }
+      } else {
+        const cand = await matchTMDB(plainTitle(titleHint));
+        if (cand && titlePlausiblyMatchesSubject(titleHint, cand)) {
+          subject = cand;
+        }
+      }
       const own = target.slice(target.lastIndexOf("/") + 1);
       if (subject && own) await posters.set(own, { kind: subject.kind, id: subject.id }, parent(target)).catch(() => undefined);
       await organize.mark([target], true).catch(() => undefined);
@@ -537,11 +635,32 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
     if (!picked.length) return;
     setBatchBusy(true);
     try {
-      const receipt = await saveUrls(picked.map(h => h.url), picked[0].title);
-      const accepted = receipt?.accepted ?? 0;
-      if (accepted) setDoneIds(s => new Set([...s, ...picked.slice(0, accepted).map(h => h.id)]));
-      setCheckedIds(new Set(picked.slice(picked.length - (receipt?.not_attempted ?? 0)).map(h => h.id)));
-      if (accepted === picked.length) setMulti(false);
+      // Group checked hits by resolved target folder so multi-season selections never land in one season dir.
+      const groups = new Map<string, RankedHit[]>();
+      for (const hit of picked) {
+        const key = wantsFolder ? resolvedFolderName(hit.title) : "";
+        const list = groups.get(key) ?? [];
+        list.push(hit);
+        groups.set(key, list);
+      }
+      const submittedIds = new Set<string>();
+      const remainingIds = new Set<string>();
+      let allComplete = true;
+      for (const groupHits of groups.values()) {
+        const receipt = await saveUrls(groupHits.map(h => h.url), groupHits[0].title);
+        const accepted = receipt?.accepted ?? 0;
+        if (accepted) {
+          for (const h of groupHits.slice(0, accepted)) submittedIds.add(h.id);
+        }
+        const notAttempted = receipt?.not_attempted ?? 0;
+        if (notAttempted > 0) {
+          for (const h of groupHits.slice(groupHits.length - notAttempted)) remainingIds.add(h.id);
+        }
+        if (accepted !== groupHits.length) allComplete = false;
+      }
+      if (submittedIds.size) setDoneIds(s => new Set([...s, ...submittedIds]));
+      setCheckedIds(remainingIds);
+      if (allComplete) setMulti(false);
     } catch (error) {
       toast.error("批量添加没有成功", error);
     } finally {
@@ -667,15 +786,15 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                   {!directEnabled && !sites.isPending ? "外站" : searchQuery.isFetching && query.trim() === searched ? "搜索中" : "搜索"}
                 </button>
               </form>
-              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-                {tmdbQuery.data && !inLibrary.length && searched && (() => {
-                  const subject = tmdbQuery.data;
+              <div className="mt-2 flex min-h-9 flex-wrap items-center gap-x-2 gap-y-1">
+                {activeSubject && !inLibrary.length && searched && (() => {
+                  const subject = activeSubject;
                   const active = savedKeys.has(`${subject.kind}:${subject.id}`);
                   const radarOn = radarKeys.has(`${subject.kind}:${subject.id}`);
                   return (
                     <>
                       <button type="button" className="inline-flex min-h-9 items-center gap-1 rounded-[8px] px-1.5 text-[13px] font-medium text-muted hover:bg-[var(--hover)] hover:text-ink"
-                        title={subject.title} aria-pressed={active} onClick={() => void toggleWatchlist(subject)}>
+                        title={`${subject.title}${subject.year ? ` (${subject.year})` : ""}`} aria-pressed={active} onClick={() => void toggleWatchlist(subject)}>
                         <BookmarkSimpleIcon size={15} weight={active ? "fill" : "regular"} />{active ? "已想看" : "加入想看"}
                       </button>
                       <button type="button" className={`inline-flex min-h-9 items-center gap-1 rounded-[8px] px-1.5 text-[13px] font-medium hover:bg-[var(--hover)] ${radarOn ? "text-accent-text" : "text-muted hover:text-ink"}`}
@@ -685,11 +804,61 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
                     </>
                   );
                 })()}
-                <button type="button" disabled={locked} className="ml-auto inline-flex min-h-9 items-center gap-1 rounded-[8px] px-1.5 text-[13px] font-medium text-muted hover:bg-[var(--hover)] hover:text-ink"
-                  onClick={() => setMoreOpen(open => !open)} aria-expanded={moreOpen}>
-                  <MagnetIcon size={15} />磁力与外站
-                </button>
+                <div className="ml-auto flex items-center gap-1.5">
+                  {searched && directEnabled && tmdbCandidates.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={locked}
+                      aria-pressed={selectedSubjectKey === "raw"}
+                      onClick={() => setSelectedSubjectKey(selectedSubjectKey === "raw" ? "auto" : "raw")}
+                      className={`inline-flex min-h-9 items-center rounded-[9px] px-2.5 text-[12.5px] font-medium transition-colors ${selectedSubjectKey === "raw" ? "bg-accent text-accent-ink" : "text-muted hover:bg-[var(--hover)] hover:text-ink"}`}
+                    >
+                      仅搜原词
+                    </button>
+                  )}
+                  <button type="button" disabled={locked} className="inline-flex min-h-9 items-center gap-1 rounded-[8px] px-1.5 text-[13px] font-medium text-muted hover:bg-[var(--hover)] hover:text-ink"
+                    onClick={() => setMoreOpen(open => !open)} aria-expanded={moreOpen}>
+                    <MagnetIcon size={15} />磁力与外站
+                  </button>
+                </div>
               </div>
+              {searched && directEnabled && tmdbCandidates.length > 0 && (
+                <div className="mt-2 flex items-stretch gap-2 overflow-x-auto p-0.5 pb-1.5" role="group" aria-label="作品候选">
+                  {tmdbCandidates.map(item => {
+                    const key = `${item.kind}:${item.id}`;
+                    const selected = activeSubject ? `${activeSubject.kind}:${activeSubject.id}` === key : false;
+                    const typeLabel = CATEGORY_LABEL[categoryOf(item) ?? "movie"];
+                    const metaText = [typeLabel, item.year ? String(item.year) : "", item.region ?? ""].filter(Boolean).join(" ");
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        disabled={locked}
+                        aria-pressed={selected}
+                        aria-label={`锁定作品 ${item.title}${item.year ? ` ${item.year}` : ""}`}
+                        onClick={() => setSelectedSubjectKey(selected ? "raw" : key)}
+                        className={`flex min-h-11 w-[200px] shrink-0 items-center gap-2.5 rounded-[12px] p-1.5 pr-3 text-left transition-colors sm:w-[216px] ${selected ? "bg-accent-soft text-ink shadow-[inset_0_0_0_1.5px_var(--accent)]" : "bg-surface text-ink hairline hover:bg-[var(--hover)]"}`}
+                      >
+                        <div className="h-[54px] w-9 shrink-0 overflow-hidden rounded-[7px] bg-raised hairline">
+                          {item.poster && (
+                            <img src={item.poster} alt={item.title} loading="lazy" className="size-full object-cover" />
+                          )}
+                        </div>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[13px] font-medium leading-tight text-ink">{item.title}</span>
+                          <span className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted tabular">
+                            <span className="truncate">{metaText}</span>
+                            {item.rating ? <span className="shrink-0 font-medium text-accent-text">{item.rating.toFixed(1)}</span> : null}
+                          </span>
+                          {item.original && item.original !== item.title && (
+                            <span className="mt-0.5 block truncate text-[11px] text-faint">{item.original}</span>
+                          )}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
                 {moreOpen && (
                   <div className="my-3 space-y-3">
@@ -756,7 +925,7 @@ export function ResourceFinder({ initialQuery = "", initialItems, base: fixedBas
               )}
 
               {/* Results list */}
-              {searched && (sites.isPending || (directEnabled && searchQuery.isPending)) && (
+              {searched && (sites.isPending || (directEnabled && (!searchReady || searchQuery.isPending))) && (
                 <ul className="mt-3 space-y-2" aria-label="正在搜索" aria-busy="true">
                   {Array.from({ length: 4 }, (_, i) => <li key={i} className="skeleton h-[68px] rounded-[12px]" style={{ opacity: 1 - i * 0.18 }} />)}
                 </ul>

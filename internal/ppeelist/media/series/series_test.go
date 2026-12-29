@@ -26,6 +26,11 @@ func TestParseEpisodeRangeAndVersionScoring(t *testing.T) {
 	}{
 		{"Dexter.S02E01E02.2160p.WEB-DL.mkv", 2, 1, 2},
 		{"Show.S01E03-E04.1080p.mkv", 1, 3, 4},
+		{"Show.S01E03 - E04.1080p.mkv", 1, 3, 4},
+		{"Show.S01E03-04.1080p.mkv", 1, 3, 4},
+		{"Show.S01E03~04.1080p.mkv", 1, 3, 4},
+		{"美国恐怖故事 - S07E04 - 11月9日.mp4", 7, 4, 4},
+		{"Show.S01E04 - 11月9日.mkv", 1, 4, 4},
 		{"Show.1x05-06.mkv", 1, 5, 6},
 		{"Show.EP07-08.1080p.mkv", 0, 7, 8},
 		{"某剧 第3-4集.mkv", 0, 3, 4},

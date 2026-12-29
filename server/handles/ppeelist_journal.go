@@ -548,6 +548,35 @@ func followPaths() {
 		journalMu.Unlock()
 		moveAutoNotes(oldPath, newPath)
 		follows().moved(oldPath, newPath)
+		// When a user moves a release/season folder (or video) into an already-organized
+		// series/season folder inside the library, queue it and wake auto-organize.
+		if stdpath.Dir(oldPath) != stdpath.Dir(newPath) &&
+			!isOrganizePathActive(oldPath, newPath) &&
+			!ppeelist.HasAuxPath(oldPath) &&
+			!ppeelist.HasAuxPath(newPath) &&
+			!resourceSites().Config().ManualOrganize &&
+			posters().Enabled() &&
+			posters().InLibrary(newPath) &&
+			!isLibraryRoot(newPath) &&
+			!isPrivateOrLockedRealPath(newPath) {
+			dstDir := stdpath.Dir(newPath)
+			base := stdpath.Base(newPath)
+			if !isLibraryRoot(dstDir) {
+				if ppeelist.IsVideo(base) {
+					if !organizeStore().IsManual(dstDir) {
+						if organizeStore().Mark(dstDir, true) == nil {
+							forgetAutoTries(dstDir)
+							KickAutoOrganize()
+						}
+					}
+				} else if !ppeelist.IsCompanion(base) && stdpath.Ext(base) == "" {
+					if organizeStore().Mark(newPath, true) == nil {
+						forgetAutoTries(newPath)
+						KickAutoOrganize()
+					}
+				}
+			}
+		}
 	})
 	ppeelist.OnPathRemoved(func(p string) {
 		forgetNotes(p)

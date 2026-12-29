@@ -172,9 +172,6 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
   // Plans load one folder after another, parents before their subfolders:
   // TMDB is asked a few times per folder, and a subfolder goes by its parent.
   const load = useCallback(async (list: Entry[], all: Entry[], alive: () => boolean, season?: number): Promise<void> => {
-    // Folders the planner finds nothing to do in ("这里的名字已经很规整了": a folder of several films keeps
-    // its name) count as organized, so 整理模式 stops showing them. The planner has read them already.
-    const tidy: string[] = [];
     for (const target of list) {
       if (!alive()) return;
       setLoaded(prev => ({ ...prev, [target.path]: { status: "loading" } }));
@@ -186,13 +183,34 @@ function TmdbRenameSheet({ targets: chosen, scope, onClose }: { targets: RenameT
           // Risky rows, especially deletions, require an explicit selection.
           const versions = plan.items.filter(item => (item.reason === "version" && item.new) || item.action === "spill" || item.action === "delete" || item.matched_by === "folder").map(item => rowKey(target.path, item.old));
           if (versions.length) setOff(prev => new Set([...prev, ...versions]));
-          const folderNew = plan.items.some(item => item.kind === "folder" && item.new);
-          if (!target.only && !plan.reason && plan.subject && plan.need !== "season" && !folderNew && !filesOf(plan, undefined).some(doable)) tidy.push(target.path);
         }
       } catch (error) {
         if (alive()) setLoaded(prev => ({ ...prev, [target.path]: { status: "error", error } }));
       }
     }
+    if (!alive() || season !== undefined) return;
+    // Mark a folder organized only when its entire loaded subtree contains real media and zero pending work.
+    const tidy = list
+      .filter(target => {
+        if (target.only) return false;
+        const prefix = target.path + "/";
+        const subtree = all.filter(entry => entry.path === target.path || entry.path.startsWith(prefix));
+        if (!subtree.length) return false;
+        const subPlans = subtree.map(entry => plansRef.current[entry.path]);
+        if (subPlans.some(state => state?.status !== "ok")) return false;
+        const plans = subPlans.map(state => (state as Extract<Loaded, { status: "ok" }>).plan);
+        const hasMedia = plans.some(plan => plan.shelf || plan.items.some(item => item.kind === "video"));
+        if (!hasMedia) return false;
+        return plans.every(plan =>
+          !!plan.subject &&
+          !plan.reason &&
+          !plan.need &&
+          !plan.items.some(item => item.kind === "folder" && item.new) &&
+          !filesOf(plan, undefined).some(doable) &&
+          !plan.items.some(item => item.action === "unwrap" || item.action === "up" || item.action === "spill" || item.action === "delete" || item.reason === "version"),
+        );
+      })
+      .map(target => target.path);
     if (tidy.length) void organize.mark(tidy, false).then(() => client.invalidateQueries({ queryKey: ["organize"] })).catch(() => undefined);
   }, [setLoaded, client]);
   useEffect(() => {

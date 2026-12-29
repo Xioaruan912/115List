@@ -1140,6 +1140,7 @@ func (t *TMDB) Seasons(ctx context.Context, id int) ([]SeasonInfo, error) {
 }
 
 func (t *TMDB) lookupBase(ctx context.Context, name string) (*Poster, error) {
+	wantTV := SeasonOf(name) > 0
 	// "终结者2018" is a title (终结者4 in mainland China), not 终结者 of 2018:
 	// the whole name first, and only an exact title of it counts.
 	if whole := gluedWhole(name); whole != "" {
@@ -1147,6 +1148,9 @@ func (t *TMDB) lookupBase(ctx context.Context, name string) (*Poster, error) {
 			for i, r := range results {
 				if i >= 3 {
 					break
+				}
+				if wantTV && r.Kind != "tv" {
+					continue
 				}
 				if r.Poster != "" && (exact(whole, r.Title, r.Original) || !isLatin(whole) && exact(whole, t.otherTitles(ctx, r.Kind, r.ID)...)) {
 					return r, nil
@@ -1162,7 +1166,7 @@ func (t *TMDB) lookupBase(ctx context.Context, name string) (*Poster, error) {
 			Shows  []tmdbItem `json:"tv_results"`
 		}
 		if err := t.get(ctx, "find/"+imdbID, url.Values{"external_source": {"imdb_id"}}, &r); err == nil {
-			if len(r.Movies) > 0 {
+			if !wantTV && len(r.Movies) > 0 {
 				return r.Movies[0].poster("movie"), nil
 			}
 			if len(r.Shows) > 0 {
@@ -1172,7 +1176,11 @@ func (t *TMDB) lookupBase(ctx context.Context, name string) (*Poster, error) {
 	}
 	if tmdbID > 0 {
 		var candidates []*Poster
-		for _, kind := range []string{"movie", "tv"} {
+		kinds := []string{"movie", "tv"}
+		if wantTV {
+			kinds = []string{"tv"}
+		}
+		for _, kind := range kinds {
 			if p, err := t.Details(ctx, kind, tmdbID); err == nil {
 				candidates = append(candidates, p)
 			} else if !errors.Is(err, errNotFound) {
@@ -1197,8 +1205,20 @@ func (t *TMDB) lookupBase(ctx context.Context, name string) (*Poster, error) {
 	if err != nil {
 		return nil, err
 	}
+	if wantTV {
+		tvOnly := make([]*Poster, 0, len(results))
+		for _, r := range results {
+			if r != nil && r.Kind == "tv" {
+				tvOnly = append(tvOnly, r)
+			}
+		}
+		results = tvOnly
+	}
 	// "雷神1", "蚁人1": the first film, which TMDB names without the 1.
 	firstFilm := func() (*Poster, error) {
+		if wantTV {
+			return none, nil
+		}
 		if q := []rune(query); len(q) > 2 && q[len(q)-1] == '1' && unicode.Is(unicode.Han, q[len(q)-2]) {
 			base := string(q[:len(q)-1])
 			p, err := t.lookupBase(ctx, base+yearSuffix(year))
@@ -1697,6 +1717,13 @@ func (t *TMDB) LookupWithOptions(dir string, entries []PosterEntryInput, opts Lo
 		parentCtx.ParentTitle = parent.Title
 		parentCtx.ParentOriginal = parent.Original
 		parentCtx.ParentYear = parent.Year
+	} else if anc := t.ancestorSeriesLocked(dir); anc != nil && SeasonOf(pathBase(dir)) > 0 {
+		parentCtx.ParentRole = core.RoleSeason
+		parentCtx.ParentMediaType = core.TypeSeries
+		parentCtx.ParentID = anc.ID
+		parentCtx.ParentTitle = anc.Title
+		parentCtx.ParentOriginal = anc.Original
+		parentCtx.ParentYear = anc.Year
 	}
 	t.mu.Unlock()
 

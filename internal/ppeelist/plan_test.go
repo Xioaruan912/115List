@@ -1029,3 +1029,50 @@ func TestPlanMultiVersionIdempotentAcrossPasses(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedSeasonWrapperInheritsSeriesAndUnwraps(t *testing.T) {
+	tm := filmsTMDB(t, nil, nil)
+	tm.http.Transport = rawTMDB{
+		"tv/95557": `{"id":95557,"name":"无敌少侠","original_name":"INVINCIBLE","first_air_date":"2021-03-26","seasons":[
+			{"season_number":1,"name":"第 1 季","episode_count":8,"air_date":"2021-03-26"},
+			{"season_number":2,"name":"第 2 季","episode_count":8,"air_date":"2023-11-03"},
+			{"season_number":3,"name":"第 3 季","episode_count":8,"air_date":"2025-02-06"}]}`,
+		"tv/95557/season/3": `{"season_number":3,"name":"第 3 季","air_date":"2025-02-06","episodes":[{"episode_number":1,"name":"你现在笑不出来了"}]}`,
+		"search/multi":      `{"results":[{"media_type":"movie","id":844251,"title":"Invincible","release_date":"2021-01-01","poster_path":"/movie.jpg"}]}`,
+	}
+	root := "/lib/无敌少侠 (2021)"
+	s3Dir := root + "/无敌少侠 第三季 (2025)"
+	tm.entries[Key("无敌少侠 (2021)")] = &Poster{Kind: "tv", ID: 95557, Title: "无敌少侠", Original: "INVINCIBLE", Year: 2021, Name: "无敌少侠 (2021)", Dir: "/lib", Rev: cleanerRev}
+	tm.entries[Key("无敌少侠 第三季 (2025)")] = &Poster{Kind: "tv", ID: 95557, Season: 3, Title: "无敌少侠", Original: "INVINCIBLE", Year: 2025, Name: "无敌少侠 第三季 (2025)", Dir: root, Rev: cleanerRev}
+	// Poisoned movie cache entry for a season-marked child folder must be detected as stray.
+	poison := &Poster{Kind: "movie", ID: 844251, Title: "Invincible", Year: 2021, Name: "Invincible - Season 3", Dir: s3Dir, Rev: cleanerRev}
+	tm.entries[Key("Invincible - Season 3")] = poison
+	if !tm.strayLocked(s3Dir, "Invincible - Season 3", poison) {
+		t.Fatal("expected season-marked folder cached as movie to be stray")
+	}
+	// Season-marked lookup must never return a movie.
+	gotBase, err := tm.lookupBase(context.Background(), "Invincible - Season 3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !gotBase.None && gotBase.Kind == "movie" {
+		t.Fatalf("season-marked lookup must not match movie, got %+v", gotBase)
+	}
+	// Planning the parent season folder must inherit tv:95557 onto the nested wrapper and propose unwrap.
+	plan, err := tm.PlanRenameIn(context.Background(), s3Dir, []RenameEntry{
+		{Name: "Invincible - Season 3", IsDir: true},
+	}, 0, &RenameInherit{Kind: "tv", ID: 95557})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unwrapped bool
+	for _, it := range plan.Items {
+		if it.Old == "Invincible - Season 3" && it.Action == "unwrap" {
+			unwrapped = true
+		}
+	}
+	if !unwrapped {
+		t.Fatalf("expected unwrap for nested season wrapper, got items: %+v", plan.Items)
+	}
+}
+

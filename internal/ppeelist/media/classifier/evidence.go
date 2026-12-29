@@ -138,7 +138,7 @@ var EpNxNNRe = regexp.MustCompile(`(?i)\b(\d{1,2})x(\d{2,3})\b`)
 var ReleaseBracketsRe = regexp.MustCompile(`[\[【{][^\]】}]*[\]】}]`)
 
 var (
-	EpSxxEyyRangeRe   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,4})(?:e(\d{1,4})|[ ._-]*[-~][ ._-]*e?(\d{1,4}))(?:[^0-9]|$)`)
+	EpSxxEyyRangeRe   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,4})(?:e(\d{1,4})|[ ._-]*[-~][ ._-]*e(?:p)?(\d{1,4})|[-~](\d{1,4}))(?:[^0-9月日年号点分秒季部期%]|$)`)
 	EpNxNNRangeRe     = regexp.MustCompile(`(?i)\b(\d{1,2})x(\d{2,3})(?:[-~](\d{2,3})|x(\d{2,3}))\b`)
 	EpTagRangeRe      = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:ep?|episode)[ ._-]?(\d{1,4})[ ._-]*[-~][ ._-]*(?:ep?)?(\d{1,4})(?:[^0-9]|$)`)
 	EpCNRangeRe       = regexp.MustCompile(`第\s*(\d{1,4})\s*[-~至到]\s*(\d{1,4})\s*[集话話]`)

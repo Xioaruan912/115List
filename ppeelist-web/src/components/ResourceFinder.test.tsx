@@ -135,3 +135,57 @@ it("never removes a target when the selective 115 transfer times out", async () 
   expect(organize.mark).not.toHaveBeenCalled();
   expect((screen.getByText("秒存 0 项") as HTMLButtonElement).disabled).toBe(true);
 });
+
+it("renders TMDB candidate thumbnails, locks exact work, and switches to raw keyword search", async () => {
+  vi.mocked(posters.search).mockResolvedValue({
+    query: "幸福",
+    results: [
+      { kind: "tv", id: 135340, title: "幸福", original: "해피니스", year: 2021, cat: "tv", region: "日韩", rating: 8.1, poster: "/p1.jpg" },
+      { kind: "movie", id: 1402, title: "当幸福来敲门", original: "The Pursuit of Happyness", year: 2006, cat: "movie", region: "欧美", rating: 7.9, poster: "/p2.jpg" },
+    ],
+  });
+  vi.mocked(resources.search).mockResolvedValue({ items: [], sources: [] });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(["watchlist", useSession.getState().me?.id, useProfiles.getState().activeId], { items: [] });
+  client.setQueryData(["resources"], { folder: "/影视库", sites: [], enabled: true, direct_search: true });
+  render(<QueryClientProvider client={client}><ResourceFinder initialQuery="幸福" onClose={vi.fn()} /></QueryClientProvider>);
+
+  expect(await screen.findByLabelText("锁定作品 幸福 2021")).toBeTruthy();
+  expect(screen.getByText("해피니스")).toBeTruthy();
+  expect(screen.getByLabelText("锁定作品 当幸福来敲门 2006")).toBeTruthy();
+  await waitFor(() => expect(resources.search).toHaveBeenCalledWith("幸福", { kind: "tv", tmdb_id: 135340, year: 2021 }));
+
+  fireEvent.click(screen.getByLabelText("锁定作品 当幸福来敲门 2006"));
+  await waitFor(() => expect(resources.search).toHaveBeenCalledWith("幸福", { kind: "movie", tmdb_id: 1402, year: 2006 }));
+
+  fireEvent.click(screen.getByRole("button", { name: "仅搜原词" }));
+  await waitFor(() => expect(resources.search).toHaveBeenCalledWith("幸福", { raw: true }));
+});
+
+it("routes cross-season single and multi-select saves into separate season folders", async () => {
+  const seasonHits: ResourceHit[] = [
+    { id: "s3", kind: "magnet", title: "Invincible S03 Season 3 1080p", url: "magnet:?xt=urn:btih:s3", source: "BT", size: 300 },
+    { id: "s4", kind: "magnet", title: "Invincible S04 Season 4 1080p", url: "magnet:?xt=urn:btih:s4", source: "BT", size: 400 },
+  ];
+  vi.mocked(resources.search).mockResolvedValue({ items: seasonHits, sources: [] });
+  vi.mocked(posters.search).mockResolvedValue({ query: "Invincible", results: [] });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  client.setQueryData(["watchlist", useSession.getState().me?.id, useProfiles.getState().activeId], { items: [] });
+  client.setQueryData(["resources"], { folder: "/影视库", sites: [], enabled: true, direct_search: true });
+  render(
+    <QueryClientProvider client={client}>
+      <ResourceFinder initialQuery="Invincible" base="/影视库/无敌少侠 (2021)" folder="无敌少侠 第三季 (2025)" onClose={vi.fn()} />
+    </QueryClientProvider>,
+  );
+
+  fireEvent.click(await screen.findByText("多选"));
+  fireEvent.click(screen.getByLabelText("勾选 Invincible S03 Season 3 1080p"));
+  fireEvent.click(screen.getByLabelText("勾选 Invincible S04 Season 4 1080p"));
+  fireEvent.click(screen.getByText("保存 2 项"));
+
+  await waitFor(() => expect(fs.offlineDownload).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(fs.offlineDownload).mock.calls[0][0]).toBe("/影视库/无敌少侠 (2021)/无敌少侠 第三季 (2025)");
+  expect(vi.mocked(fs.offlineDownload).mock.calls[0][1]).toEqual([seasonHits[0].url]);
+  expect(vi.mocked(fs.offlineDownload).mock.calls[1][0]).toBe("/影视库/无敌少侠 (2021)/无敌少侠 第四季");
+  expect(vi.mocked(fs.offlineDownload).mock.calls[1][1]).toEqual([seasonHits[1].url]);
+});

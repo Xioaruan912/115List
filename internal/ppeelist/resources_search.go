@@ -110,16 +110,34 @@ var (
 	reSpamTitle         = regexp.MustCompile(`(?i)ai成人|成人短剧|无能的丈夫|澳门赌场|新葡京|威尼斯人|太阳城|博彩|棋牌|在线发牌|色情|av女优|\bxxx\b|\bporn\b`)
 )
 
+// SearchTarget narrows direct resource search to a specific TMDB work when known.
+type SearchTarget struct {
+	Kind          string   `json:"kind,omitempty"` // "movie" | "tv"
+	ID            int      `json:"id,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	Original      string   `json:"original,omitempty"`
+	English       string   `json:"english,omitempty"`
+	Aliases       []string `json:"aliases,omitempty"`
+	Year          int      `json:"year,omitempty"`
+	StrictSubject bool     `json:"strict_subject,omitempty"`
+}
+
 // Search runs all enabled direct-search engines concurrently.
 func (r *Resources) Search(ctx context.Context, query string) (SearchResult, error) {
-	return r.SearchWithAlt(ctx, query, "")
+	return r.SearchWithTarget(ctx, query, SearchTarget{})
 }
 
 // SearchWithAlt runs all enabled direct-search engines concurrently, using altQuery
 // (typically the TMDB English/original title) for international BT engines and relevance matching.
 func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (SearchResult, error) {
+	return r.SearchWithTarget(ctx, query, SearchTarget{English: strings.TrimSpace(altQuery)})
+}
+
+// SearchWithTarget runs all enabled direct-search engines concurrently, expanding aliases
+// and enforcing work-title/year/kind relevance when target.StrictSubject is set.
+func (r *Resources) SearchWithTarget(ctx context.Context, query string, target SearchTarget) (SearchResult, error) {
 	q := strings.TrimSpace(query)
-	alt := strings.TrimSpace(altQuery)
+	alt := strings.TrimSpace(target.English)
 	if strings.EqualFold(q, alt) {
 		alt = ""
 	}
@@ -131,7 +149,31 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 		return SearchResult{}, fmt.Errorf("resource search is off")
 	}
 
-	cacheKey := strings.ToLower(q) + "|" + strings.ToLower(alt) + "|" + cfg.searchFingerprint()
+	var cleanAliases []string
+	seenAlias := map[string]bool{strings.ToLower(q): true}
+	for _, a := range target.Aliases {
+		a = strings.TrimSpace(a)
+		if a == "" || seenAlias[strings.ToLower(a)] {
+			continue
+		}
+		seenAlias[strings.ToLower(a)] = true
+		cleanAliases = append(cleanAliases, a)
+		if len(cleanAliases) >= 2 {
+			break
+		}
+	}
+	target.Aliases = cleanAliases
+
+	cacheKey := strings.Join([]string{
+		strings.ToLower(q),
+		strings.ToLower(alt),
+		target.Kind,
+		strconv.Itoa(target.ID),
+		strconv.Itoa(target.Year),
+		strconv.FormatBool(target.StrictSubject),
+		strings.ToLower(strings.Join(target.Aliases, ",")),
+		cfg.searchFingerprint(),
+	}, "|")
 	if v, ok := resourceSearchCache.Load(cacheKey); ok {
 		entry := v.(cachedSearch)
 		ttl := 5 * time.Minute
@@ -154,6 +196,35 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 		asciiQuery = alt
 	}
 	baseQ, wantSeason := splitSeasonQuery(q)
+	shortSingleASCII := target.StrictSubject && asciiQuery != "" && !strings.Contains(asciiQuery, " ") && len(asciiQuery) <= 12
+	intlQueries := []string{}
+	if asciiQuery != "" {
+		if shortSingleASCII {
+			if target.Kind == "tv" {
+				intlQueries = append(intlQueries, fmt.Sprintf("%s S%02d", asciiQuery, max(1, wantSeason)))
+			}
+			if target.Year > 0 {
+				intlQueries = append(intlQueries, fmt.Sprintf("%s %d", asciiQuery, target.Year))
+			}
+			if len(intlQueries) == 0 {
+				intlQueries = append(intlQueries, asciiQuery)
+			}
+		} else {
+			intlQueries = append(intlQueries, asciiQuery)
+		}
+	}
+	// PanSou queries: primary query, base season query, plus up to 2 CJK aliases (e.g. "毒楼").
+	pansouQueries := []string{q}
+	if baseQ != "" && !strings.EqualFold(baseQ, q) {
+		pansouQueries = append(pansouQueries, baseQ)
+	}
+	for _, a := range target.Aliases {
+		if wantSeason > 0 {
+			pansouQueries = append(pansouQueries, a)
+		} else {
+			pansouQueries = append(pansouQueries, a)
+		}
+	}
 
 	type task struct {
 		id   string
@@ -170,40 +241,36 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 			name: "内置盘搜",
 			fn: func(c context.Context) ([]ResourceHit, error) {
 				var (
-					hits, baseHits []ResourceHit
-					err, berr      error
-					pwg            sync.WaitGroup
+					pmu     sync.Mutex
+					allHits []ResourceHit
+					lastErr error
+					pwg     sync.WaitGroup
 				)
-				pwg.Add(1)
-				go func() {
-					defer pwg.Done()
-					hits, err = r.searchPanSou(c, q, channels, extURL)
-					if err == nil {
-						hits = filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason)
-					}
-				}()
-				// When searching a season-specific query ("庆余年 第二季", "花儿与少年5"),
-				// run base title concurrently so verify115Shares has full time budget.
-				if baseQ != "" {
+				for _, pq := range pansouQueries {
+					pq := pq
 					pwg.Add(1)
 					go func() {
 						defer pwg.Done()
-						baseHits, berr = r.searchPanSou(c, baseQ, channels, extURL)
-						if berr == nil {
-							baseHits = filterRelevantHitsForSeason(baseHits, q, alt, baseQ, wantSeason)
+						h, e := r.searchPanSou(c, pq, channels, extURL)
+						if e == nil {
+							h = filterRelevantHitsForTarget(h, q, alt, baseQ, wantSeason, target)
 						}
+						pmu.Lock()
+						if len(h) > 0 {
+							allHits = append(allHits, h...)
+						}
+						if e != nil {
+							lastErr = e
+						}
+						pmu.Unlock()
 					}()
 				}
 				pwg.Wait()
-				if len(baseHits) > 0 {
-					hits = append(hits, baseHits...)
-					err = nil
+				if lastErr != nil && len(allHits) == 0 {
+					return nil, lastErr
 				}
-				if err != nil && len(hits) == 0 {
-					return nil, err
-				}
-				hits = r.verify115Shares(c, hits, q, alt, baseQ, wantSeason)
-				return hits, nil
+				allHits = r.verify115SharesForTarget(c, allHits, q, alt, baseQ, wantSeason, target)
+				return allHits, nil
 			},
 		})
 	}
@@ -214,17 +281,22 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 				if err != nil {
 					return nil, err
 				}
-				return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
+				return filterRelevantHitsForTarget(hits, q, alt, baseQ, wantSeason, target), nil
 			}},
 			task{id: "nyaa", name: "Nyaa", fn: func(c context.Context) ([]ResourceHit, error) {
 				hits, err := r.searchNyaa(c, q)
 				if err == nil {
-					hits = filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason)
+					hits = filterRelevantHitsForTarget(hits, q, alt, baseQ, wantSeason, target)
 				}
-				if len(hits) == 0 && asciiQuery != "" && !strings.EqualFold(asciiQuery, q) {
-					if altHits, altErr := r.searchNyaa(c, asciiQuery); altErr == nil {
-						hits = filterRelevantHitsForSeason(altHits, q, alt, baseQ, wantSeason)
-						err = nil
+				if len(hits) == 0 && len(intlQueries) > 0 {
+					for _, iq := range intlQueries {
+						if strings.EqualFold(iq, q) {
+							continue
+						}
+						if altHits, altErr := r.searchNyaa(c, iq); altErr == nil {
+							hits = append(hits, filterRelevantHitsForTarget(altHits, q, alt, baseQ, wantSeason, target)...)
+							err = nil
+						}
 					}
 				}
 				return hits, err
@@ -232,59 +304,102 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 			task{id: "bitsearch", name: "BitSearch", fn: func(c context.Context) ([]ResourceHit, error) {
 				hits, err := r.searchBitSearch(c, q)
 				if err == nil {
-					hits = filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason)
+					hits = filterRelevantHitsForTarget(hits, q, alt, baseQ, wantSeason, target)
 				}
 				if baseQ != "" && len(hits) < 5 {
 					if baseHits, berr := r.searchBitSearch(c, baseQ); berr == nil {
-						hits = append(hits, filterRelevantHitsForSeason(baseHits, q, alt, baseQ, wantSeason)...)
+						hits = append(hits, filterRelevantHitsForTarget(baseHits, q, alt, baseQ, wantSeason, target)...)
 						err = nil
 					}
 				}
-				if len(hits) < 5 && asciiQuery != "" && !strings.EqualFold(asciiQuery, q) {
-					if altHits, altErr := r.searchBitSearch(c, asciiQuery); altErr == nil {
-						hits = append(hits, filterRelevantHitsForSeason(altHits, q, alt, baseQ, wantSeason)...)
+				if len(target.Aliases) > 0 && len(hits) < 8 {
+					if aliasHits, aerr := r.searchBitSearch(c, target.Aliases[0]); aerr == nil {
+						hits = append(hits, filterRelevantHitsForTarget(aliasHits, q, alt, baseQ, wantSeason, target)...)
 						err = nil
+					}
+				}
+				if len(hits) < 8 && len(intlQueries) > 0 {
+					for _, iq := range intlQueries {
+						if strings.EqualFold(iq, q) {
+							continue
+						}
+						if altHits, altErr := r.searchBitSearch(c, iq); altErr == nil {
+							hits = append(hits, filterRelevantHitsForTarget(altHits, q, alt, baseQ, wantSeason, target)...)
+							err = nil
+						}
 					}
 				}
 				return hits, err
 			}},
 			task{id: "apibay", name: "ApiBay", fn: func(c context.Context) ([]ResourceHit, error) {
-				if asciiQuery == "" {
+				if len(intlQueries) == 0 {
 					// ApiBay strips non-ASCII characters and returns PirateBay Top 100 garbage.
 					return nil, nil
 				}
-				hits, err := r.searchApiBay(c, asciiQuery)
-				if err != nil {
-					return nil, err
+				var hits []ResourceHit
+				var lastErr error
+				for _, iq := range intlQueries {
+					h, err := r.searchApiBay(c, iq)
+					if err != nil {
+						lastErr = err
+						continue
+					}
+					hits = append(hits, filterRelevantHitsForTarget(h, q, alt, baseQ, wantSeason, target)...)
 				}
-				return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
+				if len(hits) < 3 && shortSingleASCII {
+					if h, err := r.searchApiBay(c, asciiQuery); err == nil {
+						hits = append(hits, filterRelevantHitsForTarget(h, q, alt, baseQ, wantSeason, target)...)
+					}
+				}
+				if len(hits) == 0 && lastErr != nil {
+					return nil, lastErr
+				}
+				return hits, nil
 			}},
 			task{id: "knaben", name: "Knaben", fn: func(c context.Context) ([]ResourceHit, error) {
-				if asciiQuery == "" {
+				if len(intlQueries) == 0 {
 					return nil, nil
 				}
-				hits, err := r.searchKnaben(c, asciiQuery)
-				if err != nil {
-					return nil, err
+				var hits []ResourceHit
+				var lastErr error
+				for _, iq := range intlQueries {
+					h, err := r.searchKnaben(c, iq)
+					if err != nil {
+						lastErr = err
+						continue
+					}
+					hits = append(hits, filterRelevantHitsForTarget(h, q, alt, baseQ, wantSeason, target)...)
 				}
-				return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
+				if len(hits) == 0 && lastErr != nil {
+					return nil, lastErr
+				}
+				return hits, nil
 			}},
 			task{id: "dmhy", name: "动漫花园", fn: func(c context.Context) ([]ResourceHit, error) {
 				hits, err := r.searchDMHY(c, q)
 				if err != nil {
 					return nil, err
 				}
-				return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
+				return filterRelevantHitsForTarget(hits, q, alt, baseQ, wantSeason, target), nil
 			}},
 			task{id: "torrentscsv", name: "Torrents-CSV", fn: func(c context.Context) ([]ResourceHit, error) {
-				if asciiQuery == "" {
+				if len(intlQueries) == 0 {
 					return nil, nil
 				}
-				hits, err := r.searchTorrentsCSV(c, asciiQuery)
-				if err != nil {
-					return nil, err
+				var hits []ResourceHit
+				var lastErr error
+				for _, iq := range intlQueries {
+					h, err := r.searchTorrentsCSV(c, iq)
+					if err != nil {
+						lastErr = err
+						continue
+					}
+					hits = append(hits, filterRelevantHitsForTarget(h, q, alt, baseQ, wantSeason, target)...)
 				}
-				return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
+				if len(hits) == 0 && lastErr != nil {
+					return nil, lastErr
+				}
+				return hits, nil
 			}},
 		)
 	}
@@ -299,7 +414,7 @@ func (r *Resources) SearchWithAlt(ctx context.Context, query, altQuery string) (
 					if err != nil {
 						return nil, err
 					}
-					return filterRelevantHitsForSeason(hits, q, alt, baseQ, wantSeason), nil
+					return filterRelevantHitsForTarget(hits, q, alt, baseQ, wantSeason, target), nil
 				},
 			})
 		}
@@ -627,6 +742,10 @@ func parse115CodePass(rawURL string) (code, pass string, ok bool) {
 // share/snap endpoint (never touching the user's 115 cookie/account), dropping cancelled,
 // expired, wrong-password, or unrelated shares while enriching file sizes.
 func (r *Resources) verify115Shares(ctx context.Context, hits []ResourceHit, query, altQuery, baseQuery string, wantSeason int) []ResourceHit {
+	return r.verify115SharesForTarget(ctx, hits, query, altQuery, baseQuery, wantSeason, SearchTarget{})
+}
+
+func (r *Resources) verify115SharesForTarget(ctx context.Context, hits []ResourceHit, query, altQuery, baseQuery string, wantSeason int, target SearchTarget) []ResourceHit {
 	if len(hits) == 0 {
 		return hits
 	}
@@ -723,7 +842,7 @@ func (r *Resources) verify115Shares(ctx context.Context, hits []ResourceHit, que
 				// If the actual 115 share has a concrete non-generic title that contradicts
 				// the search query (e.g. a multi-movie TG digest post), drop it — unless it's the
 				// parent series title for a season query ("庆余年" for "庆余年 第二季").
-				if isConcreteTitle(snap.title) && !matchesForSeason(snap.title, query, altQuery, baseQuery, wantSeason) {
+				if isConcreteTitle(snap.title) && !matchesTargetForSeason(snap.title, query, altQuery, baseQuery, wantSeason, target) {
 					keepParentSeries := baseQuery != "" && matchesQuery(snap.title, baseQuery) && (SeasonOf(snap.title) == 0 || SeasonOf(snap.title) == wantSeason)
 					if !keepParentSeries {
 						continue
@@ -960,8 +1079,284 @@ func IsLatinTitle(s string) bool {
 	return true
 }
 
-func filterRelevantHits(hits []ResourceHit, query, altQuery string) []ResourceHit {
-	return filterRelevantHitsForSeason(hits, query, altQuery, "", 0)
+var (
+	reWorkCutMarker   = regexp.MustCompile(`(?i)(?:^|[\s._\-\[(|/])(?:s\d{1,2}[ ._-]?e\d{1,4}|s\d{1,2}(?:[\s._\-|/]|$)|season[ ._-]*\d+|ep?\d{1,4}(?:[\s._\-~|/]|$)|\d{1,2}x\d{2,3}|第\s*[0-9一二三四五六七八九十]+\s*[集话話期季]|更新\s*\d+|全\s*\d+\s*集|\b(?:2160|1080|720|576|480)[pi]\b|\b(?:4k|uhd|web[- ]?dl|webrip|blu[- ]?ray|bdrip|remux|hdtv|dvdrip|brrip|hdrip|tc|ts)\b)`)
+	reEpisodeMarker   = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:s\d{1,2}[ ._-]?e\d{1,4}|\d{1,2}x\d{2,3}|ep[ ._-]?\d{1,4})(?:[^a-z0-9]|$)`)
+	reTVPackMarker    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:s\d{1,2}[ ._-]?e\d{1,4}|s\d{1,2}(?:[\s._\-|/]|$)|season[ ._-]*\d+|\d{1,2}x\d{2,3}|ep[ ._-]?\d{1,4}|第\s*[0-9一二三四五六七八九十]+\s*[集话話期季]|更新\s*\d+|全\s*[0-9一二三四五六七八九十]+\s*[集季]|complete)(?:[^a-z0-9]|$)`)
+	reIntroPrefix     = regexp.MustCompile(`^\s*(?:(?:19|20)\d{2}\s*(?:年)?\s*)?(?:韩国|日本|美国|欧美|英国|法国|德国|泰国|国产|大陆|内地|香港|台湾|华语|日韩)?[^\s《【\[]{0,10}?([《【\[])`)
+	reLeadingTagStrip = regexp.MustCompile(`^\s*(?:[\[【][^\]】]*[\]】]\s*)+`)
+	reExplicitYear    = regexp.MustCompile(`(?:^|[^\d])((?:19|20)\d{2})(?:[^\dpPiI]|$)`)
+	reTrailSegYear    = regexp.MustCompile(`[\s._\-（(]*((?:19|20)\d{2})[)）]?$`)
+	reBookQuoteTitle  = regexp.MustCompile(`《([^》]{1,60})》`)
+	reSegSplit        = regexp.MustCompile(`[/|《》\[\]【】｜│]+`)
+)
+
+func extractExplicitReleaseYear(title string) int {
+	// Mask resolutions/codecs so numbers never confuse year extraction.
+	masked := reEpisodeMarker.ReplaceAllString(title, " ")
+	for _, m := range reExplicitYear.FindAllStringSubmatch(masked, -1) {
+		y, err := strconv.Atoi(m[1])
+		if err == nil && y >= 1920 && y <= 2035 {
+			return y
+		}
+	}
+	return 0
+}
+
+func extractPreEpisodeTitle(releaseTitle string) string {
+	s := strings.TrimSpace(releaseTitle)
+	if m := reEpisodeMarker.FindStringSubmatchIndex(s); m != nil && m[0] > 0 {
+		return strings.TrimSpace(s[:m[0]])
+	}
+	return s
+}
+
+func extractWorkTitleSegments(releaseTitle string) []string {
+	s := strings.TrimSpace(releaseTitle)
+	// Strip leading fansub / site ad tags while keeping the rest.
+	s = reLeadingTagStrip.ReplaceAllString(s, "")
+	// Truncate before episode/season/spec markers.
+	if m := reWorkCutMarker.FindStringSubmatchIndex(s); m != nil && m[0] > 0 {
+		s = s[:m[0]]
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		part := strings.TrimSpace(raw)
+		part = strings.Trim(part, " ._-:：·()（）[]【】《》")
+		// Strip trailing release year ("幸福 (2021)" -> "幸福").
+		part = strings.TrimSpace(reTrailSegYear.ReplaceAllString(part, ""))
+		part = strings.Trim(part, " ._-:：·()（）")
+		if part == "" {
+			return
+		}
+		k := strings.ToLower(part)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, part)
+	}
+	// Preserve quoted work titles (e.g. "2021韩国悬疑惊悚《幸福毒楼》更新08").
+	for _, bm := range reBookQuoteTitle.FindAllStringSubmatch(s, -1) {
+		add(bm[1])
+	}
+	// Strip blurb prefix like "2021韩国悬疑惊悚" before splitting.
+	trimmed := reIntroPrefix.ReplaceAllString(s, "$1")
+	if trimmed == "" {
+		trimmed = s
+	}
+	for _, piece := range reSegSplit.Split(trimmed, -1) {
+		add(piece)
+	}
+	// Also split bilingual dot/space pairs like "幸福.Happiness.2021" -> "幸福", "Happiness".
+	for _, seg := range append([]string(nil), out...) {
+		// Split on trailing/leading year boundaries.
+		if ym := reExplicitYear.FindStringSubmatchIndex(seg); ym != nil && ym[2] > 0 {
+			add(seg[:ym[2]])
+		}
+		// Split CJK + Latin bilingual title ("幸福.Happiness" or "幸福 Happiness").
+		if parts := strings.Split(seg, "."); len(parts) >= 2 {
+			var cur []string
+			lastLatin := false
+			for i, p := range parts {
+				p = strings.TrimSpace(p)
+				if p == "" {
+					continue
+				}
+				lat := isPureASCII(p)
+				if i > 0 && lat != lastLatin && len(cur) > 0 {
+					add(strings.Join(cur, " "))
+					cur = nil
+				}
+				cur = append(cur, p)
+				lastLatin = lat
+			}
+			if len(cur) > 0 {
+				add(strings.Join(cur, " "))
+			}
+		}
+	}
+	return out
+}
+
+func isShortTitle(s string) bool {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return false
+	}
+	if isPureASCII(s) {
+		return !strings.Contains(s, " ") && len(s) <= 12
+	}
+	return len([]rune(s)) <= 3
+}
+
+func filterRelevantHitsForSeason(hits []ResourceHit, query, altQuery, baseQuery string, wantSeason int) []ResourceHit {
+	return filterRelevantHitsForTarget(hits, query, altQuery, baseQuery, wantSeason, SearchTarget{})
+}
+
+func filterRelevantHitsForTarget(hits []ResourceHit, query, altQuery, baseQuery string, wantSeason int, target SearchTarget) []ResourceHit {
+	if len(hits) == 0 {
+		return hits
+	}
+	out := make([]ResourceHit, 0, len(hits))
+	for _, h := range hits {
+		if isSpamHit(h.Title, query) {
+			continue
+		}
+		if matchesTargetForSeason(h.Title, query, altQuery, baseQuery, wantSeason, target) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+func matchesForSeason(title, query, altQuery, baseQuery string, wantSeason int) bool {
+	return matchesTargetForSeason(title, query, altQuery, baseQuery, wantSeason, SearchTarget{})
+}
+
+func matchesTargetForSeason(title, query, altQuery, baseQuery string, wantSeason int, target SearchTarget) bool {
+	// Rule 1 (universal): if the release carries an episode marker (S01E03 / EP03 / 1x03),
+	// match only against the pre-episode work-title portion so episode names like
+	// "Chernobyl.S01E04.The.Happiness.of.All.Mankind" never pollute unrelated searches.
+	preTitle := extractPreEpisodeTitle(title)
+	if !target.StrictSubject || target.ID <= 0 {
+		if matchesAnyQuery(preTitle, query, altQuery) {
+			return true
+		}
+		if baseQuery == "" || wantSeason <= 0 {
+			return false
+		}
+		if !matchesQuery(preTitle, baseQuery) && (altQuery == "" || !matchesQuery(preTitle, altQuery)) {
+			return false
+		}
+		return titleCoversSeason(title, baseQuery, wantSeason)
+	}
+
+	// Build allowed normalized titles for the locked TMDB work.
+	allowedSet := map[string]bool{}
+	allowedList := []string{}
+	addAllowed := func(raw string) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return
+		}
+		norm := normalizeTitle(raw)
+		if norm == "" || allowedSet[norm] {
+			return
+		}
+		allowedSet[norm] = true
+		allowedList = append(allowedList, norm)
+	}
+	addAllowed(target.Title)
+	addAllowed(target.Original)
+	addAllowed(target.English)
+	for _, a := range target.Aliases {
+		addAllowed(a)
+	}
+	if baseQuery != "" {
+		addAllowed(baseQuery)
+	} else {
+		qClean, _, _, _ := CleanName(query)
+		if qClean != "" {
+			addAllowed(qClean)
+		} else {
+			addAllowed(query)
+		}
+	}
+	if altQuery != "" {
+		addAllowed(altQuery)
+	}
+
+	// Rule 3: Year and media-kind consistency.
+	hasTV := reTVPackMarker.MatchString(title)
+	ry := extractExplicitReleaseYear(title)
+	if target.Kind == "movie" {
+		if hasTV {
+			return false
+		}
+		if target.Year > 0 && ry > 0 && absInt(ry-target.Year) > 1 {
+			return false
+		}
+	} else if target.Kind == "tv" {
+		if target.Year > 0 && ry > 0 {
+			if !hasTV && absInt(ry-target.Year) > 1 {
+				return false
+			}
+			if hasTV && wantSeason <= 1 && ry < target.Year-1 {
+				return false
+			}
+		}
+	}
+
+	// Rule 2: Work-title segment matching.
+	// Short titles (e.g. "幸福", "Happiness", "毒楼") must match a full work-title segment
+	// (or a pure bilingual concatenation of two allowed names of the same work like "幸福毒楼"),
+	// rejecting compounds like "永远超级幸福", "幸福甜蜜生活", "我的幸福婚约", "小幸福", "毒楼风云".
+	shortTarget := isShortTitle(target.Title) || (baseQuery != "" && isShortTitle(baseQuery)) || (target.English != "" && isShortTitle(target.English))
+	segments := extractWorkTitleSegments(preTitle)
+	matched := false
+	if shortTarget {
+		for _, seg := range segments {
+			ns := normalizeTitle(seg)
+			if ns == "" {
+				continue
+			}
+			if allowedSet[ns] {
+				matched = true
+				break
+			}
+			// Allow pure concatenation of two allowed titles of this exact work ("幸福毒楼", "毒楼happiness").
+			for _, a := range allowedList {
+				if strings.HasPrefix(ns, a) {
+					rest := strings.TrimPrefix(ns, a)
+					if rest != "" && allowedSet[rest] {
+						matched = true
+						break
+					}
+					if target.Kind == "tv" && isSeasonDigits(rest) {
+						matched = true
+						break
+					}
+				}
+			}
+			if matched {
+				break
+			}
+		}
+	} else {
+		for _, a := range allowedList {
+			if strings.Contains(normalizeTitle(preTitle), a) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			matched = matchesAnyQuery(preTitle, query, altQuery)
+		}
+	}
+	if !matched {
+		return false
+	}
+	if baseQuery != "" && wantSeason > 0 && target.Kind == "tv" {
+		if !matchesAnyQuery(preTitle, query, altQuery) && !titleCoversSeason(title, baseQuery, wantSeason) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSeasonDigits(s string) bool {
+	if s == "" || len(s) > 2 {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	n, _ := strconv.Atoi(s)
+	return n >= 1 && n <= 20
 }
 
 // splitSeasonQuery splits season-specific queries ("庆余年 第二季", "花儿与少年5", "怪奇物语 S04")
@@ -1009,33 +1404,8 @@ func isSpamHit(title, query string) bool {
 	return reSpamTitle.MatchString(title)
 }
 
-func filterRelevantHitsForSeason(hits []ResourceHit, query, altQuery, baseQuery string, wantSeason int) []ResourceHit {
-	if len(hits) == 0 {
-		return hits
-	}
-	out := make([]ResourceHit, 0, len(hits))
-	for _, h := range hits {
-		if isSpamHit(h.Title, query) {
-			continue
-		}
-		if matchesForSeason(h.Title, query, altQuery, baseQuery, wantSeason) {
-			out = append(out, h)
-		}
-	}
-	return out
-}
-
-func matchesForSeason(title, query, altQuery, baseQuery string, wantSeason int) bool {
-	if matchesAnyQuery(title, query, altQuery) {
-		return true
-	}
-	if baseQuery == "" || wantSeason <= 0 {
-		return false
-	}
-	if !matchesQuery(title, baseQuery) && (altQuery == "" || !matchesQuery(title, altQuery)) {
-		return false
-	}
-	return titleCoversSeason(title, baseQuery, wantSeason)
+func filterRelevantHits(hits []ResourceHit, query, altQuery string) []ResourceHit {
+	return filterRelevantHitsForSeason(hits, query, altQuery, "", 0)
 }
 
 // titleCoversSeason reports whether a series/variety release title matches wantSeason

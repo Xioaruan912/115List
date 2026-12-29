@@ -175,3 +175,30 @@ it("keeps completion summary sheet mounted when root folder transitions to done 
   expect(screen.queryByText("仍要重新整理")).toBeNull();
   expect(apply).toHaveBeenCalledTimes(2);
 });
+
+it("does not mark a parent season folder organized on preview when a child subfolder still has doable items", async () => {
+  const mark = vi.spyOn(organize, "mark").mockResolvedValue(null);
+  vi.spyOn(tmdbRename, "tree").mockResolvedValue({
+    folders: [
+      { path: "/lib/无敌少侠 (2021)/无敌少侠 第三季 (2025)", depth: 0 },
+      { path: "/lib/无敌少侠 (2021)/无敌少侠 第三季 (2025)/Invincible - Season 3", depth: 1 },
+    ],
+  });
+  vi.mocked(tmdbRename.plan).mockImplementation(async path => {
+    if (path.endsWith("Invincible - Season 3")) {
+      return {
+        subject: { kind: "tv", id: 95557, title: "无敌少侠", year: 2021, poster: "" },
+        inherited: true,
+        items: [{ kind: "video", old: "Invincible - S03E01.mkv", new: "无敌少侠 - S03E01.mkv", season: 3, episode: 1 }],
+      };
+    }
+    return {
+      subject: { kind: "tv", id: 95557, title: "无敌少侠", year: 2021, poster: "" },
+      items: [{ kind: "folder", old: "无敌少侠 第三季 (2025)", reason: "same" }],
+    };
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(<QueryClientProvider client={client}><TmdbRename targets={[{ path: "/lib/无敌少侠 (2021)/无敌少侠 第三季 (2025)" }]} onClose={() => {}} /></QueryClientProvider>);
+  await screen.findByRole("button", { name: "整理 1 项" });
+  expect(mark).not.toHaveBeenCalled();
+});

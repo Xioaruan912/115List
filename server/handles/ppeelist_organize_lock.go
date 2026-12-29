@@ -63,6 +63,25 @@ func PpeelistRenameFinish(c *gin.Context) {
 	common.SuccessResp(c)
 }
 
+// isOrganizePathActive reports whether any running organize batch overlaps the given paths.
+func isOrganizePathActive(paths ...string) bool {
+	organizeMu.Lock()
+	defer organizeMu.Unlock()
+	for _, run := range organizeRuns {
+		if !run.active {
+			continue
+		}
+		for _, held := range run.paths {
+			for _, p := range paths {
+				if overlaps(held, stdpath.Clean("/"+p)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // Check and claim together. Active HTTP requests never expire; a manual batch
 // keeps its claim between requests until it continues, is undone, or goes idle.
 func acquireOrganize(paths []string, owner string, hold bool) (func(), bool) {

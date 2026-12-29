@@ -264,6 +264,35 @@ func (t *TMDB) parentSeriesLocked(dir string) *Poster {
 	return p
 }
 
+// ancestorSeriesLocked resolves the parent TV series for either a series folder
+// ("无敌少侠 (2021)") or a season folder nested inside a series folder
+// ("无敌少侠 (2021)/无敌少侠 第三季 (2025)"). t.mu is held.
+func (t *TMDB) ancestorSeriesLocked(dir string) *Poster {
+	if p := t.parentSeriesLocked(dir); p != nil {
+		return p
+	}
+	if dir == "/" || dir == "" {
+		return nil
+	}
+	cur := t.entryAtLocked(stdpath.Dir(dir), pathBase(dir))
+	isSeasonDir := SeasonOf(pathBase(dir)) > 0 || (cur != nil && !cur.None && cur.Kind == "tv" && cur.Season > 0)
+	if !isSeasonDir {
+		return nil
+	}
+	if up := t.parentSeriesLocked(stdpath.Dir(dir)); up != nil && (cur == nil || cur.None || (cur.Kind == "tv" && cur.ID == up.ID)) {
+		return up
+	}
+	if cur != nil && !cur.None && cur.Kind == "tv" && (cur.Dir == stdpath.Dir(dir) || cur.Dir == "") {
+		cp := *cur
+		cp.Season = 0
+		if base, _, _, _ := CleanName(cp.Title); base != "" {
+			cp.Title = base
+		}
+		return &cp
+	}
+	return nil
+}
+
 func (t *TMDB) verifyChildSeasonLocked(dir, name string, parent *Poster) series.InheritanceResult {
 	if parent == nil {
 		return series.InheritanceResult{}
@@ -279,15 +308,15 @@ func (t *TMDB) verifyChildSeasonLocked(dir, name string, parent *Poster) series.
 }
 
 // lookupIn looks a name up as seen in dir: a season's folder inside a
-// series' own folder is that series' season ("亢奋 (2019)/亢奋 第三季 (2026)"
-// is 亢奋's third season), UNLESS VerifySeasonInheritance detects a spin-off or
+// series' own folder (or nested inside a season folder) is that series' season
+// ("亢奋 (2019)/亢奋 第三季 (2026)"), UNLESS VerifySeasonInheritance detects a spin-off or
 // year conflict (e.g. "嗜血法医 (2006)/嗜血法医：杀魔新生 第一季 (2021)").
 func (t *TMDB) lookupIn(ctx context.Context, name, dir string) (*Poster, error) {
 	if season := SeasonOf(name); season > 0 {
 		t.mu.Lock()
 		var p *Poster
 		var res series.InheritanceResult
-		if parent := t.parentSeriesLocked(dir); parent != nil {
+		if parent := t.ancestorSeriesLocked(dir); parent != nil {
 			res = t.verifyChildSeasonLocked(dir, name, parent)
 			if res.Inherited {
 				c := *parent
@@ -306,12 +335,16 @@ func (t *TMDB) lookupIn(ctx context.Context, name, dir string) (*Poster, error) 
 }
 
 // strayLocked: a season's folder whose record names another series than the
-// series' folder it sits in (or a spin-off that was falsely inherited as parent.ID): looked up again. t.mu is held.
+// series' folder it sits in (or a spin-off that was falsely inherited as parent.ID,
+// or a season folder falsely cached as a movie): looked up again. t.mu is held.
 func (t *TMDB) strayLocked(dir, name string, entry *Poster) bool {
 	if entry == nil || entry.Manual || SeasonOf(name) == 0 {
 		return false
 	}
-	parent := t.parentSeriesLocked(dir)
+	if entry.Kind == "movie" {
+		return true
+	}
+	parent := t.ancestorSeriesLocked(dir)
 	if parent == nil {
 		return false
 	}

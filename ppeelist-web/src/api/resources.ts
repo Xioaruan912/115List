@@ -50,7 +50,8 @@ export const resources = {
     builtin_pansou?: boolean;
     builtin_bt?: boolean;
   }>("/ppeelist/resources"),
-  search: (q: string) => post<ResourceSearchResult>("/ppeelist/resources/search", { q }),
+  search: (q: string, opts?: { alt?: string; kind?: "movie" | "tv"; tmdb_id?: number; year?: number; raw?: boolean }) =>
+    post<ResourceSearchResult>("/ppeelist/resources/search", { q, ...opts }),
   discover: (opts?: { excludeMovies?: number[]; excludeTV?: number[]; refresh?: boolean }) =>
     get<DiscoverShelf>("/ppeelist/resources/discover", {
       exclude_movies: opts?.excludeMovies?.length ? opts.excludeMovies.slice(-180).join(",") : undefined,

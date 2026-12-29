@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist/media/core"
 )
@@ -75,9 +76,99 @@ type PersonProfile struct {
 }
 
 var (
-	metaMemo   = newMemo[*TitleMeta]("meta4")
-	personMemo = newMemo[*PersonProfile]("person")
+	metaMemo         = newMemo[*TitleMeta]("meta4")
+	personMemo       = newMemo[*PersonProfile]("person")
+	englishTitleMemo = newMemo[string]("en-title")
 )
+
+// SearchIdentity resolves the preferred English/Latin search title and up to 2 clean
+// CJK alternative titles for a TMDB work (cached across searches).
+func (t *TMDB) SearchIdentity(ctx context.Context, kind string, id int, base *Poster) (enTitle string, cjkAliases []string) {
+	if !t.Enabled() || id <= 0 || (kind != "movie" && kind != "tv") {
+		return "", nil
+	}
+	if base == nil {
+		if d, err := t.Details(ctx, kind, id); err == nil && d != nil && !d.None {
+			base = d
+		}
+	}
+	if base == nil {
+		return "", nil
+	}
+	if IsLatinTitle(base.Original) {
+		enTitle = strings.TrimSpace(base.Original)
+	}
+	// Prefer TMDB's canonical en-US title before falling back to alternative_titles,
+	// so Korean/Japanese works select "Happiness" instead of romanized "Haepiniseu".
+	if enTitle == "" {
+		key := kind + "/" + strconv.Itoa(id)
+		if title, err := englishTitleMemo.fetch(ctx, key, func(c context.Context) (string, error) {
+			var enItem tmdbItem
+			if err := t.getIn(c, "en-US", kind+"/"+strconv.Itoa(id), nil, &enItem); err != nil {
+				return "", err
+			}
+			cand := strings.TrimSpace(enItem.Title)
+			if kind == "tv" || cand == "" {
+				if strings.TrimSpace(enItem.Name) != "" {
+					cand = strings.TrimSpace(enItem.Name)
+				}
+			}
+			return cand, nil
+		}); err == nil && IsLatinTitle(title) {
+			enTitle = strings.TrimSpace(title)
+		}
+	}
+
+	rawAliases := append([]string(nil), base.Aliases...)
+	if meta, err := t.TitleMeta(ctx, kind, id); err == nil && meta != nil {
+		rawAliases = append(rawAliases, meta.Aliases...)
+	}
+	if enTitle == "" {
+		for _, a := range rawAliases {
+			if IsLatinTitle(a) {
+				enTitle = strings.TrimSpace(a)
+				break
+			}
+		}
+	}
+	seenCJK := map[string]bool{}
+	if f := Fold(base.Title); f != "" {
+		seenCJK[f] = true
+	}
+	for _, a := range rawAliases {
+		a = strings.TrimSpace(a)
+		if !isCleanCJKAlias(a) {
+			continue
+		}
+		f := Fold(a)
+		if f == "" || seenCJK[f] {
+			continue
+		}
+		seenCJK[f] = true
+		cjkAliases = append(cjkAliases, a)
+		if len(cjkAliases) >= 2 {
+			break
+		}
+	}
+	return enTitle, cjkAliases
+}
+
+func isCleanCJKAlias(s string) bool {
+	runes := []rune(strings.TrimSpace(s))
+	if len(runes) < 2 || len(runes) > 16 {
+		return false
+	}
+	han := 0
+	for _, r := range runes {
+		if unicode.Is(unicode.Han, r) {
+			han++
+		} else if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			// Skip glued bilingual aliases such as "毒樓Happiness".
+			return false
+		}
+	}
+	return han >= 2
+}
 
 func pickBestTrailer(videos []struct {
 	Key      string `json:"key"`
