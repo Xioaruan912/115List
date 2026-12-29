@@ -1,3 +1,4 @@
+import * as api from "../lib/api";
 import { beforeEach, expect, it, vi } from "vitest";
 import { stagedAbort, stagedList, upload, UploadError, type StagedSnapshot } from "../lib/upload";
 import { localUploadRows, onUploadFinished, useUploads } from "./uploads";
@@ -76,4 +77,60 @@ it("only resumes the recorded session and never enables overwrite", async () => 
   await vi.waitFor(() => expect(useUploads.getState().jobs[0].state).toBe("accepted"));
   expect(upload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ overwrite: false, resumeId: partial.upload_id }));
   expect(finished).not.toHaveBeenCalled();
+});
+
+it("refreshes the original directory after confirmed success without opening the panel", async () => {
+  vi.useFakeTimers();
+  const info = vi.spyOn(api, "post").mockResolvedValueOnce({ id: "mine", state: 1 })
+    .mockResolvedValueOnce({ id: "mine", state: 2 });
+  try {
+    vi.mocked(upload).mockResolvedValue({ kind: "task", task: { id: "mine", state: 0 } });
+    useUploads.getState().add("/original", [{ file, name: file.name }]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(info).toHaveBeenCalledWith("/task/upload/info", undefined, { tid: "mine" }, expect.anything());
+    expect(finished).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(info).toHaveBeenCalledTimes(2);
+    expect(finished).toHaveBeenCalledExactlyOnceWith("/original");
+    expect(useUploads.getState().jobs[0].state).toBe("done");
+  } finally { info.mockRestore(); vi.useRealTimers(); }
+});
+
+it.each(["foreign", "failed", "session", "missing"])("does not refresh for a %s task response", async scenario => {
+  vi.useFakeTimers();
+  const info = vi.spyOn(api, "post").mockImplementation(async () => {
+    if (scenario === "session") api.setProfileHeaders({ id: "other" });
+    if (scenario === "missing") throw new api.ApiError(404, "missing");
+    return { id: scenario === "foreign" ? "other" : "mine", state: scenario === "failed" ? 7 : 2 };
+  });
+  try {
+    vi.mocked(upload).mockResolvedValue({ kind: "task", task: { id: "mine", state: 1 } });
+    useUploads.getState().add("/original", [{ file, name: file.name }]);
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(finished).not.toHaveBeenCalled();
+    expect(info).toHaveBeenCalledOnce();
+    if (scenario === "failed") expect(useUploads.getState().jobs[0].task?.state).toBe(7);
+  } finally { api.setProfileHeaders({}); info.mockRestore(); vi.useRealTimers(); }
+});
+
+it("queues simultaneous receipt checks without skipping a file or duplicating the panel's refresh", async () => {
+  vi.useFakeTimers();
+  const pending: Array<() => void> = [];
+  const info = vi.spyOn(api, "post").mockImplementation((_path, _body, query) =>
+    new Promise(resolve => pending.push(() => resolve({ id: query?.tid, state: 2 }))));
+  try {
+    for (const id of ["first", "second", "third"]) {
+      vi.mocked(upload).mockResolvedValueOnce({ kind: "task", task: { id, state: 1 } });
+      useUploads.getState().add("/" + id, [{ file, name: file.name }]);
+    }
+    await vi.advanceTimersByTimeAsync(800);
+    expect(info).toHaveBeenCalledTimes(2);
+    useUploads.getState().syncServerTasks([{ id: "first", state: 2 }]);
+    pending.shift()!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(info).toHaveBeenCalledTimes(3);
+    pending.forEach(resolve => resolve());
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(finished.mock.calls.flat().sort()).toEqual(["/first", "/second", "/third"]);
+  } finally { pending.forEach(resolve => resolve()); info.mockRestore(); vi.useRealTimers(); }
 });

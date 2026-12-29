@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { getProfileHeaders, getToken } from "../lib/api";
+import { ApiError, getProfileHeaders, getToken, post } from "../lib/api";
 import { basename, join, parent } from "../lib/path";
 import { stagedAbort, stagedList, upload, UploadError, type StagedSnapshot, type UploadProgress, type UploadTask } from "../lib/upload";
 
@@ -112,8 +112,45 @@ export const useUploads = create<UploadState>((set, getState) => {
         job.task.progress !== task.progress || job.task.error !== task.error) {
       patch(job.id, { state, task, sent: job.size, rate: 0 });
       if (state === "done" && job.state !== "done") finished(job.dir);
+      if (task.id && job.task?.id !== task.id && !isTerminalUploadTask(task.state)) {
+        void followTask(job.id, task.id, owner);
+      }
     }
   };
+
+  // The transfers panel may never open. Follow only this session's receipts,
+  // limiting parallel status reads independently of file transfers.
+  const waiting: Array<() => void> = [];
+  let reading = 0;
+  async function followTask(id: number, tid: string, actor: string): Promise<void> {
+    let failures = 0;
+    for (let delay = 600; ; delay = Math.min(delay * 2, 10000)) {
+      await new Promise<void>(resolve => setTimeout(resolve, delay));
+      if (reading >= CONCURRENCY) await new Promise<void>(resolve => waiting.push(resolve));
+      else reading++;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
+      try {
+        if (actor !== owner || actor !== identity()) return;
+        const job = getState().jobs.find(item => item.id === id);
+        if (job?.state !== "server" || job.task?.id !== tid || isTerminalUploadTask(job.task.state)) return;
+        const task = await post<UploadTask>("/task/upload/info", undefined, { tid }, controller.signal);
+        if (actor !== owner || actor !== identity() || task?.id !== tid) return;
+        failures = 0;
+        // The panel may have applied a newer snapshot while this read was in flight.
+        if (!getState().jobs.includes(job)) continue;
+        useTask(job, task);
+        if (isTerminalUploadTask(task.state)) return;
+      } catch (error) {
+        if ((error instanceof ApiError && error.code < 500) || ++failures >= 3) return;
+      } finally {
+        clearTimeout(timeout);
+        const next = waiting.shift();
+        if (next) next();
+        else reading--;
+      }
+    }
+  }
 
   const pump = (): void => {
     const { jobs } = getState();
