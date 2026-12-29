@@ -43,6 +43,8 @@ func Init(e *gin.Engine) {
 	WebDav(g.Group("/dav"))
 	S3(g.Group("/s3"))
 	MCP(g)
+	g.Any("/emby", handles.ServeEmby)
+	g.Any("/emby/*path", handles.ServeEmby)
 
 	downloadLimiter := middlewares.DownloadRateLimiter(stream.ClientDownloadLimit)
 	signCheck := middlewares.Down(sign.Verify)
@@ -299,7 +301,17 @@ func Init(e *gin.Engine) {
 		debug(g.Group("/debug"))
 	}
 	static.Static(g, func(handlers ...gin.HandlerFunc) {
-		e.NoRoute(handlers...)
+		wrapped := make([]gin.HandlerFunc, 0, len(handlers)+1)
+		wrapped = append(wrapped, func(c *gin.Context) {
+			if handles.IsRootEmbyRequest(c) {
+				handles.ServeEmby(c)
+				c.Abort()
+				return
+			}
+			c.Next()
+		})
+		wrapped = append(wrapped, handlers...)
+		e.NoRoute(wrapped...)
 	})
 }
 

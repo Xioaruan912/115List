@@ -88,6 +88,7 @@ func ServeWebDAV(c *gin.Context) {
 		}
 	}
 	handler.ServeHTTP(c.Writer, c.Request)
+	handles.ObserveWebDAVRequest(c, rel, c.Writer.Status())
 }
 
 func WebDAVAuth(c *gin.Context) {

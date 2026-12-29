@@ -352,4 +352,23 @@ describe("continue watching series merge", () => {
     expect(progress.watched("/movie.mkv")).toBe(1);
     expect(progress.resumeAt("/movie.mkv")).toBe(0);
   });
+
+  it("upgrades passive approx entries when exact progress arrives", async () => {
+    const now = Date.now();
+    api.get
+      .mockResolvedValueOnce({
+        items: {
+          "/show/S01E01.mkv": { time: 60, duration: 2400, at: now, via: "SenPlayer", approx: true },
+        },
+      })
+      .mockResolvedValueOnce({
+        items: {
+          "/show/S01E01.mkv": { time: 872, duration: 2400, at: now - 500, via: "VidHub", approx: false },
+        },
+      });
+    await signIn("admin");
+    expect(progress.getProgress("/show/S01E01.mkv")).toMatchObject({ time: 60, via: "SenPlayer", approx: true });
+    await progress.pullProgress();
+    expect(progress.getProgress("/show/S01E01.mkv")).toMatchObject({ time: 872, via: "VidHub", approx: false });
+  });
 });

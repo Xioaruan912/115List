@@ -610,4 +610,12 @@ func ServeStrmWebDAV(c *gin.Context) {
 		LockSystem: strmDavLocks,
 	}
 	h.ServeHTTP(c.Writer, req)
+	if !isSubProfileRequest(c) && !user.IsGuest() && c.Writer.Status() < 400 {
+		rel := strings.TrimPrefix(req.URL.Path, prefix)
+		if node := fsys.lookup(rel); node != nil && node.subRealPath != "" {
+			observeExternalSubtitle(c, user.ID, node.subRealPath)
+		} else if hint := ppeelist.ClassifyExternalPlayer(c.Request.UserAgent(), c.GetHeader("Origin"), true); hint != "" {
+			extWatch().RecordAuthLease(c.ClientIP(), "/@strm", user.ID, hint)
+		}
+	}
 }

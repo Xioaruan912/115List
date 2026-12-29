@@ -457,7 +457,11 @@ function ContinueRow({ items, scopePaths, watchMap, onPlay, onOpenItem }: {
               </div>
               <p className="mt-2 truncate text-[13px] font-medium">{owner?.title ?? basename(path)}{episode && <span className="ml-1.5 font-mono text-[12px] text-muted">{episode}</span>}</p>
               <p className="text-[12px] text-muted tabular">
-                {completed ? `已看完 ${episode || "上一集"} · 继续追下一集` : `还剩 ${formatClock(progress.duration - progress.time)}`}
+                {completed
+                  ? `已看完 ${episode || "上一集"} · 继续追下一集`
+                  : progress.approx
+                    ? `${progress.via ? `外部在看 · ${progress.via}` : "外部在看"}${progress.time > 120 && progress.duration > progress.time ? ` · 约剩 ${formatClock(progress.duration - progress.time)}` : ""}`
+                    : `还剩 ${formatClock(progress.duration - progress.time)}${progress.via ? ` · ${progress.via}` : ""}`}
               </p>
             </motion.div>
           );
@@ -1412,7 +1416,7 @@ function LibraryContent() {
             </button>
           )}
           {!isKids && !isGuest(me) && (
-            <button type="button" className="icon-btn shrink-0 max-sm:hidden" title="STRM 媒体库与虚拟挂载" aria-label="STRM 媒体库与虚拟挂载"
+            <button type="button" className="icon-btn shrink-0 max-sm:hidden" title="外部播放器与媒体库接入" aria-label="外部播放器与媒体库接入"
               onClick={() => setStrmOpen(true)}>
               <TelevisionSimpleIcon size={17} />
             </button>

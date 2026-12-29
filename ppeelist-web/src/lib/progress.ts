@@ -22,7 +22,7 @@ const RETRY_MS = 15000;
 const KEEPALIVE_LIMIT_BYTES = 48 * 1024;
 const OUTBOX_KEY = "ppeelist:progress-outbox:";
 
-export interface Progress { time: number; duration: number; at: number; done?: boolean }
+export interface Progress { time: number; duration: number; at: number; done?: boolean; via?: string; approx?: boolean }
 
 type Store = Record<string, Progress>;
 
@@ -304,7 +304,10 @@ function adopt(items: Store | null | undefined, excludeHashes?: string[]): void 
       if (!path.startsWith("share:") && isAdultPath(path)) continue;
       const base = next ?? store;
       const mine = base[path];
-      if (mine && mine.at >= entry.at) continue;
+      if (mine && mine.at >= entry.at) {
+        // Allow an exact Web/Emby/Trakt update in the same second to upgrade a passive approx mark.
+        if (!(mine.approx && !entry.approx && entry.at >= mine.at - 1000)) continue;
+      }
       next ??= { ...store };
       next[path] = entry;
     }

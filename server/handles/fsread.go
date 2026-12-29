@@ -372,6 +372,7 @@ func FsGet(c *gin.Context, req *FsGetReq, user *model.User) {
 		provider = storage.Config().Name
 	}
 	if !obj.IsDir() {
+		observeFsGetForExternal(c, user, reqPath)
 		if err != nil {
 			common.ErrorResp(c, err, 500)
 			return

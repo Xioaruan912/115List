@@ -610,10 +610,28 @@ func traktOnProgress(ctx context.Context, items map[string]ppeelist.WatchEntry) 
 
 // autoRefreshTraktToken keeps the token fresh in the background.
 var (
-	lastTraktRefresh  time.Time
-	lastTraktAutoSync time.Time
-	traktSyncRunning  sync.Mutex
+	lastTraktRefresh   time.Time
+	lastTraktAutoSync  time.Time
+	lastExternalPlayAt time.Time
+	traktExternalMu    sync.Mutex
+	traktSyncRunning   sync.Mutex
 )
+
+func noteExternalPlayForTrakt() {
+	traktExternalMu.Lock()
+	lastExternalPlayAt = time.Now()
+	traktExternalMu.Unlock()
+}
+
+func traktAutoSyncInterval() time.Duration {
+	traktExternalMu.Lock()
+	last := lastExternalPlayAt
+	traktExternalMu.Unlock()
+	if !last.IsZero() && time.Since(last) < 30*time.Minute {
+		return 2 * time.Minute
+	}
+	return 10 * time.Minute
+}
 
 func autoRefreshTraktToken() {
 	if time.Since(lastTraktRefresh) < time.Hour {
@@ -649,10 +667,11 @@ func (a traktLastActivities) watermark() string {
 	return a.Movies.WatchedAt + "|" + a.Movies.PausedAt + "|" + a.Episodes.WatchedAt + "|" + a.Episodes.PausedAt
 }
 
-// autoSyncTrakt runs a bidirectional sync every 10 minutes: push local watched
-// history first, then pull watched + in-progress updates whenever Trakt changes.
+// autoSyncTrakt runs a bidirectional sync every 10 minutes (2 minutes right
+// after external player activity): push local watched history first, then pull
+// watched + in-progress updates whenever Trakt changes.
 func autoSyncTrakt() {
-	if time.Since(lastTraktAutoSync) < 10*time.Minute {
+	if time.Since(lastTraktAutoSync) < traktAutoSyncInterval() {
 		return
 	}
 	s := trakt()
@@ -1317,7 +1336,9 @@ func traktPull(ctx context.Context) (traktSyncOut, error) {
 		}
 	}
 	if len(mark) > 0 {
-		watching().Merge(admin.ID, mark)
+		if _, accepted := watching().MergeForProfileAccepted(admin.ID, "", mark); len(accepted) > 0 {
+			notifyProgress(progressScope{admin.ID, ""})
+		}
 	}
 	return out, nil
 }

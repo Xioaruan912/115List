@@ -21,6 +21,8 @@ type WatchEntry struct {
 	Duration float64 `json:"duration"`
 	At       int64   `json:"at"` // milliseconds since the epoch
 	Done     bool    `json:"done,omitempty"`
+	Via      string  `json:"via,omitempty"`    // e.g. "SenPlayer", "VidHub", "Emby", "WebDAV"
+	Approx   bool    `json:"approx,omitempty"` // true when inferred passively from /dav or /d/ 302
 }
 
 const watchPerUser = 2000
@@ -132,8 +134,42 @@ func (s *WatchStore) MergeForProfileAccepted(user uint, profileID string, items 
 		if entry.At > now {
 			entry.At = now
 		}
-		if cur, ok := mine[path]; ok && cur.At >= entry.At {
-			continue
+		if cur, ok := mine[path]; ok {
+			if entry.Approx && !entry.Done {
+				if entry.At <= cur.At {
+					continue
+				}
+				if cur.Done {
+					// Passive reopen of an already watched item refreshes activity without unmarking done.
+					updated := cur
+					updated.At = entry.At
+					mine[path] = updated
+					accepted[path] = updated
+					continue
+				}
+				if !cur.Approx && cur.Time >= 15 {
+					// Never let a passive /dav or /d/ hit regress an exact Web/Emby/Trakt pause timestamp.
+					updated := cur
+					updated.At = entry.At
+					if entry.Via != "" {
+						updated.Via = entry.Via
+					}
+					mine[path] = updated
+					accepted[path] = updated
+					continue
+				}
+				if cur.Approx && entry.Time < cur.Time {
+					entry.Time = cur.Time
+				}
+				if entry.Duration < cur.Duration {
+					entry.Duration = cur.Duration
+				}
+			} else if cur.At >= entry.At {
+				// Allow an exact update arriving in the same second to upgrade a passive approx mark.
+				if !(cur.Approx && !entry.Approx && entry.At >= cur.At-1000) {
+					continue
+				}
+			}
 		}
 		mine[path] = entry
 		accepted[path] = entry
@@ -159,6 +195,24 @@ func (s *WatchStore) MergeForProfileAccepted(user uint, profileID string, items 
 		s.save()
 	}
 	return out, accepted
+}
+
+// ForceSetForProfile writes an explicit state transition (for example, Emby
+// "mark unwatched") even when an older entry was marked Done.
+func (s *WatchStore) ForceSetForProfile(user uint, profileID, path string, entry WatchEntry) (WatchEntry, bool) {
+	if path == "" || len(path) > 2048 || entry.Duration <= 0 || entry.Time < 0 {
+		return WatchEntry{}, false
+	}
+	now := time.Now().UnixMilli()
+	if entry.At <= 0 || entry.At > now {
+		entry.At = now
+	}
+	s.mu.Lock()
+	mine := s.bucketLocked(user, profileID, true)
+	mine[path] = entry
+	s.mu.Unlock()
+	s.save()
+	return entry, true
 }
 
 // DeletePaths removes entries for the given shown paths from the primary profile.

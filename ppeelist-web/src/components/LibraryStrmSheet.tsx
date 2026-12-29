@@ -70,7 +70,16 @@ export function LibraryStrmSheet({ open, onClose }: { open: boolean; onClose: ()
     }
   };
 
+  const embyURL = st?.emby_url || (typeof window !== "undefined" ? `${window.location.origin}/emby` : "/emby");
   const webdavURL = st?.webdav_url || (typeof window !== "undefined" ? `${window.location.origin}/dav/@strm/` : "/dav/@strm/");
+  const copyEmby = async (): Promise<void> => {
+    try {
+      await copyText(embyURL);
+      toast.success("已复制 Emby 直连地址", "在 VidHub、SenPlayer 或 Infuse 中选择添加 Emby 服务器即可");
+    } catch {
+      toast.error("复制失败，请手动复制地址");
+    }
+  };
   const copyWebdav = async (): Promise<void> => {
     try {
       await copyText(webdavURL);
@@ -81,16 +90,16 @@ export function LibraryStrmSheet({ open, onClose }: { open: boolean; onClose: ()
   };
 
   return (
-    <Sheet open={open} onClose={onClose} width={560} title="STRM 媒体库与虚拟挂载">
+    <Sheet open={open} onClose={onClose} width={560} title="外部播放器与媒体库接入">
       <div className="space-y-5">
         <div className="space-y-3 rounded-[14px] bg-surface p-4 hairline">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-start gap-3">
-              <LinkIcon size={20} className="mt-0.5 shrink-0 text-accent-text" />
+              <TelevisionSimpleIcon size={20} className="mt-0.5 shrink-0 text-accent-text" />
               <div className="min-w-0 space-y-1">
-                <p className="text-[14px] font-medium text-ink">免导出实时 WebDAV 挂载（推荐 · 零 115 请求）</p>
+                <p className="text-[14px] font-medium text-ink">轻量 Emby 协议直连（推荐 · 秒级进度双向同步）</p>
                 <p className="text-[12.5px] leading-relaxed text-muted">
-                  基于本地索引实时映射电影与剧集目录树，Infuse、VidHub、小幻影视或 Kodi 挂载一次即可秒扫全库，新片入库自动可见。
+                  VidHub、SenPlayer、Infuse 添加 Emby 服务器即可秒连，115 原画 302 直链免转码，暂停秒数与已看状态同 Web 实时双向互续。
                 </p>
               </div>
             </div>
@@ -100,16 +109,46 @@ export function LibraryStrmSheet({ open, onClose }: { open: boolean; onClose: ()
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <input
-              type="text"
-              readOnly
-              value={webdavURL}
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div
+              role="textbox"
+              aria-readonly="true"
+              tabIndex={0}
+              aria-label="Emby 协议直连地址"
+              className="flex h-9 w-full min-w-0 items-center overflow-x-auto whitespace-nowrap rounded-[var(--radius-control)] bg-surface px-3 font-mono text-[12px] text-ink shadow-[inset_0_0_0_1px_var(--line-strong)] outline-none select-all focus-visible:shadow-[inset_0_0_0_1px_var(--accent),0_0_0_4px_var(--accent-soft)] sm:flex-1"
+            >
+              {embyURL}
+            </div>
+            <button type="button" aria-label="复制 Emby 地址" className="btn btn-primary h-9 w-full shrink-0 justify-center px-3.5 text-[13px] sm:w-auto" onClick={() => void copyEmby()}>
+              <CopyIcon size={15} />复制地址
+            </button>
+          </div>
+          <p className="text-[12px] text-faint">使用当前站点的用户名与密码登录；支持填 /emby 或站点根域名；重置播放密钥会同步吊销旧连接令牌。</p>
+        </div>
+
+        <div className="space-y-3 rounded-[14px] bg-surface p-4 hairline">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <LinkIcon size={20} className="mt-0.5 shrink-0 text-accent-text" />
+              <div className="min-w-0 space-y-1">
+                <p className="text-[14px] font-medium text-ink">免导出实时 WebDAV 挂载（兼容 .iso 原盘 · 零 115 请求）</p>
+                <p className="text-[12.5px] leading-relaxed text-muted">
+                  基于本地索引实时映射电影与剧集目录树，走 /dav 或 /dav/@strm/ 播放也会自动防刮削识别在看状态，连看下一集自动标完上一集。
+                </p>
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div
+              role="textbox"
+              aria-readonly="true"
+              tabIndex={0}
               aria-label="虚拟 STRM WebDAV 挂载地址"
-              onClick={e => e.currentTarget.select()}
-              className="field h-9 min-w-0 flex-1 font-mono text-[12px]"
-            />
-            <button type="button" className="btn btn-primary h-9 shrink-0 px-3.5 text-[13px]" onClick={() => void copyWebdav()}>
+              className="flex h-9 w-full min-w-0 items-center overflow-x-auto whitespace-nowrap rounded-[var(--radius-control)] bg-surface px-3 font-mono text-[12px] text-ink shadow-[inset_0_0_0_1px_var(--line-strong)] outline-none select-all focus-visible:shadow-[inset_0_0_0_1px_var(--accent),0_0_0_4px_var(--accent-soft)] sm:flex-1"
+            >
+              {webdavURL}
+            </div>
+            <button type="button" aria-label="复制 WebDAV 地址" className="btn btn-line h-9 w-full shrink-0 justify-center px-3.5 text-[13px] sm:w-auto" onClick={() => void copyWebdav()}>
               <CopyIcon size={15} />复制地址
             </button>
           </div>

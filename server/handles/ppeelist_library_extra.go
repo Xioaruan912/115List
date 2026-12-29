@@ -1037,8 +1037,13 @@ func PpeelistLibraryStrmPlay(c *gin.Context) {
 
 	mode := strings.ToLower(strings.TrimSpace(c.Query("mode")))
 	if mode != "hls" {
-		link, _, lErr := fs.Link(ctx, videoPath, model.LinkArgs{IP: c.ClientIP(), Header: c.Request.Header})
+		link, obj, lErr := fs.Link(ctx, videoPath, model.LinkArgs{IP: c.ClientIP(), Header: c.Request.Header})
 		if lErr == nil && link != nil && link.URL != "" {
+			var size int64
+			if obj != nil {
+				size = obj.GetSize()
+			}
+			observeAdminRelayForExternal(c, videoPath, size, "STRM")
 			c.Header("Cache-Control", "no-store")
 			c.Redirect(http.StatusFound, link.URL)
 			return
@@ -1112,6 +1117,7 @@ func PpeelistLibraryStrmSub(c *gin.Context) {
 	}
 	c.Header("Content-Type", "text/plain; charset=utf-8")
 	c.Header("Cache-Control", "no-store")
+	observeAdminRelayForExternal(c, realPath, int64(len(raw)), "STRM")
 	c.String(http.StatusOK, ppeelist.NormalizeSubtitleUTF8(raw))
 }
 
@@ -1323,6 +1329,7 @@ func PpeelistLibraryStrmStatus(c *gin.Context) {
 		"last_exported": st.LastExported,
 		"last_at":       st.LastAt,
 		"webdav_url":    requestExternalBase(c) + "/dav/@strm/",
+		"emby_url":      requestExternalBase(c) + "/emby",
 		"title_count":   len(accessibleLibraryMap(c)),
 	})
 }

@@ -4,13 +4,17 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"net/http"
 	stdpath "path"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
+	"github.com/OpenListTeam/OpenList/v4/internal/fs"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
 	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
@@ -176,4 +180,243 @@ func PpeelistProgressMerge(c *gin.Context) {
 		"items":          cleanMerged,
 		"exclude_hashes": privateShownHashesForUser(realUserFrom(c)),
 	})
+}
+
+// ------------------------------------------------------------------ external playback bridge
+
+var (
+	extWatchOnce sync.Once
+	extWatchInst *ppeelist.ExtWatchTracker
+)
+
+func extWatch() *ppeelist.ExtWatchTracker {
+	extWatchOnce.Do(func() {
+		extWatchInst = ppeelist.NewExtWatchTracker(commitExternalWatch)
+	})
+	return extWatchInst
+}
+
+func estimateMediaDurationSec(userID uint, shownPath, realPath string) float64 {
+	if shownPath != "" {
+		if cur, ok := watching().All(userID)[shownPath]; ok && cur.Duration >= 60 {
+			return cur.Duration
+		}
+	}
+	p := posters().CachedPosterForPath(realPath)
+	if p != nil {
+		if p.Cat == "anime" {
+			return 1440
+		}
+		if p.Kind == "tv" {
+			return 2700
+		}
+		return 5400
+	}
+	if _, ep := ppeelist.ParseEpisode(stdpath.Base(realPath)); ep > 0 {
+		return 2700
+	}
+	return 5400
+}
+
+func externalSeriesIdentity(realPath string) (seriesKey string, season, episode int) {
+	season, episode = ppeelist.ParseEpisode(stdpath.Base(realPath))
+	if season == 0 {
+		season = ppeelist.SeasonOf(stdpath.Base(stdpath.Dir(realPath)))
+	}
+	if p := posters().CachedPosterForPath(realPath); p != nil && p.Kind == "tv" && p.ID > 0 {
+		seriesKey = fmt.Sprintf("tv:%d", p.ID)
+		if season == 0 && p.Season > 0 {
+			season = p.Season
+		}
+		if season == 0 && episode > 0 {
+			season = 1
+		}
+		return seriesKey, season, episode
+	}
+	if episode > 0 {
+		dir := stdpath.Dir(realPath)
+		if ppeelist.SeasonOf(stdpath.Base(dir)) > 0 {
+			dir = stdpath.Dir(dir)
+		}
+		if season == 0 {
+			season = 1
+		}
+		return "dir:" + stdpath.Clean(dir), season, episode
+	}
+	return "", 0, 0
+}
+
+func commitExternalWatch(userID uint, realPath string, entry ppeelist.WatchEntry) {
+	user, err := op.GetUserById(userID)
+	if err != nil || user == nil || user.Disabled || user.IsGuest() {
+		return
+	}
+	if isPrivateOrLockedRealPath(realPath) {
+		// Strictly isolate private adult/shorts/locked paths from ordinary progress and Trakt.
+		if user.IsAdmin() && adultStore().Covers(realPath) && entry.Time > 0 && entry.Duration > 0 {
+			_, _ = adultStore().SetProgress(realPath, entry.Time, entry.Duration)
+		}
+		return
+	}
+	shown, ok := user.ShowPath(realPath)
+	if !ok || shown == "" {
+		return
+	}
+	_, accepted := watching().MergeForProfileAccepted(user.ID, "", map[string]ppeelist.WatchEntry{shown: entry})
+	if len(accepted) == 0 {
+		return
+	}
+	notifyProgress(progressScope{user.ID, ""})
+	lastStream.Store(time.Now().Unix())
+	noteExternalPlayForTrakt()
+	if entry.Done && user.IsAdmin() {
+		if owner, err := op.GetAdmin(); err == nil && owner != nil && owner.ID == user.ID {
+			go traktOnProgress(context.Background(), map[string]ppeelist.WatchEntry{realPath: accepted[shown]})
+		}
+	}
+}
+
+func observeExternalVideo(c *gin.Context, userID uint, realPath string, fileSize int64, viaHint string, fromDavOrRelay bool) {
+	if userID == 0 || c == nil || c.Request == nil || c.Request.Method != http.MethodGet {
+		return
+	}
+	if isPrivateOrLockedRealPath(realPath) {
+		return
+	}
+	user, err := op.GetUserById(userID)
+	if err != nil || user == nil || user.Disabled || user.IsGuest() {
+		return
+	}
+	shown, ok := user.ShowPath(realPath)
+	if !ok {
+		return
+	}
+	wasDone := false
+	if cur, found := watching().All(userID)[shown]; found && cur.Done {
+		wasDone = true
+	}
+	seriesKey, season, episode := externalSeriesIdentity(realPath)
+	extWatch().ObserveVideo(ppeelist.ExtWatchEvent{
+		UserID:         userID,
+		IP:             c.ClientIP(),
+		RealPath:       realPath,
+		FileSize:       fileSize,
+		RangeHeader:    c.GetHeader("Range"),
+		UA:             c.Request.UserAgent(),
+		Origin:         c.GetHeader("Origin"),
+		ViaHint:        viaHint,
+		DurationSec:    estimateMediaDurationSec(userID, shown, realPath),
+		SeriesKey:      seriesKey,
+		Season:         season,
+		Episode:        episode,
+		WasDone:        wasDone,
+		FromDavOrRelay: fromDavOrRelay,
+	})
+}
+
+func observeExternalSubtitle(c *gin.Context, userID uint, realSubPath string) {
+	if userID == 0 || c == nil || c.Request == nil || c.Request.Method != http.MethodGet {
+		return
+	}
+	if isPrivateOrLockedRealPath(realSubPath) {
+		return
+	}
+	extWatch().ObserveSubtitle(userID, c.ClientIP(), realSubPath)
+}
+
+// ObserveWebDAVRequest records authenticated /dav PROPFIND/GET activity so
+// SenPlayer/Infuse/VidHub playback and sidecar subtitle fetches sync safely.
+func ObserveWebDAVRequest(c *gin.Context, relAfterDav string, status int) {
+	if c == nil || c.Request == nil || status >= 400 {
+		return
+	}
+	if isSubProfileRequest(c) {
+		return
+	}
+	val := c.Request.Context().Value(conf.UserKey)
+	user, ok := val.(*model.User)
+	if !ok || user == nil || user.Disabled || user.IsGuest() {
+		return
+	}
+	realPath, err := user.JoinPath(relAfterDav)
+	if err != nil || isPrivateOrLockedRealPath(realPath) {
+		return
+	}
+	clientHint := ppeelist.ClassifyExternalPlayer(c.Request.UserAgent(), c.GetHeader("Origin"), true)
+	switch c.Request.Method {
+	case "PROPFIND":
+		extWatch().RecordAuthLease(c.ClientIP(), realPath, user.ID, clientHint)
+	case http.MethodGet:
+		extWatch().RecordAuthLease(c.ClientIP(), realPath, user.ID, clientHint)
+		if ppeelist.IsVideo(realPath) {
+			var size int64
+			if fi, gErr := fs.Get(c.Request.Context(), realPath, &fs.GetArgs{}); gErr == nil && fi != nil {
+				size = fi.GetSize()
+			}
+			observeExternalVideo(c, user.ID, realPath, size, clientHint, true)
+		} else {
+			observeExternalSubtitle(c, user.ID, realPath)
+		}
+	}
+}
+
+func observeFsGetForExternal(c *gin.Context, user *model.User, realPath string) {
+	if c == nil || user == nil || user.Disabled || user.IsGuest() || isSubProfileRequest(c) {
+		return
+	}
+	if c.GetHeader("Origin") != "" || isPrivateOrLockedRealPath(realPath) {
+		return
+	}
+	clientHint := ppeelist.ClassifyExternalPlayer(c.Request.UserAgent(), "", false)
+	if clientHint == "" {
+		clientHint = "WebDAV"
+	}
+	extWatch().RecordAuthLease(c.ClientIP(), realPath, user.ID, clientHint)
+}
+
+func observeDownForExternal(c *gin.Context, realPath string) {
+	if c == nil || c.Request == nil || c.Request.Method != http.MethodGet {
+		return
+	}
+	if c.GetHeader("Origin") != "" || isPrivateOrLockedRealPath(realPath) {
+		return
+	}
+	userID, hint, ok := extWatch().ResolveLease(c.ClientIP(), realPath)
+	if !ok {
+		return
+	}
+	if ppeelist.IsVideo(realPath) {
+		var size int64
+		if fi, gErr := fs.Get(c.Request.Context(), realPath, &fs.GetArgs{}); gErr == nil && fi != nil {
+			size = fi.GetSize()
+		}
+		observeExternalVideo(c, userID, realPath, size, hint, false)
+	} else {
+		observeExternalSubtitle(c, userID, realPath)
+	}
+}
+
+func observeAdminRelayForExternal(c *gin.Context, realPath string, fileSize int64, viaHint string) {
+	if c == nil || c.Request == nil || c.Request.Method != http.MethodGet {
+		return
+	}
+	if c.GetHeader("Origin") != "" || isPrivateOrLockedRealPath(realPath) {
+		return
+	}
+	userID, hint, ok := extWatch().ResolveLease(c.ClientIP(), realPath)
+	if !ok {
+		admin, err := op.GetAdmin()
+		if err != nil || admin == nil {
+			return
+		}
+		userID = admin.ID
+		hint = viaHint
+	} else if hint == "" || hint == "WebDAV" {
+		hint = viaHint
+	}
+	if ppeelist.IsVideo(realPath) {
+		observeExternalVideo(c, userID, realPath, fileSize, hint, true)
+	} else {
+		observeExternalSubtitle(c, userID, realPath)
+	}
 }

@@ -29,7 +29,7 @@ func Down(c *gin.Context) {
 		Proxy(c)
 		return
 	} else {
-		link, _, err := fs.Link(c.Request.Context(), rawPath, model.LinkArgs{
+		link, obj, err := fs.Link(c.Request.Context(), rawPath, model.LinkArgs{
 			IP:       c.ClientIP(),
 			Header:   c.Request.Header,
 			Type:     c.Query("type"),
@@ -38,6 +38,9 @@ func Down(c *gin.Context) {
 		if err != nil {
 			common.ErrorPage(c, err, 500)
 			return
+		}
+		if obj != nil {
+			observeDownForExternal(c, rawPath)
 		}
 		redirect(c, link)
 	}
@@ -66,6 +69,7 @@ func Proxy(c *gin.Context) {
 			common.ErrorPage(c, err, 500)
 			return
 		}
+		observeDownForExternal(c, rawPath)
 		proxy(c, link, file, storage.GetStorage().ProxyRange)
 	} else {
 		common.ErrorPage(c, errors.New("proxy not allowed"), 403)

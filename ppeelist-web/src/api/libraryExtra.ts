@@ -109,6 +109,7 @@ export interface LibraryStrmStatus {
   last_exported?: number;
   last_at?: number;
   webdav_url?: string;
+  emby_url?: string;
   title_count?: number;
 }
 

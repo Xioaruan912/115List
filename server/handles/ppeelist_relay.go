@@ -76,6 +76,7 @@ func PpeelistRelay(c *gin.Context) {
 		c.Status(http.StatusGone)
 		return
 	}
+	observeAdminRelayForExternal(c, e.path, e.size, "小幻影视")
 	serveRelay(c.Writer, c.Request, func(ctx context.Context, retry bool) (*http.Response, error) {
 		if retry {
 			e.renewed.Store(time.Now().Unix() / 60)
