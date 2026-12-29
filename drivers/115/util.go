@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/conf"
 	"github.com/OpenListTeam/OpenList/v4/internal/driver"
@@ -209,8 +210,9 @@ func (d *Pan115) rapidUpload(fileSize int64, fileName, dirID, preID, fileID stri
 			return nil, err
 		}
 		data := resp.RawBody()
-		defer data.Close()
-		if bodyBytes, err = io.ReadAll(data); err != nil {
+		bodyBytes, err = io.ReadAll(data)
+		_ = data.Close()
+		if err != nil {
 			return nil, err
 		}
 		if decrypted, err = safeECDHDecrypt(ecdhCipher, resp.StatusCode(), bodyBytes); err != nil {
@@ -236,27 +238,32 @@ func (d *Pan115) rapidUpload(fileSize int64, fileName, dirID, preID, fileID stri
 }
 
 func safeECDHDecrypt(ecdhCipher interface{ Decrypt([]byte) ([]byte, error) }, statusCode int, bodyBytes []byte) (decrypted []byte, err error) {
-	trimmed := bytes.TrimSpace(bodyBytes)
-	if len(trimmed) == 0 {
+	text := bytes.TrimSpace(bodyBytes)
+	text = bytes.TrimSpace(bytes.TrimPrefix(text, []byte("\xef\xbb\xbf")))
+	if len(text) == 0 {
 		return nil, fmt.Errorf("115 upload init returned empty body (HTTP %d)", statusCode)
 	}
-	if statusCode >= 400 || trimmed[0] == '{' || trimmed[0] == '<' {
-		preview := string(trimmed)
-		if len(preview) > 180 {
-			preview = preview[:180] + "..."
-		}
-		return nil, fmt.Errorf("115 upload init returned non-encrypted response (HTTP %d): %s", statusCode, preview)
+	// Binary responses can start with a JSON or HTML delimiter. Only use
+	// the text probe for error detection, and never log the response body.
+	if statusCode < 200 || statusCode >= 300 || ((text[0] == '{' || text[0] == '[' || text[0] == '<') && utf8.Valid(text)) {
+		return nil, fmt.Errorf("115 upload init returned non-encrypted response (HTTP %d)", statusCode)
 	}
-	if len(bodyBytes) < 16 || len(bodyBytes)%16 != 0 {
-		return nil, fmt.Errorf("115 upload init returned invalid ciphertext length %d (HTTP %d)", len(bodyBytes), statusCode)
+	if len(bodyBytes) < 16 {
+		return nil, fmt.Errorf("115 upload init returned short response (len=%d, HTTP %d)", len(bodyBytes), statusCode)
 	}
 	defer func() {
-		if r := recover(); r != nil {
+		if recover() != nil {
 			decrypted = nil
-			err = fmt.Errorf("115 upload init malformed ciphertext (len=%d, HTTP %d): %v", len(bodyBytes), statusCode, r)
+			err = fmt.Errorf("115 upload init malformed response (len=%d, HTTP %d)", len(bodyBytes), statusCode)
 		}
 	}()
-	return ecdhCipher.Decrypt(bodyBytes)
+	// The SDK consumes the entire HTTP envelope, whose size need not be
+	// block-aligned. Leave framing and decoding to the SDK.
+	decrypted, err = ecdhCipher.Decrypt(bodyBytes)
+	if err != nil || !json.Valid(decrypted) {
+		return nil, fmt.Errorf("115 upload init invalid response (len=%d, HTTP %d)", len(bodyBytes), statusCode)
+	}
+	return decrypted, nil
 }
 
 func UploadDigestRange(stream model.FileStreamer, rangeSpec string) (result string, err error) {
