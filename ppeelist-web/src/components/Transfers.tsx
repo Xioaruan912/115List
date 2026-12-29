@@ -262,7 +262,7 @@ export function TaskRow({ type, task, fresh, onChange, focused, rowRef }: {
   const [busy, setBusy] = useState(false);
   const pendingAction = useRef(false);
   const act = (fn: () => Promise<unknown>) => () => {
-    if (focused || !fresh || (type === "upload" && pendingAction.current)) return;
+    if (focused || !fresh || pendingAction.current) return;
     pendingAction.current = true;
     setBusy(true);
     void fn().then(onChange).catch(error => toast.error("操作失败", error)).finally(() => { pendingAction.current = false; setBusy(false); });
@@ -298,9 +298,9 @@ export function TaskRow({ type, task, fresh, onChange, focused, rowRef }: {
           {live && task.status && !directory && <p className="mt-0.5 truncate text-[11.5px] text-faint" title={task.status}>{task.status}</p>}
           {live && !directory && <div className="mt-1.5"><Bar value={progress / 100} tone={task.state === 1 ? "accent" : "muted"} /></div>}
         </div>
-        {!focused && live && (type !== "upload" || task.state !== 3) && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.cancel(type, task.id))} aria-label="取消" title="取消"><XIcon size={14} /></button>}
-        {!focused && failed && directory?.kind !== "stopped" && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.retry(type, task.id))} aria-label="重试" title="重试"><ArrowClockwiseIcon size={14} /></button>}
-        {!focused && !live && (type !== "upload" || isTerminalUploadTask(task.state)) && <button className="icon-btn size-7" disabled={!fresh || (type === "upload" && busy)} onClick={act(() => tasks.remove(type, task.id))} aria-label="删除" title="删除"><TrashIcon size={14} /></button>}
+        {!focused && live && (type !== "upload" || task.state !== 3) && <button className="icon-btn size-7" disabled={!fresh || busy} onClick={act(() => tasks.cancel(type, task.id))} aria-label="取消" title="取消"><XIcon size={14} /></button>}
+        {!focused && failed && directory?.kind !== "stopped" && <button className="icon-btn size-7" disabled={!fresh || busy} onClick={act(() => tasks.retry(type, task.id))} aria-label="重试" title="重试"><ArrowClockwiseIcon size={14} /></button>}
+        {!focused && !live && (type !== "upload" || isTerminalUploadTask(task.state)) && <button className="icon-btn size-7" disabled={!fresh || busy} onClick={act(() => tasks.remove(type, task.id))} aria-label="删除" title="删除"><TrashIcon size={14} /></button>}
       </div>
     </motion.li>
   );
@@ -397,7 +397,7 @@ function TaskList({ state }: { state: TasksState }) {
       {groups.map(group => (
         <section key={group.type}>
           <h3 className="px-2 pb-1 text-[12px] font-medium text-muted">{group.label}</h3>
-          <ul><AnimatePresence initial={false}>{group.rows.map(({ task, fresh }) => <TaskRow key={task.id} type={group.type} task={task} fresh={fresh} onChange={refresh} />)}</AnimatePresence></ul>
+          <ul><AnimatePresence initial={false}>{group.rows.map(({ task, fresh }) => <TaskRow key={task.id} type={group.type} task={task} fresh={fresh} onChange={() => state.refreshType(group.type)} />)}</AnimatePresence></ul>
         </section>
       ))}
     </div>

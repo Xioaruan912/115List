@@ -66,3 +66,29 @@ func TestResourcesSave(t *testing.T) {
 		t.Fatal("a non-http address should be refused")
 	}
 }
+
+func TestManageResourceConcurrentEdits(t *testing.T) {
+	r := &Resources{path: t.TempDir() + "/resources.json", cfg: DefaultResources()}
+	original := r.Config()
+	first, second := original, original
+	first.Enabled = true
+	first.Folder = "/one"
+	second.ManualOrganize = true
+	if _, err := r.SaveFrom(first, &original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.SaveFrom(second, &original); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.Config(); !got.Enabled || !got.ManualOrganize || got.Folder != "/one" {
+		t.Fatal("lost unrelated edits")
+	}
+	second.Folder = "/two"
+	second.PanSouURL = "https://example.invalid"
+	if _, err := r.SaveFrom(second, &original); err == nil {
+		t.Fatal("conflicting edit accepted")
+	}
+	if got := r.Config(); got.Folder != "/one" || got.PanSouURL != "" {
+		t.Fatal("partial write")
+	}
+}

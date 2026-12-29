@@ -315,7 +315,7 @@ export default function Storages() {
             setReloading(true);
             try {
               await storages.reloadAll();
-              toast.success("已重新加载全部存储");
+              toast.success("已提交重新加载请求");
             } catch (error) {
               toast.error("重新加载失败", error);
             }

@@ -1,7 +1,7 @@
 import { CheckIcon, FilmSlateIcon, MagnifyingGlassIcon, StarIcon, XIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { motion, useReducedMotion } from "motion/react";
-import { memo, useDeferredValue, useMemo, useSyncExternalStore, useState } from "react";
+import { memo, useDeferredValue, useEffect, useRef, useMemo, useSyncExternalStore, useState } from "react";
 import { CATEGORY_LABEL, categoryCounts, categoryOf, posterSrc, shareLibrary, type Category, type LibraryItem } from "../api/posters";
 import { shareProgressKey } from "../api/share";
 import { CategoryFilter } from "./CategoryFilter";
@@ -106,10 +106,30 @@ export function ShareLibrary({ sid, code, onOpenDir, onPlay }: Props) {
       });
   }, [all, chosen, deferred, sort]);
 
+  // Keep the first render bounded, but never strand results beyond the batch.
+  const [limit, setLimit] = useState(600);
+  const more = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const sentinel = more.current;
+    if (!sentinel || limit >= items.length) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setLimit(items.length);
+      return;
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect();
+        setLimit(size => size + 150);
+      }
+    }, { rootMargin: "800px" });
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [items.length, limit]);
+
   // 继续观看 inside this share: its own keys only, never another account's.
   const prefix = `share:${sid}`;
   const resumable = useMemo(() => {
-    const out = recentProgress(200).filter(entry => entry.path.startsWith(prefix));
+    const out = recentProgress(200).filter(entry => entry.path.startsWith(prefix + "/"));
     const mapped = out.map(({ path, progress }) => {
       const rel = path.slice(prefix.length);
       let owner: LibraryItem | undefined;
@@ -196,9 +216,10 @@ export function ShareLibrary({ sid, code, onOpenDir, onPlay }: Props) {
 
       {items.length ? (
         <div className="grid grid-cols-3 gap-x-2.5 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(140px,1fr))] sm:gap-x-5 sm:gap-y-7">
-          {items.slice(0, 600).map((item, index) => (
+          {items.slice(0, limit).map((item, index) => (
             <Card key={item.path} sid={sid} item={item} index={index} onOpen={() => item.file ? onPlay(item.path) : onOpenDir(item.path)} />
           ))}
+          {items.length > limit && <div aria-hidden ref={more} />}
         </div>
       ) : (
         <p className="py-16 text-center text-[13.5px] text-muted">片库里没有「{deferred || CATEGORY_LABEL[chosen as Category]}」</p>

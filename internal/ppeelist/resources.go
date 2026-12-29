@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path"
-	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -211,7 +211,7 @@ func (r *Resources) Config() ResourceConfig {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cfg := r.cfg
-	cfg.Sites = append([]ResourceSite(nil), r.cfg.Sites...)
+	cfg.Sites = append([]ResourceSite{}, r.cfg.Sites...)
 	cfg.PanSouChannels = append([]string(nil), r.cfg.PanSouChannels...)
 	return cfg
 }
@@ -219,6 +219,44 @@ func (r *Resources) Config() ResourceConfig {
 // Save checks and stores a configuration: every site needs a name and an
 // http(s) address with {q}; IDs are made unique.
 func (r *Resources) Save(cfg ResourceConfig) (ResourceConfig, error) {
+	return r.SaveFrom(cfg, nil)
+}
+
+var ErrResourceConflict = errors.New("其他页面已修改相同设置，请核对最新值后再保存")
+
+// Merge only fields edited relative to the form's original snapshot. Lists
+// are ordered units. A conflict aborts the entire write, never a partial save.
+func mergeResourceField[T any](next *T, base, current T) bool {
+	if reflect.DeepEqual(*next, base) {
+		*next = current
+		return true
+	}
+	return reflect.DeepEqual(base, current) || reflect.DeepEqual(*next, current)
+}
+
+func (r *Resources) SaveFrom(cfg ResourceConfig, base *ResourceConfig) (ResourceConfig, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if base != nil {
+		current := r.cfg
+		// Match the empty list representation returned by Config.
+		if current.Sites == nil {
+			current.Sites = []ResourceSite{}
+		}
+		if len(current.PanSouChannels) == 0 {
+			current.PanSouChannels = nil
+		}
+		if !mergeResourceField(&cfg.Enabled, base.Enabled, current.Enabled) ||
+			!mergeResourceField(&cfg.ManualOrganize, base.ManualOrganize, current.ManualOrganize) ||
+			!mergeResourceField(&cfg.Folder, base.Folder, current.Folder) ||
+			!mergeResourceField(&cfg.Sites, base.Sites, current.Sites) ||
+			!mergeResourceField(&cfg.BuiltInPanSou, base.BuiltInPanSou, current.BuiltInPanSou) ||
+			!mergeResourceField(&cfg.PanSouChannels, base.PanSouChannels, current.PanSouChannels) ||
+			!mergeResourceField(&cfg.PanSouURL, base.PanSouURL, current.PanSouURL) ||
+			!mergeResourceField(&cfg.BuiltInBT, base.BuiltInBT, current.BuiltInBT) {
+			return cfg, ErrResourceConflict
+		}
+	}
 	seen := map[string]bool{}
 	sites := make([]ResourceSite, 0, len(cfg.Sites))
 	for i, site := range cfg.Sites {
@@ -274,15 +312,10 @@ func (r *Resources) Save(cfg ResourceConfig) (ResourceConfig, error) {
 		cfg.PanSouURL = ""
 	}
 	raw, _ := json.MarshalIndent(cfg, "", "  ")
-	if err := os.MkdirAll(filepath.Dir(r.path), 0o700); err != nil {
+	if err := writeAtomic(r.path, raw); err != nil {
 		return cfg, err
 	}
-	if err := os.WriteFile(r.path, raw, 0o600); err != nil {
-		return cfg, err
-	}
-	r.mu.Lock()
 	r.cfg = cfg
-	r.mu.Unlock()
 	return cfg, nil
 }
 

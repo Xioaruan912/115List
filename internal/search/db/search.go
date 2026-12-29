@@ -43,3 +43,9 @@ func (D DB) Clear(ctx context.Context) error {
 }
 
 var _ searcher.Searcher = (*DB)(nil)
+
+func (D DB) IndexCount(ctx context.Context) (uint64, error) {
+	var count int64
+	err := db.GetDb().WithContext(ctx).Model(&model.SearchNode{}).Count(&count).Error
+	return uint64(count), err
+}

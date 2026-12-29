@@ -143,6 +143,7 @@ export function ShareDialog({ dir, names, onClose }: { dir: string; names: strin
   const files = useMemo(() => names.map(name => join(dir, name)), [dir, names]);
 
   const create = async (): Promise<void> => {
+    if (busy || made) return;
     setBusy(true);
     try {
       const share = await shares.create({
@@ -170,7 +171,9 @@ export function ShareDialog({ dir, names, onClose }: { dir: string; names: strin
     window.setTimeout(() => setCopied(false), 1600);
   };
   const native = made && typeof navigator.share === "function"
-    ? () => void navigator.share({ title: withName ? shareTitle(made.files) : undefined, url: shareUrl(made.id, made.pwd) }).catch(() => undefined)
+    ? () => void navigator.share({ title: withName ? shareTitle(made.files) : undefined, url: shareUrl(made.id, made.pwd) }).catch(error => {
+      if (error?.name !== "AbortError") toast.info("系统分享失败", "请复制已生成的链接后再试。");
+    })
     : null;
 
   const footer = made ? (
@@ -196,7 +199,7 @@ export function ShareDialog({ dir, names, onClose }: { dir: string; names: strin
       <LayoutGroup>
         <AnimatePresence mode="popLayout" initial={false}>
           {!made ? (
-            <motion.div key="form" className="space-y-5" exit={{ opacity: 0, scale: 0.96, filter: "blur(6px)" }} transition={{ duration: 0.22 }}>
+            <motion.fieldset disabled={busy} key="form" className="min-w-0 space-y-5" exit={{ opacity: 0, scale: 0.96, filter: "blur(6px)" }} transition={{ duration: 0.22 }}>
               <div>
                 <span className="label">有效期</span>
                 <Segmented id="expiry" value={days} options={EXPIRY} onChange={setDays} />
@@ -226,7 +229,7 @@ export function ShareDialog({ dir, names, onClose }: { dir: string; names: strin
                 <span className="label">备注</span>
                 <input className="field" value={remark} placeholder="只有你自己能看到" onChange={event => setRemark(event.target.value)} />
               </label>
-            </motion.div>
+            </motion.fieldset>
           ) : (
             <motion.div key="ticket" className="relative"
               initial={{ opacity: 0, rotateX: 70, y: 40 }} animate={{ opacity: 1, rotateX: 0, y: 0 }} transition={{ ...spring.soft, delay: 0.08 }}

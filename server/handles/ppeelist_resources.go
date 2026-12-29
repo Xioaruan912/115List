@@ -306,12 +306,19 @@ func findLibraryMatches(c *gin.Context, q, alt string, tmdbHits []*ppeelist.Post
 // PpeelistResourcesAdmin: GET/POST /api/admin/tgvio/resources {enabled, sites}
 func PpeelistResourcesAdmin(c *gin.Context) {
 	if c.Request.Method == "POST" {
-		var req ppeelist.ResourceConfig
+		var req struct {
+			ppeelist.ResourceConfig
+			Base *ppeelist.ResourceConfig `json:"base"`
+		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			common.ErrorResp(c, err, 400)
 			return
 		}
-		if _, err := resourceSites().Save(req); err != nil {
+		if _, err := resourceSites().SaveFrom(req.ResourceConfig, req.Base); err != nil {
+			if errors.Is(err, ppeelist.ErrResourceConflict) {
+				common.ErrorResp(c, err, 409)
+				return
+			}
 			common.ErrorResp(c, err, 400)
 			return
 		}

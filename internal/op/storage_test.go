@@ -120,4 +120,24 @@ func TestManageStorageRecovery(t *testing.T) {
 	if err := op.DisableStorage(ctx, id); err != nil || op.HasStorage(old.MountPath) {
 		t.Fatal("still mounted")
 	}
+	next.Disabled = true
+	if err := op.UpdateStorage(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := op.EnableStorage(ctx, id); err == nil {
+			t.Fatal("bad root enabled")
+		}
+		got, err := db.GetStorageById(id)
+		if err != nil || !got.Disabled || op.HasStorage(next.MountPath) {
+			t.Fatal("failed enable not rolled back")
+		}
+	}
+	old.Disabled = true
+	if err := op.UpdateStorage(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := op.EnableStorage(ctx, id); err != nil || !op.HasStorage(old.MountPath) {
+		t.Fatal("unable to retry", err)
+	}
 }

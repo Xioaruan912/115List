@@ -22,6 +22,7 @@ import {
 } from "@phosphor-icons/react";
 import { useState } from "react";
 import { Link } from "wouter";
+import { settingTerms } from "./settingNames";
 
 type Entry = { id: number; path: string; label: string; icon: Icon; terms: string };
 const sections: { title: string; items: Entry[] }[] = [
@@ -66,7 +67,7 @@ const sections: { title: string; items: Entry[] }[] = [
         path: "site",
         label: "站点",
         icon: GlobeIcon,
-        terms: "标题 公告 分页 site_title announcement 搜索引擎",
+        terms: "标题 公告 分页 默认页大小 搜索引擎",
       },
       {
         id: 2,
@@ -160,7 +161,7 @@ export function Directory({
     .map((section) => ({
       ...section,
       items: section.items.filter((item) =>
-        [section.title, item.label, item.terms, item.path].join(" ").toLowerCase().includes(term),
+        [section.title, item.label, item.terms, item.path, settingTerms(item.id)].join(" ").toLowerCase().includes(term),
       ),
     }))
     .filter((s) => s.items.length);

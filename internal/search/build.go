@@ -156,7 +156,21 @@ func (r *IndexRun) Build(ctx context.Context, indexPaths, ignorePaths []string, 
 			return err
 		}
 	}
-	return flush()
+	if err = flush(); err != nil {
+		return err
+	}
+	// Incremental runs replace subtrees, so adding batch sizes double-counts
+	// existing entries. Count in the local index, never walk the drive twice.
+	if counter, ok := instance.(interface {
+		IndexCount(context.Context) (uint64, error)
+	}); ok {
+		count, countErr := counter.IndexCount(ctx)
+		if countErr != nil {
+			return countErr
+		}
+		progress.ObjCount = count
+	}
+	return nil
 }
 
 func Del(ctx context.Context, prefix string) error {

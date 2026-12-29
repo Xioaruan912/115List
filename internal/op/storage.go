@@ -184,15 +184,24 @@ func EnableStorage(ctx context.Context, id uint) error {
 	if !storage.Disabled {
 		return errors.Errorf("this storage have enabled")
 	}
-	storage.Disabled = false
-	err = db.UpdateStorage(storage)
+	makeDriver, err := GetDriver(storage.Driver)
 	if err != nil {
+		return errors.WithMessage(err, "failed get driver new")
+	}
+	previous := *storage
+	storage.Disabled = false
+	if err = db.UpdateStorage(storage); err != nil {
 		return errors.WithMessage(err, "failed update storage in db")
 	}
-	err = LoadStorage(ctx, *storage)
-	if err != nil {
-		return errors.WithMessage(err, "failed load storage")
+	next := makeDriver()
+	if err = initStorage(ctx, *storage, next); err != nil {
+		// Startup may keep failed drivers for diagnostics. An explicit enable
+		// must instead leave a disabled mount retryable, without an add hook.
+		storagesMap.Delete(storage.MountPath)
+		dropErr := dropFailedStorage(context.WithoutCancel(ctx), next)
+		return stderrors.Join(errors.Wrap(err, "failed load storage"), dropErr, db.UpdateStorage(&previous))
 	}
+	go callStorageHooks("add", next)
 	return nil
 }
 

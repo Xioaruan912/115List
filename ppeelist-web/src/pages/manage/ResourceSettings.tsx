@@ -1,6 +1,9 @@
 import { ArrowCounterClockwiseIcon, ArrowsClockwiseIcon, FolderSimpleIcon, MagnetIcon, PlusIcon, TrashIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { ApiError } from "../../lib/api";
+import { useProfiles } from "../../stores/profiles";
+import { useSession } from "../../stores/session";
+import { useState } from "react";
 import { resourceAdmin, type ProbeResult, type ResourceConfig, type ResourceSite } from "../../api/resources";
 import { FolderPicker } from "../../components/Dialogs";
 import { ErrorState } from "../../components/ErrorState";
@@ -24,34 +27,67 @@ const STATE: Record<ProbeResult["state"], { label: string; dot: string; hint: st
 
 export function ResourceSettings() {
   const client = useQueryClient();
-  const query = useQuery({ queryKey: ["resource-admin"], queryFn: resourceAdmin.get });
-  const [draft, setDraft] = useState<ResourceConfig | null>(null);
+  const me = useSession(state => state.me);
+  const profile = useProfiles(state => state.activeId);
+  const queryKey = ["resource-admin", me?.id, profile];
+  const draftKey = ["manage-drafts", me?.id, profile];
+  type Drafts = Record<number, Record<string, string>>;
+  type Edit = { base: ResourceConfig; value: ResourceConfig };
+  const query = useQuery({ queryKey, queryFn: resourceAdmin.get });
+  // The parent uses this same in-memory cache for dirty markers and unload protection.
+  const [editState, setEditState] = useState<Edit | null>(() => {
+    const cached = client.getQueryData<Drafts>(draftKey)?.[104]?.resource;
+    return cached ? JSON.parse(cached) : null;
+  });
+  const saved = query.data?.config;
+  const draft = editState?.value ?? saved;
+  const remember = (next: Edit | null) => {
+    setEditState(next);
+    client.setQueryData<Drafts>(draftKey, previous => {
+      const drafts = { ...previous };
+      if (next) drafts[104] = { resource: JSON.stringify(next) };
+      else delete drafts[104];
+      return drafts;
+    });
+  };
+  const setDraft = (value: ResourceConfig) => {
+    const base = editState?.base ?? saved;
+    if (base) remember(value === saved || JSON.stringify(value) === JSON.stringify(base) ? null : { base, value });
+  };
   const [saving, setSaving] = useState(false);
   const [probe, setProbe] = useState<{ busy: boolean; results: ProbeResult[] }>({ busy: false, results: [] });
   const library = useLibraryScope();
   const [picking, setPicking] = useState(false);
   const [target, setTarget] = useState("/");
-  useEffect(() => { if (query.data && !draft) setDraft(query.data.config); }, [query.data, draft]);
-
   const save = async (config: ResourceConfig, done: string): Promise<boolean> => {
-    if (saving || probe.busy) return false;
+    if (!saved || saving || probe.busy) return false;
     setProbe({ busy: false, results: [] });
     setSaving(true);
     try {
       const instant = config !== draft;
-      const saved = await resourceAdmin.save(instant ? config : {
+      const result = await resourceAdmin.save(instant ? config : {
         ...config, pansou_channels: config.pansou_channels?.flatMap(value => value.split(/\s+/)).filter(Boolean),
-      });
-      await client.cancelQueries({ queryKey: ["resource-admin"] });
-      // Instant switches and folder selection must not discard unsaved site edits.
-      setDraft(previous => previous && (previous !== draft || (instant && previous !== query.data?.config)) ? {
-        ...previous, enabled:saved.config.enabled,manual_organize:saved.config.manual_organize,folder:saved.config.folder
-      } : saved.config);
-      client.setQueryData(["resource-admin"], saved);
+      }, instant ? saved : editState?.base ?? saved);
+      await client.cancelQueries({ queryKey });
+      if (me !== useSession.getState().me || profile !== useProfiles.getState().activeId) return false;
+      const current = result.config;
+      // Rebase only the instant fields. A concurrent site edit must still
+      // conflict against the original site list on explicit save.
+      if (instant && editState) {
+        const flags = { enabled: current.enabled, manual_organize: current.manual_organize, folder: current.folder };
+        remember({ base: { ...editState.base, ...flags }, value: { ...editState.value, ...flags } });
+      } else remember(null);
+      client.setQueryData(queryKey, result);
       void client.invalidateQueries({ queryKey: ["resources"] });
       toast.success(done);
       return true;
-    } catch (error) { toast.error("没有保存", error); return false; }
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 409) {
+        toast.info("其他页面已修改同一项", "本页修改未保存。请先保留输入，再还原查看最新值。");
+        void query.refetch();
+      } else toast.error("没有保存", error);
+      return false;
+    }
     finally { setSaving(false); }
   };
   const runProbe = async (): Promise<void> => {
@@ -61,9 +97,8 @@ export function ResourceSettings() {
   };
 
   if (query.isError) return <ErrorState compact className="mt-8" error={query.error} onRetry={() => query.refetch()} />;
-  if (!draft || !query.data) return <div className="skeleton mt-8 h-40 rounded-[var(--radius-sheet)]" />;
-  const saved = query.data.config;
-  const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
+  if (!draft || !saved || !query.data) return <div className="skeleton mt-8 h-40 rounded-[var(--radius-sheet)]" />;
+  const dirty = !!editState;
   const pansouOn = draft.builtin_pansou !== false;
   const btOn = draft.builtin_bt !== false;
   const channelsText = (draft.pansou_channels ?? []).join(",");
@@ -71,12 +106,12 @@ export function ResourceSettings() {
     setDraft({ ...draft, sites: draft.sites.map((site, i) => i === index ? { ...site, ...change } : site) });
 
   return (
-    <section>
+    <fieldset className="min-w-0" disabled={saving}>
       <div className="flex items-center gap-3">
         <MagnetIcon size={21} weight="duotone" className="text-accent-text"/>
         <h3 className="flex-1 font-semibold">启用资源搜索</h3>
-        <button type="button" role="switch" aria-checked={draft.enabled} aria-label="启用资源搜索" className="switch mt-1 shrink-0" disabled={saving || probe.busy}
-          onClick={() => void save({ ...saved, enabled: !draft.enabled }, draft.enabled ? "已关闭资源搜索" : "已打开资源搜索")} />
+        <button type="button" role="switch" aria-checked={saved.enabled} aria-label="启用资源搜索" className="switch mt-1 shrink-0" disabled={saving || probe.busy}
+          onClick={() => void save({ ...saved, enabled: !saved.enabled }, saved.enabled ? "已关闭资源搜索" : "已打开资源搜索")} />
       </div>
 
       {/* Where downloads go: each title gets a folder of its own name inside. */}
@@ -98,8 +133,8 @@ export function ResourceSettings() {
           <p className="font-medium">新片自动整理</p>
           <p className="mt-1 text-sm text-muted">会重命名新片、删除广告文件并精简目录。</p>
         </div>
-        <button type="button" role="switch" aria-checked={!draft.manual_organize} aria-label="新片自动整理" className="switch shrink-0" disabled={saving || probe.busy}
-          onClick={() => void save({ ...saved, manual_organize: !draft.manual_organize }, draft.manual_organize ? "新片会自动整理" : "新片不再自动整理")} />
+        <button type="button" role="switch" aria-checked={!saved.manual_organize} aria-label="新片自动整理" className="switch shrink-0" disabled={saving || probe.busy}
+          onClick={() => void save({ ...saved, manual_organize: !saved.manual_organize }, saved.manual_organize ? "新片会自动整理" : "新片不再自动整理")} />
       </div>
       <Sheet open={picking} onClose={() => setPicking(false)} width={520} title="默认保存位置"
         footer={<><button className="btn btn-ghost" onClick={() => setPicking(false)}>取消</button>
@@ -188,6 +223,6 @@ export function ResourceSettings() {
           </>
         )}
       </div>
-    </section>
+    </fieldset>
   );
 }

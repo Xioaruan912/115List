@@ -93,7 +93,8 @@ function useSources() {
 
 function defaultSource(sources: MountSource[] | undefined, prefer?: number): number {
   if (!sources?.length) return 0;
-  return sources.find(item => item.id === prefer && item.status === "work")?.id ?? sources.find(item => item.status === "work")?.id ?? sources[0].id;
+  if (prefer) return sources.find(item => item.id === prefer && item.status === "work")?.id ?? 0;
+  return sources.find(item => item.status === "work")?.id ?? 0;
 }
 
 /** Mount a 115 folder as a new storage: borrow an account, click to the folder, name the path. */
@@ -170,7 +171,7 @@ export function Mount115Sheet({ onClose }: { onClose: () => void }) {
 /** The folder picker inside the storage editor: fills in the root folder id. */
 export function PickRoot115({ prefer, onPick, onClose }: { prefer?: number; onPick: (id: string) => void; onClose: () => void }) {
   const sources = useSources();
-  const source = defaultSource(sources.data, prefer);
+  const source = sources.isError ? 0 : defaultSource(sources.data, prefer);
   const [folder, setFolder] = useState<Crumb>({ id: "0", name: "115 网盘" });
   return (
     <Sheet open onClose={onClose} width={540} title="选择根文件夹"
@@ -182,7 +183,7 @@ export function PickRoot115({ prefer, onPick, onClose }: { prefer?: number; onPi
       </>}>
       {sources.isPending && <div className="skeleton h-[380px] rounded-[14px]" />}
       {sources.isError && <ErrorState compact error={sources.error} onRetry={() => sources.refetch()} />}
-      {sources.data && !source && <p className="text-[13.5px] text-muted">先保存一次这个存储（填好 Cookie），再回来点选文件夹。</p>}
+      {sources.isSuccess && !source && <ErrorState compact error={new Error(prefer ? "当前 115 存储不可用" : "暂无可用的 115 存储")} onRetry={() => sources.refetch()} />}
       {source > 0 && <FolderBrowser115 key={source} source={source} onChange={setFolder} />}
     </Sheet>
   );

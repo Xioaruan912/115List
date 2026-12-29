@@ -7,7 +7,7 @@ import { PageHeader } from "./Form";
 import { Records } from "./Records";
 
 export default function Tasks() {
-  const { groups, refresh, anyPending, problems, recovering, verified } = useServerTasks();
+  const { groups, refreshType, refresh, anyPending, problems, recovering, verified } = useServerTasks();
   const client = useQueryClient();
   const [busy, setBusy] = useState(false);
   const rows = groups.flatMap((group) =>
@@ -74,7 +74,7 @@ export default function Tasks() {
                     </h3>
                     <ul>
                       {entries.map(({ task, fresh }) => (
-                        <TaskRow key={task.id} task={task} fresh={fresh} type={type} onChange={refresh} />
+                        <TaskRow key={task.id} task={task} fresh={fresh} type={type} onChange={() => refreshType(type)} />
                       ))}
                     </ul>
                   </section>

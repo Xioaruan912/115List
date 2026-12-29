@@ -95,18 +95,21 @@ export function DeviceList({ userId }: { userId?: number }) {
   );
 }
 
-const IDLE: [number, string][] = [[30, "30 天"], [90, "90 天"], [180, "半年"], [365, "一年"], [3650, "不过期"]];
+const IDLE: [number, string][] = [[30, "30 天"], [90, "90 天"], [180, "半年"], [365, "一年"], [3650, "3650 天"]];
 
 /** Admin: how long an unused device stays signed in. */
 export function SessionSettings() {
   const client = useQueryClient();
   const query = useQuery({ queryKey: ["session-config"], queryFn: devices.config });
   const [saving, setSaving] = useState(false);
-  const current = query.data?.idle_days ?? 90;
+  const current = query.data?.idle_days;
+  if (query.isError) return <ErrorState compact error={query.error} onRetry={() => query.refetch()} />;
+  if (current == null) return <div className="skeleton h-16" role="status" aria-label="正在读取会话设置" />;
   return (
     <section className="rounded-[var(--radius-sheet)] bg-surface px-5 py-5 hairline">
       <p className="text-[14px] font-medium">设备多久不用要重新登录</p>
       <p className="mt-0.5 max-w-[56ch] text-[12.5px] leading-relaxed text-muted">每台设备只要还在用就一直保持登录，重启服务器也不会掉。只有超过这个时间没打开过，才需要重新输入密码。改密码会让所有设备退出。</p>
+      {!IDLE.some(([days]) => days === current) && <p>当前有效期为 {current} 天</p>}
       <div className="mt-4 grid grid-cols-5 rounded-[12px] bg-bg p-1 hairline sm:max-w-md" role="radiogroup">
         {IDLE.map(([days, label]) => {
           const active = current === days;
@@ -121,7 +124,7 @@ export function SessionSettings() {
                   await client.cancelQueries({ queryKey: ["session-config"] });
                   client.setQueryData(["session-config"], config);
                   void client.invalidateQueries({ queryKey: ["devices"] });
-                  toast.success("已保存", `不用超过 ${label === "不过期" ? "十年" : label}才要重新登录`); }
+                  toast.success("已保存", `连续 ${days} 天未使用后需重新登录`); }
                 catch (error) { toast.error("没有保存", error); void query.refetch(); }
                 finally { setSaving(false); }
               }}>

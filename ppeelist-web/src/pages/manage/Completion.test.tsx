@@ -68,3 +68,35 @@ it("offers a retry when the rules are unavailable", async () => {
   expect(screen.queryByRole("switch")).toBeNull();
   expect(screen.getByText("重试")).toBeTruthy();
 });
+
+it("serializes writes returning whole snapshots for different series", async () => {
+  const data = { enabled: true, used: 0, limit: 8, shows: [1, 2].map(id => ({
+    id, title: "series" + id, year: 2025, paused: false, jobs: [], blocked: false,
+  })) };
+  const writes: number[] = [];
+  let release!: () => void;
+  const first = new Promise<void>(done => { release = done; });
+  vi.stubGlobal("fetch", async (_url: string, init: RequestInit) => {
+    if (init?.body) {
+      const { id, enabled } = JSON.parse(String(init.body));
+      writes.push(id);
+      data.shows[id - 1].paused = !enabled;
+      const response = Response.json({ code: 200, data });
+      if (id === 1) await first;
+      return response;
+    }
+    return Response.json({ code: 200, data });
+  });
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: /自动补集/ }));
+  const [one, two] = [1, 2].map(i => screen.getByRole("switch", { name: "series" + i + " 自动补集" }));
+  fireEvent.click(one);
+  await waitFor(() => expect(writes).toEqual([1]));
+  fireEvent.click(two);
+  await waitFor(() => expect(two.hasAttribute("disabled")).toBe(true));
+  expect(writes).toEqual([1]);
+  release();
+  await waitFor(() => expect(two.getAttribute("aria-checked")).toBe("false"));
+  expect(one.getAttribute("aria-checked")).toBe("false");
+  expect(writes).toEqual([1, 2]);
+});

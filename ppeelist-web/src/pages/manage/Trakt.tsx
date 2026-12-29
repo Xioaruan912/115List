@@ -92,8 +92,13 @@ export default function Trakt() {
       if (direction !== "push") void client.invalidateQueries({ queryKey: ["library"] });
       toast.success("同步完成");
     } catch (e) {
-      setSyncResult("本次同步失败");
-      toast.error("同步失败", e);
+      // Only display the safe stage summary, never provider URLs or credentials.
+      const partial = direction === "both" && e instanceof Error
+        ? e.message.match(/^已推送电影 [0-9]+ 部、剧集 [0-9]+ 集，拉取失败，请单独重试拉取/)?.[0]
+        : undefined;
+      setSyncResult(partial ?? "本次同步失败");
+      if (partial) toast.info("推送已完成，拉取失败", "请单独重试拉取");
+      else toast.error("同步失败", e);
     } finally {
       setSyncing(null);
     }

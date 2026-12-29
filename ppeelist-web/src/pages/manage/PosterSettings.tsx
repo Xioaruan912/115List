@@ -177,7 +177,7 @@ function DanmakuSettingsSection() {
           <button
             type="button"
             role="switch"
-            disabled={!st || saving}
+            disabled={!st || saving || testState.kind === "busy"}
             aria-checked={!!st?.enabled}
             aria-label="内置弹幕服务"
             className="switch"
@@ -302,15 +302,15 @@ function AutoSubtitleAndNotifySection() {
   return (
     <>
       <Row
-        title="自动匹配中文字幕" status={subQuery.data && !subQuery.data.token_set?"请先配置射手网令牌":undefined}
-        hint={subQuery.data?.token_set
+        title="自动匹配中文字幕" status={subQuery.isError ? "字幕配置读取失败" : subQuery.data && !subQuery.data.token_set?"请先配置射手网令牌":undefined}
+        hint={!subQuery.isSuccess ? undefined : subQuery.data?.token_set
           ? "追番或自动整理完成新影片后，若同目录缺少中文字幕，后台低频自动匹配并保存最优双语/简中字幕。"
           : "需先在上方填写射手网字幕令牌后生效。"}
       >
         <button
           type="button"
           role="switch"
-          disabled={!st || saving}
+          disabled={!st || saving || testing || !subQuery.isSuccess}
           aria-checked={!!st?.auto_subtitle}
           aria-label="入库自动配齐中文字幕"
           className="switch"
@@ -341,7 +341,7 @@ function AutoSubtitleAndNotifySection() {
           <button
             type="button"
             role="switch"
-            disabled={!st || saving}
+            disabled={!st || saving || testing}
             aria-checked={!!st?.enabled}
             aria-label="启用消息推送"
             className="switch ml-1"
@@ -623,6 +623,7 @@ export default function PosterSettings() {
   ] : [];
 
   const resolveGroup = async (group: ReviewGroup, action: "ignore" | "unignore" | "set_role" | "retry", role?: "collection_dir" | "aux_dir") => {
+    setSaving(true);
     try {
       const res = await posterAdmin.resolve({
         targets: group.items.map(i => ({ dir: i.dir, name: i.name })),
@@ -638,12 +639,20 @@ export default function PosterSettings() {
       );
     } catch (error) {
       toast.error("操作失败", error);
-    }
+    } finally { setSaving(false); }
+  };
+  const reset = async (kind: "none" | "auto" | "images") => {
+    setSaving(true);
+    try {
+      const result = await posterAdmin.reset(kind);
+      apply(result.settings);
+      return result;
+    } finally { setSaving(false); }
   };
 
   return (
 
-    <div className="manage-stack">
+    <fieldset className="manage-stack min-w-0" disabled={saving || test.state === "busy"}>
       <LibraryHeading label="启用影视库" help="按文件名和目录名从 TMDB 匹配电影和剧集，仅对下方目录生效。" enabled={config.enabled}
         toggle={()=>void save({config:{...config,enabled:!config.enabled}},config.enabled?"已关闭影视库":"已打开影视库")}>
         <Metric label="已匹配">{stats.matched}</Metric>
@@ -841,6 +850,7 @@ export default function PosterSettings() {
             className="btn btn-line h-9 px-3.5 text-[13px]"
             onClick={async () => {
               setReconciling(true);
+              setSaving(true);
               try {
                 const res = await posterAdmin.reconcile(false);
                 apply(res.settings);
@@ -849,6 +859,7 @@ export default function PosterSettings() {
                 toast.error("审计失败", error);
               } finally {
                 setReconciling(false);
+                setSaving(false);
               }
             }}
           >
@@ -858,15 +869,15 @@ export default function PosterSettings() {
         <Row title="重新匹配" hint="改过文件夹名，或者 TMDB 新上了资料时用。手动选的海报不受影响。">
           <div className="flex flex-wrap gap-2">
             <SureButton label={`仅未匹配 ${stats.none} 个`} sure="确定重找" icon={<MagnifyingGlassIcon size={15} />} disabled={!stats.none}
-              onRun={async () => { const r = await posterAdmin.reset("none"); apply(r.settings); toast.success("会重新查找", `${r.cleared} 个名字`); }} />
+              onRun={async () => { const r = await reset("none"); toast.success("会重新查找", `${r.cleared} 个名字`); }} />
             <SureButton label="全部重新匹配" sure="确定全部重来" icon={<ArrowsClockwiseIcon size={15} />}
-              onRun={async () => { const r = await posterAdmin.reset("auto"); apply(r.settings); toast.success("已清空自动匹配", `${r.cleared} 个，打开文件夹时重新匹配`); }} />
+              onRun={async () => { const r = await reset("auto"); toast.success("已清空自动匹配", `${r.cleared} 个，打开文件夹时重新匹配`); }} />
           </div>
         </Row>
 
         <Row title="图片缓存" hint="下载过的海报和剧照存在服务器上，之后不再请求 TMDB。清掉后会按需重新下载。">
           <SureButton label={`清空 ${formatBytes(stats.image_bytes)}`} sure="确定清空" icon={<BroomIcon size={15} />} disabled={!stats.images}
-            onRun={async () => { const r = await posterAdmin.reset("images"); apply(r.settings); toast.success("已清空图片缓存", `${r.cleared} 张`); }} />
+            onRun={async () => { const r = await reset("images"); toast.success("已清空图片缓存", `${r.cleared} 张`); }} />
         </Row>
 
         <Row title="STRM 媒体库导出" hint="零网盘请求导出 .strm 与 .nfo 目录树，供 Infuse、VidHub、Emby / Jellyfin 直接挂载。">
@@ -876,6 +887,6 @@ export default function PosterSettings() {
         </Row>
       </Panel>
       <LibraryStrmSheet open={strmOpen} onClose={() => setStrmOpen(false)} />
-    </div>
+    </fieldset>
   );
 }

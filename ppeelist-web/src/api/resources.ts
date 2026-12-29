@@ -66,7 +66,7 @@ export const resources = {
 
 export const resourceAdmin = {
   get: () => get<{ config: ResourceConfig; default: ResourceSite[] }>("/admin/ppeelist/resources"),
-  save: (config: ResourceConfig) => post<{ config: ResourceConfig; default: ResourceSite[] }>("/admin/ppeelist/resources", config),
+  save: (config: ResourceConfig, base: ResourceConfig) => post<{ config: ResourceConfig; default: ResourceSite[] }>("/admin/ppeelist/resources", { ...config, base }),
   probe: () => post<{ results: ProbeResult[] }>("/admin/ppeelist/resources/probe"),
 };
 

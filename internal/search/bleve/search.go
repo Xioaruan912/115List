@@ -155,3 +155,7 @@ func (b *Bleve) Clear(ctx context.Context) error {
 
 var _ searcher.Searcher = (*Bleve)(nil)
 var _ searcher.FilteredSearcher = (*Bleve)(nil)
+
+func (b *Bleve) IndexCount(context.Context) (uint64, error) {
+	return b.BIndex.DocCount()
+}

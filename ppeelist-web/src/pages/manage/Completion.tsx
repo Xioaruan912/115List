@@ -1,8 +1,8 @@
 import { CaretDownIcon, WarningCircleIcon } from "@phosphor-icons/react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "wouter";
-import { completion, type FillRule, type FillStatus } from "../../api/completion";
+import { completion, type FillPatch, type FillRule, type FillStatus } from "../../api/completion";
 import { useSession } from "../../stores/session";
 import { toast } from "../../stores/toast";
 import { SettingSearch } from "./Directory";
@@ -47,7 +47,12 @@ export function Completion() {
   const [open, setOpen] = useState(false);
   const [term, setTerm] = useState("");
   const [draft, setDraft] = useState<string | null>(null);
-  const [savingTarget, setSavingTarget] = useState<"global" | "limit" | number | null>(null);
+  const pendingWrites = useMutationState({
+    filters: { mutationKey: key, status: "pending" },
+    select: mutation => mutation.state.variables as FillPatch,
+  });
+  const savingLimit = pendingWrites.some(patch => "limit" in patch);
+  const savingGlobal = pendingWrites.some(patch => !("limit" in patch) && !patch.id);
   const client = useQueryClient();
   const q = useQuery({
     queryKey: key,
@@ -55,19 +60,22 @@ export function Completion() {
     refetchInterval: query => (query.state.status === "error" ? false : open ? 30_000 : 120_000),
   });
   const save = useMutation({
-    mutationFn: completion.save,
-    onMutate: (patch) => {
-      if ("limit" in patch) setSavingTarget("limit");
-      else if (patch.id) setSavingTarget(patch.id);
-      else setSavingTarget("global");
-      return client.cancelQueries({ queryKey: key });
+    mutationKey: key,
+    // Every write returns the entire rule set. Serialize across both views.
+    scope: { id: "manage-completion-" + userId },
+    networkMode: "always",
+    mutationFn: async (patch: FillPatch) => {
+      await client.cancelQueries({ queryKey: key });
+      if ((useSession.getState().me?.id ?? 0) !== userId) throw new Error("登录状态已变化");
+      return completion.save(patch);
     },
-    onSuccess: (data, patch) => {
+    onSuccess: async (data, patch) => {
+      await client.cancelQueries({ queryKey: key });
+      if ((useSession.getState().me?.id ?? 0) !== userId) return;
       client.setQueryData(key, data);
       if ("limit" in patch) setDraft(null);
     },
     onError: (error) => toast.error("补集规则保存失败", error),
-    onSettled: () => setSavingTarget(null),
   });
   const data = q.data;
   if (!data && q.isPending) return <div role="status" aria-label="正在读取补集规则" className="skeleton mb-5 h-16 rounded-2xl" />;
@@ -96,7 +104,7 @@ export function Completion() {
           <Link href={globalLink} className="shrink-0 text-sm text-accent-text hover:underline max-sm:hidden">去设置</Link>
         )}
         <button type="button" className="switch shrink-0 before:absolute before:-inset-x-1 before:-inset-y-3" role="switch" aria-label="自动补集" aria-checked={data.enabled}
-          disabled={savingTarget === "global"} onClick={() => save.mutate({ enabled: !data.enabled })} />
+          disabled={savingGlobal} onClick={() => save.mutate({ enabled: !data.enabled })} />
       </div>
       <div hidden={!open} id="completion-rules" className="border-t border-line pb-2">
         {globalLink && data.enabled && (
@@ -105,18 +113,18 @@ export function Completion() {
           </div>
         )}
         <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-          <form className="flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); if (draftDirty && draftValid) save.mutate({ limit: Number(draft) }); }}>
+          <form className="flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); if (!savingLimit && draftDirty && draftValid) save.mutate({ limit: Number(draft) }); }}>
             <label className="flex items-center gap-2 text-sm">每日上限
               <input className="field h-10 w-20 px-2 text-center tabular [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                type="number" required min="1" max="100" step="1"
+                type="number" disabled={savingLimit} required min="1" max="100" step="1"
                 value={draft ?? data.limit} onChange={e => setDraft(e.target.value)} />
             </label>
             <span className="text-sm">集</span>
             <span className="text-sm text-muted">UTC 零点重置</span>
             {draftDirty && (
               <>
-                <button type="submit" className="btn btn-primary h-9 px-3.5 text-[13px]" disabled={!draftValid || savingTarget === "limit"}>保存</button>
-                <button type="button" className="btn btn-ghost h-9 px-2.5 text-[13px]" disabled={savingTarget === "limit"} onClick={() => setDraft(null)}>还原</button>
+                <button type="submit" className="btn btn-primary h-9 px-3.5 text-[13px]" disabled={!draftValid || savingLimit}>保存</button>
+                <button type="button" className="btn btn-ghost h-9 px-2.5 text-[13px]" disabled={savingLimit} onClick={() => setDraft(null)}>还原</button>
               </>
             )}
           </form>
@@ -153,7 +161,7 @@ export function Completion() {
                   ))}
                 </details>
                 <button type="button" className="switch mt-2 shrink-0 before:absolute before:-inset-x-1 before:-inset-y-3" role="switch" aria-label={r.title + " 自动补集"} aria-checked={!r.paused && !r.blocked}
-                  disabled={r.blocked || savingTarget === r.id || savingTarget === "global"} onClick={() => save.mutate({ id: r.id, enabled: r.paused })} />
+                  disabled={r.blocked || pendingWrites.some(patch => "id" in patch && patch.id === r.id) || savingGlobal} onClick={() => save.mutate({ id: r.id, enabled: r.paused })} />
               </div>
             );
           })}

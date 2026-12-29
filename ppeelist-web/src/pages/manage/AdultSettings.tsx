@@ -109,7 +109,7 @@ export default function AdultSettings() {
 
   return (
 
-    <div className="manage-stack">
+    <fieldset className="manage-stack min-w-0" disabled={writing || writingShorts}>
       <LibraryHeading label="启用扩展库" enabled={config.enabled} help="独立管理目录、访问密码和进度。普通影视库、搜索和分享不会显示这些内容。"
         toggle={()=>void save({enabled:!config.enabled},config.enabled?"已关闭私密片库":"已开启私密片库")}>
         <Metric label="收录影片">{stats.total}</Metric>
@@ -351,12 +351,14 @@ export default function AdultSettings() {
         <Row title="清空私密刮削缓存" hint="清空本地私密元数据和封面缓存，不影响网盘里的任何真实视频文件。">
           <button className="btn btn-line h-9 px-3.5 text-[13px] text-danger" onClick={async () => {
             if(!window.confirm("清空扩展库的刮削资料与封面缓存？网盘文件将保留。"))return;
+            setWriting(true);
             try {
+              await client.cancelQueries({ queryKey: ["adult-admin"] });
               const r = await adultAdmin.reset();
               void client.invalidateQueries({ queryKey: ["adult-admin"] });
               void client.invalidateQueries({ queryKey: ["adult-library"] });
               toast.success("已清空私密缓存", `共清除 ${r.cleared} 条记录`);
-            } catch (e) { toast.error("清空失败", e); }
+            } catch (e) { toast.error("清空失败", e); } finally { setWriting(false); }
           }}>
             <BroomIcon size={15} />清空缓存
           </button>
@@ -369,6 +371,6 @@ export default function AdultSettings() {
         <FolderPicker start="/" value={target} onChange={setTarget} />
         <p className="mt-2 font-mono text-[12px] text-faint">{target}</p>
       </Sheet>
-    </div>
+    </fieldset>
   );
 }

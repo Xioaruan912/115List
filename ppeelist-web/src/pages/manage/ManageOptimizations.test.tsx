@@ -1,3 +1,7 @@
+import { devices } from "../../api/devices";
+import { SessionSettings } from "../../components/Devices";
+import { TaskRow } from "../../components/Transfers";
+import { Directory } from "./Directory";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -47,7 +51,7 @@ it("does not submit a draft engine URL with an instant switch", async () => {
   const input = await screen.findByDisplayValue(config.pansou_url);
   fireEvent.change(input, { target: { value: "https://draft.invalid" } });
   fireEvent.click(screen.getByLabelText("新片自动整理"));
-  await waitFor(() => expect(save).toHaveBeenCalledWith({ ...config, manual_organize: true }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith({ ...config, manual_organize: true }, config));
   expect(await screen.findByDisplayValue("https://draft.invalid")).toBeDefined();
 });
 
@@ -85,4 +89,56 @@ it("defers maintenance reads and keeps selection stable across row 201", async (
   expect(read).toHaveBeenLastCalledWith(200, 200);
   expect(screen.getByText("清理 1 项").closest("button")).toBeTruthy();
   expect(cache).not.toHaveBeenCalled();
+});
+
+it("never selects 90 days for a failed session read and retries with the stored value", async () => {
+  vi.spyOn(devices, "config").mockRejectedValueOnce(new Error("offline")).mockResolvedValue({ idle_days: 3650 });
+  mount(<SessionSettings />);
+  const retry = await screen.findByText("重试");
+  expect(screen.queryByRole("radio", { checked: true })).toBeNull();
+  fireEvent.click(retry);
+  const selected = await screen.findByRole("radio", { checked: true });
+  expect(selected.textContent).toBe("3650 天");
+});
+
+it("finds actual setting names without indexing draft values", () => {
+  mount(<Directory drafts={{ 1: { site_title: "hidden-fixture-value" } }} />);
+  const field = screen.getByRole("searchbox");
+  for (const [name, group] of [["站点标题", "site"], ["默认页大小", "site"], ["default_page_size", "site"],
+    ["WebAuthn", "global"], ["share_preview", "global"], ["max_client_download_speed", "traffic"]]) {
+    fireEvent.change(field, { target: { value: name } });
+    expect(screen.getAllByRole("link").some(link => link.getAttribute("href") === "/@manage/settings/" + group)).toBe(true);
+  }
+  fireEvent.change(field, { target: { value: "hidden-fixture-value" } });
+  expect(screen.queryByRole("link")).toBeNull();
+});
+
+it("keeps the resource draft across category changes and removes it on restore", async () => {
+  const config = { enabled: true, sites: [], pansou_url: "https://saved.invalid" };
+  vi.spyOn(resourceAdmin, "get").mockResolvedValue({ config, default: [] });
+  const client = new QueryClient();
+  const view = (show: boolean) => <QueryClientProvider client={client}>{show && <ResourceSettings />}</QueryClientProvider>;
+  const root = render(view(true));
+  fireEvent.change(await screen.findByDisplayValue(config.pansou_url), { target: { value: "https://draft.invalid" } });
+  root.rerender(view(false));
+  root.rerender(view(true));
+  expect(await screen.findByDisplayValue("https://draft.invalid")).toBeDefined();
+  fireEvent.click(screen.getByText("还原"));
+  root.rerender(view(false));
+  root.rerender(view(true));
+  expect(await screen.findByDisplayValue(config.pansou_url)).toBeDefined();
+});
+
+it("submits a delayed offline retry once and refreshes once", async () => {
+  let release!: () => void;
+  const retry = vi.spyOn(tasks, "retry").mockImplementation(() => new Promise(done => { release = () => done(null); }));
+  const refresh = vi.fn(async () => undefined);
+  const task = { id: "1", name: "sample", creator: "", state: 7, status: "", progress: 0, start_time: null, end_time: null, total_bytes: 0, error: "offline" };
+  mount(<ul><TaskRow type="offline_download" task={task} fresh onChange={refresh} /></ul>);
+  const button = screen.getByRole("button", { name: "重试" });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  expect(retry).toHaveBeenCalledTimes(1);
+  release();
+  await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
 });

@@ -757,8 +757,13 @@ func PpeelistTraktSync(c *gin.Context) {
 	case "both":
 		var pushOut, pullOut traktSyncOut
 		pushOut, err = traktPush(ctx)
-		if err == nil {
+		if err != nil {
+			err = fmt.Errorf("推送失败，尚未拉取：%w", err)
+		} else {
 			pullOut, err = runTraktAutoPull(ctx, true)
+			if err != nil {
+				err = fmt.Errorf("已推送电影 %d 部、剧集 %d 集，拉取失败，请单独重试拉取：%w", pushOut.Movies, pushOut.Episodes, err)
+			}
 			out = pullOut
 			out.Movies = pushOut.Movies
 			out.Shows = pushOut.Shows
