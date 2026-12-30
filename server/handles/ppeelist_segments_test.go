@@ -72,4 +72,29 @@ func TestPpeelistVideoSegmentsPrivacyAndManualMark(t *testing.T) {
 	if okResp.Code != 200 || okResp.Data.Intro == nil || okResp.Data.Intro.Start != 95 || okResp.Data.Intro.End != 185 || okResp.Data.Intro.Source != "manual" {
 		t.Fatalf("unexpected manual mark response: %+v", okResp)
 	}
+
+	// 3. Non-video sidecar and bonus/SP paths return episodic: false.
+	for _, skipPath := range []string{
+		"/115/影视库/黑色五叶草 (2017)/黑色五叶草 第一季 (2017)/黑色五叶草 - S01E01.tc.ass",
+		"/115/影视库/黑色五叶草 (2017)/黑色五叶草 第一季 (2017)/特典/SP/[DBD-Raws][黑色五叶草][SP][07].mkv",
+	} {
+		qBody, _ := json.Marshal(map[string]any{"path": skipPath})
+		wq := httptest.NewRecorder()
+		cq, _ := gin.CreateTestContext(wq)
+		reqQ := httptest.NewRequest(http.MethodPost, "/api/ppeelist/video/segments", bytes.NewReader(qBody))
+		reqQ.Header.Set("Content-Type", "application/json")
+		reqQ = reqQ.WithContext(context.WithValue(reqQ.Context(), conf.UserKey, user))
+		cq.Request = reqQ
+		PpeelistVideoSegments(cq)
+		var qResp struct {
+			Code int                    `json:"code"`
+			Data ppeelist.MediaSegments `json:"data"`
+		}
+		if err := json.Unmarshal(wq.Body.Bytes(), &qResp); err != nil {
+			t.Fatalf("decode resp: %v", err)
+		}
+		if qResp.Code != 200 || qResp.Data.Episodic {
+			t.Fatalf("expected non-episodic for %q, got %+v", skipPath, qResp)
+		}
+	}
 }

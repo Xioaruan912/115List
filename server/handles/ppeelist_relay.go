@@ -95,6 +95,8 @@ func PpeelistRelay(c *gin.Context) {
 			return nil, http.ErrMissingFile
 		}
 		return fetchRelay(ctx, c.Request, link, ua)
+	}, func(n int64) {
+		observeAdminRelayBytesForExternal(c, e.path, n)
 	})
 }
 
@@ -117,7 +119,27 @@ func fetchRelay(ctx context.Context, in *http.Request, link *model.Link, ua stri
 	return relayClient.Do(req)
 }
 
-func serveRelay(w http.ResponseWriter, r *http.Request, open func(context.Context, bool) (*http.Response, error)) {
+type thresholdReader struct {
+	r         io.Reader
+	total     int64
+	fired     bool
+	threshold int64
+	onReach   func(int64)
+}
+
+func (tr *thresholdReader) Read(p []byte) (int, error) {
+	n, err := tr.r.Read(p)
+	if n > 0 {
+		tr.total += int64(n)
+		if !tr.fired && tr.total >= tr.threshold && tr.onReach != nil {
+			tr.fired = true
+			tr.onReach(tr.total)
+		}
+	}
+	return n, err
+}
+
+func serveRelay(w http.ResponseWriter, r *http.Request, open func(context.Context, bool) (*http.Response, error), onThreshold ...func(int64)) {
 	relayRequests.Add(1)
 	res, err := open(r.Context(), false)
 	if err == nil && (res.StatusCode == 403 || res.StatusCode == 401 || res.StatusCode == 410) && r.Context().Err() == nil {
@@ -152,8 +174,20 @@ func serveRelay(w http.ResponseWriter, r *http.Request, open func(context.Contex
 	}
 	w.WriteHeader(res.StatusCode)
 	if r.Method != http.MethodHead && res.StatusCode != 416 {
-		n, err := io.Copy(w, res.Body)
+		var src io.Reader = res.Body
+		var cb func(int64)
+		var tr *thresholdReader
+		if len(onThreshold) > 0 && onThreshold[0] != nil {
+			cb = onThreshold[0]
+			tr = &thresholdReader{r: res.Body, threshold: 16 << 20, onReach: cb}
+			src = tr
+		}
+		n, err := io.Copy(w, src)
 		relayBytes.Add(uint64(n))
+		if cb != nil && tr != nil && !tr.fired && n >= 16<<20 {
+			tr.fired = true
+			cb(n)
+		}
 		if err != nil && r.Context().Err() == nil {
 			relayFailures.Add(1)
 		}

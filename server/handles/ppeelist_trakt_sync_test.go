@@ -9,11 +9,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
+	"github.com/OpenListTeam/OpenList/v4/internal/db"
+	"github.com/OpenListTeam/OpenList/v4/internal/model"
+	"github.com/OpenListTeam/OpenList/v4/internal/op"
 	"github.com/OpenListTeam/OpenList/v4/internal/ppeelist"
 	"github.com/gin-gonic/gin"
 )
@@ -372,5 +377,99 @@ func TestTraktDisconnectInvalidatesPendingAuthorization(t *testing.T) {
 	PpeelistTraktDisconnect(c)
 	if err := finishTraktAuth(context.Background(), pending, "fixture"); err == nil {
 		t.Fatal("accepted stale authorization")
+	}
+}
+
+func TestTraktPullSkipsAndPurgesSpecialsSubfolders(t *testing.T) {
+	if os.Getenv("PPEELIST_TRAKT_SPECIALS_FIXTURE") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestTraktPullSkipsAndPurgesSpecialsSubfolders$", "-test.v")
+		cmd.Env = append(os.Environ(), "PPEELIST_TRAKT_SPECIALS_FIXTURE=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
+		return
+	}
+	flags.DataDir = t.TempDir()
+	op.Cache = op.NewCacheManager()
+	disk := t.TempDir()
+	_ = setupBackslashTraversalTest(t, disk, 0)
+	admin := &model.User{ID: 1, Username: "admin", BasePath: "/", Role: model.ADMIN}
+	if err := db.CreateUser(admin); err != nil {
+		// In case ID 1 already exists, retrieve it.
+		if got, gErr := op.GetAdmin(); gErr != nil || got == nil {
+			t.Fatalf("create admin: %v (get: %v)", err, gErr)
+		} else {
+			admin = got
+		}
+	}
+	showRoot := "/115/影视库/黑色五叶草 (2017)"
+	s1Dir := showRoot + "/黑色五叶草 第一季 (2017)"
+	spDir := s1Dir + "/特典/SP"
+	if err := os.MkdirAll(filepath.Join(disk, spDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ep7Name := "黑色五叶草 - S01E07 - 另一名新团员.mkv"
+	ep6Name := "黑色五叶草 - S01E06 - 黑色暴牛.mkv"
+	sp7Name := "[DBD-Raws][黑色五叶草][SP][07][1080P][BDRip][HEVC-10bit][FLAC].mkv"
+	sp6Name := "[DBD-Raws][黑色五叶草][SP][06][1080P][BDRip][HEVC-10bit][FLAC].mkv"
+	for _, rel := range []string{
+		s1Dir + "/" + ep7Name,
+		s1Dir + "/" + ep6Name,
+		spDir + "/" + sp7Name,
+		spDir + "/" + sp6Name,
+	} {
+		if err := os.WriteFile(filepath.Join(disk, rel), []byte("stub"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := posters()
+	p.Set("黑色五叶草 (2017)", "/115/影视库", &ppeelist.Poster{Kind: "tv", ID: 73223, Title: "黑色五叶草"})
+	p.Set("黑色五叶草 第一季 (2017)", showRoot, &ppeelist.Poster{Kind: "tv", ID: 73223, Season: 1, Title: "黑色五叶草"})
+
+	// traktIdentity and externalSeriesIdentity must ignore bonus/SP files.
+	if m, sh, s, ep := traktIdentity(context.Background(), spDir+"/"+sp7Name); m != 0 || sh != 0 || s != 0 || ep != 0 {
+		t.Fatalf("expected SP file ignored by traktIdentity, got (%d,%d,%d,%d)", m, sh, s, ep)
+	}
+	if key, s, ep := externalSeriesIdentity(spDir + "/" + sp7Name); key != "" || s != 0 || ep != 0 {
+		t.Fatalf("expected SP file ignored by externalSeriesIdentity, got (%q,%d,%d)", key, s, ep)
+	}
+
+	// Seed synthetic Trakt SP pollution plus legitimate episode progress.
+	ws := watching()
+	ws.Merge(admin.ID, map[string]ppeelist.WatchEntry{
+		s1Dir + "/" + ep7Name: {Time: 534, Duration: 1432, At: 1798631330070},
+		spDir + "/" + sp7Name: {Time: 387.1512, Duration: 2400, At: 1798625165000},
+		spDir + "/" + sp6Name: {Time: 1, Duration: 1, At: 1798604880000, Done: true},
+	})
+
+	installTraktFixture(t, func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/sync/watched/movies":
+			return traktFixtureResponse("[]", 1, 0)
+		case "/sync/watched/shows":
+			return traktFixtureResponse(`[{"last_watched_at":"2026-12-30T04:28:00.000Z","show":{"ids":{"tmdb":73223}},"seasons":[{"number":1,"episodes":[{"number":6,"last_watched_at":"2026-12-30T04:28:00.000Z"}]}]}]`, 1, 1)
+		case "/sync/playback":
+			return traktFixtureResponse(`[{"progress":16.1313,"paused_at":"2026-12-30T10:06:05.000Z","type":"episode","show":{"ids":{"tmdb":73223}},"episode":{"season":1,"number":7}}]`, 0, 0)
+		default:
+			t.Fatalf("unexpected path %s", r.URL.Path)
+			return nil, nil
+		}
+	})
+
+	if _, err := traktPull(context.Background()); err != nil {
+		t.Fatalf("traktPull: %v", err)
+	}
+	got := ws.All(admin.ID)
+	if _, leaked := got[spDir+"/"+sp7Name]; leaked {
+		t.Fatalf("expected synthetic SP07 purged and not re-added, got %+v", got[spDir+"/"+sp7Name])
+	}
+	if _, leaked := got[spDir+"/"+sp6Name]; leaked {
+		t.Fatalf("expected synthetic SP06 purged and not re-added, got %+v", got[spDir+"/"+sp6Name])
+	}
+	if ep7, ok := got[s1Dir+"/"+ep7Name]; !ok || ep7.Time != 534 || ep7.Duration != 1432 {
+		t.Fatalf("expected real S01E07 progress preserved, got %+v", ep7)
+	}
+	if ep6, ok := got[s1Dir+"/"+ep6Name]; !ok || !ep6.Done {
+		t.Fatalf("expected real S01E06 marked done, got %+v", ep6)
 	}
 }

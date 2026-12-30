@@ -197,3 +197,48 @@ func TestWatchStoreExactOverApproxAndDoneProtection(t *testing.T) {
 		t.Fatalf("ForceSetForProfile failed to mark unwatched: %+v ok=%v", updated, ok)
 	}
 }
+
+func TestExtWatchFastConfirmsOnRelayPayloadThreshold(t *testing.T) {
+	now := time.Date(2026, 12, 30, 11, 49, 14, 0, time.UTC)
+	var commits []struct {
+		path string
+		e    WatchEntry
+	}
+	tr := NewExtWatchTracker(func(userID uint, realPath string, entry WatchEntry) {
+		commits = append(commits, struct {
+			path string
+			e    WatchEntry
+		}{path: realPath, e: entry})
+	})
+	tr.UseTimers(false)
+	tr.SetClock(func() time.Time { return now })
+
+	ep := "/115/影视库/黑色五叶草 (2017)/黑色五叶草 第一季 (2017)/黑色五叶草 - S01E07 - 另一名新团员.mkv"
+	tr.ObserveVideo(ExtWatchEvent{
+		UserID: 1, IP: "203.0.113.10", RealPath: ep, FileSize: 900 << 20,
+		UA: "RodelPlayer/2.2612.30.0", DurationSec: 1440, FromDavOrRelay: true,
+	})
+	// Small 42 KB probe does not confirm.
+	tr.ObserveTransferredBytes(1, "203.0.113.10", ep, 42039)
+	if len(commits) != 0 {
+		t.Fatalf("small payload must remain pending, got %+v", commits)
+	}
+	// Reaching 16 MiB immediately confirms RodelPlayer as 小幻影视.
+	tr.ObserveTransferredBytes(1, "203.0.113.10", ep, 16<<20)
+	if len(commits) != 1 || commits[0].path != ep || commits[0].e.Via != "小幻影视" || !commits[0].e.Approx {
+		t.Fatalf("expected immediate confirm at 16 MiB, got %+v", commits)
+	}
+	// Scraper burst suppresses relay payload confirmation.
+	burstIP := "203.0.113.99"
+	for i := 1; i <= 3; i++ {
+		tr.ObserveVideo(ExtWatchEvent{
+			UserID: 1, IP: burstIP,
+			RealPath: fmt.Sprintf("/115/影视库/测试剧 (2024)/S01E%02d.mkv", i),
+			FileSize: 900 << 20, UA: "RodelPlayer/2.2612.30.0", DurationSec: 1440, FromDavOrRelay: true,
+		})
+	}
+	tr.ObserveTransferredBytes(1, burstIP, "/115/影视库/测试剧 (2024)/S01E03.mkv", 32<<20)
+	if len(commits) != 1 {
+		t.Fatalf("burst session must stay suppressed, got %+v", commits)
+	}
+}

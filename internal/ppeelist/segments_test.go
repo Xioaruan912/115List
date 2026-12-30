@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -258,5 +259,34 @@ func TestSegmentStoreProfileIsolationAndPriority(t *testing.T) {
 	ownerAfter := store.ResolveForScope("u:1:p:", ep, 2400)
 	if ownerAfter.Intro == nil || ownerAfter.Intro.Source != "chapter" {
 		t.Fatalf("owner profile must remain isolated from kids manual override: %+v", ownerAfter.Intro)
+	}
+}
+
+func TestIsEpisodicMediaPathAndPrunesNonVideoKeys(t *testing.T) {
+	tv := &Poster{Kind: "tv", ID: 73223, Title: "黑色五叶草", Cat: "anime"}
+	if IsEpisodicMediaPath("/115/影视库/黑色五叶草 (2017)/黑色五叶草 第一季 (2017)/黑色五叶草 - S01E01.tc.ass", tv) {
+		t.Fatal("subtitle sidecar must not be treated as episodic video")
+	}
+	if IsEpisodicMediaPath("/115/影视库/黑色五叶草 (2017)/黑色五叶草 第一季 (2017)/特典/SP/[DBD-Raws][黑色五叶草][SP][07].mkv", tv) {
+		t.Fatal("bonus/SP subfolder video must not be treated as episodic")
+	}
+	if IsEpisodicMediaPath("/115/影视库/黑色五叶草 (2017)/黑色五叶草 第一季 (2017)/NCOP/01.mkv", tv) {
+		t.Fatal("NCOP aux subfolder video must not be treated as episodic")
+	}
+	if !IsEpisodicMediaPath("/115/影视库/黑色五叶草 (2017)/黑色五叶草 第一季 (2017)/黑色五叶草 - S01E01.mkv", tv) {
+		t.Fatal("regular episode mkv must be episodic")
+	}
+
+	file := filepath.Join(t.TempDir(), "media_segments.json")
+	seed := `{"auto_by_path":{"/115/影视库/黑色五叶草 (2017)/S01E01.tc.ass":{"segments":{"episodic":true},"updated_at":1},"/115/影视库/黑色五叶草 (2017)/S01E01.mkv":{"segments":{"intro":{"start":10,"end":100,"source":"aniskip"},"episodic":true},"updated_at":1}}}`
+	if err := os.WriteFile(file, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := newSegmentStore(file)
+	if _, leaked := store.data.AutoByPath["/115/影视库/黑色五叶草 (2017)/S01E01.tc.ass"]; leaked {
+		t.Fatal("expected non-video .tc.ass key pruned on load")
+	}
+	if _, ok := store.data.AutoByPath["/115/影视库/黑色五叶草 (2017)/S01E01.mkv"]; !ok {
+		t.Fatal("expected valid video key retained on load")
 	}
 }

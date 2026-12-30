@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/OpenListTeam/OpenList/v4/cmd/flags"
@@ -82,11 +83,17 @@ func isPosterAnime(p *ppeelist.Poster) bool {
 	return false
 }
 
+var chapterProbeInFlight sync.Map
+
 func probeChaptersFromTicket(parent context.Context, ticketID, realPath, clientIP string, reqHdr http.Header, isAnime bool) {
 	store := ppeelist.Segments(flags.DataDir)
 	if store.HasFreshChapterProbe(realPath) {
 		return
 	}
+	if _, loaded := chapterProbeInFlight.LoadOrStore(realPath, struct{}{}); loaded {
+		return
+	}
+	defer chapterProbeInFlight.Delete(realPath)
 	ticket, ok := lookupTicket(strings.TrimSpace(ticketID))
 	if !ok || ticket == nil {
 		return
@@ -97,7 +104,7 @@ func probeChaptersFromTicket(parent context.Context, ticketID, realPath, clientI
 	if tPath != realPath {
 		return
 	}
-	ctx, cancel := context.WithTimeout(parent, 4*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 4*time.Second)
 	defer cancel()
 	actual := ""
 	if storage == nil {
@@ -199,24 +206,32 @@ func PpeelistVideoSegments(c *gin.Context) {
 	store := ppeelist.Segments(flags.DataDir)
 	scopeKey := segmentScopeKey(c)
 
-	// Tier 1: Container chapter probe (when ticket supplied and not yet probed)
-	if strings.TrimSpace(req.Ticket) != "" && !store.HasFreshChapterProbe(realPath) {
-		probeChaptersFromTicket(c.Request.Context(), req.Ticket, realPath, c.ClientIP(), c.Request.Header, isAnime)
-	}
-
-	// Tier 2: Cloud databases (AniSkip / IntroDB) when container chapters lack Intro (or anime lacks Outro)
+	// Tier 2 first: Cloud databases (AniSkip / IntroDB) return quickly without blocking on 115 ffprobe.
 	cur := store.ResolveForScope(scopeKey, realPath, req.Duration)
 	needCloud := cur.Intro == nil || (isAnime && cur.Outro == nil)
 	if needCloud && poster != nil && poster.ID > 0 {
-		cCtx, cancel := context.WithTimeout(c.Request.Context(), 4*time.Second)
+		cCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 4*time.Second)
 		q := buildCloudSegmentQuery(cCtx, realPath, poster, req.Duration)
 		store.ResolveAndCacheCloud(cCtx, realPath, q)
 		cancel()
+		cur = store.ResolveForScope(scopeKey, realPath, req.Duration)
 	}
 
-	out := store.ResolveForScope(scopeKey, realPath, req.Duration)
-	out.Episodic = true
-	common.SuccessResp(c, out)
+	// Tier 1: Container chapter probe (async when cloud already resolved full segments, sync fallback otherwise).
+	if strings.TrimSpace(req.Ticket) != "" && !store.HasFreshChapterProbe(realPath) {
+		if cur.Intro != nil && (!isAnime || cur.Outro != nil) {
+			hdrClone := c.Request.Header.Clone()
+			clientIP := c.ClientIP()
+			ticketID := req.Ticket
+			go probeChaptersFromTicket(context.Background(), ticketID, realPath, clientIP, hdrClone, isAnime)
+		} else {
+			probeChaptersFromTicket(c.Request.Context(), req.Ticket, realPath, c.ClientIP(), c.Request.Header, isAnime)
+			cur = store.ResolveForScope(scopeKey, realPath, req.Duration)
+		}
+	}
+
+	cur.Episodic = true
+	common.SuccessResp(c, cur)
 }
 
 // PpeelistVideoSegmentsMark: POST /api/ppeelist/video/segments/mark

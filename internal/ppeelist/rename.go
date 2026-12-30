@@ -264,14 +264,56 @@ var collectionSuffix = regexp.MustCompile(`(?i)\s*(?:[（(]?系列[）)]?|collec
 // extrasFolder: a release's bonus or subtitle folders, no episodes of the series.
 var extrasFolder = classifier.AuxDirExactRe
 
-// IsSpecialsFolder reports whether a folder name explicitly denotes Season 0 / Specials.
+// IsSpecialsFolder reports whether a folder name explicitly denotes Season 0 / Specials / Bonus.
 func IsSpecialsFolder(name string) bool {
-	return specialS0.MatchString(strings.TrimSpace(name)) || strings.EqualFold(strings.TrimSpace(name), "specials") || strings.EqualFold(strings.TrimSpace(name), "special")
+	t := strings.TrimSpace(name)
+	if specialS0.MatchString(t) {
+		return true
+	}
+	switch strings.ToLower(t) {
+	case "sp", "sps", "ova", "oad", "oads", "ovas", "special", "specials", "特典", "映像特典", "番外", "番外篇", "特别篇", "特別篇":
+		return true
+	}
+	return false
 }
 
 // releaseTail: what follows an episode number in a release's own name is
 // release detail, never a title.
-var releaseTail = regexp.MustCompile(`(?i)^(?:\d{3,4}p|4k|uhd|web[- ]?dl|webrip|bluray|blu-ray|bdrip|bd|hdtv|remux|x26[45]|h\.?26[45]|hevc|avc|aac|dts|flac|truehd|10bit|hdr|dolby|end|v\d)`)
+var releaseTail = regexp.MustCompile(`(?i)^(?:\d{3,4}[pi]|4k|uhd|web[-_. ]?dl|webrip|web|bluray|blu-ray|bdrip|bdremux|bd|hdtv|dvdrip|remux|x26[45]|h\.?26[45]|hevc|avc|av1|xvid|aac\d*(?:\.\d+)?|ddp?\d*(?:\.\d+)?|eac3|ac3|dts(?:-hd)?|truehd|atmos|flac|opus|mp3|10bit|8bit|hdr\d*\+?|dovi|dolby|vostfr|subfrench|multi|vff|vfq|vost|raws?|proper|repack|hq|nf|amzn|dsnp|atvp|hmax|end|v\d)\b`)
+
+// releaseSpecBoundary locates the earliest standalone release-spec token so
+// filenames like "S01E01 VOSTFR 1080p WEB x264 AAC -Tsundere-Raws (NF).mkv" do
+// not leak release tags into the episode title.
+var releaseSpecBoundary = regexp.MustCompile(`(?i)(?:^|[\s._\-\[\]()（）【】])(?:\d{3,4}[pi]|4k|uhd|web[-_. ]?dl|webrip|web|bluray|blu-ray|bdrip|bdremux|remux|hdtv|dvdrip|x26[45]|h\.?26[45]|hevc|avc|av1|xvid|aac\d*(?:\.\d+)?|ddp?\d*(?:\.\d+)?|eac3|ac3|dts(?:-hd)?|truehd|atmos|flac|opus|mp3|10bit|8bit|hdr\d*\+?|dovi|dolby|vostfr|subfrench|multi|vff|vfq|vost|raws?|proper|repack|hq|nf|amzn|dsnp|atvp|hmax)(?:$|[\s._\-\[\]()（）【】])`)
+
+func trimBalancedBrackets(s string) string {
+	pairs := [][2]string{{"(", ")"}, {"[", "]"}, {"（", "）"}, {"【", "】"}}
+	for {
+		s = strings.Trim(s, " ._-")
+		changed := false
+		for _, p := range pairs {
+			if strings.HasPrefix(s, p[0]) && strings.HasSuffix(s, p[1]) && len(s) >= len(p[0])+len(p[1]) {
+				inner := s[len(p[0]) : len(s)-len(p[1])]
+				if strings.Count(inner, p[0]) == strings.Count(inner, p[1]) {
+					s = inner
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	// Strip a dangling unmatched trailing bracket token (e.g. "(NF").
+	for _, p := range pairs {
+		if strings.Count(s, p[0]) > strings.Count(s, p[1]) {
+			if idx := strings.LastIndex(s, p[0]); idx >= 0 {
+				s = strings.TrimRight(s[:idx], " ._-")
+			}
+		}
+	}
+	return strings.Trim(s, " ._-")
+}
 
 // localEpisodeTitle: the episode's title as the file already carries it, for a
 // series TMDB has no episode names for ("Running Man - S01E100 - 100期特辑…",
@@ -292,7 +334,10 @@ func localEpisodeTitle(name string, season, episode int) string {
 	if j := strings.Index(strings.ToLower(rest), "-thumb"); j >= 0 {
 		rest = rest[:j]
 	}
-	rest = strings.Trim(rest, " ._-[]()（）【】")
+	if loc := releaseSpecBoundary.FindStringIndex(rest); loc != nil {
+		rest = rest[:loc[0]]
+	}
+	rest = trimBalancedBrackets(rest)
 	if rest == "" || placeholderTitle.MatchString(rest) || releaseTail.MatchString(rest) {
 		return ""
 	}

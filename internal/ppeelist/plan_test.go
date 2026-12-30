@@ -1076,3 +1076,23 @@ func TestNestedSeasonWrapperInheritsSeriesAndUnwraps(t *testing.T) {
 	}
 }
 
+func TestLocalEpisodeTitleStripsReleaseSpecTails(t *testing.T) {
+	cases := []struct {
+		name   string
+		season int
+		ep     int
+		want   string
+	}{
+		{"Happiness S01E01 VOSTFR 1080p WEB x264 AAC -Tsundere-Raws (NF).mkv", 1, 1, ""},
+		{"Happiness S01E02 VOSTFR 1080p WEB x264 AAC -Tsundere-Raws (NF.mkv", 1, 2, ""},
+		{"Running.Man.S01E100.100期特辑：诸神之战.1080p.WEB-DL.H264-Group.mp4", 1, 100, "100期特辑：诸神之战"},
+		{"Running Man - S01E100 - 100期特辑：诸神之战.{tmdbid-33238}.mp4", 1, 100, "100期特辑：诸神之战"},
+		{"Show.S01E03.Pilot.Part.1.2160p.HEVC.DDP5.1.HDR10+.mkv", 1, 3, "Pilot.Part.1"},
+	}
+	for _, tc := range cases {
+		if got := localEpisodeTitle(tc.name, tc.season, tc.ep); got != tc.want {
+			t.Errorf("localEpisodeTitle(%q) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+

@@ -465,11 +465,40 @@ func traktRequest(ctx context.Context, method, path string, body, out any) (http
 	return resp.Header, err
 }
 
+// isBonusOrSpecialMediaPath reports whether realPath refers to a bonus, extra,
+// SP, OVA, OAD, or Season 0 item that must never map onto a regular TV season/episode.
+func isBonusOrSpecialMediaPath(realPath string) bool {
+	clean := stdpath.Clean(realPath)
+	if clean == "" || clean == "/" || clean == "." {
+		return false
+	}
+	base := stdpath.Base(clean)
+	if ppeelist.HasAuxPath(clean) || ppeelist.IsSeriesBonus(base) || ppeelist.IsExplicitSpecialEpisode(base) {
+		return true
+	}
+	dir := stdpath.Dir(clean)
+	for i := 0; i < 6 && dir != "/" && dir != "."; i++ {
+		seg := stdpath.Base(dir)
+		if ppeelist.IsInternalName(seg) || ppeelist.SkipDir(seg) || ppeelist.IsSpecialsFolder(seg) {
+			return true
+		}
+		parent := stdpath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return false
+}
+
 // traktIdentity resolves what a playing file is on Trakt (a film, or a series' episode)
 // using the real storage path.
 func traktIdentity(ctx context.Context, realPath string) (movie int, series, season, episode int) {
 	_ = ctx
 	clean := stdpath.Clean(realPath)
+	if isBonusOrSpecialMediaPath(clean) {
+		return 0, 0, 0, 0
+	}
 	fileName := stdpath.Base(clean)
 	dir := stdpath.Dir(clean)
 	resolvePoster := func(p *ppeelist.Poster) (int, int, int, int) {
@@ -1267,12 +1296,23 @@ func traktPull(ctx context.Context) (traktSyncOut, error) {
 		mark[shownPath] = entry
 	}
 
-	isAuxTraktDir := func(name string) bool {
-		switch strings.ToLower(strings.TrimSpace(name)) {
-		case "subs", "subtitles", "字幕", "extras", "sample", "bonus", "featurettes", "screenshots":
-			return true
+	isSkippedOrSpecialTraktDir := func(name string) bool {
+		return ppeelist.IsInternalName(name) || ppeelist.SkipDir(name) || ppeelist.IsSpecialsFolder(name)
+	}
+
+	var purgeBogus []string
+	for shownPath, cur := range existing {
+		real, err := admin.JoinPath(shownPath)
+		if err != nil || isPrivateOrLockedRealPath(real) || !isBonusOrSpecialMediaPath(real) {
+			continue
 		}
-		return false
+		if cur.Via == "" && !cur.Approx && cur.At%1000 == 0 && (cur.Duration == 2400 || (cur.Time == 1 && cur.Duration == 1)) {
+			purgeBogus = append(purgeBogus, shownPath)
+		}
+	}
+	if len(purgeBogus) > 0 {
+		watching().DeletePathsForProfile(admin.ID, "", purgeBogus)
+		notifyProgress(progressScope{admin.ID, ""})
 	}
 
 	totalMovieSet := map[int]bool{}
@@ -1287,7 +1327,7 @@ func traktPull(ctx context.Context) (traktSyncOut, error) {
 			for _, o := range listCached(d) {
 				name := o.GetName()
 				if o.IsDir() {
-					if depth < 2 && !isAuxTraktDir(name) {
+					if depth < 2 && !isSkippedOrSpecialTraktDir(name) {
 						subSeason := hintSeason
 						if s := ppeelist.SeasonOf(name); s > 0 {
 							subSeason = s
@@ -1298,7 +1338,7 @@ func traktPull(ctx context.Context) (traktSyncOut, error) {
 					}
 					continue
 				}
-				if !ppeelist.IsMediaFile(name) {
+				if !ppeelist.IsMediaFile(name) || ppeelist.IsSeriesBonus(name) || ppeelist.IsExplicitSpecialEpisode(name) {
 					continue
 				}
 				s, e := ppeelist.ParseEpisode(name)

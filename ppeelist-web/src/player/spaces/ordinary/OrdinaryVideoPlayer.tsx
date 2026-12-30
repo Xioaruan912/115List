@@ -60,6 +60,7 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
   const [durationSec, setDurationSec] = useState(0);
   const [apiSegments, setApiSegments] = useState<MediaSegments | null>(null);
   const [assSegments, setAssSegments] = useState<MediaSegments | null>(null);
+  const [segInitDone, setSegInitDone] = useState(false);
   const segFetchedWithDurRef = useRef(false);
   const [bookmarks, setBookmarks] = useState<SpaceAdapter["bookmarks"]>(() =>
     privateOrProtected ? EMPTY_BOOKMARKS : listOrdinaryBookmarks(path).map(b => ({ at: b.time, label: b.label })),
@@ -70,6 +71,7 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
     setDurationSec(0);
     setApiSegments(null);
     setAssSegments(null);
+    setSegInitDone(false);
     segFetchedWithDurRef.current = false;
     if (privateOrProtected) {
       setBookmarks(EMPTY_BOOKMARKS);
@@ -114,29 +116,58 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
   const canQueryServerSegments = path.startsWith("/") && !privateOrProtected && isEpisodic;
   useEffect(() => {
     if (!cloudReady || !canQueryServerSegments) return;
-    const hasDur = durationSec > 0;
-    if (hasDur && segFetchedWithDurRef.current) return;
-    if (hasDur && apiSegments?.intro) return;
+    const dur = durationRef.current > 0 ? durationRef.current : undefined;
+    if (dur) segFetchedWithDurRef.current = true;
     const ctrl = new AbortController();
     void fetchVideoSegments(
       {
         path,
         password: danmakuContext?.password,
         ticket: cloudInfo?.ticket,
-        duration: hasDur ? durationSec : undefined,
+        duration: dur,
       },
       ctrl.signal,
     )
       .then(res => {
         if (ctrl.signal.aborted) return;
-        if (hasDur) segFetchedWithDurRef.current = true;
+        if (res && !res.private) {
+          setApiSegments(prev => mergeMediaSegments(prev, res));
+        }
+        setSegInitDone(true);
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setSegInitDone(true);
+      });
+    return () => ctrl.abort();
+  }, [path, cloudReady, canQueryServerSegments, cloudInfo?.ticket, danmakuContext?.password]);
+
+  useEffect(() => {
+    if (!cloudReady || !canQueryServerSegments || !segInitDone) return;
+    if (durationSec <= 0 || segFetchedWithDurRef.current) return;
+    if (apiSegments?.intro || (apiSegments?.duration && apiSegments.duration > 0)) {
+      segFetchedWithDurRef.current = true;
+      return;
+    }
+    segFetchedWithDurRef.current = true;
+    const ctrl = new AbortController();
+    void fetchVideoSegments(
+      {
+        path,
+        password: danmakuContext?.password,
+        ticket: cloudInfo?.ticket,
+        duration: durationSec,
+      },
+      ctrl.signal,
+    )
+      .then(res => {
+        if (ctrl.signal.aborted) return;
         if (res && !res.private) {
           setApiSegments(prev => mergeMediaSegments(prev, res));
         }
       })
       .catch(() => undefined);
     return () => ctrl.abort();
-  }, [path, cloudReady, canQueryServerSegments, cloudInfo?.ticket, danmakuContext?.password, durationSec > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [path, cloudReady, canQueryServerSegments, segInitDone, durationSec > 0, cloudInfo?.ticket, danmakuContext?.password]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const mergedSegments = useMemo(
     () =>

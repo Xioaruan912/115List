@@ -57,6 +57,9 @@ type autoNote struct {
 }
 
 func isNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "not found") || strings.Contains(msg, "does not exist")
 }
@@ -384,6 +387,9 @@ var autoGiveUp = func() time.Duration {
 // transientList: a listing that ran into a folder moved a moment ago (115
 // answers "object not found") or a dropped connection.
 func transientList(err error) bool {
+	if err == nil {
+		return false
+	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "not found") || strings.Contains(msg, "does not exist") ||
 		strings.Contains(msg, "deadline exceeded") || strings.Contains(msg, "timeout") ||

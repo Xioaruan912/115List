@@ -204,6 +204,16 @@ func newSegmentStore(file string) *SegmentStore {
 			}
 		}
 	}
+	pruned := false
+	for k := range s.data.AutoByPath {
+		if !IsVideo(path.Base(k)) {
+			delete(s.data.AutoByPath, k)
+			pruned = true
+		}
+	}
+	if pruned {
+		s.saveLocked()
+	}
 	return s
 }
 
@@ -284,6 +294,26 @@ func MergeMediaSegments(a, b MediaSegments) MediaSegments {
 // IsEpisodicMediaPath reports whether realPath refers to an episodic work
 // (series, anime, variety issue, or documentary episode) rather than a movie.
 func IsEpisodicMediaPath(realPath string, poster *Poster) bool {
+	clean := path.Clean(realPath)
+	base := path.Base(clean)
+	if !IsVideo(base) || HasAuxPath(clean) || IsSeriesBonus(base) || IsExplicitSpecialEpisode(base) {
+		return false
+	}
+	dir := path.Dir(clean)
+	for i := 0; i < 6 && dir != "/" && dir != "."; i++ {
+		seg := path.Base(dir)
+		if isGenericLibraryContainerName(seg) {
+			break
+		}
+		if IsSpecialsFolder(seg) || SkipDir(seg) {
+			return false
+		}
+		parent := path.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
 	if poster != nil {
 		if poster.Kind == "movie" {
 			return false
@@ -292,14 +322,14 @@ func IsEpisodicMediaPath(realPath string, poster *Poster) bool {
 			return true
 		}
 	}
-	id := ParseDanmakuIdentity(realPath, poster)
+	id := ParseDanmakuIdentity(clean, poster)
 	if id.IsMovie {
 		return false
 	}
 	if id.Season > 0 || id.Episode > 0 {
 		return true
 	}
-	parent := path.Base(path.Dir(strings.TrimRight(realPath, "/")))
+	parent := path.Base(path.Dir(strings.TrimRight(clean, "/")))
 	return SeasonOf(parent) > 0
 }
 

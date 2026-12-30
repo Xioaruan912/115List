@@ -358,4 +358,37 @@ func TestFillLanding(t *testing.T) {
 	}, nil, ""); len(got) != 1 || !strings.Contains(got[0].URL, "111111") {
 		t.Fatalf("expected failed candidate filtered out, got %+v", got)
 	}
+
+	// Regression: empty stage directory aged >3h with err==nil must not panic inside isNotFound(nil).
+	emptyHash := "2222222222222222222222222222222222222222"
+	emptyStage := root + "/.ppeelist-fill-empty-stale"
+	if err := os.MkdirAll(filepath.Join(base, p.Name, ".ppeelist-fill-empty-stale"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	jEmpty := organize.FillJob{
+		EpisodeKey: organize.EpisodeKey{ID: 42, Season: 2, Episode: 3},
+		State:      organize.Downloading,
+		Source:     "magnet",
+		Candidate:  "btih:" + emptyHash,
+		Stage:      emptyStage,
+		Started:    time.Now().Add(-4 * time.Hour).Unix(),
+	}
+	if err := saveFill(jEmpty); err != nil {
+		t.Fatal(err)
+	}
+	lEmpty, err := locateFill(ctx, p, jEmpty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := finishFill(ctx, p, jEmpty, lEmpty); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = completionLedger.update(nil)
+	gotEmpty := c.Jobs[jEmpty.Key()]
+	if gotEmpty.State != organize.Waiting || gotEmpty.Reason != "empty" || !gotEmpty.HasFailed("btih:"+emptyHash) {
+		t.Fatalf("expected stale empty stage to retry cleanly without panic, got %+v", gotEmpty)
+	}
+	if _, err := os.Stat(filepath.Join(base, p.Name, ".ppeelist-fill-empty-stale")); !os.IsNotExist(err) {
+		t.Fatalf("expected stale empty stage directory removed, stat err=%v", err)
+	}
 }

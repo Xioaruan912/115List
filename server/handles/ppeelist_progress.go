@@ -219,6 +219,9 @@ func estimateMediaDurationSec(userID uint, shownPath, realPath string) float64 {
 }
 
 func externalSeriesIdentity(realPath string) (seriesKey string, season, episode int) {
+	if isBonusOrSpecialMediaPath(realPath) {
+		return "", 0, 0
+	}
 	season, episode = ppeelist.ParseEpisode(stdpath.Base(realPath))
 	if season == 0 {
 		season = ppeelist.SeasonOf(stdpath.Base(stdpath.Dir(realPath)))
@@ -419,4 +422,22 @@ func observeAdminRelayForExternal(c *gin.Context, realPath string, fileSize int6
 	} else {
 		observeExternalSubtitle(c, userID, realPath)
 	}
+}
+
+func observeAdminRelayBytesForExternal(c *gin.Context, realPath string, bytesTransferred int64) {
+	if c == nil || c.Request == nil || c.Request.Method != http.MethodGet {
+		return
+	}
+	if c.GetHeader("Origin") != "" || isPrivateOrLockedRealPath(realPath) || !ppeelist.IsVideo(realPath) {
+		return
+	}
+	userID, _, ok := extWatch().ResolveLease(c.ClientIP(), realPath)
+	if !ok {
+		admin, err := op.GetAdmin()
+		if err != nil || admin == nil {
+			return
+		}
+		userID = admin.ID
+	}
+	extWatch().ObserveTransferredBytes(userID, c.ClientIP(), realPath, bytesTransferred)
 }

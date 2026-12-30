@@ -18,9 +18,10 @@ const (
 	extBurstMinFiles = 3
 	extDwellConfirm  = 45 * time.Second
 	extSubWindow     = 30 * time.Second
-	extProbeMaxBytes = 2 << 20
-	extProbeMinFile  = 8 << 20
-	extTailRatio     = 0.96
+	extProbeMaxBytes         = 2 << 20
+	extProbeMinFile          = 8 << 20
+	extConfirmedPayloadBytes = 16 << 20
+	extTailRatio             = 0.96
 	extMaxSessions   = 512
 )
 
@@ -607,6 +608,35 @@ func (t *ExtWatchTracker) ObserveSubtitle(userID uint, ip, realSubPath string) {
 			t.mu.Unlock()
 			return
 		}
+	}
+	gen := pend.gen
+	t.mu.Unlock()
+	t.confirmPending(sk, gen)
+}
+
+// ObserveTransferredBytes fast-confirms a pending video session once real
+// video payload bytes (for example via /ppeelist/relay/) reach 16 MiB.
+func (t *ExtWatchTracker) ObserveTransferredBytes(userID uint, ip, realPath string, bytesTransferred int64) {
+	if userID == 0 || bytesTransferred < extConfirmedPayloadBytes || !IsVideo(realPath) {
+		return
+	}
+	clean := stdpath.Clean("/" + strings.TrimLeft(realPath, "/"))
+	sk := extSessionKey{userID: userID, ip: strings.TrimSpace(ip)}
+	now := t.now()
+
+	t.mu.Lock()
+	if until, inBurst := t.burstUntil[sk]; inBurst && now.Before(until) {
+		t.mu.Unlock()
+		return
+	}
+	if t.isSuppressedLocked(userID, clean, now) {
+		t.mu.Unlock()
+		return
+	}
+	pend := t.pending[sk]
+	if pend == nil || pend.realPath != clean {
+		t.mu.Unlock()
+		return
 	}
 	gen := pend.gen
 	t.mu.Unlock()
