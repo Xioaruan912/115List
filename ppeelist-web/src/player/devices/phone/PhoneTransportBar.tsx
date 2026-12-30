@@ -99,7 +99,11 @@ export function PhoneTransportBar({
               </AnimatePresence>
             </IconButton>
             {space.next && (
-              <span className="transport-next" title={`下一集：${space.next.title}`}>
+              <span
+                className="transport-next"
+                title={`下一集：${space.next.title}${core.nextPrewarmState === "ready" ? "（已预热）" : ""}`}
+                onFocus={core.prewarmNextOnIntent}
+              >
                 <IconButton label="下一集" onClick={core.playNext}><SkipForwardIcon size={19} weight="fill" /></IconButton>
               </span>
             )}
@@ -241,6 +245,7 @@ export function PhoneTransportBar({
             source={core.source}
             cloudInfo={core.cloudInfo}
             abrHeight={core.abrHeight}
+            prepared={core.prepared}
             open={core.toolsMenu}
             mobileSheet={isPortraitSheet}
             showPipInSheet={core.pip && isPortraitSheet}
@@ -275,6 +280,10 @@ export function PhoneTransportBar({
             onToggleAutoSkipIntro={core.toggleAutoSkipIntro}
             canMarkSegment={core.canMarkSegment}
             onMarkSegment={kind => void core.markSegmentNow(kind)}
+            prewarmNext={core.prewarmNext}
+            nextPrewarmState={core.nextPrewarmState}
+            onTogglePrewarmNext={core.togglePrewarmNext}
+            onManualPrewarmNext={core.manualPrewarmNext}
           />
 
           {core.cast.available && (

@@ -233,11 +233,16 @@ func PpeelistVideo(c *gin.Context) {
 	videoTickets.Unlock()
 	if req.Prewarm && req.Quality != "origin" {
 		ns := hlsSegmentNamespace(hlsObjectRevision(storage.GetStorage().ID, real, obj), ticket)
-		go prewarmCloudVideo(ns, cloud, obj, qualities, req.Quality, 1, nil)
+		go prewarmCloudVideo(ns, cloud, obj, qualities, req.Quality, 2, nil)
+	}
+	if req.Prewarm {
+		if subProvider, ok := storage.(ppeelist.CloudSubtitles); ok {
+			go warmTicketCloudSubs(ticket, subProvider, obj)
+		}
 	}
 	var replyPreview gin.H
 	sbStore := ppeelist.VideoStoryboards(flags.DataDir)
-	if req.Lazy && !req.Prewarm {
+	if req.Lazy || req.Prewarm {
 		// Only read an existing preview. Clients request generation after buffering.
 		if cached, ok := sbStore.Get(sbKey); ok && !cached.Partial {
 			replyPreview = buildStoryboardPayload(ticket, cached, false)
@@ -554,6 +559,26 @@ func pickPrewarmQuality(qualities []ppeelist.CloudQuality, preferred string) (pp
 		}
 	}
 	return pick, true
+}
+
+func warmTicketCloudSubs(ticketID string, provider ppeelist.CloudSubtitles, obj model.Obj) {
+	if ticketID == "" || provider == nil || obj == nil {
+		return
+	}
+	if _, ok := lookupTicket(ticketID); !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	subs, err := provider.CloudSubtitles(ctx, obj)
+	if err != nil || len(subs) == 0 {
+		return
+	}
+	videoTickets.Lock()
+	if entry, ok := videoTickets.m[ticketID]; ok && !time.Now().After(entry.expires) && entry.cloudSubs == nil {
+		entry.cloudSubs = subs
+	}
+	videoTickets.Unlock()
 }
 
 func prewarmCloudVideo(

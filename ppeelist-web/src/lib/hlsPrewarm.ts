@@ -89,6 +89,34 @@ export function resolveCloudStream(
   };
 }
 
+export interface M3u8TimedSegment {
+  uri: string;
+  start: number;
+  duration: number;
+}
+
+export function parseM3u8TimedSegments(m3u8Text: string): M3u8TimedSegment[] {
+  if (!m3u8Text) return [];
+  const out: M3u8TimedSegment[] = [];
+  let cursor = 0;
+  let pendingDur = 0;
+  for (const raw of m3u8Text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith("#EXTINF:")) {
+      const durStr = line.slice("#EXTINF:".length).split(",", 1)[0].trim();
+      const dur = Number.parseFloat(durStr);
+      pendingDur = Number.isFinite(dur) && dur > 0 ? dur : 0;
+      continue;
+    }
+    if (line.startsWith("#")) continue;
+    out.push({ uri: line, start: cursor, duration: pendingDur });
+    cursor += pendingDur;
+    pendingDur = 0;
+  }
+  return out;
+}
+
 export function parseM3u8Segments(m3u8Text: string, maxSegs: number): string[] {
   if (!m3u8Text || maxSegs <= 0) return [];
   const out: string[] = [];
@@ -101,11 +129,48 @@ export function parseM3u8Segments(m3u8Text: string, maxSegs: number): string[] {
   return out;
 }
 
+/**
+ * Picks the startup segment (0.ts) plus, when targetStartSec > 5 (resume position or
+ * cold-open intro end), the segment covering targetStartSec and the next segment.
+ * Deduplicates and caps total segments at 3.
+ */
+export function pickStartupAndTargetSegments(
+  m3u8Text: string,
+  maxSegs: number,
+  targetStartSec = 0,
+): string[] {
+  if (!m3u8Text || maxSegs <= 0) return [];
+  const timed = parseM3u8TimedSegments(m3u8Text);
+  const totalDur = timed.reduce((acc, s) => acc + s.duration, 0);
+  if (targetStartSec <= 5 || timed.length === 0 || totalDur <= 0) {
+    return parseM3u8Segments(m3u8Text, maxSegs);
+  }
+  const picked: string[] = [];
+  const pushUnique = (uri: string | undefined) => {
+    if (!uri || picked.includes(uri) || picked.length >= 3) return;
+    picked.push(uri);
+  };
+  pushUnique(timed[0].uri);
+  let targetIdx = timed.findIndex(s => s.start + s.duration > targetStartSec);
+  if (targetIdx < 0) targetIdx = timed.length - 1;
+  pushUnique(timed[targetIdx].uri);
+  if (maxSegs >= 2 && targetIdx + 1 < timed.length) {
+    pushUnique(timed[targetIdx + 1].uri);
+  }
+  return picked;
+}
+
 const prefetchedKeys = new Set<string>();
+const prefetchedSegUrls = new Set<string>();
+
+export function clearPrefetchedHlsKeys(): void {
+  prefetchedKeys.clear();
+  prefetchedSegUrls.clear();
+}
 
 /**
  * Warms the browser HTTP memory cache with the target clip's HLS playlist(s) and
- * startup .ts segment bytes so switching to the next clip starts at 0ms stall.
+ * startup/target .ts segment bytes so switching to the next clip starts with minimal stall.
  */
 export async function prefetchHlsSegments(
   ticket?: string,
@@ -113,11 +178,13 @@ export async function prefetchHlsSegments(
   qualityPref = "",
   maxSegs = 2,
   signal?: AbortSignal,
+  targetStartSec = 0,
 ): Promise<boolean> {
   const stream = resolveCloudStream(ticket, qualities, qualityPref);
   if (!stream.seedQuality || !ticket) return false;
 
-  const cacheKey = `${ticket}:${stream.seedQuality.id}:${maxSegs}`;
+  const targetBucket = targetStartSec > 5 ? Math.floor(targetStartSec / 5) : 0;
+  const cacheKey = `${ticket}:${stream.seedQuality.id}:${maxSegs}:${targetBucket}`;
   if (prefetchedKeys.has(cacheKey)) return true;
 
   try {
@@ -128,13 +195,16 @@ export async function prefetchHlsSegments(
     const plRes = await fetch(`${variantBase}index.m3u8`, { credentials: "same-origin", signal });
     if (!plRes.ok) return false;
     const text = await plRes.text();
-    const segs = parseM3u8Segments(text, maxSegs);
+    const segs = pickStartupAndTargetSegments(text, maxSegs, targetStartSec);
     for (const seg of segs) {
       if (signal?.aborted) return false;
       const segUrl = seg.startsWith("http") || seg.startsWith("/") ? seg : `${variantBase}${seg}`;
+      if (prefetchedSegUrls.has(segUrl)) continue;
       const segRes = await fetch(segUrl, { credentials: "same-origin", signal });
       if (!segRes.ok) return false;
       await segRes.arrayBuffer();
+      if (prefetchedSegUrls.size > 300) prefetchedSegUrls.clear();
+      prefetchedSegUrls.add(segUrl);
     }
     if (prefetchedKeys.size > 150) prefetchedKeys.clear();
     prefetchedKeys.add(cacheKey);

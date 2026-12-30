@@ -15,6 +15,7 @@ export const FIT_KEY = "ppeelist:fit";
 export const SKIP_INTRO_KEY = "ppeelist:skip-intro";
 export const SKIP_OUTRO_KEY = "ppeelist:skip-outro";
 export const AUTO_SKIP_INTRO_KEY = "ppeelist:auto-skip-intro";
+export const PREWARM_NEXT_KEY = "ppeelist:prewarm-next";
 export const SUB_DELAY_KEY = "ppeelist:sub-delay";
 export const SUB_STYLE_KEY = "ppeelist:sub-style";
 export const EXT_PLAYER_KEY = "ppeelist:ext-player";
@@ -423,4 +424,19 @@ export function saveDanmakuDelay(path: string, seconds: number): number {
     localStorage.setItem(DANMAKU_DELAY_KEY, JSON.stringify(map));
   } catch { /* ignore */ }
   return clamped;
+}
+
+export function loadPrewarmNext(): boolean {
+  try {
+    return localStorage.getItem(PREWARM_NEXT_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function savePrewarmNext(on: boolean): boolean {
+  try {
+    localStorage.setItem(PREWARM_NEXT_KEY, on ? "1" : "0");
+  } catch { /* ignore */ }
+  return on;
 }

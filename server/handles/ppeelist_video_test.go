@@ -196,3 +196,104 @@ func TestHLSServesBytesFromTicketObjectNotPriorPath(t *testing.T) {
 	serve("", "no-hash-C")
 	serve("", "no-hash-D")
 }
+
+type fakePrewarmCloud struct {
+	payloads [][]byte
+	fetches  atomic.Int32
+}
+
+func (f *fakePrewarmCloud) CloudQualities(context.Context, any) ([]ppeelist.CloudQuality, error) {
+	return nil, nil
+}
+func (f *fakePrewarmCloud) CloudPlaylist(context.Context, any, string) (*ppeelist.CloudPlaylist, error) {
+	segs := make([]ppeelist.CloudSegment, len(f.payloads))
+	for i := range f.payloads {
+		segs[i] = ppeelist.CloudSegment{Duration: 6, URL: "synthetic/" + string(rune('0'+i))}
+	}
+	return &ppeelist.CloudPlaylist{Segments: segs}, nil
+}
+func (f *fakePrewarmCloud) CloudForget(any, string) {}
+func (f *fakePrewarmCloud) CloudSegmentGet(_ context.Context, rawURL string, _ string) (*http.Response, error) {
+	f.fetches.Add(1)
+	idx := 0
+	if strings.HasSuffix(rawURL, "1") && len(f.payloads) > 1 {
+		idx = 1
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(bytes.NewReader(f.payloads[idx])),
+	}, nil
+}
+
+type fakeCloudSubsProvider struct {
+	subs  []ppeelist.CloudSubtitle
+	calls atomic.Int32
+}
+
+func (p *fakeCloudSubsProvider) CloudSubtitles(context.Context, any) ([]ppeelist.CloudSubtitle, error) {
+	p.calls.Add(1)
+	return p.subs, nil
+}
+func (p *fakeCloudSubsProvider) CloudSubtitleBytes(context.Context, string) ([]byte, error) {
+	return nil, nil
+}
+
+func TestPrewarmCloudVideoTwoSegmentsAndSizeGuard(t *testing.T) {
+	quals := []ppeelist.CloudQuality{{ID: "UD", Name: "1080P", Width: 1920, Height: 1080}}
+
+	normal := &fakePrewarmCloud{payloads: [][]byte{bytes.Repeat([]byte("a"), 1024), bytes.Repeat([]byte("b"), 1024)}}
+	ns1 := "test-prewarm-normal-" + t.Name()
+	prewarmCloudVideo(ns1, normal, nil, quals, "auto", 2, nil)
+	if _, ok := hotSegCache.get(segCacheKey(ns1, "UD", 0)); !ok {
+		t.Fatal("expected segment 0 cached")
+	}
+	if _, ok := hotSegCache.get(segCacheKey(ns1, "UD", 1)); !ok {
+		t.Fatal("expected segment 1 cached for normal bitrate")
+	}
+	if got := normal.fetches.Load(); got != 2 {
+		t.Fatalf("expected 2 fetches, got %d", got)
+	}
+
+	large := &fakePrewarmCloud{payloads: [][]byte{bytes.Repeat([]byte("x"), 3600<<10), bytes.Repeat([]byte("y"), 1024)}}
+	ns2 := "test-prewarm-large-" + t.Name()
+	prewarmCloudVideo(ns2, large, nil, quals, "auto", 2, nil)
+	if _, ok := hotSegCache.get(segCacheKey(ns2, "UD", 0)); !ok {
+		t.Fatal("expected segment 0 cached even when large")
+	}
+	if _, ok := hotSegCache.get(segCacheKey(ns2, "UD", 1)); ok {
+		t.Fatal("expected segment 1 skipped when segment 0 exceeds 3500 KiB")
+	}
+	if got := large.fetches.Load(); got != 1 {
+		t.Fatalf("expected 1 fetch when segment 0 is oversized, got %d", got)
+	}
+}
+
+func TestWarmTicketCloudSubs(t *testing.T) {
+	provider := &fakeCloudSubsProvider{
+		subs: []ppeelist.CloudSubtitle{{ID: "s1", Title: "中文", Format: "srt", URL: "https://example/sub.srt"}},
+	}
+	obj := &model.Object{ID: "obj1", Name: "S01E02.mkv", Size: 100}
+
+	warmTicketCloudSubs("missing-ticket", provider, obj)
+	if provider.calls.Load() != 0 {
+		t.Fatalf("expected missing ticket to skip provider lookup, got %d", provider.calls.Load())
+	}
+
+	tk := issueTicket("/115/S01E02.mkv")
+	warmTicketCloudSubs(tk, provider, obj)
+	videoTickets.Lock()
+	got := videoTickets.m[tk].cloudSubs
+	videoTickets.Unlock()
+	if len(got) != 1 || got[0].ID != "s1" {
+		t.Fatalf("expected warmed cloud subs on ticket, got %+v", got)
+	}
+
+	expiredTk := issueTicket("/115/S01E03.mkv")
+	videoTickets.Lock()
+	videoTickets.m[expiredTk].expires = time.Now().Add(-time.Second)
+	videoTickets.Unlock()
+	warmTicketCloudSubs(expiredTk, provider, obj)
+	if provider.calls.Load() != 1 {
+		t.Fatalf("expected expired ticket to skip provider lookup, got %d", provider.calls.Load())
+	}
+}

@@ -558,4 +558,200 @@ describe("PC player features (Tiers 1-3)", () => {
       window.removeEventListener("keydown", parentEscape);
     }
   });
+
+  it("prewarms next episode on intent, displays ready badges, yields on stall, and respects toggle", async () => {
+    localStorage.removeItem("ppeelist:prewarm-next");
+    let abortCount = 0;
+    let resolvePending!: (ok: boolean) => void;
+    const prewarm = vi.fn((signal?: AbortSignal) => {
+      signal?.addEventListener("abort", () => { abortCount += 1; }, { once: true });
+      return new Promise<boolean>(resolve => { resolvePending = resolve; });
+    });
+
+    const { rerender } = render(
+      <VideoPlayer
+        path="/115/Show/S01E01.mp4"
+        src="/115/Show/S01E01.mp4"
+        fallback="/115/Show/S01E01.mp4"
+        thumb=""
+        playlist={{
+          items: [
+            { name: "S01E01.mp4", title: "第 1 集", size: 100 },
+            { name: "S01E02.mp4", title: "第 2 集", size: 100 },
+          ],
+          current: "S01E01.mp4",
+          onSelect: vi.fn(),
+        }}
+        next={{
+          key: "/115/Show/S01E02.mp4",
+          fileName: "S01E02.mp4",
+          title: "第 2 集",
+          play: vi.fn(),
+          prewarm,
+        }}
+        onDownload={vi.fn()}
+        onCopy={vi.fn()}
+      />,
+    );
+
+    const video = document.querySelector("video")!;
+    Object.defineProperty(video, "duration", { value: 600, configurable: true });
+    Object.defineProperty(video, "videoWidth", { value: 1280, configurable: true });
+    Object.defineProperty(video, "videoHeight", { value: 720, configurable: true });
+    fireEvent.loadedMetadata(video);
+    fireEvent.play(video);
+    fireEvent.playing(video);
+
+    // Trigger prewarm by hovering the Next button
+    const nextBtn = screen.getByRole("button", { name: "下一集" });
+    fireEvent.mouseEnter(nextBtn.parentElement!);
+    expect(prewarm).toHaveBeenCalledTimes(1);
+
+    // Mid-playback stall aborts in-flight prewarm to yield bandwidth
+    fireEvent.waiting(video);
+    await waitFor(() => expect(abortCount).toBe(1));
+
+    // Resume playback, open Tools menu and click manual prewarm
+    fireEvent.playing(video);
+    fireEvent.click(screen.getByRole("button", { name: "画面与播放选项" }));
+    const manualBtn = await screen.findByRole("button", { name: "立即预热" });
+    fireEvent.click(manualBtn);
+    expect(prewarm).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText("正在预热…")).toBeTruthy();
+
+    resolvePending(true);
+    expect(await screen.findByText("下一集已就绪")).toBeTruthy();
+
+    // Open EpisodeDrawer -> next episode row shows 已预热 badge
+    fireEvent.click(screen.getByRole("button", { name: "选集" }));
+    expect(await screen.findByText("已预热")).toBeTruthy();
+
+    // End episode -> NextUp countdown card shows 已预热 pill
+    fireEvent.ended(video);
+    await waitFor(() => expect(screen.getByText(/秒后播放下一集/)).toBeTruthy());
+    expect(screen.getAllByText("已预热").length).toBeGreaterThanOrEqual(1);
+
+    // Disable prewarm toggle in Tools menu -> persists pref and suppresses future triggers
+    fireEvent.click(screen.getByRole("button", { name: "画面与播放选项" }));
+    const sw = await screen.findByRole("switch", { name: "提前预热下一集" });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(sw);
+    expect(localStorage.getItem("ppeelist:prewarm-next")).toBe("0");
+
+    // Re-render with new next episode while disabled -> prewarm is NOT invoked
+    const nextPrewarm = vi.fn().mockResolvedValue(true);
+    rerender(
+      <VideoPlayer
+        path="/115/Show/S01E01.mp4"
+        src="/115/Show/S01E01.mp4"
+        fallback="/115/Show/S01E01.mp4"
+        thumb=""
+        next={{
+          key: "/115/Show/S01E03.mp4",
+          fileName: "S01E03.mp4",
+          title: "第 3 集",
+          play: vi.fn(),
+          prewarm: nextPrewarm,
+        }}
+        onDownload={vi.fn()}
+        onCopy={vi.fn()}
+      />,
+    );
+    fireEvent.mouseEnter(screen.getByRole("button", { name: "下一集" }).parentElement!);
+    expect(nextPrewarm).not.toHaveBeenCalled();
+  });
+
+  it("suppresses automatic background prewarm while sleepMode is episode and resumes when cleared", async () => {
+    localStorage.clear();
+    const prewarm = vi.fn().mockResolvedValue(true);
+    render(
+      <VideoPlayer
+        path="/115/Show/S01E01-sleep-test.mp4"
+        src="/115/Show/S01E01-sleep-test.mp4"
+        fallback="/115/Show/S01E01-sleep-test.mp4"
+        thumb=""
+        next={{
+          key: "/115/Show/S01E02-sleep-test.mp4",
+          fileName: "S01E02-sleep-test.mp4",
+          title: "第 2 集",
+          play: vi.fn(),
+          prewarm,
+        }}
+        onDownload={vi.fn()}
+        onCopy={vi.fn()}
+      />,
+    );
+
+    const video = document.querySelector("video")!;
+    Object.defineProperty(video, "duration", { value: 600, configurable: true });
+    Object.defineProperty(video, "currentTime", { value: 520, writable: true, configurable: true });
+    Object.defineProperty(video, "buffered", {
+      value: { length: 1, start: () => 500, end: () => 560 },
+      configurable: true,
+    });
+    Object.defineProperty(video, "videoWidth", { value: 1280, configurable: true });
+    Object.defineProperty(video, "videoHeight", { value: 720, configurable: true });
+
+    // Enable 定时停止: 本集 before entering the auto-prewarm progress window
+    fireEvent.click(screen.getByRole("button", { name: "画面与播放选项" }));
+    fireEvent.click(await screen.findByRole("button", { name: "本集" }));
+    fireEvent.click(screen.getByRole("button", { name: "画面与播放选项" }));
+
+    fireEvent.loadedMetadata(video);
+    video.currentTime = 520;
+    fireEvent.play(video);
+    fireEvent.playing(video);
+    fireEvent.timeUpdate(video);
+    expect(prewarm).not.toHaveBeenCalled();
+
+    // Turning off sleep timer (first 关 button in 定时停止) resumes automatic prewarm immediately
+    fireEvent.click(screen.getByRole("button", { name: "画面与播放选项" }));
+    const offButtons = await screen.findAllByRole("button", { name: "关" });
+    fireEvent.click(offButtons[0]);
+    await waitFor(() => expect(prewarm).toHaveBeenCalledTimes(1));
+  });
+
+  it("hydrates prewarmed cloud ticket synchronously and shows 预加载接力 in diagnostics", async () => {
+    const { clearEpisodePrewarmCache, prewarmNextEpisode } = await import("../lib/episodePrewarm");
+    const fsApi = await import("../api/fs");
+    const spy = vi.spyOn(fsApi, "cloudVideo").mockResolvedValue({
+      ticket: "tk-prewarmed-sync",
+      qualities: [{ id: "UD", name: "1080P", width: 1920, height: 1080, bandwidth: 4_000_000 }],
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("#EXTM3U\n#EXTINF:6.0,\n0.ts\n#EXT-X-ENDLIST\n", { status: 200 }),
+    );
+    clearEpisodePrewarmCache();
+    try {
+      await prewarmNextEpisode({
+        path: "/115/Show/S01E02.mp4",
+        cloudCapable: true,
+        qualityPref: "1080P",
+        force: true,
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      const cloudFn = vi.fn().mockRejectedValue(new Error("should not call network"));
+      render(
+        <VideoPlayer
+          path="/115/Show/S01E02.mp4"
+          src="/115/Show/S01E02.mp4"
+          fallback="/115/Show/S01E02.mp4"
+          thumb=""
+          cloud={cloudFn}
+          onDownload={vi.fn()}
+          onCopy={vi.fn()}
+        />,
+      );
+
+      expect(cloudFn).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "画面与播放选项" }));
+      fireEvent.click(await screen.findByRole("button", { name: /播放诊断/ }));
+      expect(await screen.findByText("预加载接力")).toBeTruthy();
+    } finally {
+      clearEpisodePrewarmCache();
+      spy.mockRestore();
+      fetchSpy.mockRestore();
+    }
+  });
 });

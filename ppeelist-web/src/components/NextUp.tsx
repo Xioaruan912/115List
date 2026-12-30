@@ -4,11 +4,15 @@ import { useEffect, useState } from "react";
 import { spring } from "../lib/motion";
 
 export interface NextEpisode {
+  /** Stable identifier for the upcoming item (usually full path) used to deduplicate prewarms. */
+  key?: string;
+  /** File name within the current folder so EpisodeDrawer can highlight the prewarmed row. */
+  fileName?: string;
   /** What the card says: the episode's title or file name. */
   title: string;
   thumb?: string;
   play: () => void;
-  prewarm?: (signal?:AbortSignal) => void;
+  prewarm?: (signal?: AbortSignal, qualityPref?: string) => Promise<boolean | void> | void;
 }
 
 const COUNTDOWN = 8;
@@ -17,7 +21,7 @@ const COUNTDOWN = 8;
  * When an episode ends: the next one, playing by itself after a short count
  * unless the person cancels. The ring drains with the seconds left.
  */
-export function NextUp({ next, onPlay, onCancel }: { next: NextEpisode; onPlay: () => void; onCancel: () => void }) {
+export function NextUp({ next, prewarmed = false, onPlay, onCancel }: { next: NextEpisode; prewarmed?: boolean; onPlay: () => void; onCancel: () => void }) {
   const [left, setLeft] = useState(COUNTDOWN);
   useEffect(() => {
     if (left <= 0) { onPlay(); return; }
@@ -36,7 +40,12 @@ export function NextUp({ next, onPlay, onCancel }: { next: NextEpisode; onPlay: 
           {next.thumb && <img src={next.thumb} alt="" referrerPolicy="no-referrer" className="size-full object-cover" />}
         </div>
         <div className="min-w-0 flex-1">
-          <p className="text-[11.5px] text-white/55 tabular">{left} 秒后播放下一集</p>
+          <div className="flex items-center gap-1.5">
+            <p className="whitespace-nowrap text-[11.5px] text-white/55 tabular">{left} 秒后播放下一集</p>
+            {prewarmed && (
+              <span className="shrink-0 whitespace-nowrap rounded-full bg-accent/18 px-1.5 py-px text-[10px] font-medium text-accent">已预热</span>
+            )}
+          </div>
           <p className="mt-0.5 line-clamp-2 text-[13.5px] font-medium leading-snug" title={next.title}>{next.title}</p>
         </div>
         <button className="-m-1 grid size-8 shrink-0 place-items-center rounded-full text-white/60 hover:bg-white/12 hover:text-white" aria-label="不播下一集" onClick={onCancel}>

@@ -291,6 +291,7 @@ export function TopToastPills({
   onRestartFromBeginning,
   showNextUp,
   next,
+  nextPrewarmed = false,
   onPlayNext,
   onCancelNextUp,
 }: {
@@ -300,6 +301,7 @@ export function TopToastPills({
   onRestartFromBeginning: () => void;
   showNextUp: boolean;
   next?: NextEpisode;
+  nextPrewarmed?: boolean;
   onPlayNext: () => void;
   onCancelNextUp: () => void;
 }) {
@@ -323,7 +325,7 @@ export function TopToastPills({
         )}
       </AnimatePresence>
       <AnimatePresence>
-        {showNextUp && next && <NextUp key="next" next={next} onPlay={onPlayNext} onCancel={onCancelNextUp} />}
+        {showNextUp && next && <NextUp key="next" next={next} prewarmed={nextPrewarmed} onPlay={onPlayNext} onCancel={onCancelNextUp} />}
       </AnimatePresence>
     </>
   );
@@ -490,11 +492,15 @@ export function EpisodeDrawer({
   open,
   playlist,
   path,
+  nextFileName,
+  nextPrewarmState = "idle",
   onClose,
 }: {
   open: boolean;
   playlist?: { items: Array<{ name: string; title: string; size: number }>; current: string; onSelect: (name: string) => void };
   path: string;
+  nextFileName?: string;
+  nextPrewarmState?: "idle" | "warming" | "ready";
   onClose: () => void;
 }) {
   return (
@@ -541,6 +547,12 @@ export function EpisodeDrawer({
                       </span>
                     )}
                   </span>
+                  {nextFileName === ep.name && nextPrewarmState === "ready" && (
+                    <span className="shrink-0 whitespace-nowrap rounded-full bg-accent/18 px-1.5 py-0.5 text-[10px] font-medium text-accent">已预热</span>
+                  )}
+                  {nextFileName === ep.name && nextPrewarmState === "warming" && (
+                    <span className="shrink-0 whitespace-nowrap rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] text-white/65">预热中</span>
+                  )}
                 </button>
               );
             })}

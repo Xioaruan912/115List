@@ -279,6 +279,7 @@ export function PcPlayerWorkspace({
         onRestartFromBeginning={() => { core.seekTo(0); core.setResumed(0); }}
         showNextUp={core.ended && !core.hidden && !core.queueOpen && !!space.next && core.phase === "ready" && !hidePills}
         next={space.next}
+        nextPrewarmed={core.nextPrewarmState === "ready"}
         onPlayNext={core.playNext}
         onCancelNextUp={() => core.setEnded(false)}
       />
@@ -336,6 +337,8 @@ export function PcPlayerWorkspace({
         open={core.episodeDrawerOpen}
         playlist={props.playlist}
         path={props.path}
+        nextFileName={space.next?.fileName}
+        nextPrewarmState={core.nextPrewarmState}
         onClose={() => core.setEpisodeDrawerOpen(false)}
       />
 

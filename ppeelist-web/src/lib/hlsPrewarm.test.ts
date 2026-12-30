@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CloudQuality } from "../api/fs";
-import { parseM3u8Segments, resolveCloudStream } from "./hlsPrewarm";
+import { parseM3u8Segments, parseM3u8TimedSegments, pickStartupAndTargetSegments, resolveCloudStream } from "./hlsPrewarm";
 import { computeReleaseVelocity, projectMomentum, rubberband } from "./motion";
 
 const SAMPLE_QUALS: CloudQuality[] = [
@@ -29,6 +29,38 @@ describe("hlsPrewarm & Apple fluid physics", () => {
     expect(parseM3u8Segments(m3u8, 2)).toEqual(["0.ts", "1.ts"]);
     expect(parseM3u8Segments(m3u8, 1)).toEqual(["0.ts"]);
     expect(parseM3u8Segments("", 2)).toEqual([]);
+  });
+
+  it("parses timed segments and picks startup plus target/resume segments", () => {
+    const m3u8 = [
+      "#EXTM3U",
+      "#EXT-X-VERSION:3",
+      "#EXTINF:30.0,",
+      "0.ts",
+      "#EXTINF:30.0,",
+      "1.ts",
+      "#EXTINF:30.0,",
+      "2.ts",
+      "#EXTINF:30.0,",
+      "3.ts",
+      "#EXTINF:30.0,",
+      "4.ts",
+      "#EXT-X-ENDLIST",
+    ].join("\n");
+    const timed = parseM3u8TimedSegments(m3u8);
+    expect(timed).toHaveLength(5);
+    expect(timed[3]).toEqual({ uri: "3.ts", start: 90, duration: 30 });
+
+    // t=0 keeps normal startup segments
+    expect(pickStartupAndTargetSegments(m3u8, 2, 0)).toEqual(["0.ts", "1.ts"]);
+    // Cold-open intro ending at 90s grabs 0.ts plus 3.ts & 4.ts
+    expect(pickStartupAndTargetSegments(m3u8, 2, 90)).toEqual(["0.ts", "3.ts", "4.ts"]);
+    // Resume past total duration clamps to last segment and deduplicates
+    expect(pickStartupAndTargetSegments(m3u8, 2, 999)).toEqual(["0.ts", "4.ts"]);
+    // maxSegs=1 fetches only startup + target segment
+    expect(pickStartupAndTargetSegments(m3u8, 1, 90)).toEqual(["0.ts", "3.ts"]);
+    // Target inside first segment deduplicates cleanly
+    expect(pickStartupAndTargetSegments(m3u8, 2, 10)).toEqual(["0.ts", "1.ts"]);
   });
 
   it("computes Apple momentum projection, rubberband resistance, and release velocity", () => {

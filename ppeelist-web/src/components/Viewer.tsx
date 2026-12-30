@@ -8,7 +8,7 @@ import { animate, AnimatePresence, motion, useIsPresent, useMotionValue, useTran
 import { lazy, Suspense, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { isAdultPath } from "../api/adult";
-import { cloudVideo } from "../api/fs";
+import { loadOrPrewarmCloudVideo, prewarmNextEpisode } from "../lib/episodePrewarm";
 import { hasExplicitPassword, passwordFor, useDir } from "../hooks/useDir";
 import { useLibraryScope } from "../hooks/useLibraryScope";
 import { touchFormFactor, useIsCoarsePointer, useIsMobile } from "../hooks/useMedia";
@@ -38,6 +38,7 @@ import { ArchiveView } from "./ArchiveView";
 import { KindIcon } from "./KindIcon";
 import { externalPlayers, VideoPlayer } from "./VideoPlayer";
 import { Menu } from "./Menu";
+import type { NextEpisode } from "./NextUp";
 import { ErrorState } from "./ErrorState";
 
 const Markdown = lazy(() => import("./Markdown"));
@@ -449,8 +450,8 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
   const candidatePath = obj ? join(dir, obj.name) : dir;
   const dirPassword = passwordFor(dir);
   const loadCloudVideo = useCallback(
-    (signal?: AbortSignal) => cloudVideo(candidatePath, dirPassword, undefined, undefined, signal),
-    [candidatePath, dirPassword],
+    (signal?: AbortSignal) => loadOrPrewarmCloudVideo({ path: candidatePath, password: dirPassword, privateSpace: privateSession, signal }),
+    [candidatePath, dirPassword, privateSession],
   );
   const isSensitiveMedia = privateSession || isAdultPath(candidatePath) || hasExplicitPassword(dir) || Boolean(dirPassword);
   const curSeasonNum = kind === "video" && !isSensitiveMedia && !nextVideo ? parseSeasonFolderNumber(basename(dir)) : 0;
@@ -687,6 +688,89 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
     animate(y, 0, spring.snappy);
   };
 
+  // 115 keeps its own transcodes; when provider is missing/unknown (e.g. cached list), still probe /api/ppeelist/video
+  // which immediately returns empty qualities for non-115 storages.
+  const cloudCapable = !list.data?.provider || list.data.provider === "unknown" || /115/.test(list.data.provider);
+  const nextEpisode = useMemo<NextEpisode | undefined>(() => {
+    const buildSidecarHints = (targetDir: string, targetObj: Obj, folderItems: Obj[], subFolderName?: string, subFolderItems?: Obj[]) => {
+      const byName = new Map<string, Obj>(folderItems.map(item => [item.name, item]));
+      if (subFolderName && subFolderItems) {
+        for (const item of subFolderItems) byName.set(`${subFolderName}/${item.name}`, item);
+      }
+      const dirTracks = subtitlesFor(targetObj.name, folderItems);
+      let subTracks = subFolderName && subFolderItems?.length ? subtitlesFor(targetObj.name, subFolderItems) : [];
+      if (subFolderName && subFolderItems?.length && !subTracks.length && folderItems.filter(item => kindOf(item) === "video").length === 1) {
+        subTracks = subtitlesFor(targetObj.name, [...subFolderItems, targetObj]);
+      }
+      const merged = [...dirTracks, ...subTracks.map(t => ({ ...t, name: `${subFolderName!}/${t.name}` }))];
+      const sidecarSubUrls = merged.slice(0, 1).map(t => {
+        const item = byName.get(t.name);
+        const base = proxyUrl(join(targetDir, t.name), item ?? { sign: "" });
+        const ver = item && (item.modified || item.size) ? `${item.size ?? 0}-${item.modified ?? ""}` : "";
+        return ver ? `${base}${base.includes("?") ? "&" : "?"}v=${encodeURIComponent(ver)}` : base;
+      });
+      const stem = targetObj.name.replace(/\.[^.]+$/, "").toLowerCase();
+      const xmlObj = folderItems.find(item => {
+        if (item.is_dir || !/\.xml$/i.test(item.name)) return false;
+        const itemStem = item.name.replace(/\.xml$/i, "").replace(/\.danmaku$/i, "").toLowerCase();
+        return itemStem === stem || itemStem.startsWith(stem + ".");
+      });
+      return { sidecarSubUrls, sidecarXmlUrl: xmlObj ? proxyUrl(join(targetDir, xmlObj.name), xmlObj) : undefined };
+    };
+    if (nextVideo) {
+      const nextPath = join(dir, nextVideo.name);
+      const nextPw = passwordFor(dir);
+      const hints = buildSidecarHints(dir, nextVideo, allFiles, subFolder?.name, (subDirList.data?.content ?? []).filter(item => !item.is_dir));
+      return {
+        key: nextPath,
+        fileName: nextVideo.name,
+        title: nextVideo.name.replace(/\.[^.]+$/, ""),
+        thumb: nextVideo.thumb,
+        play: () => { resetZoom(); setDirection(1); setCurrent(files.indexOf(nextVideo)); },
+        prewarm: (signal?: AbortSignal, qualityPref?: string) => prewarmNextEpisode({
+          path: nextPath,
+          password: nextPw,
+          qualityPref,
+          thumb: nextVideo.thumb,
+          cloudCapable,
+          privateSpace: privateSession,
+          sensitive: isSensitiveMedia || Boolean(nextPw),
+          ...hints,
+          signal,
+        }),
+      };
+    }
+    if (nextSeasonFirstVideo && nextSeasonDir) {
+      const nextPath = join(nextSeasonDir, nextSeasonFirstVideo.name);
+      const nextPw = passwordFor(nextSeasonDir);
+      const seasonItems = (nextSeasonList.data?.content ?? []).filter(item => !item.is_dir);
+      const hints = buildSidecarHints(nextSeasonDir, nextSeasonFirstVideo, seasonItems);
+      return {
+        key: nextPath,
+        fileName: nextSeasonFirstVideo.name,
+        title: `第 ${curSeasonNum + 1} 季 · ${nextSeasonFirstVideo.name.replace(/\.[^.]+$/, "")}`,
+        thumb: nextSeasonFirstVideo.thumb,
+        play: () => { useUi.getState().openViewer(nextSeasonDir, nextSeasonFirstVideo.name, null); },
+        prewarm: (signal?: AbortSignal, qualityPref?: string) => prewarmNextEpisode({
+          path: nextPath,
+          password: nextPw,
+          qualityPref,
+          thumb: nextSeasonFirstVideo.thumb,
+          cloudCapable,
+          privateSpace: privateSession,
+          sensitive: isSensitiveMedia || Boolean(nextPw),
+          ...hints,
+          signal,
+        }),
+      };
+    }
+    return undefined;
+  }, [
+    nextVideo, dir, allFiles, subFolder, subDirList.data, cloudCapable,
+    privateSession, isSensitiveMedia, files, resetZoom, setCurrent,
+    nextSeasonFirstVideo, nextSeasonDir, nextSeasonList.data, curSeasonNum,
+  ]);
+
   if (!obj) {
     if (list.isError) return (
       <motion.div ref={layer} role="dialog" aria-modal="true" aria-label="文件预览" tabIndex={-1}
@@ -722,9 +806,6 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
     if (Number.isFinite(value) && value > 0 && Math.abs((aspects[obj.name] ?? 0) - value) > 0.01) setAspects(state => ({ ...state, [obj.name]: value }));
   };
   const draggable = !zoomed && kind !== "video" && kind !== "audio";
-  // 115 keeps its own transcodes; when provider is missing/unknown (e.g. cached list), still probe /api/ppeelist/video
-  // which immediately returns empty qualities for non-115 storages.
-  const cloudCapable = !list.data?.provider || list.data.provider === "unknown" || /115/.test(list.data.provider);
   const darkStage = media;
   const showHeader = (kind === "video" ? controlsShown : chrome) && !closing && !landscapeFull && !playerLocked && !osFullscreen;
   // Chrome over a dark stage is white; over the light scrim (documents) it follows the theme.
@@ -849,11 +930,7 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
                 return res.name;
               } : undefined}
               meta={{ title: obj.name.replace(/\.[^.]+$/, ""), artist: dir.split("/").pop() || undefined, artwork: obj.thumb || undefined }}
-              next={nextVideo
-                ? { title: nextVideo.name.replace(/\.[^.]+$/, ""), thumb: nextVideo.thumb, play: () => { resetZoom(); setDirection(1); setCurrent(files.indexOf(nextVideo)); }, prewarm: cloudCapable ? signal => { void cloudVideo(join(dir, nextVideo.name), passwordFor(dir), true,undefined,signal).catch(()=>undefined); } : undefined }
-                : nextSeasonFirstVideo && nextSeasonDir
-                  ? { title: `第 ${curSeasonNum + 1} 季 · ${nextSeasonFirstVideo.name.replace(/\.[^.]+$/, "")}`, thumb: nextSeasonFirstVideo.thumb, play: () => { useUi.getState().openViewer(nextSeasonDir, nextSeasonFirstVideo.name, null); }, prewarm: cloudCapable ? signal => { void cloudVideo(join(nextSeasonDir, nextSeasonFirstVideo.name), passwordFor(nextSeasonDir), true, undefined, signal).catch(() => undefined); } : undefined }
-                  : undefined} fallback={fallback} thumb={obj.thumb} chrome={chrome} onAspect={setAspect} cloud={cloudCapable ? loadCloudVideo : undefined} onDownload={() => actions.download(dir, obj)} onCopy={() => void actions.copyLinks(dir, [obj])} />}
+              next={nextEpisode} fallback={fallback} thumb={obj.thumb} chrome={chrome} onAspect={setAspect} cloud={cloudCapable ? loadCloudVideo : undefined} onDownload={() => actions.download(dir, obj)} onCopy={() => void actions.copyLinks(dir, [obj])} />}
             {kind === "audio" && <AudioView dir={dir} obj={obj} src={src} onMinimize={() => closeViewer()} />}
             {(kind === "text" || kind === "code" || kind === "markdown") && <TextView obj={obj} url={fallback} kind={kind} />}
             {isIso && <IsoDiscView obj={obj} dir={dir} src={src} preferredExt={preferredExt}

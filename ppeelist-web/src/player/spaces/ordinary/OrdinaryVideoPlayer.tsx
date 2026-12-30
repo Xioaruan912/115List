@@ -10,7 +10,8 @@ import {
   subscribeOrdinaryBookmarks,
   toggleOrdinaryBookmark,
 } from "../../../lib/ordinaryBookmarks";
-import { fetchVideoSegments, markVideoSegment, type MediaSegments } from "../../../api/segments";
+import { markVideoSegment, type MediaSegments } from "../../../api/segments";
+import { loadOrPrewarmSegments, peekPrewarmedCloudVideo, peekPrewarmedSegments } from "../../../lib/episodePrewarm";
 import { inferSegmentsFromAssText, mergeMediaSegments } from "../../../lib/segments";
 import { isEpisodicPlayback, skipSpanSuggestion, skipSuggestion } from "../../../lib/playbackPolicy";
 import {
@@ -38,12 +39,12 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
   const { path, thumb, meta, next, cloud, danmakuContext } = props;
   const hasCloud = Boolean(cloud);
   const [cloudInfo, setCloudInfo] = useState<CloudVideo | null | undefined>(() =>
-    hasCloud ? undefined : null,
+    hasCloud ? peekPrewarmedCloudVideo(path, danmakuContext?.password, false) : null,
   );
 
   useEffect(() => {
-    setCloudInfo(hasCloud ? undefined : null);
-  }, [path, hasCloud]);
+    setCloudInfo(hasCloud ? peekPrewarmedCloudVideo(path, danmakuContext?.password, false) : null);
+  }, [path, hasCloud, danmakuContext?.password]);
 
   const folderKey = path.slice(0, Math.max(1, path.lastIndexOf("/")));
   const cloudReady = cloudInfo !== undefined;
@@ -58,9 +59,13 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
   });
   const durationRef = useRef(0);
   const [durationSec, setDurationSec] = useState(0);
-  const [apiSegments, setApiSegments] = useState<MediaSegments | null>(null);
+  const [apiSegments, setApiSegments] = useState<MediaSegments | null>(() =>
+    privateOrProtected ? null : peekPrewarmedSegments(path),
+  );
   const [assSegments, setAssSegments] = useState<MediaSegments | null>(null);
-  const [segInitDone, setSegInitDone] = useState(false);
+  const [segInitDone, setSegInitDone] = useState(() =>
+    privateOrProtected ? false : Boolean(peekPrewarmedSegments(path)),
+  );
   const segFetchedWithDurRef = useRef(false);
   const [bookmarks, setBookmarks] = useState<SpaceAdapter["bookmarks"]>(() =>
     privateOrProtected ? EMPTY_BOOKMARKS : listOrdinaryBookmarks(path).map(b => ({ at: b.time, label: b.label })),
@@ -69,9 +74,10 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
   useEffect(() => {
     durationRef.current = 0;
     setDurationSec(0);
-    setApiSegments(null);
+    const cachedSeg = privateOrProtected ? null : peekPrewarmedSegments(path);
+    setApiSegments(cachedSeg);
     setAssSegments(null);
-    setSegInitDone(false);
+    setSegInitDone(Boolean(cachedSeg));
     segFetchedWithDurRef.current = false;
     if (privateOrProtected) {
       setBookmarks(EMPTY_BOOKMARKS);
@@ -119,7 +125,7 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
     const dur = durationRef.current > 0 ? durationRef.current : undefined;
     if (dur) segFetchedWithDurRef.current = true;
     const ctrl = new AbortController();
-    void fetchVideoSegments(
+    void loadOrPrewarmSegments(
       {
         path,
         password: danmakuContext?.password,
@@ -150,7 +156,7 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
     }
     segFetchedWithDurRef.current = true;
     const ctrl = new AbortController();
-    void fetchVideoSegments(
+    void loadOrPrewarmSegments(
       {
         path,
         password: danmakuContext?.password,

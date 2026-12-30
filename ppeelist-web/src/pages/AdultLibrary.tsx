@@ -1,7 +1,7 @@
 import { PrivateCinema, MovieQueue, type Cinema } from "../components/PrivateCinema";
 import { usePrivatePrivacy } from "../components/ShortTools";
 import { Sheet } from "../components/Sheet";
-import { cloudVideo } from "../api/fs";
+import { prewarmNextEpisode } from "../lib/episodePrewarm";
 import { FolderIcon, ListBulletsIcon, ShieldCheckIcon } from "@phosphor-icons/react";
 import { usePlayerDevice } from "../player/shared/device";
 import { PrivatePhone, usePrivateSession, PhoneOptions, budget } from "../player/devices/phone/private/Session";
@@ -584,18 +584,29 @@ export default function AdultLibrary() {
     busy: !!opening, change: list => setOrder(list.map(it => it.key)),
     play: item => void playItem(item), lock: () => void lockNow(),
     next: upcoming && {
+      key: upcoming.key,
+      fileName: upcoming.name,
       title: upcoming.title || upcoming.name,
       play: () => { if (!document.hidden && useUi.getState().viewer) void playItem(upcoming); },
-      prewarm: signal => {
+      prewarm: (signal?: AbortSignal, qualityPref?: string) => {
         const connection = (navigator as Navigator & {connection?: { saveData?: boolean; effectiveType?: string }}).connection;
         if (document.hidden || (phone && (mobile.value?.session.shield || budget()!=="full")) || privacy.incognito || connection?.saveData || connection?.effectiveType?.includes("2g")) return;
         const session = useUi.getState().viewer;
         const token = getAdultToken();
-        void (phone?adult.play(upcoming.key,signal):adult.play(upcoming.key)).then(target => {
+        return (phone?adult.play(upcoming.key,signal):adult.play(upcoming.key)).then(target => {
           if (!signal?.aborted && !document.hidden && !mobile.value?.session.shield && token === getAdultToken() && session === useUi.getState().viewer) {
-            return cloudVideo(join(target.dir,target.name), target.password || passwordFor(target.dir), true,undefined,signal);
+            return prewarmNextEpisode({
+              path: join(target.dir, target.name),
+              password: target.password || passwordFor(target.dir),
+              qualityPref,
+              cloudCapable: true,
+              privateSpace: true,
+              sensitive: true,
+              signal,
+            });
           }
-        }).catch(() => undefined);
+          return false;
+        }).catch(() => false);
       },
     },
   };

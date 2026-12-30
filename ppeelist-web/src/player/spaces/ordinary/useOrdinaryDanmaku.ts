@@ -1,4 +1,5 @@
 import { remoteDanmaku } from "../../../media/services/danmakuQuery";
+import { loadOrPrewarmDanmaku, peekPrewarmedDanmaku } from "../../../lib/episodePrewarm";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DanmakuComment, DanmakuMatch, HighEnergyMarker } from "../../../api/danmaku";
 import { buildShieldDanmaku, computeDanmakuHeatmap, detectClientHighEnergy, parseDanmakuFile } from "../../../lib/danmaku";
@@ -36,16 +37,25 @@ export function useOrdinaryDanmaku({
 } {
   const remote = useMemo(() => remoteDanmaku(path, password ?? "", sensitiveMedia), [path, password, sensitiveMedia]);
   const [prefs, setPrefs] = useState<DanmakuPrefs>(() => loadDanmakuPrefs());
-  const [rawComments, setRawComments] = useState<DanmakuComment[]>([]);
-  const [matched, setMatched] = useState<DanmakuMatch | null>(null);
-  const [horrorMode, setHorrorMode] = useState(false);
-  const [allHighEnergy, setAllHighEnergy] = useState<HighEnergyMarker[]>([]);
-  const [segments, setSegments] = useState<import("../../../api/segments").MediaSegments | null>(null);
+  const canUsePrewarm = !sensitiveMedia && !password && !sidecarXmlUrl && path.startsWith("/");
+  const initialPrewarm = useMemo(
+    () => (canUsePrewarm && prefs.enabled ? peekPrewarmedDanmaku(path) : null),
+    [], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const [rawComments, setRawComments] = useState<DanmakuComment[]>(() => initialPrewarm?.comments ?? []);
+  const [matched, setMatched] = useState<DanmakuMatch | null>(() => initialPrewarm?.matched ?? null);
+  const [horrorMode, setHorrorMode] = useState(() => !!initialPrewarm?.horror_mode);
+  const [allHighEnergy, setAllHighEnergy] = useState<HighEnergyMarker[]>(() =>
+    Array.isArray(initialPrewarm?.high_energy) ? initialPrewarm!.high_energy : [],
+  );
+  const [segments, setSegments] = useState<import("../../../api/segments").MediaSegments | null>(
+    () => initialPrewarm?.segments ?? null,
+  );
   const [loading, setLoading] = useState(false);
   const [delay, setDelay] = useState<number>(() => loadDanmakuDelay(path));
   const [duration, setDuration] = useState(0);
   const durationRef = useRef(0);
-  const matchedPathRef = useRef("");
+  const matchedPathRef = useRef(initialPrewarm ? path : "");
   const pathRef = useRef(path);
   pathRef.current = path;
 
@@ -57,14 +67,24 @@ export function useOrdinaryDanmaku({
   }, []);
 
   useEffect(() => {
-    matchedPathRef.current = "";
-    setRawComments([]);
-    setMatched(null);
-    setHorrorMode(false);
-    setAllHighEnergy([]);
-    setSegments(null);
+    const cached = canUsePrewarm && prefs.enabled ? peekPrewarmedDanmaku(path) : null;
+    if (cached && cached.enabled && !cached.private) {
+      matchedPathRef.current = path;
+      setRawComments(cached.comments ?? []);
+      setMatched(cached.matched ?? null);
+      setHorrorMode(!!cached.horror_mode);
+      setAllHighEnergy(Array.isArray(cached.high_energy) ? cached.high_energy : []);
+      setSegments(cached.segments ?? null);
+    } else {
+      matchedPathRef.current = "";
+      setRawComments([]);
+      setMatched(null);
+      setHorrorMode(false);
+      setAllHighEnergy([]);
+      setSegments(null);
+    }
     setDelay(loadDanmakuDelay(path));
-  }, [path]);
+  }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!prefs.enabled || !cloudReady) {
@@ -106,7 +126,10 @@ export function useOrdinaryDanmaku({
     matchedPathRef.current = path;
     setLoading(true);
     const durHint = durationRef.current > 0 ? durationRef.current : undefined;
-    void remote.match(ctrl.signal, durHint)
+    const matchPromise = canUsePrewarm
+      ? loadOrPrewarmDanmaku(path, "", ctrl.signal, durHint)
+      : remote.match(ctrl.signal, durHint);
+    void matchPromise
       .then(res => {
         if (ctrl.signal.aborted || !res.enabled || res.private) return;
         completed = true;

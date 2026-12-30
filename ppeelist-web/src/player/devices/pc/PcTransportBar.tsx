@@ -140,7 +140,12 @@ export function PcTransportBar({
               </AnimatePresence>
             </IconButton>
             {space.next && (
-              <span className="transport-next" title={`下一集：${space.next.title}`}>
+              <span
+                className="transport-next"
+                title={`下一集：${space.next.title}${core.nextPrewarmState === "ready" ? "（已预热）" : ""}`}
+                onMouseEnter={allowHover ? core.prewarmNextOnIntent : undefined}
+                onFocus={core.prewarmNextOnIntent}
+              >
                 <IconButton label="下一集" onClick={core.playNext}><SkipForwardIcon size={19} weight="fill" /></IconButton>
               </span>
             )}
@@ -323,6 +328,7 @@ export function PcTransportBar({
             source={core.source}
             cloudInfo={core.cloudInfo}
             abrHeight={core.abrHeight}
+            prepared={core.prepared}
             open={core.toolsMenu}
             mobileSheet={isNarrow}
             showPipInSheet={core.pip && isNarrow}
@@ -356,6 +362,10 @@ export function PcTransportBar({
             onToggleAutoSkipIntro={core.toggleAutoSkipIntro}
             canMarkSegment={core.canMarkSegment}
             onMarkSegment={kind => void core.markSegmentNow(kind)}
+            prewarmNext={core.prewarmNext}
+            nextPrewarmState={core.nextPrewarmState}
+            onTogglePrewarmNext={core.togglePrewarmNext}
+            onManualPrewarmNext={core.manualPrewarmNext}
           />
 
           {core.cast.available && (

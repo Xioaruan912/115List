@@ -8,11 +8,12 @@ import type { CloudQuality, CloudVideo, VideoStoryboard } from "../../api/fs";
 import { apiBase } from "../../lib/config";
 import { buildExternalPlayers } from "../../lib/externalPlayers";
 import { createOptimizedHls, getCachedHls, preloadHlsModule, qualityShortSide } from "../../lib/hlsPrewarm";
+import { evictPrewarmedCloudVideo, peekPrewarmedCloudVideo } from "../../lib/episodePrewarm";
 import { absolute } from "../../lib/links";
 import { bufferAhead, preloadLevel } from "../../lib/playbackHealth";
 import { isEpisodicPlayback, preferredQualityFor, qualityKey } from "../../lib/playbackPolicy";
 import {
-  LONG_SPEEDS, loadAutoSkipIntro, loadFit, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, saveAutoSkipIntro, saveFit, saveSound, saveSpeed, saveSubStyle, type PreviewFrame, type SubtitleStyle, type VideoFit,
+  LONG_SPEEDS, loadAutoSkipIntro, loadFit, loadPrewarmNext, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, saveAutoSkipIntro, saveFit, savePrewarmNext, saveSound, saveSpeed, saveSubStyle, type PreviewFrame, type SubtitleStyle, type VideoFit,
 } from "../../lib/playerPrefs";
 import { buildHighlightRanges, resolveIntroOutroAction } from "../../lib/segments";
 import { formatClock } from "../../lib/progress";
@@ -202,20 +203,34 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   const outroTriggeredRef = useRef(false);
   const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
   const [abrHeight, setAbrHeight] = useState(0);
-  const nextPrewarmedRef = useRef("");
+  const [prewarmNext, setPrewarmNext] = useState<boolean>(() => loadPrewarmNext());
+  const [nextPrewarmState, setNextPrewarmState] = useState<"idle" | "warming" | "ready">("idle");
+  const nextPrewarmStateRef = useRef<"idle" | "warming" | "ready">("idle");
+  nextPrewarmStateRef.current = nextPrewarmState;
+  const nextPrewarmKeyRef = useRef("");
+  const nextPrewarmSeqRef = useRef(0);
   const nextRequest = useRef<AbortController | null>(null);
   const fromTime = useRef(0);
   const saved = useRef(0);
   const progressAt = useRef(performance.now());
 
-  const [cloudInfo, setCloudInfo] = useState<CloudVideo | null | undefined>(cloud ? undefined : null);
+  const initialPrewarmed = useMemo(
+    () => (cloud ? peekPrewarmedCloudVideo(path, props.danmakuContext?.password, space.kind !== "ordinary") : undefined),
+    [], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const [prepared, setPrepared] = useState<boolean>(() => Boolean(initialPrewarmed?.ticket));
+  const [cloudInfo, setCloudInfo] = useState<CloudVideo | null | undefined>(() =>
+    cloud ? (initialPrewarmed ?? undefined) : null,
+  );
   useEffect(() => {
     space.onCloudInfoChange?.(cloudInfo);
     if (cloudInfo?.storyboard?.dur && cloudInfo.storyboard.dur > 0) {
       space.onDurationChange?.(cloudInfo.storyboard.dur);
     }
   }, [cloudInfo, space]);
-  const [source, setSource] = useState<Source | null>(cloud ? null : { kind: "origin" });
+  const [source, setSource] = useState<Source | null>(() =>
+    cloud ? (initialPrewarmed ? firstSource(initialPrewarmed, qualityScope) : null) : { kind: "origin" },
+  );
   const [reloadKey, setReloadKey] = useState(0);
   const [videoDomKey, setVideoDomKey] = useState(0);
   const [notice, setNotice] = useState("");
@@ -387,7 +402,11 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     setLoopRange({ a: null, b: null });
     setLocalSub(null);
     outroTriggeredRef.current = false;
-    nextPrewarmedRef.current = "";
+    nextPrewarmKeyRef.current = "";
+    nextPrewarmSeqRef.current += 1;
+    nextRequest.current?.abort();
+    nextRequest.current = null;
+    setNextPrewarmState("idle");
     setAbrHeight(0);
     setAudioTracks([]);
   }, [folderKey, path]);
@@ -531,9 +550,9 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   const cast = useCast(element);
   const hlsRef = useRef<{ destroy: () => void; audioTrack?: number; audioTracks?: Array<{ id?: number; name?: string; lang?: string }> } | null>(null);
 
-  // Cloud lookup
+  // Cloud lookup (skips network when synchronously hydrated from next-episode prewarm cache)
   useEffect(() => {
-    if (!cloud) return;
+    if (!cloud || initialPrewarmed !== undefined) return;
     const load = new AbortController();
     const timeout = window.setTimeout(() => {
       load.abort();
@@ -622,6 +641,8 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     r.attempted = true;
     const request = new AbortController();
     r.request = request;
+    evictPrewarmedCloudVideo(path, props.danmakuContext?.password, space.kind !== "ordinary");
+    setPrepared(false);
     const timeout = window.setTimeout(() => {
       if (r.request !== request) return;
       cancelRefresh(r);
@@ -651,7 +672,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
         if (r.request === request) r.request = null;
       }
     })();
-  }, [source, showFailure, captureCheckpoint]);
+  }, [source, showFailure, captureCheckpoint, path, props.danmakuContext?.password, space.kind]);
 
   useEffect(() => {
     const onOnline = () => {
@@ -821,18 +842,122 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     return () => { cancelled = true; clearTimeout(retryTimer); };
   }, [source, url, reloadKey, videoDomKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Next episode prewarm
+  // Next episode prewarm state machine (reuse ticket, quality-aligned HLS, bandwidth yield)
+  const activeQualityPref = useMemo(() => {
+    if (source?.kind === "origin") return "origin";
+    if (source?.kind === "abr") return "auto";
+    if (source?.kind === "cloud") return source.quality.name;
+    return preferredQualityFor(qualityScope) || "auto";
+  }, [source, qualityScope]);
+  const nextPrewarmKey = space.next ? `${space.next.key || space.next.title}|${activeQualityPref}` : "";
+
   useEffect(() => {
-    const id = space.next?.title;
-    if (!id || !space.next?.prewarm || nextPrewarmedRef.current === id || duration <= 60 || hidden || !playing || waiting || space.incognito || document.hidden || preloadLevel() === "off") return;
-    if (ref.current && bufferAhead(ref.current) < Math.min(5, duration - time - 0.2)) return;
-    if (time / duration >= 0.85 || duration - time <= 90) {
-      nextPrewarmedRef.current = id;
+    if (nextPrewarmKeyRef.current && nextPrewarmKeyRef.current !== nextPrewarmKey) {
       nextRequest.current?.abort();
-      nextRequest.current = new AbortController();
-      space.next.prewarm(nextRequest.current.signal);
+      nextRequest.current = null;
+      nextPrewarmSeqRef.current += 1;
+      nextPrewarmKeyRef.current = "";
+      setNextPrewarmState("idle");
     }
-  }, [space.next, time, duration, hidden, space.incognito, playing, waiting]);
+  }, [nextPrewarmKey]);
+
+  const triggerNextPrewarm = useCallback((forceManual = false) => {
+    const nextEp = space.next;
+    if (!nextEp?.prewarm || !nextPrewarmKey || hidden || space.incognito || document.hidden) return;
+    if (!forceManual && (!prewarmNext || preloadLevel() === "off")) return;
+    if (
+      nextPrewarmKeyRef.current === nextPrewarmKey &&
+      (nextPrewarmStateRef.current === "warming" || nextPrewarmStateRef.current === "ready")
+    ) {
+      return;
+    }
+    nextRequest.current?.abort();
+    const ctrl = new AbortController();
+    nextRequest.current = ctrl;
+    const seq = ++nextPrewarmSeqRef.current;
+    nextPrewarmKeyRef.current = nextPrewarmKey;
+    setNextPrewarmState("warming");
+    void Promise.resolve(nextEp.prewarm(ctrl.signal, activeQualityPref))
+      .then(result => {
+        if (nextPrewarmSeqRef.current !== seq || ctrl.signal.aborted) return;
+        const ok = result !== false;
+        setNextPrewarmState(ok ? "ready" : "idle");
+        if (!ok && nextPrewarmKeyRef.current === nextPrewarmKey) nextPrewarmKeyRef.current = "";
+      })
+      .catch(() => {
+        if (nextPrewarmSeqRef.current !== seq || ctrl.signal.aborted) return;
+        setNextPrewarmState("idle");
+        if (nextPrewarmKeyRef.current === nextPrewarmKey) nextPrewarmKeyRef.current = "";
+      });
+  }, [space.next, nextPrewarmKey, hidden, space.incognito, prewarmNext, activeQualityPref]);
+
+  const togglePrewarmNext = useCallback((on: boolean) => {
+    const savedVal = savePrewarmNext(on);
+    setPrewarmNext(savedVal);
+    if (!savedVal) {
+      nextRequest.current?.abort();
+      nextRequest.current = null;
+      nextPrewarmSeqRef.current += 1;
+      nextPrewarmKeyRef.current = "";
+      setNextPrewarmState("idle");
+      setNotice("已关闭提前预热下一集");
+    } else {
+      setNotice("已开启提前预热下一集");
+    }
+  }, []);
+
+  const prewarmNextOnIntent = useCallback(() => {
+    triggerNextPrewarm(false);
+  }, [triggerNextPrewarm]);
+
+  const manualPrewarmNext = useCallback(() => {
+    triggerNextPrewarm(true);
+  }, [triggerNextPrewarm]);
+
+  // Yield bandwidth immediately if the current episode enters a mid-playback stall.
+  useEffect(() => {
+    if (nextPrewarmState === "warming" && playing && waiting && phase === "ready") {
+      nextRequest.current?.abort();
+      nextRequest.current = null;
+      nextPrewarmSeqRef.current += 1;
+      nextPrewarmKeyRef.current = "";
+      setNextPrewarmState("idle");
+    }
+  }, [nextPrewarmState, playing, waiting, phase]);
+
+  // Automatic progress, outro, countdown, and drawer triggers
+  useEffect(() => {
+    if (!space.next?.prewarm || !prewarmNext || hidden || space.incognito || document.hidden || preloadLevel() === "off") return;
+    if (sleepMode === "episode" && !episodeDrawerOpen) return;
+    if (
+      nextPrewarmKeyRef.current === nextPrewarmKey &&
+      (nextPrewarmState === "warming" || nextPrewarmState === "ready")
+    ) {
+      return;
+    }
+    const intentTrigger =
+      ended ||
+      episodeDrawerOpen ||
+      Boolean(introOutro.outroPill?.show && introOutro.outroPill.mode === "next");
+    if (intentTrigger && (!waiting || ended)) {
+      triggerNextPrewarm(false);
+      return;
+    }
+    if (!playing || waiting || seeking || duration <= 20) return;
+    if (ref.current && bufferAhead(ref.current) < Math.min(6, Math.max(0, duration - time - 0.2))) return;
+    const outroLen = suggestion?.outro || outroSecs;
+    const exactOutroReady = Boolean(segments?.outro?.start && segments.outro.start > 30 && time >= Math.max(15, segments.outro.start - 75));
+    const fixedOutroReady = outroLen > 0 && duration - time <= outroLen + 75;
+    const regularWindow = duration > 60 && ((time / duration >= 0.78 && duration - time <= 420) || duration - time <= 180);
+    const shortWindow = duration <= 60 && (duration - time <= 25 || time / duration >= 0.65);
+    if (exactOutroReady || fixedOutroReady || regularWindow || shortWindow) {
+      triggerNextPrewarm(false);
+    }
+  }, [
+    space.next, nextPrewarmKey, nextPrewarmState, prewarmNext, hidden, space.incognito,
+    sleepMode, ended, episodeDrawerOpen, introOutro.outroPill, playing, waiting, seeking,
+    time, duration, segments?.outro?.start, suggestion?.outro, outroSecs, triggerNextPrewarm,
+  ]);
 
   // Stall fallback to ABR
   useEffect(() => {
@@ -1551,7 +1676,8 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     introSecs, introSkipped, canSkipIntro, updateIntroSecs, outroSecs, updateOutroSecs, skipIntroNow, suggestion,
     segments, highlightRanges, introOutro, autoSkipIntro, toggleAutoSkipIntro, markSegmentNow, canMarkSegment: !!space.onMarkSegment,
     audioTracks, switchAudioTrack, abrHeight, loopRange, setLoopRange,
-    previewFrames: effectivePreviewFrames, activeSpriteUrl,
+    previewFrames: effectivePreviewFrames, activeSpriteUrl, prepared,
+    prewarmNext, togglePrewarmNext, nextPrewarmState, prewarmNextOnIntent, manualPrewarmNext,
     pip, pipActive, togglePiP, cast, players, showCover, activePreview, visible, visibleRef,
     playNext, toggle, resume, seekBy, seekTo, captureScreenshot, switchTo, reloadCloud, captureCheckpoint,
     closeAllMenus, toggleControls, renderVideoElement, folderKey, anyOverlayOpen,
