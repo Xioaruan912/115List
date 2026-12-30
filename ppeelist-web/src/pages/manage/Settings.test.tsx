@@ -78,5 +78,5 @@ it("preserves drafts across filters and category changes and saves only edited f
   fireEvent.click(screen.getByText("未保存"));
   expect(await screen.findByDisplayValue("draft")).toBeDefined();
   fireEvent.click(screen.getByRole("button", { name: "保存" }));
-  await waitFor(() => expect(save).toHaveBeenCalledWith([{ ...data[0], value: "draft" }]));
+  await waitFor(() => expect(save).toHaveBeenCalledWith([{ ...data[0], value: "draft", original: "initial" }]));
 });

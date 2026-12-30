@@ -33,3 +33,14 @@ func TestManageSettingMetadata(t *testing.T) {
 		t.Fatal("metadata overwritten")
 	}
 }
+
+func TestTaskConcurrencyBounds(t *testing.T) {
+	for _, key := range []string{conf.TaskUploadThreadsNum, conf.TaskMoveThreadsNum, conf.TaskCopyThreadsNum, conf.TaskOfflineDownloadThreadsNum, conf.TaskOfflineDownloadTransferThreadsNum, conf.TaskDecompressUploadThreadsNum, conf.TaskDecompressDownloadThreadsNum} {
+		for _, n := range []string{"-1", "0", "1", "5"} {
+			req := []model.SettingItem{{Key: key, Type: conf.TypeNumber, Value: n}}
+			if err := prepareSettings(req, req); (err == nil) != (n == "1" || n == "5") {
+				t.Errorf("%s=%s: %v", key, n, err)
+			}
+		}
+	}
+}

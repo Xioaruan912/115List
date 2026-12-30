@@ -63,3 +63,18 @@ it.each([
   expect(screen.queryByLabelText("提取码")).toBeNull();
   expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
 });
+it("allows replacement of a now-stale code after valid root but wrong-code listing",async()=>{
+ localStorage.setItem("ppeelist:share:test-share","old");
+ vi.spyOn(visit, "get").mockResolvedValue({...documentFixture,is_dir:true});
+ vi.spyOn(visit, "list").mockRejectedValue(new ApiError(403, "wrong share code"));
+ mount();
+ await screen.findByText("提取码不对，再试一次");
+ expect(screen.queryByLabelText("提取码")).not.toBeNull();
+});
+it("forgets a rejected auto-submitted code",async()=>{
+ localStorage.setItem("ppeelist:share:test-share","old");
+ vi.spyOn(visit, "get").mockRejectedValue(new ApiError(403, "wrong share code"));
+ mount();
+ await screen.findByText("提取码不对，再试一次");
+ expect(localStorage.getItem("ppeelist:share:test-share")).toBeNull();
+});

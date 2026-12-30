@@ -142,7 +142,16 @@ export const useUploads = create<UploadState>((set, getState) => {
         useTask(job, task);
         if (isTerminalUploadTask(task.state)) return;
       } catch (error) {
-        if ((error instanceof ApiError && error.code < 500) || ++failures >= 3) return;
+        if ((error instanceof ApiError && error.code < 500) || ++failures >= 3) {
+          // Missing receipts never imply success. Release this session's local
+          // slot so a deliberate re-selection can use normal conflict checks.
+          if (actor === identity() && actor === owner && error instanceof ApiError && error.code === 404) {
+            const current = getState().jobs.find(item => item.id === id);
+            if (current?.state === "server" && current.task?.id === tid && !isTerminalUploadTask(current.task.state))
+              patch(id, { state: "uncertain" });
+          }
+          return;
+        }
       } finally {
         clearTimeout(timeout);
         const next = waiting.shift();

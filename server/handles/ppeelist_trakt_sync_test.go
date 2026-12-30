@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -320,5 +321,56 @@ func TestTraktScrobbleSkipsSubOnePercentPause(t *testing.T) {
 	want := []string{"POST /scrobble/start", "POST /scrobble/pause"}
 	if strings.Join(calls, ",") != strings.Join(want, ",") {
 		t.Fatalf("got calls %v, want %v", calls, want)
+	}
+}
+
+func TestTraktDisconnectWhileRefreshing(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	s := installTraktFixture(t, func(r *http.Request) (*http.Response, error) {
+		close(started)
+		<-release
+		return traktFixtureResponse(`{"access_token":"test-new","refresh_token":"test-new-rt","expires_in":86400}`, 0, 0)
+	})
+	s.cfg.ExpiresAt = time.Now().Unix() + 30
+	s.cfg.RefreshToken = "test-old"
+	complete := make(chan error, 1)
+	go func() { _, err := traktTokenNow(context.Background()); complete <- err }()
+	<-started
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("POST", "/disconnect", nil)
+	PpeelistTraktDisconnect(c)
+	t.Logf("disconnect HTTP=%d disconnected=%v", w.Code, s.cfg.AccessToken == "")
+	close(release)
+	e := <-complete
+	var saved traktConfig
+	data, _ := os.ReadFile(s.path)
+	json.Unmarshal(data, &saved)
+	if e == nil || (s.cfg.AccessToken != "" || saved.AccessToken != "") {
+		t.Errorf("late refresh reconnected inMemory=%v persisted=%v", s.cfg.AccessToken != "", saved.AccessToken != "")
+	}
+}
+func TestTraktUnwritableStore(t *testing.T) {
+	s := installTraktFixture(t, nil)
+	s.path = t.TempDir()
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest("POST", "/set", strings.NewReader(`{"auto_sync":false}`))
+	PpeelistTraktSet(c)
+	var res struct{ Code int }
+	json.Unmarshal(w.Body.Bytes(), &res)
+	if res.Code == 200 {
+		t.Errorf("save on unwritable target reports code=%d changedInMemory=%v", res.Code, !s.cfg.autoSyncOn())
+	}
+}
+
+func TestTraktDisconnectInvalidatesPendingAuthorization(t *testing.T) {
+	s := installTraktFixture(t, func(*http.Request) (*http.Response, error) { t.Fatal("stale authorization exchanged"); return nil, nil })
+	pending := traktPending{Epoch: s.cfg.Epoch}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	PpeelistTraktDisconnect(c)
+	if err := finishTraktAuth(context.Background(), pending, "fixture"); err == nil {
+		t.Fatal("accepted stale authorization")
 	}
 }

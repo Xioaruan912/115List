@@ -22,7 +22,7 @@ const ResourceSettings = lazy(() => import("./ResourceSettings").then((m) => ({ 
 const PosterSettings = lazy(() => import("./PosterSettings"));
 const AdultSettings = lazy(() => import("./AdultSettings"));
 
-type Draft = Record<string, string>;
+type Draft = Record<string, { value: string; original: string }>;
 function Group({ group, draft, setDraft }: { group: number; draft: Draft; setDraft: (draft: Draft) => void }) {
   const client = useQueryClient();
   const query = useQuery({ queryKey: ["settings", group], queryFn: () => settings.list([group]) });
@@ -39,18 +39,20 @@ function Group({ group, draft, setDraft }: { group: number; draft: Draft; setDra
   const term = items.length <= 8 ? "" : search.trim().toLowerCase();
   const visible = items.filter((item) => [item.key, NAMES[item.key]].join(" ").toLowerCase().includes(term));
   const changes = items.filter(
-    (item) => item.flag !== 2 && Object.hasOwn(draft, item.key) && item.value !== draft[item.key],
+    (item) => item.flag !== 2 && Object.hasOwn(draft, item.key) && item.value !== draft[item.key].value,
   );
   const dirty = changes.length;
   const save = async (): Promise<void> => {
     if (busy) return;
     try {
-      const changed: SettingItem[] = changes.map((item) => ({ ...item, value: draft[item.key] }));
+      const changed: SettingItem[] = changes.map((item) => ({ ...item, ...draft[item.key] }));
       for (const item of changed) {
         if (item.type !== "number") continue;
         const n = Number(item.value);
         if (!/^-?\d+$/.test(item.value) || !Number.isSafeInteger(n) || (item.key === "default_page_size" && n < 1))
           throw new Error((NAMES[item.key] ?? item.key) + " 数值无效");
+        if ((item.key.endsWith("_task_threads_num") || item.key === "multipart_chunk_size") && n < 1)
+          throw new Error((NAMES[item.key] ?? item.key) + " 必须为正整数");
         if (/^max_(client|server)_(upload|download)_speed$/.test(item.key) && n === 0)
           throw new Error("限速不能为 0，请填写正整数或用 -1 表示不限速");
       }
@@ -58,7 +60,7 @@ function Group({ group, draft, setDraft }: { group: number; draft: Draft; setDra
       await mutation.mutateAsync(changed);
       if (useSession.getState().me !== me) return;
       client.setQueryData<SettingItem[]>(["settings", group], previous =>
-        previous?.map(item => changed.find(entry => entry.key === item.key) ?? item));
+        previous?.map(item => Object.hasOwn(draft, item.key) ? { ...item, value: draft[item.key].value } : item));
       setDraft({});
       toast.success("已保存设置", `${changed.length} 项`);
       await client.invalidateQueries({ queryKey: ["settings", group] });
@@ -106,11 +108,11 @@ function Group({ group, draft, setDraft }: { group: number; draft: Draft; setDra
                 help: item.help,
                 readOnly: item.flag === 2,
               }}
-              value={draft[item.key] ?? item.value}
+              value={draft[item.key]?.value ?? item.value}
               onChange={(value) => {
                 const next = { ...draft };
                 if (String(value) === item.value) delete next[item.key];
-                else next[item.key] = String(value);
+                else next[item.key] = { value: String(value), original: draft[item.key]?.original ?? item.value };
                 setDraft(next);
               }}
             />

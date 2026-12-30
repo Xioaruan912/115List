@@ -279,10 +279,25 @@ function ShareRow({ share, index, now, refreshClock }: { share: Share; index: nu
   const live = !pending && !share.disabled && !expiry.over && remaining !== 0;
   const status = share.disabled ? "已停用" : expiry.over ? expiry.text : remaining === 0 ? "次数已用完" : expiry.text;
   const refresh = (): Promise<void> => client.invalidateQueries({ queryKey: ["shares"] });
-  const action = async (task: () => Promise<unknown>, done: string): Promise<void> => {
+  const action = async (task: () => Promise<unknown>, done: string, remove = false): Promise<void> => {
     if (pending) return;
     setPending(true);
-    try { await task(); toast.success(done); } catch (error) { toast.error("操作失败", error); }
+    const queryKey = ["shares"];
+    const cache = client.getQueryCache();
+    const original = cache.find({ queryKey });
+    try {
+      await task();
+      if (!original || cache.find({ queryKey }) !== original) return;
+      void client.cancelQueries({ queryKey, exact: true });
+      client.setQueryData<Awaited<ReturnType<typeof shares.list>>>(queryKey, previous => {
+        if (!previous?.content) return previous;
+        const content = remove
+          ? previous.content.filter(row => row.id !== share.id)
+          : previous.content.map(row => row.id === share.id ? { ...row, disabled: !share.disabled } : row);
+        return { content, total: content.length };
+      });
+      toast.success(done);
+    } catch (error) { toast.error("操作失败", error); }
     await refresh();
     setPending(false);
   };
@@ -327,7 +342,7 @@ function ShareRow({ share, index, now, refreshClock }: { share: Share; index: nu
         <AnimatePresence mode="popLayout" initial={false}>
           {confirm ? (
             <motion.button key="sure" className="btn btn-danger h-8 px-2.5 text-[12.5px]" initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.8 }}
-              onClick={() => void action(() => shares.remove(share.id), "已删除分享")} onBlur={() => setConfirm(false)} autoFocus>
+              onClick={() => void action(() => shares.remove(share.id), "已删除分享", true)} onBlur={() => setConfirm(false)} autoFocus>
               删除
             </motion.button>
           ) : (

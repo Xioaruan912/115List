@@ -315,19 +315,27 @@ function ShareVisit({ sid, path, go, search }: { sid: string; path: string; go: 
     setOnline([{ path: file, track, url }]);
   };
 
+  const directoryLocked = !!isDir && asksShareCode(listFailure);
+  const failure = info.isError ? classifyShareFailure(info.error) : directoryLocked ? listFailure : null;
   useEffect(() => {
-    if (info.isSuccess && code) {
+    if (failure?.kind === "wrong-code" && code) {
+      for (const name of ["localStorage", "sessionStorage"] as const) {
+        try {
+          const storage = window[name];
+          if (storage.getItem(codeKey(sid)) === code) storage.removeItem(codeKey(sid));
+        } catch { /* Storage is optional. */ }
+      }
+    } else if (info.isSuccess && (!isDir || list.isSuccess) && code) {
       try {
         localStorage.setItem(codeKey(sid), code);
         sessionStorage.setItem(codeKey(sid), code);
       } catch { /* private storage may be unavailable; the code remains in this page */ }
     }
-  }, [info.isSuccess, code, sid]);
+  }, [info.isSuccess, isDir, list.isSuccess, failure?.kind, code, sid]);
   useEffect(() => {
     document.title = `${verified && !verified.is_dir ? verified.name : "分享"} - ${siteTitle}`;
   }, [verified, siteTitle]);
 
-  const failure = info.isError ? classifyShareFailure(info.error) : null;
   const locked = asksShareCode(failure);
   // Keep the same form and draft while checking a code or retrying a transport
   // error. A terminal expiry or permission failure replaces the form.
@@ -335,8 +343,8 @@ function ShareVisit({ sid, path, go, search }: { sid: string; path: string; go: 
     if (locked) setGate(true);
     else if (verified) setGate(false);
   }, [locked, verified]);
-  const showGate = !verified && (locked || (gate && (!failure || failure.retry)));
-  const failureTick = failure?.kind === "wrong-code" && !!code && draft === code ? info.errorUpdatedAt : 0;
+  const showGate = locked || (!verified && gate && (!failure || failure.retry));
+  const failureTick = failure?.kind === "wrong-code" && !!code && draft === code ? (directoryLocked ? list.errorUpdatedAt : info.errorUpdatedAt) : 0;
   const gateFailure = failure?.kind === "wrong-code" ? (failureTick ? failure : null) : failure;
   const title = path === "/" ? (verified && verified.name !== sid ? verified.name : `${items.length || ""} 个文件`.trim()) : segments(path).at(-1) ?? "";
   const crumbs = segments(path);
@@ -368,11 +376,11 @@ function ShareVisit({ sid, path, go, search }: { sid: string; path: string; go: 
           )}
           {showGate && (
             <Gate key="gate" title="有人给你分享了文件" draft={draft} onChange={setDraft}
-              failure={gateFailure} failureTick={failureTick} busy={info.isFetching}
-              onSubmit={next => { setGate(true); if (next === code) void info.refetch(); else setCode(next); }} />
+              failure={gateFailure} failureTick={failureTick} busy={info.isFetching || (directoryLocked && list.isFetching)}
+              onSubmit={next => { setGate(true); if (next === code) void (directoryLocked ? list : info).refetch(); else setCode(next); }} />
           )}
           {failure && !showGate && <ShareProblem key="problem" failure={failure} busy={info.isFetching} onRetry={() => void info.refetch()} />}
-          {verified && (
+          {verified && !showGate && (
             <motion.section key="content" className="hairline w-full overflow-hidden rounded-[26px] bg-surface/85 backdrop-blur-2xl"
               style={{ boxShadow: "var(--shadow-float)", transformPerspective: 1400, transformOrigin: "50% 0%" }}
               initial={{ opacity: 0, rotateX: 38, y: 90, scale: 0.94 }} animate={{ opacity: 1, rotateX: 0, y: 0, scale: 1 }} transition={{ ...spring.soft, delay: 0.1 }}>

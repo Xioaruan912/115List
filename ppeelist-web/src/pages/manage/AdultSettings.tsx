@@ -1,3 +1,4 @@
+import { settingsWriter } from "./settingsWrite";
 import {
   BroomIcon, FolderPlusIcon, FolderSimpleIcon, KeyIcon, LockKeyIcon, SlidersHorizontalIcon, DatabaseIcon, WrenchIcon, XIcon,
 } from "@phosphor-icons/react";
@@ -49,13 +50,13 @@ export default function AdultSettings() {
     if (writing) return false;
     setWriting(true);
     try {
+      const publish = settingsWriter(client, "adult-admin");
       const next = await adultAdmin.save(patch);
-      await client.cancelQueries({ queryKey: ["adult-admin"] });
+      if (!publish(next)) return false;
       if (patch.paths) {
         void client.invalidateQueries({ queryKey: ["adult-library"] });
         void client.invalidateQueries({ queryKey: ["library-scope"] });
       }
-      client.setQueryData(["adult-admin"], next);
       void client.invalidateQueries({ queryKey: ["adult-status"] });
       toast.success(msg);
       return true;
@@ -69,9 +70,9 @@ export default function AdultSettings() {
     if (writingShorts) return false;
     setWritingShorts(true);
     try {
+      const publish = settingsWriter(client, "shorts-admin");
       const next = await shortsAdmin.save(paths);
-      await client.cancelQueries({ queryKey: ["shorts-admin"] });
-      client.setQueryData(["shorts-admin"], next);
+      if (!publish(next)) return false;
       void client.invalidateQueries({ queryKey: ["shorts-list"] });
       void client.invalidateQueries({ queryKey: ["library-scope"] });
       return true;

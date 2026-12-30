@@ -346,7 +346,7 @@ export default function Overview() {
   const state = Object.entries(stats.data?.state ?? {});
   return (
     <div className="manage-overview">
-      <PageHeader title="概览" detail={stats.data ? `运行 ${formatDuration(stats.data.uptime_seconds)}` : " "}>
+      <PageHeader title="概览" detail={stats.isError ? (stats.data ? "统计刷新失败，容量与访问统计为上次结果" : "统计暂不可用") : stats.data ? `运行 ${formatDuration(stats.data.uptime_seconds)}` : " "}>
         <button className="btn btn-line" onClick={() => {
           void client.invalidateQueries({ queryKey: ["devices"] });
           void client.invalidateQueries({ queryKey: ["recycle"] });

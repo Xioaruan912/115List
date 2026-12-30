@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	stdpath "path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,6 +45,7 @@ var traktRedirect = func() string {
 }()
 
 type traktConfig struct {
+	Epoch          uint64 `json:"epoch,omitempty"`
 	ClientID       string `json:"client_id"`
 	AccessToken    string `json:"access_token,omitempty"`
 	RefreshToken   string `json:"refresh_token,omitempty"`
@@ -81,10 +83,39 @@ func trakt() *traktStore {
 	return traktInst
 }
 
-func (s *traktStore) saveLocked() {
-	if raw, err := json.Marshal(s.cfg); err == nil {
-		_ = os.WriteFile(s.path, raw, 0o600)
+// Write alongside the target so a failed save leaves the previous file intact.
+func writeTraktJSON(path string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
 	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".trakt-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(raw); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func (s *traktStore) commitLocked(next traktConfig) error {
+	if err := writeTraktJSON(s.path, next); err != nil {
+		return fmt.Errorf("Trakt 设置未能写入磁盘")
+	}
+	s.cfg = next
+	return nil
+}
+
+func (c traktConfig) disconnected() traktConfig {
+	return traktConfig{ClientID: c.ClientID, AutoSync: c.AutoSync, Epoch: c.Epoch + 1}
 }
 
 // GET /api/admin/tgvio/trakt
@@ -122,6 +153,7 @@ func PpeelistTraktSet(c *gin.Context) {
 	}
 	s := trakt()
 	s.mu.Lock()
+	cfg := s.cfg
 	if req.ClientID != nil {
 		id := strings.TrimSpace(*req.ClientID)
 		if id == "" {
@@ -129,15 +161,21 @@ func PpeelistTraktSet(c *gin.Context) {
 			common.ErrorStrResp(c, "client_id is required", 400)
 			return
 		}
-		s.cfg.ClientID = id
+		if cfg.ClientID != id {
+			cfg = cfg.disconnected()
+			cfg.ClientID = id
+		}
 	}
 	if req.AutoSync != nil {
 		v := *req.AutoSync
-		s.cfg.AutoSync = &v
+		cfg.AutoSync = &v
 	}
-	s.saveLocked()
-	cfg := s.cfg
+	err := s.commitLocked(cfg)
 	s.mu.Unlock()
+	if err != nil {
+		common.ErrorResp(c, err, 500)
+		return
+	}
 	common.SuccessResp(c, gin.H{
 		"client_id": cfg.ClientID,
 		"auto_sync": cfg.autoSyncOn(),
@@ -145,6 +183,7 @@ func PpeelistTraktSet(c *gin.Context) {
 }
 
 type traktPending struct {
+	Epoch    uint64 `json:"epoch,omitempty"`
 	Verifier string `json:"verifier"`
 	At       int64  `json:"at"`
 }
@@ -169,17 +208,15 @@ func traktStatesLoadLocked() {
 	}
 }
 
-func traktStatesSaveLocked() {
-	if raw, err := json.Marshal(traktStates); err == nil {
-		_ = os.WriteFile(traktStatesFile(), raw, 0o600)
-	}
+func traktStatesSaveLocked() error {
+	return writeTraktJSON(traktStatesFile(), traktStates)
 }
 
 // POST /api/admin/tgvio/trakt/connect — the browser goes to the returned URL.
 func PpeelistTraktConnect(c *gin.Context) {
 	s := trakt()
 	s.mu.Lock()
-	id := s.cfg.ClientID
+	id, epoch := s.cfg.ClientID, s.cfg.Epoch
 	s.mu.Unlock()
 	if id == "" {
 		common.ErrorStrResp(c, "先填 Client ID", 400)
@@ -197,8 +234,13 @@ func PpeelistTraktConnect(c *gin.Context) {
 			delete(traktStates, k)
 		}
 	}
-	traktStates[state] = traktPending{Verifier: verifier, At: now}
-	traktStatesSaveLocked()
+	traktStates[state] = traktPending{Verifier: verifier, At: now, Epoch: epoch}
+	if err := traktStatesSaveLocked(); err != nil {
+		delete(traktStates, state)
+		traktStatesMu.Unlock()
+		common.ErrorStrResp(c, "Trakt 授权状态保存失败", 500)
+		return
+	}
 	traktStatesMu.Unlock()
 	q := url.Values{
 		"response_type":         {"code"},
@@ -228,7 +270,9 @@ func PpeelistTraktCallback(c *gin.Context) {
 		p, ok := traktStates[state]
 		if ok {
 			delete(traktStates, state)
-			traktStatesSaveLocked()
+			if traktStatesSaveLocked() != nil {
+				ok = false
+			}
 		}
 		traktStatesMu.Unlock()
 		if !ok || time.Now().Unix()-p.At > 15*60 {
@@ -237,29 +281,9 @@ func PpeelistTraktCallback(c *gin.Context) {
 		pend = p
 	}
 	if errMsg == "" {
-		s := trakt()
-		s.mu.Lock()
-		id := s.cfg.ClientID
-		s.mu.Unlock()
-		tok, err := traktToken(context.Background(), map[string]string{
-			"code":          code,
-			"client_id":     id,
-			"redirect_uri":  traktRedirect,
-			"grant_type":    "authorization_code",
-			"code_verifier": pend.Verifier,
-		})
-		if err != nil {
+		if err := finishTraktAuth(c.Request.Context(), pend, code); err != nil {
 			errMsg = err.Error()
 		} else {
-			s.mu.Lock()
-			s.cfg.AccessToken = tok.AccessToken
-			s.cfg.RefreshToken = tok.RefreshToken
-			s.cfg.ExpiresAt = time.Now().Unix() + int64(tok.ExpiresIn)
-			s.cfg.Scope = tok.Scope
-			s.cfg.At = time.Now().Unix()
-			s.cfg.LastActivity = ""
-			s.saveLocked()
-			s.mu.Unlock()
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 				defer cancel()
@@ -275,6 +299,30 @@ func PpeelistTraktCallback(c *gin.Context) {
 	_, _ = c.Writer.WriteString("<!doctype html><meta charset=utf-8><title>" + title + "</title>" +
 		"<body style=\"font-family:system-ui;padding:40px;max-width:40em;margin:auto\"><h2>" + title + "</h2><p>" +
 		htmlEscape(body) + "</p><p><a href=\"/@manage/trakt\">返回设置</a></p></body>")
+}
+
+func finishTraktAuth(ctx context.Context, pend traktPending, code string) error {
+	s := trakt()
+	s.mu.Lock()
+	id, epoch := s.cfg.ClientID, s.cfg.Epoch
+	s.mu.Unlock()
+	if epoch != pend.Epoch || id == "" {
+		return fmt.Errorf("授权已过期，请重新连接")
+	}
+	tok, err := traktToken(ctx, map[string]string{"code": code, "client_id": id, "redirect_uri": traktRedirect, "grant_type": "authorization_code", "code_verifier": pend.Verifier})
+	if err != nil {
+		return fmt.Errorf("Trakt 授权失败，请重新连接")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cfg.Epoch != epoch || s.cfg.ClientID != id {
+		return fmt.Errorf("授权已过期，请重新连接")
+	}
+	next := s.cfg.disconnected()
+	next.AccessToken, next.RefreshToken, next.Scope = tok.AccessToken, tok.RefreshToken, tok.Scope
+	next.At = time.Now().Unix()
+	next.ExpiresAt = next.At + int64(tok.ExpiresIn)
+	return s.commitLocked(next)
 }
 
 func htmlEscape(s string) string {
@@ -318,6 +366,9 @@ func traktToken(ctx context.Context, body map[string]string) (*traktTokenOut, er
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, err
 	}
+	if out.AccessToken == "" {
+		return nil, fmt.Errorf("Trakt 未返回访问令牌")
+	}
 	return &out, nil
 }
 
@@ -325,9 +376,12 @@ func traktToken(ctx context.Context, body map[string]string) (*traktTokenOut, er
 func PpeelistTraktDisconnect(c *gin.Context) {
 	s := trakt()
 	s.mu.Lock()
-	s.cfg.AccessToken, s.cfg.RefreshToken, s.cfg.ExpiresAt, s.cfg.Scope = "", "", 0, ""
-	s.saveLocked()
+	err := s.commitLocked(s.cfg.disconnected())
 	s.mu.Unlock()
+	if err != nil {
+		common.ErrorResp(c, err, 500)
+		return
+	}
 	common.SuccessResp(c)
 }
 
@@ -335,7 +389,7 @@ func PpeelistTraktDisconnect(c *gin.Context) {
 func traktTokenNow(ctx context.Context) (string, error) {
 	s := trakt()
 	s.mu.Lock()
-	id, at, exp, rt := s.cfg.ClientID, s.cfg.AccessToken, s.cfg.ExpiresAt, s.cfg.RefreshToken
+	id, at, exp, rt, epoch := s.cfg.ClientID, s.cfg.AccessToken, s.cfg.ExpiresAt, s.cfg.RefreshToken, s.cfg.Epoch
 	s.mu.Unlock()
 	if id == "" || at == "" {
 		return "", fmt.Errorf("Trakt 未连接")
@@ -351,13 +405,17 @@ func traktTokenNow(ctx context.Context) (string, error) {
 			return "", err
 		}
 		s.mu.Lock()
-		s.cfg.AccessToken = tok.AccessToken
-		s.cfg.RefreshToken = tok.RefreshToken
-		s.cfg.ExpiresAt = time.Now().Unix() + int64(tok.ExpiresIn)
-		s.saveLocked()
-		id = s.cfg.ClientID
+		defer s.mu.Unlock()
+		if s.cfg.Epoch != epoch || s.cfg.ClientID != id || s.cfg.RefreshToken != rt || s.cfg.AccessToken != at {
+			return "", fmt.Errorf("Trakt 连接已变更")
+		}
+		next := s.cfg
+		next.AccessToken, next.RefreshToken = tok.AccessToken, tok.RefreshToken
+		next.ExpiresAt = time.Now().Unix() + int64(tok.ExpiresIn)
+		if err := s.commitLocked(next); err != nil {
+			return "", err
+		}
 		at = tok.AccessToken
-		s.mu.Unlock()
 	}
 	return at + "\x00" + id, nil
 }
@@ -712,7 +770,7 @@ func runTraktAutoPull(ctx context.Context, force bool) (traktSyncOut, error) {
 	wm := act.watermark()
 	s := trakt()
 	s.mu.Lock()
-	prev := s.cfg.LastActivity
+	prev, epoch := s.cfg.LastActivity, s.cfg.Epoch
 	s.mu.Unlock()
 	if !force && wm != "" && wm == prev {
 		return traktSyncOut{}, nil
@@ -722,12 +780,15 @@ func runTraktAutoPull(ctx context.Context, force bool) (traktSyncOut, error) {
 		return out, err
 	}
 	s.mu.Lock()
-	s.cfg.LastActivity = wm
-	s.cfg.LastSyncAt = time.Now().Unix()
-	s.cfg.LastSyncDetail = formatTraktPullSummary(out)
-	s.saveLocked()
-	s.mu.Unlock()
-	return out, nil
+	defer s.mu.Unlock()
+	if s.cfg.Epoch != epoch {
+		return out, fmt.Errorf("Trakt 连接已变更")
+	}
+	next := s.cfg
+	next.LastActivity = wm
+	next.LastSyncAt = time.Now().Unix()
+	next.LastSyncDetail = formatTraktPullSummary(out)
+	return out, s.commitLocked(next)
 }
 
 func formatTraktPullSummary(out traktSyncOut) string {
@@ -768,6 +829,10 @@ func PpeelistTraktSync(c *gin.Context) {
 	defer cancel()
 	var out traktSyncOut
 	var err error
+	s := trakt()
+	s.mu.Lock()
+	epoch := s.cfg.Epoch
+	s.mu.Unlock()
 	switch req.Direction {
 	case "push":
 		out, err = traktPush(ctx)
@@ -796,20 +861,25 @@ func PpeelistTraktSync(c *gin.Context) {
 		common.ErrorResp(c, err, 502)
 		return
 	}
-	if req.Direction == "push" {
-		s := trakt()
+	if req.Direction == "push" || req.Direction == "both" {
 		s.mu.Lock()
-		s.cfg.LastSyncAt = time.Now().Unix()
-		s.cfg.LastSyncDetail = fmt.Sprintf("已推送电影 %d 部、剧集 %d 集（%d 部剧）", out.Movies, out.Episodes, out.Shows)
-		s.saveLocked()
+		if s.cfg.Epoch != epoch {
+			s.mu.Unlock()
+			common.ErrorStrResp(c, "Trakt 连接已变更", 409)
+			return
+		}
+		next := s.cfg
+		next.LastSyncAt = time.Now().Unix()
+		next.LastSyncDetail = fmt.Sprintf("已推送电影 %d 部、剧集 %d 集", out.Movies, out.Episodes)
+		if req.Direction == "both" {
+			next.LastSyncDetail += "；" + formatTraktPullSummary(out)
+		}
+		err = s.commitLocked(next)
 		s.mu.Unlock()
-	} else if req.Direction == "both" {
-		s := trakt()
-		s.mu.Lock()
-		s.cfg.LastSyncAt = time.Now().Unix()
-		s.cfg.LastSyncDetail = fmt.Sprintf("已推送电影 %d 部、剧集 %d 集；%s", out.Movies, out.Episodes, formatTraktPullSummary(out))
-		s.saveLocked()
-		s.mu.Unlock()
+		if err != nil {
+			common.ErrorResp(c, err, 500)
+			return
+		}
 	}
 	common.SuccessResp(c, out)
 }

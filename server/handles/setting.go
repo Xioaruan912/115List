@@ -73,6 +73,10 @@ func prepareSettings(req, current []model.SettingItem) error {
 				if n == 0 || n > int(^uint(0)>>1)/1024 {
 					return fmt.Errorf("invalid speed for %s: use -1 for unlimited", item.Key)
 				}
+			case conf.TaskUploadThreadsNum, conf.TaskCopyThreadsNum, conf.TaskMoveThreadsNum, conf.TaskOfflineDownloadThreadsNum, conf.TaskOfflineDownloadTransferThreadsNum, conf.TaskDecompressDownloadThreadsNum, conf.TaskDecompressUploadThreadsNum:
+				if n < 1 {
+					return fmt.Errorf("并发数必须为正整数")
+				}
 			case "default_page_size":
 				if n <= 0 {
 					return fmt.Errorf("invalid page size")
@@ -91,10 +95,21 @@ func prepareSettings(req, current []model.SettingItem) error {
 }
 
 func SaveSettings(c *gin.Context) {
-	var req []model.SettingItem
-	if err := c.ShouldBind(&req); err != nil {
+	var input []struct {
+		model.SettingItem
+		Original *string `json:"original"`
+	}
+	if err := c.ShouldBind(&input); err != nil {
 		common.ErrorResp(c, err, 400)
 		return
+	}
+	req := make([]model.SettingItem, len(input))
+	expected := make(map[string]string)
+	for i, v := range input {
+		req[i] = v.SettingItem
+		if v.Original != nil {
+			expected[v.Key] = *v.Original
+		}
 	}
 	current, err := op.GetSettingItems()
 	if err != nil {
@@ -105,7 +120,9 @@ func SaveSettings(c *gin.Context) {
 		common.ErrorResp(c, err, 400)
 		return
 	}
-	if err := op.SaveSettingItems(req); err != nil {
+	if err := op.SaveSettingItemsChecked(req, expected); err == op.ErrSettingConflict {
+		common.ErrorResp(c, err, 409)
+	} else if err != nil {
 		common.ErrorResp(c, err, 500)
 	} else {
 		common.SuccessResp(c)

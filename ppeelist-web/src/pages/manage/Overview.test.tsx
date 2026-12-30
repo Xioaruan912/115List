@@ -52,3 +52,14 @@ it("keeps initial failures explicit and distinguishes cached refresh failure fro
   fireEvent.click(refresh);
   await waitFor(() => expect(screen.getAllByText(/刷新失败，以下为上次读取/)).toHaveLength(3));
 });
+
+it("marks cached statistics stale when refreshing the overview fails", async () => {
+  vi.spyOn(storages, "list").mockResolvedValue(fixture);
+  vi.spyOn(tasks, "undone").mockResolvedValue(null);
+  vi.spyOn(tasks, "done").mockResolvedValue(null);
+  mount();
+  await screen.findByText(/运行 .*42/);
+  vi.mocked(tgvio.stats).mockRejectedValue(new Error("offline"));
+  fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+  expect(await screen.findByText(/统计刷新失败/)).toBeDefined();
+});

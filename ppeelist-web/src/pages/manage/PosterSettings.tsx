@@ -1,3 +1,4 @@
+import { settingsWriter } from "./settingsWrite";
 import {
   ArrowsClockwiseIcon, BellSimpleIcon, BroomIcon, CheckIcon, FilmSlateIcon, WrenchIcon, FolderPlusIcon, FolderSimpleIcon, ImageIcon, KeyIcon, MagnifyingGlassIcon, PaperPlaneTiltIcon, PlugsConnectedIcon, TextAlignLeftIcon, XIcon,
 } from "@phosphor-icons/react";
@@ -79,9 +80,9 @@ function SubtitleTokenRow() {
               setSaving(true);
               setState({ kind: "idle" });
               try {
+                const publish = settingsWriter(client, "subtitle-admin");
                 const out = await subtitleAdmin.set(value.trim());
-                await client.cancelQueries({ queryKey: ["subtitle-admin"] });
-                client.setQueryData(["subtitle-admin"], out);
+                if (!publish(out)) return;
                 void client.invalidateQueries({ queryKey: ["subtitles-online"] });
                 toast.success(value.trim() ? "已保存字幕令牌" : "已移除字幕令牌");
                 setValue(""); setEditing(false);
@@ -114,9 +115,9 @@ function DanmakuSettingsSection() {
     setTestState({ kind: "idle" });
     setSaving(true);
     try {
+      const publish = settingsWriter(client, "danmaku-admin");
       const next = await danmakuAdmin.save(patch);
-      await client.cancelQueries({ queryKey: ["danmaku-admin"] });
-      client.setQueryData(["danmaku-admin"], next);
+      if (!publish(next)) return false;
       toast.success(okText);
       return true;
     } catch (error) {
@@ -258,9 +259,9 @@ function AutoSubtitleAndNotifySection() {
     if (saving || testing) return false;
     setSaving(true);
     try {
+      const publish = settingsWriter(client, "notify-admin");
       const next = await notifyAdmin.save(patch);
-      await client.cancelQueries({ queryKey: ["notify-admin"] });
-      client.setQueryData(["notify-admin"], next);
+      if (!publish(next)) return false;
       toast.success(okText);
       return true;
     } catch (error) {
@@ -577,19 +578,19 @@ export default function PosterSettings() {
   const [reconciling, setReconciling] = useState(false);
   const [test, setTest] = useState<{ state: "idle" | "busy" | "ok" | "bad"; message?: string }>({ state: "idle" });
 
-  const apply = (next: Settings): void => {
-    // Cancellation reverts the in-flight read synchronously before publishing the write.
-    void client.cancelQueries({ queryKey: ["poster-settings"] });
-    client.setQueryData(["poster-settings"], next);
+  const publish = settingsWriter(client, "poster-settings");
+  const apply = (next: Settings): boolean => {
+    if (!publish(next)) return false;
     void client.invalidateQueries({ queryKey: ["library"] });
     void client.invalidateQueries({ queryKey: ["posters"] });
+    return true;
   };
   const save = async (change: Parameters<typeof posterAdmin.save>[0], done: string): Promise<boolean> => {
     if (saving || test.state === "busy") return false;
     setSaving(true);
     setTest({ state: "idle" });
     try {
-      apply(await posterAdmin.save(change));
+      if (!apply(await posterAdmin.save(change))) return false;
       if (change.config) void client.invalidateQueries({ queryKey: ["library-scope"] });
       toast.success(done);
       return true;
@@ -630,7 +631,7 @@ export default function PosterSettings() {
         action,
         role,
       });
-      apply(res.settings);
+      if (!apply(res.settings)) return;
       toast.success(
         action === "ignore" ? "已移入忽略列表"
           : action === "unignore" ? "已恢复待处理"
@@ -853,7 +854,7 @@ export default function PosterSettings() {
               setSaving(true);
               try {
                 const res = await posterAdmin.reconcile(false);
-                apply(res.settings);
+                if (!apply(res.settings)) return;
                 toast.success(`已审计 ${res.report.total} 条，修复 ${res.report.touched} 条异常记录`);
               } catch (error) {
                 toast.error("审计失败", error);

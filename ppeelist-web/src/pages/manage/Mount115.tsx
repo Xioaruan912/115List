@@ -1,7 +1,7 @@
 import { ArrowClockwiseIcon, CaretRightIcon, CheckIcon, CloudIcon, FolderSimpleIcon, FolderSimplePlusIcon } from "@phosphor-icons/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { mount115, type DriveFolder, type MountSource } from "../../api/mount115";
 import { ErrorState } from "../../components/ErrorState";
 import { Sheet } from "../../components/Sheet";
@@ -91,6 +91,15 @@ function useSources() {
   return useQuery({ queryKey: ["115-sources"], queryFn: mount115.sources, staleTime: 60_000, retry: false });
 }
 
+function useSourceFolder(source: number) {
+  const [selection, setSelection] = useState<{ source: number; folder: Crumb }>();
+  useEffect(() => {
+    setSelection(previous => previous?.source === source ? previous : undefined);
+  }, [source]);
+  const folder = selection?.source === source ? selection.folder : { id: "0", name: "115 网盘" };
+  return [folder, (next: Crumb) => setSelection({ source, folder: next })] as const;
+}
+
 function defaultSource(sources: MountSource[] | undefined, prefer?: number): number {
   if (!sources?.length) return 0;
   if (prefer) return sources.find(item => item.id === prefer && item.status === "work")?.id ?? 0;
@@ -102,8 +111,8 @@ export function Mount115Sheet({ onClose }: { onClose: () => void }) {
   const client = useQueryClient();
   const sources = useSources();
   const [chosenSource, setSource] = useState(0);
-  const source = chosenSource || defaultSource(sources.data);
-  const [folder, setFolder] = useState<Crumb>({ id: "0", name: "115 网盘" });
+  const source = sources.isError ? 0 : defaultSource(sources.data, chosenSource) || defaultSource(sources.data);
+  const [folder, setFolder] = useSourceFolder(source);
   const [path, setPath] = useState("");
   const [edited, setEdited] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -111,6 +120,7 @@ export function Mount115Sheet({ onClose }: { onClose: () => void }) {
   const mountPath = edited ? path : suggested;
 
   const submit = async (): Promise<void> => {
+    if (!source || busy || folder.id === "0" || sources.isFetching) return;
     setBusy(true);
     try {
       const out = await mount115.mount(source, folder.id, mountPath);
@@ -132,7 +142,7 @@ export function Mount115Sheet({ onClose }: { onClose: () => void }) {
     <Sheet open onClose={onClose} width={560} title="挂载 115 文件夹"
       footer={<>
         <button className="btn btn-ghost" onClick={onClose}>取消</button>
-        <button className="btn btn-primary" disabled={busy || !source || folder.id === "0" || !mountPath.trim()} onClick={() => void submit()}>
+        <button className="btn btn-primary" disabled={busy || sources.isFetching || !source || folder.id === "0" || !mountPath.trim()} onClick={() => void submit()}>
           <FolderSimplePlusIcon size={16} />{busy ? "挂载中…" : "确认挂载"}
         </button>
       </>}>
@@ -148,12 +158,12 @@ export function Mount115Sheet({ onClose }: { onClose: () => void }) {
           {sources.data.length > 1 && (
             <div>
               <label className="label" htmlFor="m115-source">来源存储</label>
-              <Select label="来源存储" value={String(source)} onChange={next => { setSource(Number(next)); setFolder({ id: "0", name: "115 网盘" }); }}
+              <Select label="来源存储" value={String(source)} onChange={next => { setSource(Number(next)); }}
                 options={sources.data.map(item => [String(item.id), `${item.mount_path}${item.status === "work" ? "" : "（异常）"}`] as const)} />
               <p className="mt-1.5 text-sm text-muted">沿用所选存储的登录和设置。</p>
             </div>
           )}
-          <FolderBrowser115 key={source} source={source} onChange={setFolder} />
+          {source > 0 && <FolderBrowser115 key={source} source={source} onChange={setFolder} />}
           <div>
             <label className="label" htmlFor="m115-path">挂载到</label>
             <input id="m115-path" className="field" value={mountPath} spellCheck={false} autoComplete="off"
@@ -172,7 +182,7 @@ export function Mount115Sheet({ onClose }: { onClose: () => void }) {
 export function PickRoot115({ prefer, onPick, onClose }: { prefer?: number; onPick: (id: string) => void; onClose: () => void }) {
   const sources = useSources();
   const source = sources.isError ? 0 : defaultSource(sources.data, prefer);
-  const [folder, setFolder] = useState<Crumb>({ id: "0", name: "115 网盘" });
+  const [folder, setFolder] = useSourceFolder(source);
   return (
     <Sheet open onClose={onClose} width={540} title="选择根文件夹"
       footer={<>

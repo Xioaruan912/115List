@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/OpenListTeam/OpenList/v4/internal/db"
 	"github.com/OpenListTeam/OpenList/v4/internal/model"
@@ -150,39 +151,82 @@ func GetSettingItemsInGroups(groups []int) ([]model.SettingItem, error) {
 	return items, err
 }
 
-func SaveSettingItems(items []model.SettingItem) error {
+var settingWriteMu sync.Mutex
+var ErrSettingConflict = errors.New("设置已在其他页面修改，请放弃旧草稿后重新编辑")
+
+func SaveSettingItems(items []model.SettingItem) error { return SaveSettingItemsChecked(items, nil) }
+
+// Check the edited keys against persistent values under the same lock as
+// the write. Older API clients may omit the per-field baseline.
+func SaveSettingItemsChecked(items []model.SettingItem, expected map[string]string) error {
+	settingWriteMu.Lock()
+	defer settingWriteMu.Unlock()
+	var publish []func()
+	var external []*model.SettingItem
 	for i := range items {
 		item := &items[i]
-		if it, ok := MigrationSettingItems[item.Key]; ok &&
-			item.Value == it.MigrationValue {
+		if original, ok := expected[item.Key]; ok {
+			current, err := db.GetSettingItemByKey(item.Key)
+			if err != nil {
+				return err
+			}
+			if current.Value != original && current.Value != item.Value {
+				return ErrSettingConflict
+			}
+		}
+		if it, ok := MigrationSettingItems[item.Key]; ok && item.Value == it.MigrationValue {
 			item.Value = it.Value
 		}
-		if ok, err := HandleSettingItemHook(item); ok && err != nil {
-			return fmt.Errorf("failed to execute hook on %s: %+v", item.Key, err)
+		if _, ok := settingItemHooks[item.Key]; ok {
+			external = append(external, item)
+			continue
+		}
+		apply, err := prepareSettingHook(item)
+		if err != nil {
+			return fmt.Errorf("invalid setting %s: %w", item.Key, err)
+		}
+		if apply != nil {
+			publish = append(publish, apply)
 		}
 	}
-	err := db.SaveSettingItems(items)
-	if err != nil {
-		return fmt.Errorf("failed save setting: %+v", err)
+	// The search backend has to initialize successfully before saving. If
+	// initialization or persistence fails, restore its previously saved mode.
+	var restore []func() error
+	rollback := func(err error) error {
+		for i := len(restore) - 1; i >= 0; i-- {
+			if e := restore[i](); e != nil {
+				err = fmt.Errorf("%w (rollback: %v)", err, e)
+			}
+		}
+		return err
+	}
+	for _, item := range external {
+		old, err := db.GetSettingItemByKey(item.Key)
+		if err != nil {
+			return rollback(err)
+		}
+		hook := settingItemHooks[item.Key]
+		restore = append(restore, func() error { return hook(old) })
+		if err := hook(item); err != nil {
+			return rollback(fmt.Errorf("failed to execute hook on %s: %w", item.Key, err))
+		}
+	}
+	if err := db.SaveSettingItems(items); err != nil {
+		return rollback(fmt.Errorf("failed save setting: %w", err))
+	}
+	for _, apply := range publish {
+		apply()
 	}
 	SettingCacheUpdate()
 	return nil
 }
 
-func SaveSettingItem(item *model.SettingItem) (err error) {
-	if it, ok := MigrationSettingItems[item.Key]; ok &&
-		item.Value == it.MigrationValue {
-		item.Value = it.Value
+func SaveSettingItem(item *model.SettingItem) error {
+	items := []model.SettingItem{*item}
+	if err := SaveSettingItems(items); err != nil {
+		return err
 	}
-	// hook
-	if _, err := HandleSettingItemHook(item); err != nil {
-		return fmt.Errorf("failed to execute hook on %s: %+v", item.Key, err)
-	}
-	// update
-	if err = db.SaveSettingItem(item); err != nil {
-		return fmt.Errorf("failed save setting on %s: %+v", item.Key, err)
-	}
-	SettingCacheUpdate()
+	*item = items[0]
 	return nil
 }
 

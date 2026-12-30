@@ -31,3 +31,17 @@ it("keeps independent remaining and status labels; never copies exhausted, expir
   fireEvent.click(row("有效样本").getByRole("button", { name: "复制链接" }));
   expect(copy).toHaveBeenCalledTimes(1);
 });
+it("prevents copy after successful disable even if the follow-up list fails",async()=>{
+ const row=fixture("stale",{})
+ const set=vi.spyOn(shares,'setEnabled').mockResolvedValue(null);
+ const read=vi.spyOn(shares,'list').mockResolvedValueOnce({total:1,content:[row]}).mockRejectedValue(new Error("network"));
+ const copy=vi.spyOn(links,"copyText").mockResolvedValue();
+ const client=new QueryClient({defaultOptions:{queries:{retry:false}}});
+ render(<QueryClientProvider client={client}><SharesDialog onClose={vi.fn()} /></QueryClientProvider>);
+ const sw=await screen.findByRole<HTMLButtonElement>("switch");
+ fireEvent.click(sw);
+ await vi.waitFor(()=>{ expect(set).toHaveBeenCalledWith("stale",false);expect(read).toHaveBeenCalledTimes(2);expect(sw.disabled).toBe(false);});
+ const btn=screen.getByRole<HTMLButtonElement>("button",{name:"复制链接"});
+ fireEvent.click(btn);
+ expect(copy).not.toHaveBeenCalled();
+});

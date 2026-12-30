@@ -152,7 +152,7 @@ export function Directory({
 }: {
   onChoose?: () => void;
   active?: number;
-  drafts: Record<number, Record<string, string>>;
+  drafts: Record<number, Record<string, unknown>>;
   compact?: boolean;
 }) {
   const [query, setQuery] = useState("");

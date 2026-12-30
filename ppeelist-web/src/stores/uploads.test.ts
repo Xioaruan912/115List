@@ -134,3 +134,18 @@ it("queues simultaneous receipt checks without skipping a file or duplicating th
     expect(finished.mock.calls.flat().sort()).toEqual(["/first", "/second", "/third"]);
   } finally { pending.forEach(resolve => resolve()); info.mockRestore(); vi.useRealTimers(); }
 });
+it("allows an intentional manual resubmission after a lost receipt when the task no longer exists",async()=>{
+ vi.useFakeTimers();
+ const info=vi.spyOn(api,"post").mockRejectedValueOnce(new api.ApiError(404,"missing"));
+ try {
+  vi.mocked(upload).mockResolvedValueOnce({kind:"task",task:{id:"missing",state:0}}).mockResolvedValueOnce({kind:"accepted"});
+  useUploads.getState().add("/original",[{file,name:file.name}]);
+  await vi.advanceTimersByTimeAsync(20000);
+  expect(info).toHaveBeenCalledOnce();
+  expect(finished).not.toHaveBeenCalled();
+  useUploads.getState().clearFinished();
+  useUploads.getState().add("/original",[{file,name:file.name}]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(upload).toHaveBeenCalledTimes(2);
+ }finally{info.mockRestore();vi.useRealTimers()}
+});
