@@ -40,6 +40,7 @@ export function useOrdinaryDanmaku({
   const [matched, setMatched] = useState<DanmakuMatch | null>(null);
   const [horrorMode, setHorrorMode] = useState(false);
   const [allHighEnergy, setAllHighEnergy] = useState<HighEnergyMarker[]>([]);
+  const [segments, setSegments] = useState<import("../../../api/segments").MediaSegments | null>(null);
   const [loading, setLoading] = useState(false);
   const [delay, setDelay] = useState<number>(() => loadDanmakuDelay(path));
   const [duration, setDuration] = useState(0);
@@ -61,6 +62,7 @@ export function useOrdinaryDanmaku({
     setMatched(null);
     setHorrorMode(false);
     setAllHighEnergy([]);
+    setSegments(null);
     setDelay(loadDanmakuDelay(path));
   }, [path]);
 
@@ -115,6 +117,7 @@ export function useOrdinaryDanmaku({
         // Trust server-evaluated high_energy directly (even when empty on non-horror titles)
         // so loose client-side keyword fallback never manufactures false jumpscares.
         setAllHighEnergy(Array.isArray(res.high_energy) ? res.high_energy : []);
+        if (res.segments) setSegments(res.segments);
       })
       .catch(() => {
         if (!ctrl.signal.aborted) matchedPathRef.current = "";
@@ -253,6 +256,7 @@ export function useOrdinaryDanmaku({
     duckMarkers: shiftedHighEnergy,
     allHighEnergyCount: allHighEnergy.length,
     audioLimiterActive: !sensitiveMedia && prefs.audioLimiter,
+    segments,
     onSearch,
     onSelectEpisode,
     onImportLocal,

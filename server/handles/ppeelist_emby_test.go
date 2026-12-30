@@ -183,3 +183,23 @@ func TestEmbyProgressLifecycleAndExactSync(t *testing.T) {
 		t.Fatalf("passive update regressed exact Emby progress: %+v", kept)
 	}
 }
+
+func TestEmbyChaptersOutput(t *testing.T) {
+	seg := ppeelist.MediaSegments{
+		Intro: &ppeelist.SegmentRange{Start: 126, End: 228, Source: "introdb"},
+		Outro: &ppeelist.SegmentRange{Start: 1277, End: 1367, Source: "aniskip"},
+	}
+	ch := buildEmbyChapterDTOs(seg)
+	if len(ch) != 3 {
+		t.Fatalf("expected 3 Emby chapter markers, got %d (%+v)", len(ch), ch)
+	}
+	if ch[0]["MarkerType"] != "IntroStart" || ch[0]["StartPositionTicks"] != int64(126)*embyTicksPerSecond {
+		t.Fatalf("unexpected IntroStart: %+v", ch[0])
+	}
+	if ch[1]["MarkerType"] != "IntroEnd" || ch[1]["StartPositionTicks"] != int64(228)*embyTicksPerSecond {
+		t.Fatalf("unexpected IntroEnd: %+v", ch[1])
+	}
+	if ch[2]["MarkerType"] != "CreditsStart" || ch[2]["StartPositionTicks"] != int64(1277)*embyTicksPerSecond {
+		t.Fatalf("unexpected CreditsStart: %+v", ch[2])
+	}
+}

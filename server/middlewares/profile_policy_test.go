@@ -3,10 +3,19 @@ package middlewares
 import "testing"
 
 func TestFamilyViewingPolicy(t *testing.T) {
-	for _, route := range []string{"/api/fs/list", "/api/fs/dirs", "/api/ppeelist/video", "/api/ppeelist/progress", "/api/ppeelist/watchlist", "/api/ppeelist/profiles/unlock"} {
+	for _, route := range []string{
+		"/api/fs/list", "/api/fs/dirs", "/api/ppeelist/video",
+		"/api/ppeelist/video/cloud-subs", "/api/ppeelist/video/streams",
+		"/api/ppeelist/video/storyboard", "/api/ppeelist/video/segments",
+		"/api/ppeelist/video/segments/mark",
+		"/api/ppeelist/progress", "/api/ppeelist/watchlist", "/api/ppeelist/profiles/unlock",
+	} {
 		if !memberRouteAllowed(route, false) {
 			t.Errorf("read-only view should support %s", route)
 		}
+	}
+	if !familyProofRoute("/api/ppeelist/video/segments/mark") {
+		t.Fatal("/api/ppeelist/video/segments/mark must require profile proof")
 	}
 	for _, route := range []string{"/api/fs/mkdir", "/api/fs/put", "/api/fs/rename"} {
 		if memberRouteAllowed(route, false) || !memberRouteAllowed(route, true) {

@@ -1,4 +1,5 @@
 import { get, post } from "../lib/api";
+import type { MediaSegments } from "./segments";
 
 export interface DanmakuComment {
   t: number;
@@ -68,6 +69,7 @@ export const danmakuApi = {
       comments: DanmakuComment[];
       horror_mode?: boolean;
       high_energy?: HighEnergyMarker[];
+      segments?: MediaSegments;
     }>(
       "/ppeelist/danmaku/match",
       duration && duration > 0 ? { path, password, duration } : { path, password },
@@ -82,6 +84,7 @@ export const danmakuApi = {
       comments: DanmakuComment[];
       horror_mode?: boolean;
       high_energy?: HighEnergyMarker[];
+      segments?: MediaSegments;
     }>(
       "/ppeelist/danmaku/comments",
       keys && keys.length > 0 ? { path, password, keys, bind } : { path, password, key, bind },

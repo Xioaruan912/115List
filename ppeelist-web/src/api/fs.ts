@@ -88,6 +88,8 @@ export interface CloudQuality { id: string; name: string; width: number; height:
 
 export interface CloudSubtitle { id: string; title: string; lang?: string; format: "ass" | "srt" | "vtt" }
 
+import type { ChapterMark } from "./segments";
+
 export interface EmbeddedSubStream {
   index: number;
   codec: string;
@@ -139,8 +141,8 @@ export function cloudVideoInShare(share: string, sharePwd: string, path: string,
 
 export function cloudTracks(ticket:string,signal:AbortSignal){return get<{subtitles:CloudSubtitle[]|null}>("/ppeelist/video/cloud-subs",{ticket},signal);}
 
-export function videoStreams(ticket: string, signal?: AbortSignal): Promise<{ streams: EmbeddedSubStream[] }> {
-  return get<{ streams: EmbeddedSubStream[] }>("/ppeelist/video/streams", { ticket }, signal);
+export function videoStreams(ticket: string, signal?: AbortSignal): Promise<{ streams: EmbeddedSubStream[]; chapters?: ChapterMark[] }> {
+  return get<{ streams: EmbeddedSubStream[]; chapters?: ChapterMark[] }>("/ppeelist/video/streams", { ticket }, signal);
 }
 
 export function videoStoryboard(ticket: string, signal?: AbortSignal): Promise<VideoStoryboard> {

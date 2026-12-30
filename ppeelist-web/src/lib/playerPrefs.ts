@@ -14,6 +14,7 @@ export const SPEED_KEY = "ppeelist:speed";
 export const FIT_KEY = "ppeelist:fit";
 export const SKIP_INTRO_KEY = "ppeelist:skip-intro";
 export const SKIP_OUTRO_KEY = "ppeelist:skip-outro";
+export const AUTO_SKIP_INTRO_KEY = "ppeelist:auto-skip-intro";
 export const SUB_DELAY_KEY = "ppeelist:sub-delay";
 export const SUB_STYLE_KEY = "ppeelist:sub-style";
 export const EXT_PLAYER_KEY = "ppeelist:ext-player";
@@ -135,6 +136,21 @@ export function loadSkipOutro(folderKey: string, fallback = 0): number {
     if (Number.isFinite(v) && v >= 0 && v <= 300) return Math.round(v);
   } catch { /* ignore */ }
   return fallback;
+}
+
+export function loadAutoSkipIntro(): boolean {
+  try {
+    return localStorage.getItem(AUTO_SKIP_INTRO_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function saveAutoSkipIntro(enabled: boolean): boolean {
+  try {
+    localStorage.setItem(AUTO_SKIP_INTRO_KEY, enabled ? "1" : "0");
+  } catch { /* ignore */ }
+  return enabled;
 }
 
 export function saveSkipOutro(folderKey: string, secs: number): number {

@@ -79,6 +79,7 @@ func familyProofRoute(path string) bool {
 		"/api/ppeelist/rename/recovery", "/api/ppeelist/rename",
 		"/api/ppeelist/115/share", "/api/ppeelist/follow",
 		"/api/ppeelist/resources", "/api/ppeelist/organize", "/api/ppeelist/posters/set",
+		"/api/ppeelist/video/segments/mark",
 	} {
 		if path == root || strings.HasPrefix(path, root+"/") {
 			return true
@@ -101,7 +102,9 @@ func memberRouteAllowed(route string, writable bool) bool {
 	switch route {
 	case "/api/fs/list", "/api/fs/get", "/api/fs/dirs",
 		"/api/ppeelist/library", "/api/ppeelist/library/scope", "/api/ppeelist/library/news",
-		"/api/ppeelist/video", "/api/ppeelist/series", "/api/ppeelist/search", "/api/ppeelist/posters",
+		"/api/ppeelist/video", "/api/ppeelist/video/cloud-subs", "/api/ppeelist/video/streams",
+		"/api/ppeelist/video/storyboard", "/api/ppeelist/video/segments", "/api/ppeelist/video/segments/mark",
+		"/api/ppeelist/series", "/api/ppeelist/search", "/api/ppeelist/posters",
 		"/api/ppeelist/posters/seasons", "/api/ppeelist/thumbs", "/api/ppeelist/subtitles/status",
 		"/api/ppeelist/subtitles/search", "/api/ppeelist/subtitles/files", "/api/ppeelist/subtitles/embedded",
 		"/api/ppeelist/danmaku/status", "/api/ppeelist/danmaku/match",

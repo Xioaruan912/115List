@@ -55,7 +55,7 @@ export function PhoneTransportBar({
       ref={core.dock}
       data-landscape={cssLandscape || undefined}
       data-visible={core.visible}
-      className={`transport-dock pointer-events-none absolute inset-x-0 bottom-0 z-[2] bg-gradient-to-t from-black/92 via-black/55 to-transparent pt-10 ${cssLandscape ? "pb-3 pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))]" : "px-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4"}`}
+      className={`transport-dock pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/92 via-black/55 to-transparent pt-10 ${core.anyOverlayOpen ? "z-[5]" : "z-[2]"} ${cssLandscape ? "pb-3 pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))]" : "px-2.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4"}`}
       initial={false}
       animate={{ opacity: core.visible ? 1 : 0, y: core.visible ? 0 : 12 }}
       transition={spring.snappy}
@@ -79,6 +79,7 @@ export function PhoneTransportBar({
           buffered={core.buffered}
           bookmarks={space.bookmarks}
           segments={segments}
+          highlightRanges={core.highlightRanges}
           previewFrames={core.previewFrames}
           heatmap={space.danmaku?.enabled ? space.danmaku.heatmap : null}
           highEnergy={space.danmaku?.highEnergy}
@@ -268,6 +269,12 @@ export function PhoneTransportBar({
             onUpdateOutroSecs={core.updateOutroSecs}
             onSeekTo={core.seekTo}
             onNotice={core.setNotice}
+            canSkipIntro={core.canSkipIntro}
+            segments={core.segments}
+            autoSkipIntro={core.autoSkipIntro}
+            onToggleAutoSkipIntro={core.toggleAutoSkipIntro}
+            canMarkSegment={core.canMarkSegment}
+            onMarkSegment={kind => void core.markSegmentNow(kind)}
           />
 
           {core.cast.available && (

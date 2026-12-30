@@ -1,5 +1,5 @@
 import { it, expect } from "vitest";
-import { isEpisodicPlayback, pickNextSequentialVideo, preferredQualityFor, qualityKey, skipSuggestion } from "./playbackPolicy";
+import { isEpisodicPlayback, pickNextSequentialVideo, preferredQualityFor, qualityKey, skipSpanSuggestion, skipSuggestion } from "./playbackPolicy";
 import { buildScrubberSegments } from "../player/shared/useMediaCore";
 import { subtitleFit } from "../api/subtitles";
 import { arrivalDate } from "../components/LibraryUpdates";
@@ -17,6 +17,10 @@ it("isolates quality and learns only from distinct consistent episodes", () => {
   skipSuggestion("demo", "intro", "b", 94);
   expect(skipSuggestion("demo", "intro", "c")).toBe(92);
   expect(skipSuggestion("demo", "outro", "c")).toBe(0);
+  skipSpanSuggestion("demo-cold", "ep1", 90);
+  expect(skipSpanSuggestion("demo-cold", "ep2")).toBe(0);
+  skipSpanSuggestion("demo-cold", "ep2", 88);
+  expect(skipSpanSuggestion("demo-cold", "ep3")).toBe(89);
   localStorage.clear();
 });
 it("ranks the right episode, source and frame rate above conflicts", () => {

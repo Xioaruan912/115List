@@ -365,8 +365,11 @@ export function SkipIntroOutroPills({
   canSkipIntro = true,
   phase,
   introSecs,
+  introPill,
+  outroPill,
   onPlayNext,
   onSkipIntro,
+  onSeekTo,
 }: {
   locked: boolean;
   next?: NextEpisode;
@@ -378,21 +381,49 @@ export function SkipIntroOutroPills({
   canSkipIntro?: boolean;
   phase: Phase;
   introSecs: number;
+  introPill?: { show: boolean; target: number; label: string; exact: boolean; sourceLabel?: string } | null;
+  outroPill?: { show: boolean; mode: "next" | "post_credits"; target?: number; label: string; exact: boolean } | null;
   onPlayNext: () => void;
   onSkipIntro: () => void;
+  onSeekTo?: (target: number) => void;
 }) {
+  const showOutro = outroPill !== undefined
+    ? Boolean(outroPill?.show && !locked)
+    : Boolean(!locked && next && suggestion?.outro && !outroSecs && time > duration - suggestion.outro && duration > 600);
+  const outroLabel = outroPill?.label ?? "跳过片尾 · 下一集";
+  const showIntro = introPill !== undefined
+    ? Boolean(introPill?.show && canSkipIntro && !locked && !introSkipped && phase === "ready")
+    : Boolean(canSkipIntro && !locked && !introSkipped && phase === "ready" && duration > 600 && time >= 2 && time < 210);
+  const introLabel = introPill?.label ?? (suggestion?.intro && time < suggestion.intro ? "跳到 " + formatClock(suggestion.intro) : "跳过片头 +" + introSecs + "s");
+
   return (
     <>
-      {!locked && next && !!suggestion?.outro && !outroSecs && time > duration - suggestion.outro && duration > 600 && (
-        <button className="transport-skip absolute right-4 z-[3] h-11 rounded-full bg-black/80 px-4 text-sm text-white" onClick={onPlayNext}>跳过片尾 · 下一集</button>
-      )}
       <AnimatePresence>
-        {canSkipIntro && !locked && !introSkipped && phase === "ready" && duration > 600 && time >= 2 && time < 210 && (
-          <motion.button type="button" onClick={onSkipIntro}
+        {showOutro && (
+          <motion.button key="skip-outro" type="button"
+            onClick={() => {
+              if (outroPill?.mode === "post_credits" && outroPill.target !== undefined && onSeekTo) {
+                onSeekTo(outroPill.target);
+              } else {
+                onPlayNext();
+              }
+            }}
             initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring.snappy}
-            className="transport-skip absolute right-3 z-[3] inline-flex items-center gap-1.5 rounded-full bg-black/70 px-3.5 py-1.5 text-[12.5px] font-medium text-white backdrop-blur-md hover:bg-black/85 sm:right-5"
-            style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.16)" }}>
-            <FastForwardIcon size={14} weight="fill" className="text-accent" />{suggestion?.intro && time < suggestion.intro ? "跳到 " + formatClock(suggestion.intro) : "跳过片头 +" + introSecs + "s"}
+            className="transport-skip absolute right-3 z-[2] inline-flex min-h-9 touch:min-h-11 items-center gap-1.5 whitespace-nowrap rounded-full bg-black/78 px-4 py-1.5 text-[12.5px] font-medium text-white backdrop-blur-md hover:bg-black/90 sm:right-5"
+            style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.18), 0 10px 24px -10px rgb(0 0 0 / 0.72)" }}>
+            <FastForwardIcon size={14} weight="fill" className="shrink-0 text-accent" />
+            <span className="tabular">{outroLabel}</span>
+          </motion.button>
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {showIntro && (
+          <motion.button key="skip-intro" type="button" onClick={onSkipIntro}
+            initial={{ opacity: 0, x: 16 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: 16 }} transition={spring.snappy}
+            className="transport-skip absolute right-3 z-[2] inline-flex min-h-9 touch:min-h-11 items-center gap-1.5 whitespace-nowrap rounded-full bg-black/78 px-3.5 py-1.5 text-[12.5px] font-medium text-white backdrop-blur-md hover:bg-black/90 sm:right-5"
+            style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.18), 0 10px 24px -10px rgb(0 0 0 / 0.72)" }}>
+            <FastForwardIcon size={14} weight="fill" className="shrink-0 text-accent" />
+            <span className="tabular">{introLabel}</span>
           </motion.button>
         )}
       </AnimatePresence>

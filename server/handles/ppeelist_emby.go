@@ -994,7 +994,87 @@ func serializeEmbyItem(item *embyItem, cat *embyCatalog, watchMap map[string]ppe
 	if includeSources && len(item.MediaSources) > 0 {
 		dto["MediaSources"] = buildMediaSourceDTOs(item, base, token)
 	}
+	if item.Type == "Episode" && len(item.MediaSources) > 0 {
+		if ch := embyChaptersForEpisode(context.Background(), item, includeSources); len(ch) > 0 {
+			dto["Chapters"] = ch
+		}
+	}
 	return dto
+}
+
+func embyChaptersForEpisode(parent context.Context, item *embyItem, allowCloud bool) []gin.H {
+	if item == nil || len(item.MediaSources) == 0 {
+		return nil
+	}
+	realPath := item.MediaSources[0].RealPath
+	if realPath == "" || isPrivateOrLockedRealPath(realPath) {
+		return nil
+	}
+	durSec := float64(item.RunTimeTicks) / embyTicksPerSecond
+	store := ppeelist.Segments(flags.DataDir)
+	seg := store.ResolveForScope("", realPath, durSec)
+	if allowCloud && seg.Intro == nil && item.TMDBID > 0 {
+		poster := posters().CachedPosterForPath(realPath)
+		if poster != nil && poster.ID > 0 {
+			cCtx, cancel := context.WithTimeout(parent, 2500*time.Millisecond)
+			q := buildCloudSegmentQuery(cCtx, realPath, poster, durSec)
+			store.ResolveAndCacheCloud(cCtx, realPath, q)
+			cancel()
+			seg = store.ResolveForScope("", realPath, durSec)
+		}
+	}
+	return buildEmbyChapterDTOs(seg)
+}
+
+func buildEmbyChapterDTOs(seg ppeelist.MediaSegments) []gin.H {
+	type mark struct {
+		ticks int64
+		name  string
+		kind  string
+	}
+	var raw []mark
+	add := func(sec float64, name, kind string) {
+		if sec < 0 {
+			sec = 0
+		}
+		raw = append(raw, mark{ticks: int64(sec * embyTicksPerSecond), name: name, kind: kind})
+	}
+	if seg.Intro != nil && seg.Intro.End > seg.Intro.Start+8 {
+		add(seg.Intro.Start, "Intro", "IntroStart")
+		add(seg.Intro.End, "Main", "IntroEnd")
+	}
+	if seg.Outro != nil && seg.Outro.Start > 60 {
+		add(seg.Outro.Start, "Credits", "CreditsStart")
+	}
+	if len(raw) == 0 && len(seg.Chapters) > 0 {
+		for _, ch := range seg.Chapters {
+			name := ch.Title
+			if name == "" {
+				name = "Chapter"
+			}
+			marker := "Chapter"
+			switch ch.Kind {
+			case "intro":
+				marker = "IntroStart"
+			case "outro":
+				marker = "CreditsStart"
+			}
+			add(ch.Start, name, marker)
+		}
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	sort.SliceStable(raw, func(i, j int) bool { return raw[i].ticks < raw[j].ticks })
+	out := make([]gin.H, 0, len(raw))
+	for _, m := range raw {
+		out = append(out, gin.H{
+			"StartPositionTicks": m.ticks,
+			"Name":               m.name,
+			"MarkerType":         m.kind,
+		})
+	}
+	return out
 }
 
 // ------------------------------------------------------------------ active Emby sessions

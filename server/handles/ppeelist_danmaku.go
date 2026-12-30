@@ -135,14 +135,27 @@ func PpeelistDanmakuMatch(c *gin.Context) {
 	if highEnergy == nil {
 		highEnergy = []ppeelist.HighEnergyMarker{}
 	}
+	var segOut *ppeelist.MediaSegments
+	if !id.IsMovie && len(items) > 0 {
+		inferred := ppeelist.InferSegmentsFromDanmaku(items, req.Duration)
+		store := ppeelist.Segments(flags.DataDir)
+		store.RecordInferred(realPath, inferred)
+		resolved := store.ResolveForScope(segmentScopeKey(c), realPath, req.Duration)
+		resolved.Episodic = true
+		segOut = &resolved
+	}
 	log.Infof("[danmaku] high_energy title=%q horror=%v markers=%d", id.Title, horrorMode, len(highEnergy))
-	common.SuccessResp(c, gin.H{
+	resp := gin.H{
 		"enabled":     true,
 		"matched":     meta,
 		"comments":    items,
 		"horror_mode": horrorMode,
 		"high_energy": highEnergy,
-	})
+	}
+	if segOut != nil {
+		resp["segments"] = segOut
+	}
+	common.SuccessResp(c, resp)
 }
 
 // PpeelistDanmakuSearch: POST /api/tgvio/danmaku/search {path, password, q}

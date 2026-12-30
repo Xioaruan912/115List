@@ -39,6 +39,33 @@ export function skipSuggestion(key: string, kind: "intro" | "outro", episode: st
   return 0;
 }
 
+/**
+ * Learns the duration (span) of a show's opening sequence across distinct episodes,
+ * so shows with variable cold-open lengths still converge on the same OP length (e.g. 90s).
+ */
+export function skipSpanSuggestion(key: string, episode: string, spanSecs?: number) {
+  try {
+    const scope = String(useSession.getState().me?.id ?? "guest") + ":" + getProfileHeaders().id;
+    const id = "115:skip:span:" + pathHash64(scope + ":" + key);
+    const epKey = pathHash64(episode);
+    const last = JSON.parse(localStorage.getItem(id) || "{}") as Record<string, number>;
+    if (spanSecs !== undefined && spanSecs >= 55 && spanSecs <= 135) {
+      last[epKey] = Math.round(spanSecs);
+      localStorage.setItem(id, JSON.stringify(Object.fromEntries(Object.entries(last).slice(-6))));
+    }
+    const values = Object.entries(last)
+      .filter(([ep, v]) => ep !== epKey && Number.isFinite(v) && v >= 55 && v <= 135)
+      .map(([, v]) => v);
+    for (const v of values.reverse()) {
+      const similar = values.filter((x) => Math.abs(x - v) <= 8);
+      if (similar.length >= 2) return Math.round(similar.reduce((a, b) => a + b, 0) / similar.length);
+    }
+  } catch {
+    /* browser storage unavailable */
+  }
+  return 0;
+}
+
 const SEQUENTIAL_DISC_RE = /(?:^|[\s._\-\[(])(?:cd|disc|disk|part|pt)[ ._-]*([1-9])(?:$|[\s._\-\])])/i;
 const SEQUENTIAL_HALF_RE = /(?:[(（]([上下])[)）]|\s([上下]))(?=\.[a-z0-9]{2,4}$|$)/;
 const SEQUENTIAL_EXTRA_RE = /(?:^|[\s._\-\[(])(samples?|trailers?|teasers?|featurettes?|behind[ ._-]*the[ ._-]*scenes|deleted[ ._-]*scenes?|making[ ._-]*of|interviews?|promos?|ncop|nced|pv\d*|menus?)(?:$|[\s._\-\]])|预告片?|花絮|幕后|特典|样片/i;

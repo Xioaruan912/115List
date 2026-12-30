@@ -254,8 +254,11 @@ export function IpadPlayerWorkspace({
         canSkipIntro={core.canSkipIntro}
         phase={core.phase}
         introSecs={core.introSecs}
+        introPill={core.introOutro.introPill}
+        outroPill={core.introOutro.outroPill}
         onPlayNext={core.playNext}
         onSkipIntro={core.skipIntroNow}
+        onSeekTo={core.seekTo}
       />
 
       <FullscreenTopBar

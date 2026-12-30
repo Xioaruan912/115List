@@ -778,8 +778,10 @@ type embeddedSubStream struct {
 }
 
 type streamProbeEntry struct {
-	at      time.Time
-	streams []embeddedSubStream
+	at       time.Time
+	streams  []embeddedSubStream
+	chapters []ppeelist.ChapterMark
+	duration float64
 }
 
 var streamProbeCache = struct {
@@ -925,7 +927,7 @@ func PpeelistVideoStreams(c *gin.Context) {
 			s.Extractable = !s.Bitmap && s.Format != "" && canExtract
 			outStreams[i] = s
 		}
-		common.SuccessResp(c, gin.H{"streams": outStreams})
+		common.SuccessResp(c, gin.H{"streams": outStreams, "chapters": cached.chapters})
 		return
 	}
 
@@ -936,7 +938,7 @@ func PpeelistVideoStreams(c *gin.Context) {
 		var sErr error
 		storage, actual, sErr = op.GetStorageAndActualPath(realPath)
 		if sErr != nil {
-			common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}})
+			common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}, "chapters": []ppeelist.ChapterMark{}})
 			return
 		}
 	} else {
@@ -944,34 +946,42 @@ func PpeelistVideoStreams(c *gin.Context) {
 	}
 	input, ua, hdrs, _, hasInput := resolveMediaFFmpegInput(ctx, storage, actual, c.ClientIP(), c.Request.Header)
 	if !hasInput {
-		common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}})
+		common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}, "chapters": []ppeelist.ChapterMark{}})
 		return
 	}
 
 	args := appendFFmpegHTTPArgs([]string{"-v", "quiet"}, input, ua, hdrs)
-	args = append(args, "-analyzeduration", "1500000", "-probesize", "2000000", "-select_streams", "s", "-print_format", "json", "-show_streams", input)
+	args = append(args, "-analyzeduration", "1500000", "-probesize", "2000000", "-print_format", "json", "-show_streams", "-show_chapters", "-show_format", input)
 	out, err := exec.CommandContext(ctx, "ffprobe", args...).Output()
 	if err != nil {
-		common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}})
+		common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}, "chapters": []ppeelist.ChapterMark{}})
 		return
 	}
 	var parsed struct {
 		Streams []struct {
 			Index     int    `json:"index"`
+			CodecType string `json:"codec_type"`
 			CodecName string `json:"codec_name"`
 			Tags      struct {
 				Language string `json:"language"`
 				Title    string `json:"title"`
 			} `json:"tags"`
 		} `json:"streams"`
+		Chapters []ppeelist.RawProbeChapter `json:"chapters"`
+		Format   struct {
+			Duration string `json:"duration"`
+		} `json:"format"`
 	}
 	if json.Unmarshal(out, &parsed) != nil {
-		common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}})
+		common.SuccessResp(c, gin.H{"streams": []embeddedSubStream{}, "chapters": []ppeelist.ChapterMark{}})
 		return
 	}
 
 	streams := make([]embeddedSubStream, 0, len(parsed.Streams))
 	for _, s := range parsed.Streams {
+		if s.CodecType != "" && !strings.EqualFold(s.CodecType, "subtitle") {
+			continue
+		}
 		bitmap, format := classifySubtitleCodec(s.CodecName)
 		streams = append(streams, embeddedSubStream{
 			Index:       s.Index,
@@ -984,6 +994,20 @@ func PpeelistVideoStreams(c *gin.Context) {
 			Extractable: !bitmap && format != "" && canExtract,
 		})
 	}
+	probedDur, _ := strconv.ParseFloat(strings.TrimSpace(parsed.Format.Duration), 64)
+	var chapters []ppeelist.ChapterMark
+	if !isPrivateOrLockedRealPath(realPath) {
+		poster := posters().CachedPosterForPath(realPath)
+		isAnime := poster != nil && poster.Cat == "anime"
+		seg := ppeelist.Segments(flags.DataDir).RecordProbedChapters(realPath, parsed.Chapters, probedDur, isAnime)
+		chapters = seg.Chapters
+	} else {
+		parsedCh := ppeelist.ParseProbeChapters(parsed.Chapters, probedDur, false)
+		chapters = parsedCh.Chapters
+	}
+	if chapters == nil {
+		chapters = []ppeelist.ChapterMark{}
+	}
 	streamProbeCache.Lock()
 	if len(streamProbeCache.m) > 200 {
 		for k, v := range streamProbeCache.m {
@@ -992,9 +1016,9 @@ func PpeelistVideoStreams(c *gin.Context) {
 			}
 		}
 	}
-	streamProbeCache.m[realPath] = &streamProbeEntry{at: time.Now(), streams: streams}
+	streamProbeCache.m[realPath] = &streamProbeEntry{at: time.Now(), streams: streams, chapters: chapters, duration: probedDur}
 	streamProbeCache.Unlock()
-	common.SuccessResp(c, gin.H{"streams": streams})
+	common.SuccessResp(c, gin.H{"streams": streams, "chapters": chapters})
 }
 
 // PpeelistVideoEmbeddedSub: GET /tgvio/hls/:ticket/embed-sub/:index

@@ -3,6 +3,7 @@ import type { AdultBookmark } from "../../api/adult";
 import type { CloudQuality, CloudVideo } from "../../api/fs";
 import type { DanmakuAnime, DanmakuComment, DanmakuMatch, HighEnergyMarker } from "../../api/danmaku";
 import type { DanmakuHeatmap } from "../../lib/danmaku";
+import type { MediaSegments } from "../../api/segments";
 import type { DanmakuPrefs, PreviewFrame } from "../../lib/playerPrefs";
 import type { SessionMeta } from "../../hooks/useMediaSession";
 import type { SubtitleTrack } from "../../lib/subtitles";
@@ -97,6 +98,7 @@ export interface DanmakuIntegration {
   duckMarkers?: HighEnergyMarker[];
   allHighEnergyCount?: number;
   audioLimiterActive?: boolean;
+  segments?: MediaSegments | null;
   onSearch: (q: string) => Promise<DanmakuAnime[]>;
   onSelectEpisode: (key: string | string[]) => Promise<void>;
   onImportLocal: (file: File) => void;
@@ -138,8 +140,12 @@ export interface SpaceAdapter {
   flushOnUnmount: (path: string, pos: number, dur: number) => void;
   /** Subtitle track memory & intro/outro suggestion hooks. */
   rememberTrack: boolean;
+  segments?: MediaSegments | null;
+  onSubtitleTextLoaded?: (content: string, format: "ass" | "srt" | "vtt") => void;
+  onMarkSegment?: (kind: "intro" | "outro" | "clear", start?: number, end?: number, remain?: number, duration?: number) => Promise<void>;
   readIntroOutroSuggestion: (folderKey: string, path: string) => { intro: number; outro: number } | null;
   recordSkipSample: (folderKey: string, kind: "intro" | "outro", path: string, seconds: number) => void;
+  recordSkipSpan?: (folderKey: string, path: string, spanSeconds: number) => void;
   saveIntroSecsPref: (folderKey: string, nextVal: number) => number;
   saveOutroSecsPref: (folderKey: string, nextVal: number) => number;
   saveSubDelayPref: (path: string, delay: number) => number;

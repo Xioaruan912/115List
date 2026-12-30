@@ -12,15 +12,16 @@ import { absolute } from "../../lib/links";
 import { bufferAhead, preloadLevel } from "../../lib/playbackHealth";
 import { isEpisodicPlayback, preferredQualityFor, qualityKey } from "../../lib/playbackPolicy";
 import {
-  LONG_SPEEDS, loadFit, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, saveFit, saveSound, saveSpeed, saveSubStyle, type PreviewFrame, type SubtitleStyle, type VideoFit,
+  LONG_SPEEDS, loadAutoSkipIntro, loadFit, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, saveAutoSkipIntro, saveFit, saveSound, saveSpeed, saveSubStyle, type PreviewFrame, type SubtitleStyle, type VideoFit,
 } from "../../lib/playerPrefs";
+import { buildHighlightRanges, resolveIntroOutroAction } from "../../lib/segments";
 import { formatClock } from "../../lib/progress";
 import { decodeSubtitle, rememberSubtitleTrack, rememberedSubtitleTrack, setSubtitlesOff, shiftSubtitleContent, subtitlesOff, takePreferred, type SubtitleTrack } from "../../lib/subtitles";
 import type { AudioTrackOption, Phase, SleepMode, Source, SpaceAdapter, VideoPlayerProps } from "./types";
 import { hasVideoAudioGraph, releaseVideoAudioGraph } from "./videoAudioGraph";
 
 export function buildScrubberSegments(
-  core: { duration: number; suggestion: { intro: number; outro: number } | null; introSecs: number; outroSecs: number; canSkipIntro?: boolean },
+  core: { duration: number; suggestion: { intro: number; outro: number } | null; introSecs: number; outroSecs: number; canSkipIntro?: boolean; segments?: import("../../api/segments").MediaSegments | null },
   space: { next?: unknown },
   props: { path?: string; playlist?: { items: unknown[] } },
 ): Array<{ at: number; label: string }> {
@@ -29,14 +30,36 @@ export function buildScrubberSegments(
     const isSeries = core.canSkipIntro ?? (props.path
       ? isEpisodicPlayback(props.path, !!space.next)
       : (!!space.next || Boolean(props.playlist && props.playlist.items.length > 1)));
-    const introAt = core.suggestion?.intro || core.introSecs;
-    if (isSeries && introAt > 0 && introAt < core.duration * 0.45) {
-      segments.push({ at: introAt, label: "片头结束" });
+    if (isSeries && core.segments?.intro && core.segments.intro.end > core.segments.intro.start + 8) {
+      if (core.segments.intro.start > 3 && core.segments.intro.start < core.duration * 0.45) {
+        segments.push({ at: core.segments.intro.start, label: "片头开始" });
+      }
+      if (core.segments.intro.end < core.duration * 0.5) {
+        segments.push({ at: core.segments.intro.end, label: "片头结束" });
+      }
+    } else {
+      const introAt = core.suggestion?.intro || core.introSecs;
+      if (isSeries && introAt > 0 && introAt < core.duration * 0.45) {
+        segments.push({ at: introAt, label: "片头结束" });
+      }
     }
-    const outroLen = core.suggestion?.outro || core.outroSecs;
-    const outroAt = outroLen > 0 ? core.duration - outroLen : 0;
-    if (outroAt > 60 && outroAt < core.duration - 5) {
-      segments.push({ at: outroAt, label: "片尾" });
+    if (isSeries && core.segments?.outro && core.segments.outro.start > 60 && core.segments.outro.start < core.duration - 5) {
+      segments.push({ at: core.segments.outro.start, label: "片尾" });
+    } else {
+      const outroLen = core.suggestion?.outro || core.outroSecs;
+      const outroAt = outroLen > 0 ? core.duration - outroLen : 0;
+      if (outroAt > 60 && outroAt < core.duration - 5) {
+        segments.push({ at: outroAt, label: "片尾" });
+      }
+    }
+    if (isSeries && core.segments?.chapters?.length) {
+      for (const ch of core.segments.chapters) {
+        if (ch.kind === "recap" && ch.start > 0 && ch.start < core.duration * 0.3) {
+          segments.push({ at: ch.start, label: "前情提要" });
+        } else if (ch.kind === "preview" && ch.start > core.duration * 0.6 && ch.start < core.duration - 5) {
+          segments.push({ at: ch.start, label: "下集预告" });
+        }
+      }
     }
   }
   return segments;
@@ -173,6 +196,8 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   const folderKey = path.slice(0, Math.max(1, path.lastIndexOf("/")));
   const [introSecs, setIntroSecs] = useState<number>(() => loadSkipIntro(folderKey, 90));
   const [introSkipped, setIntroSkipped] = useState(false);
+  const [userSeekedIntoIntro, setUserSeekedIntoIntro] = useState(false);
+  const [autoSkipIntro, setAutoSkipIntro] = useState<boolean>(() => loadAutoSkipIntro());
   const [outroSecs, setOutroSecs] = useState<number>(() => loadSkipOutro(folderKey, 0));
   const outroTriggeredRef = useRef(false);
   const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
@@ -286,6 +311,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
       const low = file.name.toLowerCase();
       const format: SubtitleTrack["format"] = low.endsWith(".ass") || low.endsWith(".ssa") ? "ass" : low.endsWith(".vtt") ? "vtt" : "srt";
       setLocalSub({ track: { name: file.name, label: file.name, format, rank: 0 }, content });
+      space.onSubtitleTextLoaded?.(content, format);
       setSubtitlesOff(false);
       setNotice(`已加载本地字幕：${file.name}`);
     }).catch(() => setNotice("读取本地字幕失败"));
@@ -305,6 +331,18 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     }
   };
   const activeTrackUrl = track && !localSub ? urlOfTrack(track.name) : "";
+  useEffect(() => {
+    if (!activeTrackUrl || !track || track.format !== "ass" || !space.onSubtitleTextLoaded || space.incognito) return;
+    const ctrl = new AbortController();
+    void fetch(activeTrackUrl, { signal: ctrl.signal })
+      .then(r => (r.ok ? r.arrayBuffer() : null))
+      .then(buf => {
+        if (!buf || ctrl.signal.aborted) return;
+        space.onSubtitleTextLoaded?.(decodeSubtitle(buf), "ass");
+      })
+      .catch(() => undefined);
+    return () => ctrl.abort();
+  }, [activeTrackUrl, track?.name, track?.format, space.incognito]); // eslint-disable-line react-hooks/exhaustive-deps
   const bakeSubtitleDelay = async (rawContent?: string): Promise<void> => {
     if (!track || !onUploadSubtitle || bakingDelay || Math.abs(subDelay) < 0.1) return;
     setBakingDelay(true);
@@ -345,6 +383,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     setOutroSecs(loadSkipOutro(folderKey, 0));
     setSubDelay(loadVideoSubDelay(path, folderKey));
     setIntroSkipped(false);
+    setUserSeekedIntoIntro(false);
     setLoopRange({ a: null, b: null });
     setLocalSub(null);
     outroTriggeredRef.current = false;
@@ -361,6 +400,60 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     () => isEpisodicPlayback(path, !!space.next),
     [path, space.next],
   );
+  const segments = space.segments ?? null;
+  const introOutro = useMemo(
+    () =>
+      resolveIntroOutroAction({
+        canSkipIntro,
+        locked,
+        phaseReady: phase === "ready",
+        time,
+        duration,
+        introSkipped,
+        userSeekedIntoIntro,
+        autoSkipIntro,
+        introSecs,
+        outroSecs,
+        hasNext: !!space.next,
+        suggestion,
+        segments,
+      }),
+    [canSkipIntro, locked, phase, time, duration, introSkipped, userSeekedIntoIntro, autoSkipIntro, introSecs, outroSecs, space.next, suggestion, segments],
+  );
+  const highlightRanges = useMemo(
+    () => (canSkipIntro ? buildHighlightRanges(duration, segments) : []),
+    [canSkipIntro, duration, segments],
+  );
+
+  const toggleAutoSkipIntro = (nextVal: boolean): void => {
+    setAutoSkipIntro(saveAutoSkipIntro(nextVal));
+    setNotice(nextVal ? "已开启自动跳过精准识别的片头" : "已关闭自动跳过片头");
+  };
+
+  const markSegmentNow = async (kind: "intro" | "outro" | "clear"): Promise<void> => {
+    if (!space.onMarkSegment) return;
+    const live = ref.current?.currentTime ?? time;
+    try {
+      if (kind === "intro") {
+        const end = Math.round(live);
+        const start = segments?.intro && segments.intro.start < end - 12 ? segments.intro.start : 0;
+        await space.onMarkSegment("intro", start, end, undefined, duration);
+        setIntroSecs(space.saveIntroSecsPref(folderKey, end));
+        setNotice(`已标记片头结束于 ${formatClock(end)}`);
+      } else if (kind === "outro") {
+        const start = Math.round(live);
+        const remain = Math.max(0, Math.round(duration - live));
+        await space.onMarkSegment("outro", start, duration, remain, duration);
+        setOutroSecs(space.saveOutroSecsPref(folderKey, remain));
+        setNotice(`已标记片尾开始于 ${formatClock(start)}`);
+      } else {
+        await space.onMarkSegment("clear", undefined, undefined, undefined, duration);
+        setNotice("已清除手动片头片尾标记");
+      }
+    } catch {
+      setNotice("保存片头片尾标记失败");
+    }
+  };
 
   const updateIntroSecs = (nextVal: number): void => {
     const savedVal = space.saveIntroSecsPref(folderKey, nextVal);
@@ -373,16 +466,29 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     outroTriggeredRef.current = false;
     setNotice(savedVal > 0 ? `将在剩余 ${savedVal} 秒时自动切到下一集` : "已关闭自动跳过片尾");
   };
-  const skipIntroNow = (): void => {
+  const skipIntroNow = useCallback((): void => {
     const v = ref.current;
     if (!v || !duration) return;
-    const target = Math.min(duration - 5, suggestion?.intro && time < suggestion.intro ? suggestion.intro : time + introSecs);
+    const target = introOutro.introPill?.target ?? Math.min(duration - 5, suggestion?.intro && time < suggestion.intro ? suggestion.intro : time + introSecs);
     v.currentTime = target;
     setTime(target);
     setIntroSkipped(true);
-    space.saveIntroSecsPref(folderKey, introSecs);
+    if (!introOutro.introPill?.exact) space.saveIntroSecsPref(folderKey, introSecs);
     setNotice("已跳到 " + formatClock(target));
-  };
+  }, [duration, introOutro.introPill, suggestion?.intro, time, introSecs, space, folderKey]);
+
+  // Auto-skip verified intro exactly once per episode when the user enabled it.
+  useEffect(() => {
+    if (!introOutro.shouldAutoSkipIntro || !introOutro.introPill?.exact) return;
+    const v = ref.current;
+    if (!v || v.paused || !duration) return;
+    const target = introOutro.introPill.target;
+    if (target <= v.currentTime + 2) return;
+    v.currentTime = target;
+    setTime(target);
+    setIntroSkipped(true);
+    setNotice(`已自动跳过片头 · ${formatClock(target)}`);
+  }, [introOutro.shouldAutoSkipIntro, introOutro.introPill, duration]);
 
   // Sleep timer
   const applySleep = (mode: SleepMode): void => {
@@ -1260,9 +1366,15 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
       onSeeked={event => {
         const to = event.currentTarget.currentTime;
         const from = fromTime.current;
-        if (duration > 600 && !recovery.current.restoring && !recovery.current.queued && from > 1 && to - from > 15) {
-          if (from < 50 && to < 240) space.recordSkipSample(folderKey, "intro", path, to);
-          if (duration - to < 8 && duration - from < 240) space.recordSkipSample(folderKey, "outro", path, duration - from);
+        if (duration > 600 && !recovery.current.restoring && !recovery.current.queued) {
+          if (segments?.intro && to >= segments.intro.start && to < segments.intro.end - 3 && from > segments.intro.end - 2) {
+            setUserSeekedIntoIntro(true);
+          }
+          if (from > 1 && to - from > 15) {
+            if (from < 50 && to < 240) space.recordSkipSample(folderKey, "intro", path, to);
+            if (from < 360 && to - from >= 55 && to - from <= 135) space.recordSkipSpan?.(folderKey, path, to - from);
+            if (duration - to < 8 && duration - from < 240) space.recordSkipSample(folderKey, "outro", path, duration - from);
+          }
         }
         setSeeking(false);
         setTime(to);
@@ -1437,11 +1549,12 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     tracks, urlOfTrack, embeddedHint, track, trackName, setTrackName, localSub, setLocalSub, savingLocalSub, subStyle, updateSubStyle,
     subDelay, setSubDelay, transcriptOpen, setTranscriptOpen, bakingDelay, bakeSubtitleDelay, onPickLocalSub, onSaveLocalSub,
     introSecs, introSkipped, canSkipIntro, updateIntroSecs, outroSecs, updateOutroSecs, skipIntroNow, suggestion,
+    segments, highlightRanges, introOutro, autoSkipIntro, toggleAutoSkipIntro, markSegmentNow, canMarkSegment: !!space.onMarkSegment,
     audioTracks, switchAudioTrack, abrHeight, loopRange, setLoopRange,
     previewFrames: effectivePreviewFrames, activeSpriteUrl,
     pip, pipActive, togglePiP, cast, players, showCover, activePreview, visible, visibleRef,
     playNext, toggle, resume, seekBy, seekTo, captureScreenshot, switchTo, reloadCloud, captureCheckpoint,
-    closeAllMenus, toggleControls, renderVideoElement, folderKey,
+    closeAllMenus, toggleControls, renderVideoElement, folderKey, anyOverlayOpen,
   };
 }
 

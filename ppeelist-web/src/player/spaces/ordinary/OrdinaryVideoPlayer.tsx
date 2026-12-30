@@ -10,7 +10,9 @@ import {
   subscribeOrdinaryBookmarks,
   toggleOrdinaryBookmark,
 } from "../../../lib/ordinaryBookmarks";
-import { isEpisodicPlayback, skipSuggestion } from "../../../lib/playbackPolicy";
+import { fetchVideoSegments, markVideoSegment, type MediaSegments } from "../../../api/segments";
+import { inferSegmentsFromAssText, mergeMediaSegments } from "../../../lib/segments";
+import { isEpisodicPlayback, skipSpanSuggestion, skipSuggestion } from "../../../lib/playbackPolicy";
 import {
   clearVideoSubDelay,
   saveSkipIntro,
@@ -55,12 +57,20 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
     getTime: () => 0,
   });
   const durationRef = useRef(0);
+  const [durationSec, setDurationSec] = useState(0);
+  const [apiSegments, setApiSegments] = useState<MediaSegments | null>(null);
+  const [assSegments, setAssSegments] = useState<MediaSegments | null>(null);
+  const segFetchedWithDurRef = useRef(false);
   const [bookmarks, setBookmarks] = useState<SpaceAdapter["bookmarks"]>(() =>
     privateOrProtected ? EMPTY_BOOKMARKS : listOrdinaryBookmarks(path).map(b => ({ at: b.time, label: b.label })),
   );
 
   useEffect(() => {
     durationRef.current = 0;
+    setDurationSec(0);
+    setApiSegments(null);
+    setAssSegments(null);
+    segFetchedWithDurRef.current = false;
     if (privateOrProtected) {
       setBookmarks(EMPTY_BOOKMARKS);
       return;
@@ -100,6 +110,70 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
     [sensitiveMedia, meta, path, thumb],
   );
 
+  const isEpisodic = isEpisodicPlayback(path, !!next);
+  const canQueryServerSegments = path.startsWith("/") && !privateOrProtected && isEpisodic;
+  useEffect(() => {
+    if (!cloudReady || !canQueryServerSegments) return;
+    const hasDur = durationSec > 0;
+    if (hasDur && segFetchedWithDurRef.current) return;
+    if (hasDur && apiSegments?.intro) return;
+    const ctrl = new AbortController();
+    void fetchVideoSegments(
+      {
+        path,
+        password: danmakuContext?.password,
+        ticket: cloudInfo?.ticket,
+        duration: hasDur ? durationSec : undefined,
+      },
+      ctrl.signal,
+    )
+      .then(res => {
+        if (ctrl.signal.aborted) return;
+        if (hasDur) segFetchedWithDurRef.current = true;
+        if (res && !res.private) {
+          setApiSegments(prev => mergeMediaSegments(prev, res));
+        }
+      })
+      .catch(() => undefined);
+    return () => ctrl.abort();
+  }, [path, cloudReady, canQueryServerSegments, cloudInfo?.ticket, danmakuContext?.password, durationSec > 0]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const mergedSegments = useMemo(
+    () =>
+      privateOrProtected || !isEpisodic
+        ? null
+        : mergeMediaSegments(mergeMediaSegments(apiSegments, assSegments), danmaku.segments),
+    [privateOrProtected, isEpisodic, apiSegments, assSegments, danmaku.segments],
+  );
+
+  const onSubtitleTextLoaded = useCallback(
+    (content: string, format: "ass" | "srt" | "vtt") => {
+      if (privateOrProtected || !isEpisodic || format !== "ass") return;
+      const inferred = inferSegmentsFromAssText(content, durationRef.current);
+      if (inferred) setAssSegments(prev => mergeMediaSegments(prev, inferred));
+    },
+    [privateOrProtected, isEpisodic],
+  );
+
+  const onMarkSegment = useCallback(
+    async (kind: "intro" | "outro" | "clear", start?: number, end?: number, remain?: number, dur?: number) => {
+      if (privateOrProtected) return;
+      const res = await markVideoSegment({
+        path,
+        kind,
+        start,
+        end,
+        remain,
+        duration: dur ?? (durationRef.current > 0 ? durationRef.current : undefined),
+      });
+      if (kind === "clear") {
+        setApiSegments(null);
+      }
+      setApiSegments(res);
+    },
+    [path, privateOrProtected],
+  );
+
   const space: SpaceAdapter = useMemo(
     () => ({
       kind: "ordinary",
@@ -122,6 +196,7 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
       onDurationChange: dur => {
         if (Number.isFinite(dur) && dur > 0) {
           durationRef.current = dur;
+          setDurationSec(prev => (prev > 0 ? prev : dur));
           danmaku.updateDuration(dur);
         }
       },
@@ -146,6 +221,9 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
         saveProgress(p, pos, dur);
       },
       rememberTrack,
+      segments: mergedSegments,
+      onSubtitleTextLoaded: privateOrProtected ? undefined : onSubtitleTextLoaded,
+      onMarkSegment: canQueryServerSegments ? onMarkSegment : undefined,
       readIntroOutroSuggestion: (fk, p) => {
         const learn = isEpisodicPlayback(p, !!next) && !sensitiveMedia && cloudReady;
         if (!learn) return null;
@@ -157,6 +235,10 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
       recordSkipSample: (fk, kind, p, seconds) => {
         if (!isEpisodicPlayback(p, !!next) || sensitiveMedia || !cloudReady) return;
         skipSuggestion(fk, kind, p, seconds);
+      },
+      recordSkipSpan: (fk, p, spanSeconds) => {
+        if (!isEpisodicPlayback(p, !!next) || sensitiveMedia || !cloudReady) return;
+        skipSpanSuggestion(fk, p, spanSeconds);
       },
       saveIntroSecsPref: (fk, nextVal) =>
         sensitiveMedia ? Math.max(15, Math.min(600, nextVal)) : saveSkipIntro(fk, nextVal),
@@ -176,6 +258,9 @@ export function OrdinaryVideoPlayer(props: VideoPlayerProps) {
       danmaku,
       bookmarks,
       onBookmarkAction,
+      mergedSegments,
+      onSubtitleTextLoaded,
+      onMarkSegment,
     ],
   );
 

@@ -7,13 +7,14 @@ import {nearestPreviewFrame,type PreviewFrame} from "../lib/playerPrefs";
 import {formatClock} from "../lib/progress";
 import {PreviewThumb} from "./SceneStrip";
 
-export function Scrubber({ video, time, duration, buffered, bookmarks, segments = [], highEnergy = [], previewFrames = [], heatmap = null, loopRange, rotated = false, enableWheelSeek = false, onWheelSeek, onSeek, onScrub, onPreview }: {
+export function Scrubber({ video, time, duration, buffered, bookmarks, segments = [], highlightRanges = [], highEnergy = [], previewFrames = [], heatmap = null, loopRange, rotated = false, enableWheelSeek = false, onWheelSeek, onSeek, onScrub, onPreview }: {
   video: HTMLVideoElement | null;
   time: number;
   duration: number;
   buffered: [number, number][];
   bookmarks: AdultBookmark[];
   segments?: Array<{ at: number; label: string }>;
+  highlightRanges?: Array<{ start: number; end: number; kind: "intro" | "outro" }>;
   highEnergy?: HighEnergyMarker[];
   previewFrames?: PreviewFrame[];
   heatmap?: DanmakuHeatmap | null;
@@ -168,6 +169,18 @@ export function Scrubber({ video, time, duration, buffered, bookmarks, segments 
         {duration > 0 && buffered.map(([start, end], index) => (
           <span key={index} className="absolute inset-y-0 bg-white/30" style={{ left: `${start / duration * 100}%`, width: `${(end - start) / duration * 100}%` }} />
         ))}
+        {duration > 0 && highlightRanges.map((rng, idx) => {
+          const left = Math.min(100, Math.max(0, (rng.start / duration) * 100));
+          const width = Math.min(100 - left, Math.max(0.6, ((rng.end - rng.start) / duration) * 100));
+          return (
+            <span
+              key={`${rng.kind}-${idx}`}
+              aria-hidden
+              className={`absolute inset-y-0 ${rng.kind === "intro" ? "bg-[#c4ec5c]/45" : "bg-white/42"}`}
+              style={{ left: `${left}%`, width: `${width}%` }}
+            />
+          );
+        })}
         {!duration && video && <span className="scrub-wait absolute inset-y-0 w-1/3 bg-gradient-to-r from-transparent via-white/45 to-transparent" />}
         <span className="absolute inset-y-0 left-0 origin-left bg-accent" style={{ width: "100%", transform: `scaleX(${shown})` }} />
         {loopStart !== null && loopEnd !== null && loopEnd > loopStart && (

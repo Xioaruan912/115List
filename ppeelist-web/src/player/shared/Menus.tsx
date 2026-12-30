@@ -11,6 +11,8 @@ import { qualityShortSide } from "../../lib/hlsPrewarm";
 import { spring } from "../../lib/motion";
 import { LONG_SPEEDS, type VideoFit } from "../../lib/playerPrefs";
 import { formatClock } from "../../lib/progress";
+import { segmentSourceLabel } from "../../lib/segments";
+import type { MediaSegments } from "../../api/segments";
 import { IconButton } from "./Overlays";
 import type { AudioTrackOption, SleepMode, Source } from "./types";
 import type { TouchBrightnessController } from "./useTouchBrightness";
@@ -222,6 +224,12 @@ export function ToolsMenuControl({
   onUpdateOutroSecs,
   onSeekTo,
   onNotice,
+  canSkipIntro = false,
+  segments = null,
+  autoSkipIntro = false,
+  onToggleAutoSkipIntro,
+  canMarkSegment = false,
+  onMarkSegment,
 }: {
   videoRef: React.RefObject<HTMLVideoElement | null>;
   clock: PlaybackClock;
@@ -257,6 +265,12 @@ export function ToolsMenuControl({
   onUpdateOutroSecs: (secs: number) => void;
   onSeekTo: (target: number) => void;
   onNotice: (msg: string) => void;
+  canSkipIntro?: boolean;
+  segments?: MediaSegments | null;
+  autoSkipIntro?: boolean;
+  onToggleAutoSkipIntro?: (on: boolean) => void;
+  canMarkSegment?: boolean;
+  onMarkSegment?: (kind: "intro" | "outro" | "clear") => void;
 }) {
   const isActive = open
     || fitMode === "cover"
@@ -397,24 +411,68 @@ export function ToolsMenuControl({
           ))}
         </div>
       </div>
-      {duration > 600 && (
+      {canSkipIntro && duration > 600 && (
         <div className="mt-2.5 border-t border-white/10 pt-2.5">
+          {(segments?.intro || segments?.outro) && (
+            <div className="mb-2 rounded-[10px] bg-white/6 px-2.5 py-1.5 text-[11.5px] leading-snug text-white/80">
+              {segments.intro && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate">片头 <span className="font-mono text-accent tabular">{formatClock(segments.intro.start)} - {formatClock(segments.intro.end)}</span></span>
+                  <span className="shrink-0 text-white/50">{segmentSourceLabel(segments.intro.source)}</span>
+                </div>
+              )}
+              {segments.outro && (
+                <div className={`flex items-center justify-between gap-2 ${segments.intro ? "mt-0.5" : ""}`}>
+                  <span className="truncate">片尾 <span className="font-mono text-accent tabular">{formatClock(segments.outro.start)}</span></span>
+                  <span className="shrink-0 text-white/50">{segmentSourceLabel(segments.outro.source)}</span>
+                </div>
+              )}
+            </div>
+          )}
+          {onToggleAutoSkipIntro && (
+            <div className="mb-2 flex items-center justify-between gap-2 px-1">
+              <span className="text-[12px] text-white/75">自动跳过已识别片头</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoSkipIntro}
+                aria-label="自动跳过已识别片头"
+                onClick={() => onToggleAutoSkipIntro(!autoSkipIntro)}
+                className="switch"
+              />
+            </div>
+          )}
           <div className="flex items-center justify-between px-1">
-            <span className="text-[12px] text-white/60">跳过片头</span>
+            <span className="text-[12px] text-white/60">兜底跳过片头</span>
             <span className="font-mono text-[12px] text-accent tabular">{introSecs}s</span>
           </div>
           <div className="mt-1.5 flex items-center gap-1.5">
-            <button type="button" onClick={() => onUpdateIntroSecs(introSecs - 15)} className="flex-1 rounded-[9px] bg-white/8 py-1.5 text-[12px] hover:bg-white/15">-15s</button>
-            <button type="button" onClick={() => onUpdateIntroSecs(introSecs + 15)} className="flex-1 rounded-[9px] bg-white/8 py-1.5 text-[12px] hover:bg-white/15">+15s</button>
-            {time >= 15 && time <= 600 && (
-              <button type="button" onClick={() => onUpdateIntroSecs(Math.round(liveTime()))} className="flex-1 rounded-[9px] bg-accent/20 py-1.5 text-[12px] text-accent hover:bg-accent/30">设为当前</button>
+            <button type="button" onClick={() => onUpdateIntroSecs(introSecs - 15)} className="min-w-12 rounded-[9px] bg-white/8 px-2 py-1.5 text-[12px] hover:bg-white/15">-15s</button>
+            <button type="button" onClick={() => onUpdateIntroSecs(introSecs + 15)} className="min-w-12 rounded-[9px] bg-white/8 px-2 py-1.5 text-[12px] hover:bg-white/15">+15s</button>
+            {time >= 15 && time <= Math.min(600, duration * 0.48) && (
+              <button
+                type="button"
+                onClick={() => (canMarkSegment && onMarkSegment ? onMarkSegment("intro") : onUpdateIntroSecs(Math.round(liveTime())))}
+                className="flex-1 whitespace-nowrap rounded-[9px] bg-accent/20 px-2 py-1.5 text-[12px] font-medium text-accent hover:bg-accent/30"
+              >
+                标记片头结束
+              </button>
             )}
           </div>
+          {canMarkSegment && onMarkSegment && (segments?.intro?.source === "manual" || segments?.outro?.source === "manual") && (
+            <button
+              type="button"
+              onClick={() => onMarkSegment("clear")}
+              className="mt-1.5 w-full rounded-[9px] bg-white/6 py-1 text-[11.5px] text-white/65 hover:bg-white/12 hover:text-white"
+            >
+              重置手动片头片尾标记
+            </button>
+          )}
           {hasNext && (
             <div className="mt-2.5 border-t border-white/10 pt-2.5">
               <div className="flex items-center justify-between px-1">
                 <span className="text-[12px] text-white/60">自动跳过片尾</span>
-                <span className="font-mono text-[12px] text-accent tabular">{outroSecs > 0 ? `剩余 ${outroSecs}s` : "关闭"}</span>
+                <span className="font-mono text-[12px] text-accent tabular">{outroSecs > 0 ? `剩余 ${outroSecs}s` : "智能"}</span>
               </div>
               <div className="mt-1.5 grid grid-cols-5 gap-1">
                 {[0, 30, 60, 90, 120].map(sec => (
@@ -424,10 +482,11 @@ export function ToolsMenuControl({
                   </button>
                 ))}
               </div>
-              {duration - time >= 15 && duration - time <= 240 && (
-                <button type="button" onClick={() => onUpdateOutroSecs(Math.round(duration - liveTime()))}
+              {duration - time >= 15 && duration - time <= 300 && (
+                <button type="button"
+                  onClick={() => (canMarkSegment && onMarkSegment ? onMarkSegment("outro") : onUpdateOutroSecs(Math.round(duration - liveTime())))}
                   className="mt-1.5 w-full rounded-[9px] bg-accent/20 py-1 text-[11.5px] text-accent hover:bg-accent/30">
-                  设为当前剩余（{Math.round(duration - time)}s）
+                  标记片尾开始（剩余 {Math.round(duration - time)}s）
                 </button>
               )}
             </div>
@@ -448,7 +507,7 @@ export function ToolsMenuControl({
         <AnimatePresence>
           {open && (
             <motion.div
-              className="transport-tools absolute bottom-11 right-0 sm:touch:bottom-13 w-64 overflow-y-auto overscroll-contain max-h-[min(65dvh,calc(100cqh-76px))] rounded-[14px] bg-black/88 p-2.5 text-[12.5px] text-white backdrop-blur-xl"
+              className="transport-tools absolute bottom-11 right-0 z-[20] sm:touch:bottom-13 w-64 overflow-y-auto overscroll-contain max-h-[min(65dvh,calc(100cqh-76px))] rounded-[14px] bg-black/88 p-2.5 text-[12.5px] text-white backdrop-blur-xl"
               style={{ boxShadow: "inset 0 0 0 1px rgb(255 255 255 / 0.12)", transformOrigin: "100% 100%" }}
               initial={{ opacity: 0, scale: 0.88, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.92 }} transition={spring.snappy}
             >

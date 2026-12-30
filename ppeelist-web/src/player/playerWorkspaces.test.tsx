@@ -413,3 +413,40 @@ it.each(["pc", "ipad", "phone"] as const)("hides paused play during a seek and r
   fireEvent.seeked(video);
   await waitFor(() => expect(orbit()).toBeTruthy());
 });
+
+it("suppresses skip pill during cold open and shows exact target inside OP", async () => {
+  stubDevice("pc");
+  vi.spyOn(HTMLMediaElement.prototype, "duration", "get").mockReturnValue(1430);
+  const segMod = await import("../api/segments");
+  const spy = vi.spyOn(segMod, "fetchVideoSegments").mockResolvedValue({
+    episodic: true,
+    intro: { start: 174, end: 264, source: "aniskip", confidence: 0.9 },
+    outro: { start: 1277, end: 1367, source: "aniskip", confidence: 0.9 },
+  });
+
+  render(
+    <VideoPlayer
+      path="/115/剧集/黑色五叶草/S01E01.mkv"
+      src={playable}
+      fallback={playable}
+      thumb=""
+      onToggleWebFullscreen={vi.fn()}
+      onDownload={vi.fn()}
+      onCopy={vi.fn()}
+    />,
+  );
+  const video = document.querySelector("video")!;
+  await waitFor(() => expect(spy).toHaveBeenCalled());
+  fireEvent.loadedMetadata(video);
+  fireEvent.playing(video);
+
+  // Cold Open at 65s must NOT show any skip intro pill.
+  Object.defineProperty(video, "currentTime", { configurable: true, value: 65, writable: true });
+  fireEvent.timeUpdate(video);
+  await waitFor(() => expect(screen.queryByText(/跳过片头/)).toBeNull());
+
+  // Entering the actual OP at 185s shows exact target 4:24.
+  Object.defineProperty(video, "currentTime", { configurable: true, value: 185, writable: true });
+  fireEvent.timeUpdate(video);
+  await waitFor(() => expect(screen.getByText("跳过片头 · 4:24")).toBeDefined());
+});

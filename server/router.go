@@ -143,6 +143,8 @@ func Init(e *gin.Engine) {
 		api.GET(prefix+"/video/cloud-subs", middlewares.Auth(true), handles.PpeelistVideoCloudSubs)
 		api.GET(prefix+"/video/streams", middlewares.Auth(true), handles.PpeelistVideoStreams)
 		api.GET(prefix+"/video/storyboard", middlewares.Auth(true), handles.PpeelistVideoStoryboard)
+		api.POST(prefix+"/video/segments", middlewares.Auth(true), handles.PpeelistVideoSegments)
+		auth.POST(prefix+"/video/segments/mark", middlewares.AuthNotGuest, handles.PpeelistVideoSegmentsMark)
 		// TGVIO posters from TMDB: lookups for signed-in users, images for anyone (they are public art).
 		auth.POST(prefix+"/posters", middlewares.AuthNotGuest, handles.PpeelistPosters)
 		auth.POST(prefix+"/posters/search", middlewares.AuthNotGuest, handles.PpeelistPosterSearch)
