@@ -245,6 +245,13 @@ export function danmakuScrollPinnedOverlap(args: {
   return xAtEnd < cRight + gap && xAtStart + scrollW > cLeft - gap;
 }
 
+// Gate cached and live responses alike. The marker list alone is not genre
+// evidence, and a new title must never inherit the old title's warnings.
+export function horrorWarnings(path: string, data?: { horror_mode?: boolean; high_energy?: HighEnergyMarker[] } | null) {
+  if (data?.horror_mode !== true) return null;
+  return { path, markers: Array.isArray(data.high_energy) ? data.high_energy : [] };
+}
+
 /** Lightweight client-side jump-scare peak detector for locally imported danmaku files. */
 export function detectClientHighEnergy(comments: DanmakuComment[]): HighEnergyMarker[] {
   if (!comments.length) return [];

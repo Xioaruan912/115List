@@ -39,15 +39,15 @@ type notScareCacheEntry struct {
 	Markers []HighEnergyMarker `json:"markers"`
 }
 
-// IsHorrorOrThriller reports whether a poster's genres classify it as horror or thriller.
-func IsHorrorOrThriller(poster *Poster) bool {
+// IsHorrorGenre requires an explicit horror tag. A thriller tag alone is insufficient.
+func IsHorrorGenre(poster *Poster) bool {
 	if poster == nil {
 		return false
 	}
 	for _, g := range poster.Genres {
 		low := strings.ToLower(strings.TrimSpace(g))
 		switch low {
-		case "恐怖", "惊悚", "horror", "thriller":
+		case "恐怖", "horror":
 			return true
 		}
 	}
@@ -250,7 +250,7 @@ func parseNotScareHTML(body io.Reader) []HighEnergyMarker {
 // FetchNotScareMarkers fetches and caches movie jump-scare timestamps from
 // wheresthejump.com (primary) and notscare.me (fallback).
 func FetchNotScareMarkers(ctx context.Context, dataDir string, httpClient *http.Client, poster *Poster) []HighEnergyMarker {
-	if poster == nil || poster.Kind != "movie" || !IsHorrorOrThriller(poster) || poster.ID <= 0 || poster.Year <= 0 {
+	if poster == nil || poster.Kind != "movie" || !IsHorrorGenre(poster) || poster.ID <= 0 || poster.Year <= 0 {
 		return nil
 	}
 	cacheFile := DataDir(dataDir, "jumpscares", fmt.Sprintf("%d.json", poster.ID))
@@ -342,7 +342,7 @@ func isScareDanmaku(text string) (hit bool, ahead bool) {
 // DetectDanmakuHighEnergy scans loaded danmaku in sliding 10s windows (2s step)
 // for scare-keyword surges and shifts reaction peaks slightly earlier.
 func DetectDanmakuHighEnergy(items []DanmakuItem, isHorror bool) []HighEnergyMarker {
-	if len(items) == 0 {
+	if !isHorror || len(items) == 0 {
 		return nil
 	}
 	type scareEvent struct {
@@ -364,20 +364,9 @@ func DetectDanmakuHighEnergy(items []DanmakuItem, isHorror bool) []HighEnergyMar
 	}
 	sort.Slice(events, func(i, j int) bool { return events[i].t < events[j].t })
 
-	minCount := 8
-	if isHorror && len(items) < 2500 {
-		minCount = 3
-	} else if isHorror {
-		scaled := len(items) / 900
-		if scaled < 6 {
-			scaled = 6
-		}
-		if scaled > 10 {
-			scaled = 10
-		}
-		minCount = scaled
-	} else if scaled := len(items) / 500; scaled > minCount {
-		minCount = scaled
+	minCount := 3
+	if len(items) >= 2500 {
+		minCount = min(10, max(6, len(items)/900))
 	}
 
 	const win = 10.0
@@ -557,9 +546,11 @@ func alignCuratedMarkers(curated []HighEnergyMarker, items []DanmakuItem) []High
 // BuildHighEnergyTimelineWithCurated fuses pre-fetched curated jump-scare markers
 // with danmaku spike detections, deduplicating within +/-15s and preferring curated timestamps.
 func BuildHighEnergyTimelineWithCurated(poster *Poster, curated []HighEnergyMarker, items []DanmakuItem) []HighEnergyMarker {
-	isHorror := IsHorrorOrThriller(poster)
+	if !IsHorrorGenre(poster) {
+		return nil
+	}
 	notScare := alignCuratedMarkers(curated, items)
-	fromDM := DetectDanmakuHighEnergy(items, isHorror)
+	fromDM := DetectDanmakuHighEnergy(items, true)
 	if len(notScare) == 0 && len(fromDM) == 0 {
 		return nil
 	}

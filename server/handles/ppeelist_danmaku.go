@@ -104,7 +104,7 @@ func PpeelistDanmakuMatch(c *gin.Context) {
 	defer cancel()
 	poster := posters().CachedPosterForPath(realPath)
 	id := ppeelist.ParseDanmakuIdentity(realPath, poster)
-	horrorMode := ppeelist.IsHorrorOrThriller(poster)
+	horrorMode := ppeelist.IsHorrorGenre(poster)
 
 	// Fetch curated jump-scare timestamps in parallel with danmaku matching using an
 	// independent timeout so slow danmaku providers never starve wheresthejump.com.
@@ -227,7 +227,7 @@ func PpeelistDanmakuComments(c *gin.Context) {
 	if items == nil {
 		items = []ppeelist.DanmakuItem{}
 	}
-	horrorMode := ppeelist.IsHorrorOrThriller(poster)
+	horrorMode := ppeelist.IsHorrorGenre(poster)
 	highEnergy := ppeelist.BuildHighEnergyTimeline(ctx, flags.DataDir, nil, poster, items)
 	if highEnergy == nil {
 		highEnergy = []ppeelist.HighEnergyMarker{}

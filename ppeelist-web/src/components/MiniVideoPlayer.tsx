@@ -19,7 +19,7 @@ import type { DanmakuComment, HighEnergyMarker } from "../api/danmaku";
 import { cloudVideo, type CloudVideo } from "../api/fs";
 import { hasExplicitPassword } from "../hooks/useDir";
 import { useVideoTracks } from "../hooks/useVideoTracks";
-import { buildShieldDanmaku, detectClientHighEnergy, parseDanmakuFile } from "../lib/danmaku";
+import { buildShieldDanmaku, horrorWarnings, parseDanmakuFile } from "../lib/danmaku";
 import {
   loadOrPrewarmCloudVideo,
   loadOrPrewarmDanmaku,
@@ -150,13 +150,13 @@ export function MiniVideoPlayer() {
 
     if (item.danmakuSnapshot?.loaded) {
       setRawComments(item.danmakuSnapshot.comments);
-      setHighEnergy(item.danmakuSnapshot.highEnergy);
+      setHighEnergy(item.danmakuSnapshot.horrorMode ? item.danmakuSnapshot.highEnergy : []);
       setDanmakuLoaded(true);
     } else {
       const cachedDm = !item.sidecarXmlUrl && item.path.startsWith("/") ? peekPrewarmedDanmaku(item.path) : null;
       if (cachedDm && cachedDm.enabled && !cachedDm.private) {
         setRawComments(cachedDm.comments ?? []);
-        setHighEnergy(Array.isArray(cachedDm.high_energy) ? cachedDm.high_energy : []);
+        setHighEnergy(horrorWarnings(item.path, cachedDm)?.markers ?? []);
         setDanmakuLoaded(true);
       } else {
         setRawComments([]);
@@ -303,7 +303,7 @@ export function MiniVideoPlayer() {
           if (xml) {
             const parsed = parseDanmakuFile(xml, "sidecar.xml");
             setRawComments(parsed);
-            setHighEnergy(detectClientHighEnergy(parsed));
+            setHighEnergy([]);
           }
           setDanmakuLoaded(true);
         })
@@ -315,7 +315,7 @@ export function MiniVideoPlayer() {
       .then(res => {
         if (ctrl.signal.aborted || !res.enabled || res.private) return;
         setRawComments(res.comments ?? []);
-        setHighEnergy(Array.isArray(res.high_energy) ? res.high_energy : []);
+        setHighEnergy(horrorWarnings(item.path, res)?.markers ?? []);
         setDanmakuLoaded(true);
       })
       .catch(() => undefined);

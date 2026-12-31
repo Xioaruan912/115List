@@ -1047,5 +1047,24 @@ func TestMovieDanmakuRejectsShortPrefixSeriesAndDeduplicatesSources(t *testing.T
 	}
 }
 
-
-
+func TestHighEnergyRequiresHorrorGenre(t *testing.T) {
+	var burst []DanmakuItem
+	for i := range 40 {
+		burst = append(burst, DanmakuItem{Time: 120 + float64(i)/10, Text: "前方高能"})
+	}
+	if len(DetectDanmakuHighEnergy(burst, false)) != 0 {
+		t.Error("a keyword spike bypassed the non-horror gate")
+	}
+	curated := []HighEnergyMarker{{At: 45, Source: "notscare"}}
+	for _, p := range []*Poster{nil, {}, {Genres: []string{"动画", "奇幻"}}, {Genres: []string{"惊悚", "Thriller", "悬疑"}}} {
+		if got := BuildHighEnergyTimelineWithCurated(p, curated, burst); len(got) > 0 {
+			t.Errorf("unexpected warning without horror genre: %+v", got)
+		}
+	}
+	for _, genre := range []string{"恐怖", " Horror "} {
+		p := &Poster{Genres: []string{"惊悚", genre}}
+		if len(BuildHighEnergyTimelineWithCurated(p, nil, burst)) == 0 || len(BuildHighEnergyTimelineWithCurated(p, curated, nil)) == 0 {
+			t.Errorf("lost valid horror markers for %q", genre)
+		}
+	}
+}

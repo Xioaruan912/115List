@@ -2,7 +2,7 @@ import { remoteDanmaku } from "../../../media/services/danmakuQuery";
 import { loadOrPrewarmDanmaku, peekPrewarmedDanmaku } from "../../../lib/episodePrewarm";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DanmakuComment, DanmakuMatch, HighEnergyMarker } from "../../../api/danmaku";
-import { buildShieldDanmaku, computeDanmakuHeatmap, detectClientHighEnergy, parseDanmakuFile } from "../../../lib/danmaku";
+import { buildShieldDanmaku, computeDanmakuHeatmap, detectClientHighEnergy, horrorWarnings, parseDanmakuFile } from "../../../lib/danmaku";
 import {
   loadDanmakuDelay,
   loadDanmakuPrefs,
@@ -11,6 +11,8 @@ import {
   type DanmakuPrefs,
 } from "../../../lib/playerPrefs";
 import type { DanmakuIntegration } from "../../shared/types";
+
+const noMarkers: HighEnergyMarker[] = [];
 
 interface UseOrdinaryDanmakuArgs {
   path: string;
@@ -44,10 +46,9 @@ export function useOrdinaryDanmaku({
   );
   const [rawComments, setRawComments] = useState<DanmakuComment[]>(() => initialPrewarm?.comments ?? []);
   const [matched, setMatched] = useState<DanmakuMatch | null>(() => initialPrewarm?.matched ?? null);
-  const [horrorMode, setHorrorMode] = useState(() => !!initialPrewarm?.horror_mode);
-  const [allHighEnergy, setAllHighEnergy] = useState<HighEnergyMarker[]>(() =>
-    Array.isArray(initialPrewarm?.high_energy) ? initialPrewarm!.high_energy : [],
-  );
+  const [warnings, setWarnings] = useState(() => horrorWarnings(path, initialPrewarm));
+  const horrorMode = !sensitiveMedia && warnings?.path === path;
+  const allHighEnergy = horrorMode ? warnings.markers : noMarkers;
   const [segments, setSegments] = useState<import("../../../api/segments").MediaSegments | null>(
     () => initialPrewarm?.segments ?? null,
   );
@@ -72,15 +73,13 @@ export function useOrdinaryDanmaku({
       matchedPathRef.current = path;
       setRawComments(cached.comments ?? []);
       setMatched(cached.matched ?? null);
-      setHorrorMode(!!cached.horror_mode);
-      setAllHighEnergy(Array.isArray(cached.high_energy) ? cached.high_energy : []);
+      setWarnings(horrorWarnings(path, cached));
       setSegments(cached.segments ?? null);
     } else {
       matchedPathRef.current = "";
       setRawComments([]);
       setMatched(null);
-      setHorrorMode(false);
-      setAllHighEnergy([]);
+      setWarnings(null);
       setSegments(null);
     }
     setDelay(loadDanmakuDelay(path));
@@ -107,7 +106,7 @@ export function useOrdinaryDanmaku({
           if (ctrl.signal.aborted || !xml) return;
           const parsed = parseDanmakuFile(xml, "sidecar.xml");
           setRawComments(parsed);
-          setAllHighEnergy(detectClientHighEnergy(parsed));
+          setWarnings(null);
         })
         .catch(() => {
           if (!ctrl.signal.aborted) matchedPathRef.current = "";
@@ -136,10 +135,7 @@ export function useOrdinaryDanmaku({
         const loaded = res.comments ?? [];
         setRawComments(loaded);
         setMatched(res.matched ?? null);
-        setHorrorMode(!!res.horror_mode);
-        // Trust server-evaluated high_energy directly (even when empty on non-horror titles)
-        // so loose client-side keyword fallback never manufactures false jumpscares.
-        setAllHighEnergy(Array.isArray(res.high_energy) ? res.high_energy : []);
+        setWarnings(horrorWarnings(path, res));
         if (res.segments) setSegments(res.segments);
       })
       .catch(() => {
@@ -212,8 +208,7 @@ export function useOrdinaryDanmaku({
         const loaded = res.comments ?? [];
         setRawComments(loaded);
         setMatched(res.matched ?? null);
-        setHorrorMode(!!res.horror_mode);
-        setAllHighEnergy(Array.isArray(res.high_energy) ? res.high_energy : []);
+        setWarnings(horrorWarnings(reqPath, res));
         onNotice(
           list.length > 1
             ? `已合并 ${list.length} 个弹幕源（共 ${loaded.length} 条）`
@@ -245,7 +240,8 @@ export function useOrdinaryDanmaku({
             return;
           }
           setRawComments(parsed);
-          setAllHighEnergy(detectClientHighEnergy(parsed));
+          setWarnings(prev => prev?.path === reqPath
+            ? { path: reqPath, markers: detectClientHighEnergy(parsed) } : null);
           setMatched({
             key: "local:" + file.name,
             anime: file.name,
@@ -279,7 +275,7 @@ export function useOrdinaryDanmaku({
     highEnergy: visibleHighEnergy,
     duckMarkers: shiftedHighEnergy,
     allHighEnergyCount: allHighEnergy.length,
-    audioLimiterActive: !sensitiveMedia && prefs.audioLimiter,
+    audioLimiterActive: horrorMode && prefs.audioLimiter,
     segments,
     onSearch,
     onSelectEpisode,
