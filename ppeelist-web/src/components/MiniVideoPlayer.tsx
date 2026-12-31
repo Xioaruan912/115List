@@ -1,18 +1,55 @@
 import {
-  ArrowClockwiseIcon, ArrowCounterClockwiseIcon, ArrowsOutSimpleIcon, PauseIcon, PlayIcon, SpeakerHighIcon, SpeakerSlashIcon, XIcon,
+  ArrowClockwiseIcon,
+  ArrowCounterClockwiseIcon,
+  ArrowsOutSimpleIcon,
+  ChatTextIcon,
+  PauseIcon,
+  PlayIcon,
+  SpeakerHighIcon,
+  SpeakerSlashIcon,
+  SubtitlesIcon,
+  SubtitlesSlashIcon,
+  XIcon,
 } from "@phosphor-icons/react";
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation } from "wouter";
 import { isAdultPath } from "../api/adult";
-import { cloudVideo } from "../api/fs";
+import type { DanmakuComment, HighEnergyMarker } from "../api/danmaku";
+import { cloudVideo, type CloudVideo } from "../api/fs";
+import { hasExplicitPassword } from "../hooks/useDir";
+import { useVideoTracks } from "../hooks/useVideoTracks";
+import { buildShieldDanmaku, detectClientHighEnergy, parseDanmakuFile } from "../lib/danmaku";
+import {
+  loadOrPrewarmCloudVideo,
+  loadOrPrewarmDanmaku,
+  peekPrewarmedCloudVideo,
+  peekPrewarmedDanmaku,
+} from "../lib/episodePrewarm";
 import { createOptimizedHls, preloadHlsModule } from "../lib/hlsPrewarm";
 import { spring } from "../lib/motion";
+import {
+  DEFAULT_SUB_STYLE,
+  loadDanmakuDelay,
+  loadDanmakuPrefs,
+  loadVideoSubDelay,
+  saveDanmakuPrefs,
+  type DanmakuPrefs,
+} from "../lib/playerPrefs";
 import { formatClock, saveProgress } from "../lib/progress";
+import {
+  rememberSubtitleTrack,
+  rememberedSubtitleTrack,
+  setSubtitlesOff,
+  subtitlesOff,
+  type SubtitleTrack,
+} from "../lib/subtitles";
 import { useMiniVideo } from "../stores/miniVideo";
 import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
 import { useUi } from "../stores/ui";
+import { DanmakuLayer } from "./Danmaku";
+import { SubtitleLayer } from "./Subtitles";
 
 export function MiniVideoPlayer() {
   const item = useMiniVideo(s => s.item);
@@ -21,7 +58,12 @@ export function MiniVideoPlayer() {
   const status = useSession(s => s.status);
   const activeLocked = useProfiles(s => s.activeLocked);
 
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
+  const bindVideoRef = useCallback((node: HTMLVideoElement | null) => {
+    videoRef.current = node;
+    setVideoEl(node);
+  }, []);
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
   const savedAtRef = useRef(0);
   const [playing, setPlaying] = useState(true);
@@ -31,10 +73,79 @@ export function MiniVideoPlayer() {
   const [hovered, setHovered] = useState(false);
   const [introReveal, setIntroReveal] = useState(true);
 
+  const [cloudInfo, setCloudInfo] = useState<CloudVideo | null | undefined>(null);
+  const [localSub, setLocalSub] = useState<{ track: SubtitleTrack; content: string } | null>(null);
+  const [trackName, setTrackName] = useState<string | null>(null);
+  const [subDelay, setSubDelay] = useState(0);
+  const lastTrackRef = useRef<{ trackName: string | null; localSub: { track: SubtitleTrack; content: string } | null }>({
+    trackName: null,
+    localSub: null,
+  });
+
+  const [danmakuPrefs, setDanmakuPrefs] = useState<DanmakuPrefs>(() => loadDanmakuPrefs());
+  const [danmakuDelay, setDanmakuDelay] = useState(0);
+  const [rawComments, setRawComments] = useState<DanmakuComment[]>([]);
+  const [highEnergy, setHighEnergy] = useState<HighEnergyMarker[]>([]);
+  const [danmakuLoaded, setDanmakuLoaded] = useState(false);
+
+  const isSensitive = !!item && (
+    isAdultPath(item.path)
+    || hasExplicitPassword(item.dir)
+    || hasExplicitPassword(item.path)
+    || Boolean(item.password)
+    || !!cloudInfo?.private
+  );
+
+  // Hydrate subtitle, cloud info, and danmaku state whenever a new mini-player item starts
   useEffect(() => {
-    if (!item) return;
+    if (!item) {
+      setCloudInfo(null);
+      setLocalSub(null);
+      setTrackName(null);
+      setSubDelay(0);
+      setRawComments([]);
+      setHighEnergy([]);
+      setDanmakuLoaded(false);
+      return;
+    }
     setIntroReveal(true);
     const timer = window.setTimeout(() => setIntroReveal(false), 1800);
+
+    const initialCloud = item.cloudInfo !== undefined
+      ? item.cloudInfo
+      : (item.cloudCapable ? peekPrewarmedCloudVideo(item.path, item.password, false) : null);
+    setCloudInfo(initialCloud);
+
+    const folderKey = item.path.slice(0, Math.max(1, item.path.lastIndexOf("/")));
+    setLocalSub(item.localSub ?? null);
+    setTrackName(item.trackName !== undefined ? item.trackName : null);
+    setSubDelay(item.subDelay ?? loadVideoSubDelay(item.path, folderKey));
+    lastTrackRef.current = {
+      trackName: item.trackName ?? null,
+      localSub: item.localSub ?? null,
+    };
+
+    const prefsNow = loadDanmakuPrefs();
+    setDanmakuPrefs(prefsNow);
+    setDanmakuDelay(item.danmakuDelay ?? loadDanmakuDelay(item.path));
+
+    if (item.danmakuSnapshot?.loaded) {
+      setRawComments(item.danmakuSnapshot.comments);
+      setHighEnergy(item.danmakuSnapshot.highEnergy);
+      setDanmakuLoaded(true);
+    } else {
+      const cachedDm = !item.sidecarXmlUrl && item.path.startsWith("/") ? peekPrewarmedDanmaku(item.path) : null;
+      if (cachedDm && cachedDm.enabled && !cachedDm.private) {
+        setRawComments(cachedDm.comments ?? []);
+        setHighEnergy(Array.isArray(cachedDm.high_energy) ? cachedDm.high_energy : []);
+        setDanmakuLoaded(true);
+      } else {
+        setRawComments([]);
+        setHighEnergy([]);
+        setDanmakuLoaded(false);
+      }
+    }
+
     return () => window.clearTimeout(timer);
   }, [item]);
 
@@ -45,21 +156,102 @@ export function MiniVideoPlayer() {
       status !== "ready"
       || activeLocked
       || isAdultPath(item.path)
+      || hasExplicitPassword(item.dir)
+      || hasExplicitPassword(item.path)
+      || Boolean(item.password)
+      || !!cloudInfo?.private
       || location.startsWith("/@private")
       || location.startsWith("/@space")
       || location.startsWith("/@login")
     ) {
       stop();
     }
-  }, [item, status, activeLocked, location, stop]);
+  }, [item, status, activeLocked, cloudInfo?.private, location, stop]);
+
+  useEffect(() => {
+    if (!item) return;
+    const onHide = () => stop();
+    window.addEventListener("private-hide", onHide);
+    return () => window.removeEventListener("private-hide", onHide);
+  }, [item, stop]);
+
+  // Resolve cloud ticket only when minimized before cloud metadata finished loading
+  useEffect(() => {
+    if (!item || !item.cloudCapable || cloudInfo !== undefined || isSensitive) return;
+    const ctrl = new AbortController();
+    void loadOrPrewarmCloudVideo({ path: item.path, password: item.password, privateSpace: false, signal: ctrl.signal })
+      .then(info => {
+        if (!ctrl.signal.aborted) setCloudInfo(info.ticket ? info : null);
+      })
+      .catch(() => {
+        if (!ctrl.signal.aborted) setCloudInfo(null);
+      });
+    return () => ctrl.abort();
+  }, [item, cloudInfo, isSensitive]);
+
+  const { tracks, urlOfTrack } = useVideoTracks(cloudInfo, item?.subtitles);
+
+  // If minimized before subtitle tracks finished resolving and subtitles are not explicitly off, pick remembered/default track
+  useEffect(() => {
+    if (!item || item.trackName === null || localSub || trackName || subtitlesOff() || !tracks.length) return;
+    const rem = rememberedSubtitleTrack(item.path);
+    const chosen = (rem && tracks.some(t => t.name === rem)) ? rem : tracks[0].name;
+    setTrackName(chosen);
+    lastTrackRef.current = { trackName: chosen, localSub: null };
+  }, [item, localSub, trackName, tracks]);
+
+  const activeTrack = useMemo(
+    () => localSub?.track ?? tracks.find(t => t.name === trackName) ?? null,
+    [localSub, tracks, trackName],
+  );
+  const activeTrackUrl = activeTrack && !localSub ? urlOfTrack(activeTrack.name) : "";
+  const canToggleSub = tracks.length > 0 || Boolean(localSub) || Boolean(lastTrackRef.current.localSub);
+
+  // Load danmaku only when enabled, not yet loaded, and item is ordinary non-sensitive media
+  useEffect(() => {
+    if (!item || isSensitive || !danmakuPrefs.enabled || danmakuLoaded) return;
+    const ctrl = new AbortController();
+    if (item.sidecarXmlUrl) {
+      void fetch(item.sidecarXmlUrl, { signal: ctrl.signal })
+        .then(r => (r.ok ? r.text() : ""))
+        .then(xml => {
+          if (ctrl.signal.aborted) return;
+          if (xml) {
+            const parsed = parseDanmakuFile(xml, "sidecar.xml");
+            setRawComments(parsed);
+            setHighEnergy(detectClientHighEnergy(parsed));
+          }
+          setDanmakuLoaded(true);
+        })
+        .catch(() => undefined);
+      return () => ctrl.abort();
+    }
+    if (!item.path.startsWith("/")) return;
+    void loadOrPrewarmDanmaku(item.path, "", ctrl.signal)
+      .then(res => {
+        if (ctrl.signal.aborted || !res.enabled || res.private) return;
+        setRawComments(res.comments ?? []);
+        setHighEnergy(Array.isArray(res.high_energy) ? res.high_energy : []);
+        setDanmakuLoaded(true);
+      })
+      .catch(() => undefined);
+    return () => ctrl.abort();
+  }, [item, isSensitive, danmakuPrefs.enabled, danmakuLoaded]);
+
+  const danmakuComments = useMemo(() => {
+    if (!danmakuPrefs.enabled || !danmakuPrefs.danmakuShield || !highEnergy.length) {
+      return rawComments;
+    }
+    return [...rawComments, ...buildShieldDanmaku(highEnergy)].sort((a, b) => a.t - b.t);
+  }, [danmakuPrefs.enabled, danmakuPrefs.danmakuShield, highEnergy, rawComments]);
 
   const flushCurrentProgress = useCallback(() => {
     const v = videoRef.current;
-    if (!item || !v || isAdultPath(item.path)) return;
+    if (!item || !v || isSensitive) return;
     if (v.currentTime > 0 && Number.isFinite(v.duration) && v.duration >= 60) {
       saveProgress(item.path, v.currentTime, v.duration);
     }
-  }, [item]);
+  }, [item, isSensitive]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -174,7 +366,10 @@ export function MiniVideoPlayer() {
     flushCurrentProgress();
     stop();
     useUi.getState().openViewer(item.dir, item.name, null, {
-      time: resume, paused: v?.paused ?? item.paused, muted: v?.muted ?? item.muted,
+      time: resume,
+      paused: v?.paused ?? item.paused,
+      muted: v?.muted ?? item.muted,
+      localSub,
     });
   };
 
@@ -200,8 +395,39 @@ export function MiniVideoPlayer() {
     setMuted(next);
   };
 
+  const toggleDanmaku = () => {
+    const next = { ...danmakuPrefs, enabled: !danmakuPrefs.enabled };
+    setDanmakuPrefs(next);
+    saveDanmakuPrefs(next);
+  };
+
+  const toggleSubtitle = () => {
+    if (!item) return;
+    if (activeTrack) {
+      lastTrackRef.current = { trackName: localSub ? null : activeTrack.name, localSub };
+      setLocalSub(null);
+      setTrackName(null);
+      setSubtitlesOff(true);
+      return;
+    }
+    setSubtitlesOff(false);
+    if (lastTrackRef.current.localSub) {
+      setLocalSub(lastTrackRef.current.localSub);
+      setTrackName(null);
+      return;
+    }
+    const candidate = (lastTrackRef.current.trackName && tracks.some(t => t.name === lastTrackRef.current.trackName))
+      ? lastTrackRef.current.trackName
+      : (rememberedSubtitleTrack(item.path) && tracks.some(t => t.name === rememberedSubtitleTrack(item.path)))
+        ? rememberedSubtitleTrack(item.path)
+        : (tracks[0]?.name ?? null);
+    setTrackName(candidate);
+    if (candidate) rememberSubtitleTrack(item.path, candidate);
+  };
+
   const ratio = duration > 0 ? Math.min(1, Math.max(0, time / duration)) : 0;
   const showControls = hovered || !playing || introReveal;
+  const btnFocus = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/70";
 
   return (
     <AnimatePresence>
@@ -210,8 +436,9 @@ export function MiniVideoPlayer() {
           data-testid="mini-video-player"
           aria-label={`小窗播放：${item.title}`}
           onMouseEnter={() => setHovered(true)}
+          onMouseMove={() => { if (!hovered) setHovered(true); }}
           onMouseLeave={() => setHovered(false)}
-          className="fixed bottom-5 right-5 z-50 aspect-video w-[min(calc(100vw-2rem),352px)] overflow-hidden rounded-[14px] bg-stage-deep text-white ring-1 ring-black/15 dark:ring-white/15"
+          className="fixed bottom-5 right-5 z-50 aspect-video w-[min(calc(100vw-1.5rem),368px)] overflow-hidden rounded-[14px] bg-stage-deep text-white ring-1 ring-black/15 dark:ring-white/15 [container-type:size]"
           style={{ boxShadow: "var(--shadow-float)" }}
           initial={{ opacity: 0, y: 20, scale: 0.94 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -219,7 +446,7 @@ export function MiniVideoPlayer() {
           transition={spring.snappy}
         >
           <video
-            ref={videoRef}
+            ref={bindVideoRef}
             playsInline
             poster={item.thumb || undefined}
             className="size-full cursor-pointer object-contain"
@@ -251,8 +478,38 @@ export function MiniVideoPlayer() {
             }}
           />
 
+          {!isSensitive && (
+            <DanmakuLayer
+              video={videoEl}
+              comments={danmakuComments}
+              prefs={danmakuPrefs}
+              delay={danmakuDelay}
+            />
+          )}
+
+          {activeTrack && (localSub || activeTrackUrl) && (
+            <div className="pointer-events-none absolute inset-0 z-[2]">
+              <SubtitleLayer
+                key={localSub ? `mini-local:${localSub.track.name}` : `mini:${activeTrack.name}`}
+                video={videoEl}
+                track={activeTrack}
+                url={localSub ? "" : activeTrackUrl}
+                localContent={localSub?.content}
+                delay={subDelay}
+                lifted={showControls}
+                compact
+                style={item.subStyle ?? DEFAULT_SUB_STYLE}
+                interactiveCues={false}
+                onFailed={() => {
+                  setLocalSub(null);
+                  setTrackName(null);
+                }}
+              />
+            </div>
+          )}
+
           <div
-            className={`pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between gap-2 bg-gradient-to-b from-black/82 via-black/40 to-transparent px-3 pb-5 pt-2 transition-opacity duration-200 ${showControls ? "opacity-100" : "opacity-0"}`}
+            className={`pointer-events-none absolute inset-x-0 top-0 z-[3] flex items-center justify-between gap-2 bg-gradient-to-b from-black/82 via-black/40 to-transparent px-3 pb-5 pt-2 transition-opacity duration-200 ${showControls ? "opacity-100" : "opacity-0"}`}
           >
             <p className="min-w-0 flex-1 truncate text-[12px] font-medium text-white/95">{item.title}</p>
             <div className="pointer-events-auto flex shrink-0 items-center gap-1">
@@ -261,7 +518,7 @@ export function MiniVideoPlayer() {
                 aria-label="返回大屏"
                 title="返回大屏"
                 onClick={handleExpand}
-                className="grid size-7 place-items-center rounded-full bg-white/12 text-white transition-colors hover:bg-white/22"
+                className={`grid size-7 place-items-center rounded-full bg-white/12 text-white transition-colors hover:bg-white/22 ${btnFocus}`}
               >
                 <ArrowsOutSimpleIcon size={14} />
               </button>
@@ -270,7 +527,7 @@ export function MiniVideoPlayer() {
                 aria-label="关闭小窗"
                 title="关闭小窗"
                 onClick={handleClose}
-                className="grid size-7 place-items-center rounded-full bg-white/12 text-white transition-colors hover:bg-white/22"
+                className={`grid size-7 place-items-center rounded-full bg-white/12 text-white transition-colors hover:bg-white/22 ${btnFocus}`}
               >
                 <XIcon size={14} />
               </button>
@@ -278,7 +535,7 @@ export function MiniVideoPlayer() {
           </div>
 
           <div
-            className={`pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/88 via-black/55 to-transparent px-2.5 pb-2 pt-6 transition-opacity duration-200 ${showControls ? "opacity-100" : "opacity-0"}`}
+            className={`pointer-events-none absolute inset-x-0 bottom-0 z-[3] bg-gradient-to-t from-black/88 via-black/55 to-transparent px-2.5 pb-2 pt-6 transition-opacity duration-200 ${showControls ? "opacity-100" : "opacity-0"}`}
           >
             <div
               role="slider"
@@ -304,19 +561,19 @@ export function MiniVideoPlayer() {
                 else if (e.key === "Home") { e.preventDefault(); v.currentTime = 0; setTime(0); }
                 else if (e.key === "End") { e.preventDefault(); const t = Math.max(0, duration - 0.2); v.currentTime = t; setTime(t); }
               }}
-              className="pointer-events-auto mb-1.5 flex h-3 cursor-pointer items-center"
+              className={`pointer-events-auto mb-1.5 flex h-3 cursor-pointer items-center rounded-sm ${btnFocus}`}
             >
               <div className="relative h-[3px] w-full overflow-hidden rounded-full bg-white/22">
                 <span className="absolute inset-y-0 left-0 bg-accent" style={{ width: `${ratio * 100}%` }} />
               </div>
             </div>
 
-            <div className="pointer-events-auto flex items-center gap-1">
+            <div className="pointer-events-auto flex items-center gap-0.5">
               <button
                 type="button"
                 aria-label={playing ? "暂停" : "播放"}
                 onClick={togglePlay}
-                className="grid size-7 shrink-0 place-items-center rounded-full bg-accent text-accent-ink"
+                className={`grid size-7 shrink-0 place-items-center rounded-full bg-accent text-accent-ink ${btnFocus}`}
               >
                 {playing ? <PauseIcon size={13} weight="fill" /> : <PlayIcon size={13} weight="fill" className="translate-x-px" />}
               </button>
@@ -324,7 +581,7 @@ export function MiniVideoPlayer() {
                 type="button"
                 aria-label="后退 5 秒"
                 onClick={() => seekBy(-5)}
-                className="grid size-7 place-items-center rounded-full text-white/85 transition-colors hover:bg-white/15"
+                className={`grid size-7 place-items-center rounded-full text-white/85 transition-colors hover:bg-white/15 ${btnFocus}`}
               >
                 <ArrowCounterClockwiseIcon size={14} />
               </button>
@@ -332,7 +589,7 @@ export function MiniVideoPlayer() {
                 type="button"
                 aria-label="前进 5 秒"
                 onClick={() => seekBy(5)}
-                className="grid size-7 place-items-center rounded-full text-white/85 transition-colors hover:bg-white/15"
+                className={`grid size-7 place-items-center rounded-full text-white/85 transition-colors hover:bg-white/15 ${btnFocus}`}
               >
                 <ArrowClockwiseIcon size={14} />
               </button>
@@ -340,11 +597,35 @@ export function MiniVideoPlayer() {
                 {formatClock(time)}{duration > 0 ? ` / ${formatClock(duration)}` : ""}
               </span>
               <span className="flex-1" />
+              {!isSensitive && (
+                <button
+                  type="button"
+                  aria-label={danmakuPrefs.enabled ? "关闭弹幕" : "开启弹幕"}
+                  title={danmakuPrefs.enabled ? "关闭弹幕" : "开启弹幕"}
+                  aria-pressed={danmakuPrefs.enabled}
+                  onClick={toggleDanmaku}
+                  className={`grid size-7 place-items-center rounded-full transition-colors hover:bg-white/15 ${danmakuPrefs.enabled ? "text-accent" : "text-white/65"} ${btnFocus}`}
+                >
+                  <ChatTextIcon size={14} weight={danmakuPrefs.enabled ? "fill" : "regular"} />
+                </button>
+              )}
+              {canToggleSub && (
+                <button
+                  type="button"
+                  aria-label={activeTrack ? "关闭字幕" : "开启字幕"}
+                  title={activeTrack ? "关闭字幕" : "开启字幕"}
+                  aria-pressed={!!activeTrack}
+                  onClick={toggleSubtitle}
+                  className={`grid size-7 place-items-center rounded-full transition-colors hover:bg-white/15 ${activeTrack ? "text-accent" : "text-white/65"} ${btnFocus}`}
+                >
+                  {activeTrack ? <SubtitlesIcon size={14} weight="fill" /> : <SubtitlesSlashIcon size={14} />}
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={muted ? "取消静音" : "静音"}
                 onClick={toggleMute}
-                className="grid size-7 place-items-center rounded-full text-white/85 transition-colors hover:bg-white/15"
+                className={`grid size-7 place-items-center rounded-full text-white/85 transition-colors hover:bg-white/15 ${btnFocus}`}
               >
                 {muted ? <SpeakerSlashIcon size={14} /> : <SpeakerHighIcon size={14} />}
               </button>

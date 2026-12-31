@@ -67,6 +67,19 @@ export type VideoPlayerProps = {
     volume: number;
     muted: boolean;
     speed: number;
+    cloudInfo?: CloudVideo | null;
+    trackName?: string | null;
+    localSub?: { track: SubtitleTrack; content: string } | null;
+    subDelay?: number;
+    subStyle?: import("../../lib/playerPrefs").SubtitleStyle;
+    danmakuSnapshot?: {
+      loaded: boolean;
+      comments: DanmakuComment[];
+      matched: DanmakuMatch | null;
+      horrorMode: boolean;
+      highEnergy: HighEnergyMarker[];
+    } | null;
+    danmakuDelay?: number;
   }) => void;
 };
 
@@ -88,6 +101,7 @@ export interface DanmakuIntegration {
   delay: number;
   onDelay: (sec: number) => void;
   comments: DanmakuComment[];
+  rawComments?: DanmakuComment[];
   rawCount?: number;
   matched: DanmakuMatch | null;
   loading: boolean;

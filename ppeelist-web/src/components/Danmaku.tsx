@@ -150,14 +150,19 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
     };
 
     const computeBounds = (p: DanmakuPrefs) => {
+      const miniScreen = Math.min(cssW, cssH) < 260;
       const compactScreen = Math.min(cssW, cssH) < 440;
-      const fontPx = compactScreen ? Math.max(15, Math.round(FONT_PX[p.fontSize] * 0.82)) : FONT_PX[p.fontSize];
-      const lineH = Math.ceil(fontPx * 1.48);
+      const fontPx = miniScreen
+        ? Math.max(12, Math.round(FONT_PX[p.fontSize] * 0.64))
+        : compactScreen
+          ? Math.max(15, Math.round(FONT_PX[p.fontSize] * 0.82))
+          : FONT_PX[p.fontSize];
+      const lineH = Math.ceil(fontPx * (miniScreen ? 1.38 : 1.48));
 
       // Keep danmaku aligned to the rendered video frame on letterboxed screens
       // (such as 4:3 iPad web-fullscreen, portrait phone, or 2.39:1 scope films)
       // so comments never float in empty top space or obscure top header controls.
-      let topPad = 14;
+      let topPad = miniScreen ? 8 : 14;
       let frameBottom = cssH;
       const vw = video.videoWidth || 0;
       const vh = video.videoHeight || 0;
@@ -167,16 +172,18 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
         if (renderedH < cssH - 20) {
           const letterboxTop = (cssH - renderedH) / 2;
           frameBottom = Math.min(cssH, Math.ceil(letterboxTop + renderedH));
-          if (letterboxTop > cssH * 0.22) {
+          if (!miniScreen && letterboxTop > cssH * 0.22) {
             topPad = Math.max(64, Math.floor(letterboxTop - lineH * 1.5));
-          } else if (letterboxTop > 14) {
-            topPad = Math.floor(letterboxTop) + 10;
+          } else if (letterboxTop > (miniScreen ? 8 : 14)) {
+            topPad = Math.floor(letterboxTop) + (miniScreen ? 6 : 10);
           }
         }
       }
 
       const activeH = Math.max(lineH * 2, frameBottom - topPad);
-      const bottomReserve = p.avoidSubtitles ? Math.max(16, activeH * 0.16) : 14;
+      const bottomReserve = p.avoidSubtitles
+        ? (miniScreen ? Math.max(22, activeH * 0.22) : Math.max(16, activeH * 0.16))
+        : (miniScreen ? 8 : 14);
       const maxBottom = Math.max(topPad + lineH, frameBottom - bottomReserve);
       const minTracksH = compactScreen && cssH > cssW ? lineH * 3 : lineH;
       const areaMaxY = Math.min(maxBottom, Math.max(topPad + minTracksH, topPad + activeH * p.area));
@@ -222,8 +229,30 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
       active = kept;
     };
 
+    let rafWin: Window = canvas.ownerDocument?.defaultView ?? window;
+    let rafId = 0;
+    let running = false;
+
+    const cancelRaf = () => {
+      if (rafId) {
+        rafWin.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const scheduleRaf = () => {
+      const nextWin = canvas.ownerDocument?.defaultView ?? window;
+      if (rafId && rafWin !== nextWin) {
+        rafWin.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      rafWin = nextWin;
+      rafId = rafWin.requestAnimationFrame(tick);
+    };
+
     const resize = () => {
-      const nextDpr = Math.min(2, window.devicePixelRatio || 1);
+      const nextWin = canvas.ownerDocument?.defaultView ?? window;
+      const nextDpr = Math.min(2, nextWin.devicePixelRatio || 1);
       if (nextDpr !== dpr) {
         dpr = nextDpr;
         sprites.clear();
@@ -236,6 +265,9 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
       canvas.width = Math.max(1, Math.floor(cssW * dpr));
       canvas.height = Math.max(1, Math.floor(cssH * dpr));
       if (sizeChanged) reanchorActive();
+      if (nextWin !== rafWin && running && !reduced) {
+        scheduleRaf();
+      }
       // Immediately repaint after canvas buffer reset so paused danmaku never vanish on fullscreen/resize.
       drawFrameRef.current?.();
     };
@@ -255,9 +287,6 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
       drawFrame();
     };
     video.addEventListener("seeked", onSeeked);
-
-    let rafId = 0;
-    let running = false;
 
     const spawn = (item: RenderDanmaku, nowSec: number, p: DanmakuPrefs) => {
       const { fontPx, lineH, topPad, maxBottom, trackCount } = computeBounds(p);
@@ -432,9 +461,10 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
     };
 
     const tick = () => {
+      rafId = 0;
       drawFrame();
       if (!video.paused && !video.ended && !reduced) {
-        rafId = requestAnimationFrame(tick);
+        scheduleRaf();
       } else {
         running = false;
       }
@@ -443,12 +473,12 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
     const startLoop = () => {
       if (running || reduced) return;
       running = true;
-      rafId = requestAnimationFrame(tick);
+      scheduleRaf();
     };
 
     const onPlay = () => startLoop();
     const onPause = () => {
-      cancelAnimationFrame(rafId);
+      cancelRaf();
       running = false;
       drawFrame();
     };
@@ -468,7 +498,7 @@ export function DanmakuLayer({ video, comments, prefs, delay }: {
     return () => {
       drawFrameRef.current = null;
       reIndexRef.current = null;
-      cancelAnimationFrame(rafId);
+      cancelRaf();
       observer?.disconnect();
       video.removeEventListener("loadedmetadata", onMetadataLayout);
       video.removeEventListener("seeked", onSeeked);

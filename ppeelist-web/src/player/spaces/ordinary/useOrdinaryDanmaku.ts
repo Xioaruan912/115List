@@ -269,6 +269,7 @@ export function useOrdinaryDanmaku({
     delay,
     onDelay,
     comments,
+    rawComments,
     rawCount: rawComments.length,
     matched,
     loading,

@@ -1,9 +1,22 @@
 import { create } from "zustand";
+import type { DanmakuComment, DanmakuMatch, HighEnergyMarker } from "../api/danmaku";
+import type { CloudVideo } from "../api/fs";
+import type { SubtitleStyle } from "../lib/playerPrefs";
+import type { SubtitleTrack } from "../lib/subtitles";
+
+export interface MiniDanmakuSnapshot {
+  loaded: boolean;
+  comments: DanmakuComment[];
+  matched: DanmakuMatch | null;
+  horrorMode: boolean;
+  highEnergy: HighEnergyMarker[];
+}
 
 export interface MiniReturn {
   time: number;
   paused: boolean;
   muted: boolean;
+  localSub?: { track: SubtitleTrack; content: string } | null;
 }
 
 export interface MiniVideoItem {
@@ -23,6 +36,15 @@ export interface MiniVideoItem {
   volume: number;
   muted: boolean;
   speed: number;
+  cloudInfo?: CloudVideo | null;
+  subtitles?: { tracks: SubtitleTrack[]; urlOf: (name: string) => string };
+  trackName?: string | null;
+  localSub?: { track: SubtitleTrack; content: string } | null;
+  subDelay?: number;
+  subStyle?: SubtitleStyle;
+  sidecarXmlUrl?: string;
+  danmakuSnapshot?: MiniDanmakuSnapshot | null;
+  danmakuDelay?: number;
 }
 
 interface MiniVideoState {

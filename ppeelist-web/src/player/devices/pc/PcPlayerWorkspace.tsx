@@ -5,6 +5,7 @@ import { SubtitleLayer, TranscriptDrawer } from "../../../components/Subtitles";
 import { apiBase } from "../../../lib/config";
 import { formatClock } from "../../../lib/progress";
 import "../../../styles/playback.css";
+import { DocumentPiPStage } from "../../shared/DocumentPiPStage";
 import {
   BufferingCapsule, EpisodeDrawer, Flash, FullscreenTopBar, HighEnergyWarningPill, HoldSpeedBadge, LockShield, MicroProgressLine, PausedPlayOrbit, PlaybackErrorCard, SeekPreviewHud, SkipIntroOutroPills, SkipRipple, TopToastPills,
 } from "../../shared/Overlays";
@@ -41,6 +42,7 @@ export function PcPlayerWorkspace({
   const [statsOpen, setStatsOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const [activeSubText, setActiveSubText] = useState("");
+  const [docPipControls, setDocPipControls] = useState(false);
 
   const toggleFullscreen = useCallback((): void => {
     const v = core.ref.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
@@ -91,8 +93,23 @@ export function PcPlayerWorkspace({
       volume: core.volume,
       muted: core.muted,
       speed: core.speed,
+      cloudInfo: core.cloudInfo,
+      trackName: core.localSub ? null : core.trackName,
+      localSub: core.localSub,
+      subDelay: core.subDelay,
+      subStyle: core.subStyle,
+      danmakuSnapshot: space.danmaku
+        ? {
+            loaded: !space.danmaku.loading && (Boolean(space.danmaku.matched) || (space.danmaku.rawComments?.length ?? 0) > 0),
+            comments: space.danmaku.rawComments ?? space.danmaku.comments,
+            matched: space.danmaku.matched,
+            horrorMode: !!space.danmaku.horrorMode,
+            highEnergy: space.danmaku.highEnergy ?? [],
+          }
+        : null,
+      danmakuDelay: space.danmaku?.delay ?? 0,
     });
-  }, [canMinimize, props, core.ref, core.time, core.url, core.source, core.cloudInfo, core.volume, core.muted, core.speed]);
+  }, [canMinimize, props, space.danmaku, core.ref, core.time, core.url, core.source, core.cloudInfo, core.volume, core.muted, core.speed, core.trackName, core.localSub, core.subDelay, core.subStyle]);
 
   useKeyboardShortcuts(core, space, {
     toggleFullscreen,
@@ -126,35 +143,59 @@ export function PcPlayerWorkspace({
       onWheel={onStageWheel}
       className={`video-player absolute inset-0 overflow-hidden bg-stage-deep ${core.visible || core.locked ? "" : "cursor-none"}`}
     >
-      {/* PC renders <video> without any software brightness filter */}
-      {core.renderVideoElement(undefined)}
+      {/* PC renders <video> without any software filter */}
+      <DocumentPiPStage
+        pipWin={core.docPipWin}
+        title={props.meta?.title || props.path.split("/").pop() || ""}
+        playing={core.playing}
+        muted={core.muted}
+        time={core.time}
+        duration={core.duration}
+        danmakuEnabled={space.danmaku ? space.danmaku.prefs.enabled : undefined}
+        canToggleSub={core.canToggleSubQuick}
+        subEnabled={!!core.track}
+        onTogglePlay={core.toggle}
+        onSeekBy={core.seekBy}
+        onSeekTo={core.seekTo}
+        onToggleMute={audioBoost.togglePcMute}
+        onToggleDanmaku={space.danmaku ? () => space.danmaku!.onPrefs({ ...space.danmaku!.prefs, enabled: !space.danmaku!.prefs.enabled }) : undefined}
+        onToggleSub={core.toggleSubtitleQuick}
+        onExit={core.exitDocPiP}
+        onControlsChange={setDocPipControls}
+      >
+        {core.renderVideoElement(undefined)}
 
-      {space.danmaku && (
-        <DanmakuLayer
-          video={core.ref.current}
-          comments={space.danmaku.comments}
-          prefs={space.danmaku.prefs}
-          delay={space.danmaku.delay}
-        />
-      )}
+        {space.danmaku && (
+          <DanmakuLayer
+            video={core.element}
+            comments={space.danmaku.comments}
+            prefs={space.danmaku.prefs}
+            delay={space.danmaku.delay}
+          />
+        )}
 
-      {core.track && (core.localSub || core.urlOfTrack(core.track.name)) && core.phase === "ready" && (
-        <SubtitleLayer
-          key={core.localSub ? `local:${core.localSub.track.name}` : core.track.name}
-          video={core.ref.current}
-          track={core.track}
-          url={core.localSub ? "" : core.urlOfTrack(core.track.name)}
-          localContent={core.localSub?.content}
-          delay={core.subDelay}
-          lifted={core.visible}
-          previewTime={core.activePreview?.target ?? null}
-          style={core.subStyle}
-          interactiveCues={true}
-          onCopyCue={() => core.setNotice("已复制台词")}
-          onActiveTextChange={setActiveSubText}
-          onFailed={() => { core.setNotice(`字幕「${core.track?.label}」读不出来`); core.setLocalSub(null); core.setTrackName(null); }}
-        />
-      )}
+        {core.track && (core.localSub || core.urlOfTrack(core.track.name)) && core.phase === "ready" && (
+          <div className={core.docPipActive ? "pointer-events-none absolute inset-0 z-[2]" : "contents"}>
+            <SubtitleLayer
+              key={core.localSub ? `local:${core.localSub.track.name}` : core.track.name}
+              video={core.element}
+              track={core.track}
+              url={core.localSub ? "" : core.urlOfTrack(core.track.name)}
+              localContent={core.localSub?.content}
+              delay={core.subDelay}
+              lifted={core.docPipActive ? docPipControls : core.visible}
+              compact={core.docPipActive}
+              nativePipActive={core.nativePipActive}
+              previewTime={core.activePreview?.target ?? null}
+              style={core.subStyle}
+              interactiveCues={!core.docPipActive}
+              onCopyCue={() => core.setNotice("已复制台词")}
+              onActiveTextChange={setActiveSubText}
+              onFailed={() => { core.setNotice(`字幕「${core.track?.label}」读不出来`); core.setLocalSub(null); core.setTrackName(null); }}
+            />
+          </div>
+        )}
+      </DocumentPiPStage>
 
       <TranscriptDrawer
         open={core.transcriptOpen && !!core.track && core.phase === "ready"}
@@ -238,7 +279,7 @@ export function PcPlayerWorkspace({
       <Flash flash={core.flash} />
 
       <PausedPlayOrbit
-        show={!core.playing && !showBuffering && core.phase === "ready" && !core.flash && !core.scrubbing && !core.locked && !core.activePreview}
+        show={!core.docPipActive && !core.playing && !showBuffering && core.phase === "ready" && !core.flash && !core.scrubbing && !core.locked && !core.activePreview}
         time={core.time}
         duration={core.duration}
         onResume={core.resume}

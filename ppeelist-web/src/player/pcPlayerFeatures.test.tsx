@@ -754,4 +754,143 @@ describe("PC player features (Tiers 1-3)", () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it("carries local subtitles and danmaku into MiniVideoPlayer, toggles them, and restores localSub on expand", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <Router>
+          <Viewer />
+          <MiniVideoPlayer />
+        </Router>
+      </QueryClientProvider>,
+    );
+
+    act(() => useUi.getState().openViewer("/tv", "ep01.mp4", null));
+    const video = await waitFor(() => {
+      const el = document.querySelector(".video-player video") as HTMLVideoElement | null;
+      if (!el) throw new Error("video not mounted");
+      return el;
+    });
+    fireEvent.loadedMetadata(video);
+    curTime = 5;
+    fireEvent.seeked(video);
+    fireEvent.playing(video);
+
+    // Load a local subtitle file through the SubtitleMenu file input
+    fireEvent.click(await screen.findByRole("button", { name: "字幕" }));
+    const srtContent = "1\n00:00:01,000 --> 00:00:20,000\n小窗测试台词\n";
+    const fileInput = document.querySelector('input[type="file"][accept*=".srt"]') as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+    const srtFile = new File([srtContent], "local-mini.srt", { type: "text/plain" });
+    Object.defineProperty(srtFile, "arrayBuffer", {
+      value: () => Promise.resolve(new TextEncoder().encode(srtContent).buffer),
+    });
+    fireEvent.change(fileInput, { target: { files: [srtFile] } });
+    expect(await screen.findByText("小窗测试台词")).toBeTruthy();
+
+    // Close menu and minimize to PC mini-player
+    const minBtns = await screen.findAllByRole("button", { name: "小窗播放" });
+    fireEvent.click(minBtns[minBtns.length - 1]);
+
+    const miniAside = await screen.findByTestId("mini-video-player");
+    expect(miniAside.querySelector("canvas")).toBeTruthy();
+    const miniVideo = miniAside.querySelector("video")!;
+    fireEvent.loadedMetadata(miniVideo);
+    curTime = 5;
+    fireEvent.seeked(miniVideo);
+    expect(await screen.findByText("小窗测试台词")).toBeTruthy();
+
+    // Toggle danmaku off & on inside mini-player
+    fireEvent.click(screen.getByRole("button", { name: "关闭弹幕" }));
+    expect(screen.getByRole("button", { name: "开启弹幕" })).toBeDefined();
+    expect(miniAside.querySelector("canvas")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "开启弹幕" }));
+    expect(miniAside.querySelector("canvas")).toBeTruthy();
+
+    // Toggle subtitle off & back on inside mini-player
+    fireEvent.click(screen.getByRole("button", { name: "关闭字幕" }));
+    expect(screen.queryByText("小窗测试台词")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "开启字幕" }));
+    expect(await screen.findByText("小窗测试台词")).toBeTruthy();
+
+    // Expand back to Viewer -> localSub survives handoff
+    fireEvent.click(screen.getByRole("button", { name: "返回大屏" }));
+    await waitFor(() => expect(useUi.getState().viewer?.name).toBe("ep01.mp4"));
+    const restoredVideo = document.querySelector(".video-player video") as HTMLVideoElement;
+    fireEvent.loadedMetadata(restoredVideo);
+    curTime = 5;
+    fireEvent.seeked(restoredVideo);
+    fireEvent.playing(restoredVideo);
+    expect(await screen.findByText("小窗测试台词")).toBeTruthy();
+  });
+
+  it("moves live video, danmaku, and subtitles into Document Picture-in-Picture without unmounting video", async () => {
+    const listeners = new Map<string, Set<EventListener>>();
+    let pipClosed = false;
+    const pipDoc = document.implementation.createHTMLDocument("pip");
+    const pipWin = {
+      document: pipDoc,
+      get closed() { return pipClosed; },
+      addEventListener(type: string, fn: EventListener) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        listeners.get(type)?.delete(fn);
+      },
+      dispatch(type: string) {
+        for (const fn of listeners.get(type) ?? []) fn(new Event(type));
+      },
+      close() {
+        pipClosed = true;
+        this.dispatch("pagehide");
+      },
+    };
+    const api = {
+      window: null as unknown as Window | null,
+      requestWindow: vi.fn().mockImplementation(async () => {
+        pipClosed = false;
+        api.window = pipWin as unknown as Window;
+        return api.window;
+      }),
+    };
+    const origApi = (window as unknown as { documentPictureInPicture?: unknown }).documentPictureInPicture;
+    Object.defineProperty(window, "documentPictureInPicture", { configurable: true, value: api });
+
+    try {
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <VideoPlayer
+            path="/tv/pip-demo.mp4"
+            src={playable}
+            fallback={playable}
+            thumb=""
+            onDownload={vi.fn()}
+            onCopy={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+
+      const videoBefore = document.querySelector(".video-player video")!;
+      curTime = 5;
+      fireEvent.loadedMetadata(videoBefore);
+      fireEvent.playing(videoBefore);
+
+      fireEvent.click(await screen.findByRole("button", { name: "画中画" }));
+      await waitFor(() => expect(api.requestWindow).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(screen.getByTestId("doc-pip-placeholder")).toBeDefined());
+
+      const videoInPip = pipDoc.querySelector("video");
+      expect(videoInPip).toBe(videoBefore);
+      expect(pipDoc.querySelector("canvas")).toBeTruthy();
+
+      // Closing PiP restores the exact same <video> element back into the main document
+      act(() => { pipWin.close(); });
+      await waitFor(() => expect(screen.queryByTestId("doc-pip-placeholder")).toBeNull());
+      expect(document.querySelector(".video-player video")).toBe(videoBefore);
+    } finally {
+      Object.defineProperty(window, "documentPictureInPicture", { configurable: true, value: origApi });
+    }
+  });
 });

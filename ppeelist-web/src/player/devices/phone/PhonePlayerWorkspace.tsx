@@ -7,6 +7,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { DanmakuLayer } from "../../../components/Danmaku";
 import { SubtitleLayer, TranscriptDrawer } from "../../../components/Subtitles";
 import "../../../styles/playback.css";
+import { DocumentPiPStage } from "../../shared/DocumentPiPStage";
 import {
   BrightnessHud, BufferingCapsule, EpisodeDrawer, Flash, FullscreenTopBar, HighEnergyWarningPill, HoldSpeedBadge, LockShield, MicroProgressLine, PausedPlayOrbit, PlaybackErrorCard, SeekPreviewHud, SkipIntroOutroPills, SkipRipple, TopToastPills,
 } from "../../shared/Overlays";
@@ -38,6 +39,7 @@ export function PhonePlayerWorkspace({
   const controls=useLongControls(base,space.bookmarks,phone);
   const core=controls?{...base,previewFrames:controls.previewFrames}:base;
   const [rate,setRate]=useState("");
+  const [docPipControls, setDocPipControls] = useState(false);
   const touchBrightness = useTouchBrightness(phone);
   useEffect(()=>{if(phone && mobile?.covered)core.setVolume({muted:true})},[phone,mobile?.covered,core.setVolume]);
 
@@ -85,31 +87,55 @@ export function PhonePlayerWorkspace({
       ref={core.root}
       className={`video-player absolute inset-0 overflow-hidden bg-stage-deep ${core.visible || core.locked ? "" : "cursor-none"}`}
     >
-      {core.renderVideoElement(touchBrightness.brightness)}
+      <DocumentPiPStage
+        pipWin={core.docPipWin}
+        title={props.meta?.title || props.path.split("/").pop() || ""}
+        playing={core.playing}
+        muted={core.muted}
+        time={core.time}
+        duration={core.duration}
+        danmakuEnabled={space.danmaku ? space.danmaku.prefs.enabled : undefined}
+        canToggleSub={core.canToggleSubQuick}
+        subEnabled={!!core.track}
+        onTogglePlay={core.toggle}
+        onSeekBy={core.seekBy}
+        onSeekTo={core.seekTo}
+        onToggleMute={() => core.setVolume({ muted: !core.muted })}
+        onToggleDanmaku={space.danmaku ? () => space.danmaku!.onPrefs({ ...space.danmaku!.prefs, enabled: !space.danmaku!.prefs.enabled }) : undefined}
+        onToggleSub={core.toggleSubtitleQuick}
+        onExit={core.exitDocPiP}
+        onControlsChange={setDocPipControls}
+      >
+        {core.renderVideoElement(touchBrightness.brightness)}
 
-      {space.danmaku && (
-        <DanmakuLayer
-          video={core.ref.current}
-          comments={space.danmaku.comments}
-          prefs={space.danmaku.prefs}
-          delay={space.danmaku.delay}
-        />
-      )}
+        {space.danmaku && (
+          <DanmakuLayer
+            video={core.element}
+            comments={space.danmaku.comments}
+            prefs={space.danmaku.prefs}
+            delay={space.danmaku.delay}
+          />
+        )}
 
-      {core.track && (core.localSub || core.urlOfTrack(core.track.name)) && core.phase === "ready" && (
-        <SubtitleLayer
-          key={core.localSub ? `local:${core.localSub.track.name}` : core.track.name}
-          video={core.ref.current}
-          track={core.track}
-          url={core.localSub ? "" : core.urlOfTrack(core.track.name)}
-          localContent={core.localSub?.content}
-          delay={core.subDelay}
-          lifted={core.visible}
-          previewTime={core.activePreview?.target ?? null}
-          style={core.subStyle}
-          onFailed={() => { core.setNotice(`字幕「${core.track?.label}」读不出来`); core.setLocalSub(null); core.setTrackName(null); }}
-        />
-      )}
+        {core.track && (core.localSub || core.urlOfTrack(core.track.name)) && core.phase === "ready" && (
+          <div className={core.docPipActive ? "pointer-events-none absolute inset-0 z-[2]" : "contents"}>
+            <SubtitleLayer
+              key={core.localSub ? `local:${core.localSub.track.name}` : core.track.name}
+              video={core.element}
+              track={core.track}
+              url={core.localSub ? "" : core.urlOfTrack(core.track.name)}
+              localContent={core.localSub?.content}
+              delay={core.subDelay}
+              lifted={core.docPipActive ? docPipControls : core.visible}
+              compact={core.docPipActive}
+              nativePipActive={core.nativePipActive}
+              previewTime={core.activePreview?.target ?? null}
+              style={core.subStyle}
+              onFailed={() => { core.setNotice(`字幕「${core.track?.label}」读不出来`); core.setLocalSub(null); core.setTrackName(null); }}
+            />
+          </div>
+        )}
+      </DocumentPiPStage>
 
       <TranscriptDrawer
         open={core.transcriptOpen && !!core.track && core.phase === "ready"}
@@ -206,7 +232,7 @@ export function PhonePlayerWorkspace({
       <Flash flash={core.flash} />
 
       <PausedPlayOrbit
-        show={!core.playing && !showBuffering && core.phase === "ready" && !core.flash && !core.scrubbing && !core.locked && !core.activePreview}
+        show={!core.docPipActive && !core.playing && !showBuffering && core.phase === "ready" && !core.flash && !core.scrubbing && !core.locked && !core.activePreview}
         time={core.time}
         duration={core.duration}
         onResume={core.resume}

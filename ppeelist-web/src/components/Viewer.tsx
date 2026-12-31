@@ -904,6 +904,8 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
                   thumb: obj.thumb,
                   password: passwordFor(dir),
                   cloudCapable,
+                  subtitles,
+                  sidecarXmlUrl,
                   ...state,
                 });
                 closeViewer();
@@ -1093,12 +1095,23 @@ export function Viewer() {
   const fullscreenShellRef = useRef<HTMLDivElement>(null);
   if (generation.current.viewer !== viewer) generation.current = { viewer, number: generation.current.number + 1 };
   useEffect(() => {
-    if (viewer) return;
-    const shell = fullscreenShellRef.current;
-    const fs = document.fullscreenElement;
-    if (fs && shell && (fs === shell || shell.contains(fs))) {
-      void document.exitFullscreen().catch(() => undefined);
+    const closePipIfOpen = () => {
+      const pipWin = (window as Window & { documentPictureInPicture?: { window: Window | null } }).documentPictureInPicture?.window;
+      if (pipWin && !pipWin.closed) {
+        try { pipWin.close(); } catch { /* ignore */ }
+      }
+    };
+    if (!viewer) {
+      const shell = fullscreenShellRef.current;
+      const fs = document.fullscreenElement;
+      if (fs && shell && (fs === shell || shell.contains(fs))) {
+        void document.exitFullscreen().catch(() => undefined);
+      }
+      closePipIfOpen();
     }
+    return () => {
+      closePipIfOpen();
+    };
   }, [viewer]);
   return createPortal(
     <div ref={fullscreenShellRef} className="pointer-events-none fixed inset-0 z-60">

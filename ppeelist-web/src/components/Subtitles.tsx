@@ -34,7 +34,92 @@ export function useSubtitleText(url: string, localContent?: string) {
   });
 }
 
-export function SubtitleLayer({ video, track, url, localContent, delay, lifted, previewTime = null, style = DEFAULT_SUB_STYLE, interactiveCues = false, onCopyCue, onActiveTextChange, onFailed }: {
+const pipTextTracks = new WeakMap<HTMLVideoElement, TextTrack>();
+
+function clearTextTrack(tt: TextTrack): void {
+  const cues = tt.cues;
+  if (cues) {
+    for (let i = cues.length - 1; i >= 0; i--) {
+      try { tt.removeCue(cues[i]); } catch { /* ignore already removed cue */ }
+    }
+  }
+  tt.mode = "disabled";
+}
+
+function useNativePipTextTrack(
+  video: HTMLVideoElement | null,
+  content: string | undefined,
+  format: SubtitleTrack["format"],
+  delay: number,
+  active: boolean,
+): void {
+  const parsed = useMemo(
+    () => (active && content ? parseTranscriptCues(content, format) : []),
+    [active, content, format],
+  );
+  useEffect(() => {
+    if (!video) return;
+    if (!active || !parsed.length || typeof VTTCue !== "function") {
+      const existing = pipTextTracks.get(video);
+      if (existing) clearTextTrack(existing);
+      return;
+    }
+    let tt = pipTextTracks.get(video);
+    if (!tt) {
+      if (typeof video.addTextTrack !== "function") return;
+      tt = video.addTextTrack("subtitles", "字幕", "zh");
+      pipTextTracks.set(video, tt);
+    }
+    clearTextTrack(tt);
+    for (const cue of parsed) {
+      const end = cue.end + delay;
+      if (end <= 0.05) continue;
+      const start = Math.max(0, cue.start + delay);
+      if (end <= start) continue;
+      try {
+        tt.addCue(new VTTCue(start, end, cue.text));
+      } catch {
+        // Ignore malformed cue ranges in native TextTrack fallback
+      }
+    }
+    tt.mode = "showing";
+    return () => {
+      const cur = pipTextTracks.get(video);
+      if (cur) clearTextTrack(cur);
+    };
+  }, [video, active, parsed, delay]);
+}
+
+function ensureAssGlobalStyle(ownerDoc: Document, ASSCtor: typeof import("assjs").default): void {
+  if (!ownerDoc || ownerDoc === document || ownerDoc.getElementById("ASS-global-style")) return;
+  let source = document.getElementById("ASS-global-style");
+  if (!source) {
+    const tempWrap = document.createElement("div");
+    tempWrap.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none;";
+    const tempVideo = document.createElement("video");
+    document.body.appendChild(tempWrap);
+    tempWrap.appendChild(tempVideo);
+    let tmpAss: { destroy: () => void } | null = null;
+    try {
+      tmpAss = new ASSCtor(
+        "[Script Info]\nPlayResX: 640\nPlayResY: 360\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,Arial,18\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n",
+        tempVideo,
+        { container: tempWrap },
+      );
+    } catch {
+      // Ignore bootstrap error; style element may still have been skipped
+    } finally {
+      try { tmpAss?.destroy(); } catch { /* ignore */ }
+      tempWrap.remove();
+    }
+    source = document.getElementById("ASS-global-style");
+  }
+  if (source && ownerDoc.head && !ownerDoc.getElementById("ASS-global-style")) {
+    ownerDoc.head.appendChild(source.cloneNode(true));
+  }
+}
+
+export function SubtitleLayer({ video, track, url, localContent, delay, lifted, previewTime = null, style = DEFAULT_SUB_STYLE, compact = false, nativePipActive = false, interactiveCues = false, onCopyCue, onActiveTextChange, onFailed }: {
   video: HTMLVideoElement | null;
   track: SubtitleTrack;
   url: string;
@@ -47,6 +132,10 @@ export function SubtitleLayer({ video, track, url, localContent, delay, lifted, 
   /** Active scrubber/swipe target time (seconds) while user is dragging. */
   previewTime?: number | null;
   style?: SubtitleStyle;
+  /** Compact container-proportional typography for mini-player and PiP windows. */
+  compact?: boolean;
+  /** Mirror cues into a single native TextTrack while native <video> PiP is active. */
+  nativePipActive?: boolean;
   /** Allow hovering and clicking rendered cues to copy dialogue text (PC only). */
   interactiveCues?: boolean;
   onCopyCue?: (text: string) => void;
@@ -56,19 +145,21 @@ export function SubtitleLayer({ video, track, url, localContent, delay, lifted, 
   const text = useSubtitleText(url, localContent);
   useEffect(() => { if (!localContent && text.isError) onFailed(); }, [localContent, text.isError]); // eslint-disable-line react-hooks/exhaustive-deps
   const content = localContent ?? text.data;
+  useNativePipTextTrack(video, content, track.format, delay, nativePipActive);
   if (!content || !video) return null;
   return track.format === "ass"
-    ? <AssLayer video={video} content={content} delay={delay} lifted={lifted} previewTime={previewTime} style={style} onActiveTextChange={onActiveTextChange} onFailed={onFailed} />
-    : <CueLayer video={video} content={content} delay={delay} lifted={lifted} previewTime={previewTime} style={style} interactiveCues={interactiveCues} onCopyCue={onCopyCue} onActiveTextChange={onActiveTextChange} />;
+    ? <AssLayer video={video} content={content} delay={delay} lifted={lifted} previewTime={previewTime} style={style} compact={compact} onActiveTextChange={onActiveTextChange} onFailed={onFailed} />
+    : <CueLayer video={video} content={content} delay={delay} lifted={lifted} previewTime={previewTime} style={style} compact={compact} interactiveCues={interactiveCues} onCopyCue={onCopyCue} onActiveTextChange={onActiveTextChange} />;
 }
 
-function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveTextChange, onFailed }: {
+function AssLayer({ video, content, delay, lifted, previewTime, style, compact, onActiveTextChange, onFailed }: {
   video: HTMLVideoElement;
   content: string;
   delay: number;
   lifted: boolean;
   previewTime: number | null;
   style: SubtitleStyle;
+  compact: boolean;
   onActiveTextChange?: (text: string) => void;
   onFailed: () => void;
 }) {
@@ -111,6 +202,7 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveT
     void import("assjs").then(({ default: ASS }) => {
       if (!live || !box.current) return;
       try {
+        ensureAssGlobalStyle(box.current.ownerDocument, ASS);
         const ass = new ASS(normalizedContent, video, { container: box.current, resampling: "video_height" });
         ass.delay = delayRef.current;
         instance.current = ass;
@@ -129,7 +221,7 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveT
       instance.current?.destroy();
       instance.current = null;
     };
-  }, [video, normalizedContent, videoResKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [video, normalizedContent, videoResKey, compact]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (instance.current) instance.current.delay = delay; }, [delay]);
   useEffect(() => {
     if (!onActiveTextChange) return;
@@ -174,9 +266,12 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveT
       mo?.disconnect();
     };
   }, [videoResKey, normalizedContent]);
-  const pos = lifted ? BOTTOM_CLASS[style.bottom].lifted : BOTTOM_CLASS[style.bottom].rest;
+  const bottomMap = compact ? COMPACT_BOTTOM_CLASS : BOTTOM_CLASS;
+  const pos = lifted ? bottomMap[style.bottom].lifted : bottomMap[style.bottom].rest;
+  const minLift = compact ? 50 : 74;
+  const liftPad = compact ? 6 : 12;
   const liftTransform = lifted
-    ? `translateY(calc(-1 * max(0px, calc(max(74px, calc(var(--transport-height, 0px) + 12px)) - ${bottomPadPx}px))))`
+    ? `translateY(calc(-1 * max(0px, calc(max(${minLift}px, calc(var(--transport-height, 0px) + ${liftPad}px)) - ${bottomPadPx}px))))`
     : "translateY(0)";
   return (
     <>
@@ -189,7 +284,7 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, onActiveT
       {previewTime !== null && previewLines.length > 0 && (
         <div className={`pointer-events-none absolute inset-x-0 flex flex-col items-center gap-1 px-[6%] text-center ${pos}`}>
           {previewLines.map((line, index) => (
-            <p key={index} className={cueClass(style)}>
+            <p key={index} className={cueClass(style, compact)}>
               {line}
             </p>
           ))}
@@ -205,8 +300,16 @@ const SIZE_CLASS: Record<SubtitleSize, string> = {
   lg: "text-[clamp(19px,3.2vw,42px)]",
 };
 
-function cueClass(style: SubtitleStyle) {
-  return `subtitle-cue whitespace-pre-line font-medium leading-snug text-white ${SIZE_CLASS[style.size]} ${style.bg ? "rounded-[8px] bg-black/65 px-3 py-0.5" : ""}`;
+const COMPACT_SIZE_CLASS: Record<SubtitleSize, string> = {
+  sm: "text-[clamp(11px,3.2cqw,16px)]",
+  md: "text-[clamp(12.5px,3.8cqw,19px)]",
+  lg: "text-[clamp(14px,4.4cqw,22px)]",
+};
+
+function cueClass(style: SubtitleStyle, compact = false) {
+  const sizeCls = compact ? COMPACT_SIZE_CLASS[style.size] : SIZE_CLASS[style.size];
+  const bgCls = style.bg ? (compact ? "rounded-[6px] bg-black/68 px-2 py-0.5" : "rounded-[8px] bg-black/65 px-3 py-0.5") : "";
+  return `subtitle-cue whitespace-pre-line font-medium leading-snug text-white ${sizeCls} ${bgCls}`;
 }
 
 const BOTTOM_CLASS: Record<SubtitleBottom, { rest: string; lifted: string }> = {
@@ -215,13 +318,20 @@ const BOTTOM_CLASS: Record<SubtitleBottom, { rest: string; lifted: string }> = {
   high: { rest: "bottom-[13%]", lifted: "bottom-[max(124px,calc(var(--transport-height,0px)+42px))]" },
 };
 
-function CueLayer({ video, content, delay, lifted, previewTime, style, interactiveCues = false, onCopyCue, onActiveTextChange }: {
+const COMPACT_BOTTOM_CLASS: Record<SubtitleBottom, { rest: string; lifted: string }> = {
+  low: { rest: "bottom-[4%]", lifted: "bottom-[max(50px,calc(var(--transport-height,0px)+6px))]" },
+  mid: { rest: "bottom-[6.5%]", lifted: "bottom-[max(56px,calc(var(--transport-height,0px)+10px))]" },
+  high: { rest: "bottom-[11%]", lifted: "bottom-[max(64px,calc(var(--transport-height,0px)+16px))]" },
+};
+
+function CueLayer({ video, content, delay, lifted, previewTime, style, compact = false, interactiveCues = false, onCopyCue, onActiveTextChange }: {
   video: HTMLVideoElement;
   content: string;
   delay: number;
   lifted: boolean;
   previewTime: number | null;
   style: SubtitleStyle;
+  compact?: boolean;
   interactiveCues?: boolean;
   onCopyCue?: (text: string) => void;
   onActiveTextChange?: (text: string) => void;
@@ -231,9 +341,23 @@ function CueLayer({ video, content, delay, lifted, previewTime, style, interacti
   const previewRef = useRef<number | null>(previewTime);
   previewRef.current = previewTime;
   useEffect(() => {
-    let frame = 0;
+    let rafState: { win: Window | null; id: number } = { win: null, id: 0 };
     let running = false;
     let last = "";
+    const cancelLoopFrame = (): void => {
+      if (rafState.id && rafState.win) {
+        rafState.win.cancelAnimationFrame(rafState.id);
+      }
+      rafState = { win: null, id: 0 };
+    };
+    const scheduleLoopFrame = (): void => {
+      const targetWin = video.ownerDocument?.defaultView ?? window;
+      if (rafState.win && rafState.win !== targetWin && rafState.id) {
+        rafState.win.cancelAnimationFrame(rafState.id);
+        rafState.id = 0;
+      }
+      rafState = { win: targetWin, id: targetWin.requestAnimationFrame(tick) };
+    };
     const syncNow = (): void => {
       const t = previewRef.current ?? video.currentTime;
       const now = cuesAt(cues, t - delay).map(cue => cue.text);
@@ -241,9 +365,10 @@ function CueLayer({ video, content, delay, lifted, previewTime, style, interacti
       if (key !== last) { last = key; setLines(now); }
     };
     const tick = (): void => {
+      rafState.id = 0;
       syncNow();
       if (!video.paused && !video.ended) {
-        frame = requestAnimationFrame(tick);
+        scheduleLoopFrame();
       } else {
         running = false;
       }
@@ -251,10 +376,10 @@ function CueLayer({ video, content, delay, lifted, previewTime, style, interacti
     const startLoop = (): void => {
       if (running) return;
       running = true;
-      frame = requestAnimationFrame(tick);
+      scheduleLoopFrame();
     };
     const stopLoop = (): void => {
-      cancelAnimationFrame(frame);
+      cancelLoopFrame();
       running = false;
       syncNow();
     };
@@ -266,21 +391,25 @@ function CueLayer({ video, content, delay, lifted, previewTime, style, interacti
     video.addEventListener("ended", stopLoop);
     if (!video.paused && !video.ended) startLoop();
     return () => {
-      cancelAnimationFrame(frame);
+      cancelLoopFrame();
       video.removeEventListener("seeked", syncNow);
       video.removeEventListener("timeupdate", syncNow);
       video.removeEventListener("play", startLoop);
       video.removeEventListener("pause", stopLoop);
       video.removeEventListener("ended", stopLoop);
     };
-  }, [cues, video, delay, previewTime]);
+  }, [cues, video, delay, previewTime, compact]);
   useEffect(() => {
     onActiveTextChange?.(lines.join("\n"));
   }, [lines, onActiveTextChange]);
   useEffect(() => () => { onActiveTextChange?.(""); }, [onActiveTextChange]);
-  const pos = lifted ? BOTTOM_CLASS[style.bottom].lifted : BOTTOM_CLASS[style.bottom].rest;
+  const bottomMap = compact ? COMPACT_BOTTOM_CLASS : BOTTOM_CLASS;
+  const pos = lifted ? bottomMap[style.bottom].lifted : bottomMap[style.bottom].rest;
   return (
-    <div className={`pointer-events-none absolute inset-x-0 flex flex-col items-center gap-1 px-[6%] text-center transition-[bottom] duration-300 ease-[var(--ease-expo)] ${pos}`}>
+    <div
+      data-compact={compact || undefined}
+      className={`pointer-events-none absolute inset-x-0 flex flex-col items-center gap-1 px-[6%] text-center transition-[bottom] duration-300 ease-[var(--ease-expo)] ${pos}`}
+    >
       {lines.map((line, index) => (
         <p
           key={index}
@@ -292,7 +421,7 @@ function CueLayer({ video, content, delay, lifted, previewTime, style, interacti
             void navigator.clipboard?.writeText(joined).catch(() => undefined);
             onCopyCue?.(joined);
           } : undefined}
-          className={`${cueClass(style)} ${interactiveCues ? "pointer-events-auto cursor-pointer select-text rounded-[8px] px-2.5 transition-colors hover:bg-black/78 hover:ring-1 hover:ring-accent/45" : ""}`}
+          className={`${cueClass(style, compact)} ${interactiveCues ? "pointer-events-auto cursor-pointer select-text rounded-[8px] px-2.5 transition-colors hover:bg-black/78 hover:ring-1 hover:ring-accent/45" : ""}`}
         >
           {line}
         </p>

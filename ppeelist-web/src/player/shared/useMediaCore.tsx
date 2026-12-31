@@ -287,7 +287,12 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     const rem = space.rememberTrack ? rememberedSubtitleTrack(path) : null;
     return (rem && names.includes(rem)) ? rem : (tracks[0]?.name ?? null);
   });
-  const [localSub, setLocalSub] = useState<{ track: SubtitleTrack; content: string } | null>(null);
+  const [localSub, setLocalSub] = useState<{ track: SubtitleTrack; content: string } | null>(() => transfer?.localSub ?? null);
+  const lastQuickTrackRef = useRef<{ trackName: string | null; localSub: { track: SubtitleTrack; content: string } | null }>({
+    trackName: null,
+    localSub: transfer?.localSub ?? null,
+  });
+  const mountedPathRef = useRef(path);
   const [savingLocalSub, setSavingLocalSub] = useState(false);
   const [subStyle, setSubStyle] = useState<SubtitleStyle>(loadSubStyle);
   const track = localSub?.track ?? tracks.find(item => item.name === trackName) ?? null;
@@ -400,7 +405,11 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     setIntroSkipped(false);
     setUserSeekedIntoIntro(false);
     setLoopRange({ a: null, b: null });
-    setLocalSub(null);
+    if (mountedPathRef.current !== path) {
+      mountedPathRef.current = path;
+      setLocalSub(null);
+      lastQuickTrackRef.current = { trackName: null, localSub: null };
+    }
     outroTriggeredRef.current = false;
     nextPrewarmKeyRef.current = "";
     nextPrewarmSeqRef.current += 1;
@@ -863,7 +872,8 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
 
   const triggerNextPrewarm = useCallback((forceManual = false) => {
     const nextEp = space.next;
-    if (!nextEp?.prewarm || !nextPrewarmKey || hidden || space.incognito || document.hidden) return;
+    const pipOpenNow = typeof document !== "undefined" && !!(window as Window & { documentPictureInPicture?: { window: Window | null } }).documentPictureInPicture?.window && !(window as Window & { documentPictureInPicture?: { window: Window | null } }).documentPictureInPicture?.window?.closed;
+    if (!nextEp?.prewarm || !nextPrewarmKey || hidden || space.incognito || (document.hidden && !pipOpenNow)) return;
     if (!forceManual && (!prewarmNext || preloadLevel() === "off")) return;
     if (
       nextPrewarmKeyRef.current === nextPrewarmKey &&
@@ -927,7 +937,8 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
 
   // Automatic progress, outro, countdown, and drawer triggers
   useEffect(() => {
-    if (!space.next?.prewarm || !prewarmNext || hidden || space.incognito || document.hidden || preloadLevel() === "off") return;
+    const pipOpenNow = typeof document !== "undefined" && !!(window as Window & { documentPictureInPicture?: { window: Window | null } }).documentPictureInPicture?.window && !(window as Window & { documentPictureInPicture?: { window: Window | null } }).documentPictureInPicture?.window?.closed;
+    if (!space.next?.prewarm || !prewarmNext || hidden || space.incognito || (document.hidden && !pipOpenNow) || preloadLevel() === "off") return;
     if (sleepMode === "episode" && !episodeDrawerOpen) return;
     if (
       nextPrewarmKeyRef.current === nextPrewarmKey &&
@@ -1170,7 +1181,35 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
 
   const effectivePreviewFrames = previewFrames.length > 0 ? previewFrames : (space.extraPreviewFrames ?? []);
 
-  // PiP
+  // PiP (Chromium Document PiP with live subtitles & danmaku, falling back to native <video> PiP)
+  type DocPiPApi = { window: Window | null; requestWindow: (opts?: { width?: number; height?: number }) => Promise<Window> };
+  const docPipApi = typeof window !== "undefined"
+    ? (window as Window & { documentPictureInPicture?: DocPiPApi }).documentPictureInPicture
+    : undefined;
+  const canDocPiP = space.kind === "ordinary" && !space.sensitiveMedia && !space.incognito && !controls && !!docPipApi && typeof docPipApi.requestWindow === "function";
+  const [docPipWin, setDocPipWin] = useState<Window | null>(() =>
+    canDocPiP && docPipApi?.window && !docPipApi.window.closed ? docPipApi.window : null,
+  );
+  const docPipActive = !!docPipWin && !docPipWin.closed;
+  const exitDocPiP = useCallback(() => {
+    setDocPipWin(cur => {
+      if (cur && !cur.closed) {
+        try { cur.close(); } catch { /* ignore */ }
+      }
+      return null;
+    });
+  }, []);
+  useEffect(() => {
+    if (!docPipWin) return;
+    if (space.sensitiveMedia || space.incognito || hidden) exitDocPiP();
+  }, [docPipWin, space.sensitiveMedia, space.incognito, hidden, exitDocPiP]);
+  useEffect(() => {
+    if (!docPipWin) return;
+    const onHide = () => exitDocPiP();
+    window.addEventListener("private-hide", onHide);
+    return () => window.removeEventListener("private-hide", onHide);
+  }, [docPipWin, exitDocPiP]);
+
   type WebKitPiPVideo = HTMLVideoElement & {
     webkitSupportsPresentationMode?: (mode: "picture-in-picture") => boolean;
     webkitPresentationMode?: string;
@@ -1179,28 +1218,74 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   const pipElement = element as WebKitPiPVideo | null;
   const standardPiP = typeof document !== "undefined" && !!document.pictureInPictureEnabled && typeof pipElement?.requestPictureInPicture === "function";
   const webKitPiP = !!pipElement?.webkitSetPresentationMode && !!pipElement.webkitSupportsPresentationMode?.("picture-in-picture");
-  const pip = standardPiP || webKitPiP;
-  const [pipActive, setPiPActive] = useState(false);
+  const pip = canDocPiP || standardPiP || webKitPiP;
+  const [nativePipState, setNativePipState] = useState(false);
   useEffect(() => {
     if (!pipElement) return;
-    const sync = (): void => setPiPActive(document.pictureInPictureElement === pipElement || pipElement.webkitPresentationMode === "picture-in-picture");
+    const sync = (): void => setNativePipState(document.pictureInPictureElement === pipElement || pipElement.webkitPresentationMode === "picture-in-picture");
     const events = ["enterpictureinpicture", "leavepictureinpicture", "webkitpresentationmodechanged"];
     for (const event of events) pipElement.addEventListener(event, sync);
     sync();
     return () => { for (const event of events) pipElement.removeEventListener(event, sync); };
   }, [pipElement]);
+  const pipActive = docPipActive || nativePipState;
+  const nativePipActive = nativePipState && !docPipActive;
   const togglePiP = async (): Promise<void> => {
-    if (!pipElement || !(standardPiP || webKitPiP)) return;
     setToolsMenu(false);
+    if (docPipWin && !docPipWin.closed) {
+      exitDocPiP();
+      return;
+    }
+    if (pipElement && document.pictureInPictureElement === pipElement) {
+      try { await document.exitPictureInPicture(); } catch { /* ignore */ }
+      return;
+    }
+    if (pipElement?.webkitPresentationMode === "picture-in-picture") {
+      pipElement.webkitSetPresentationMode?.("inline");
+      return;
+    }
+    if (canDocPiP && docPipApi) {
+      try {
+        const win = await docPipApi.requestWindow({ width: 420, height: 236 });
+        setDocPipWin(win);
+        return;
+      } catch {
+        // Fall through to native <video> Picture-in-Picture
+      }
+    }
+    if (!pipElement || !(standardPiP || webKitPiP)) return;
     try {
-      if (document.pictureInPictureElement === pipElement) await document.exitPictureInPicture();
-      else if (pipElement.webkitPresentationMode === "picture-in-picture") pipElement.webkitSetPresentationMode?.("inline");
-      else if (standardPiP) await pipElement.requestPictureInPicture();
+      if (standardPiP) await pipElement.requestPictureInPicture();
       else pipElement.webkitSetPresentationMode?.("picture-in-picture");
     } catch {
       setNotice("暂时无法开启画中画，请先播放视频后再试");
     }
   };
+
+  const canToggleSubQuick = tracks.length > 0 || !!localSub || !!lastQuickTrackRef.current.localSub;
+  const toggleSubtitleQuick = useCallback(() => {
+    if (track) {
+      lastQuickTrackRef.current = { trackName: localSub ? null : track.name, localSub };
+      setLocalSub(null);
+      setTrackName(null);
+      if (space.rememberTrack) setSubtitlesOff(true);
+      return;
+    }
+    if (space.rememberTrack) setSubtitlesOff(false);
+    if (lastQuickTrackRef.current.localSub) {
+      setLocalSub(lastQuickTrackRef.current.localSub);
+      setTrackName(null);
+      return;
+    }
+    const rem = space.rememberTrack ? rememberedSubtitleTrack(path) : null;
+    const candidate = (lastQuickTrackRef.current.trackName && tracks.some(t => t.name === lastQuickTrackRef.current.trackName))
+      ? lastQuickTrackRef.current.trackName
+      : (rem && tracks.some(t => t.name === rem))
+        ? rem
+        : (tracks[0]?.name ?? null);
+    setTrackName(candidate);
+    if (candidate && space.rememberTrack) rememberSubtitleTrack(path, candidate);
+  }, [track, localSub, space.rememberTrack, path, tracks]);
 
   const toggle = useCallback(() => {
     const v = ref.current;
@@ -1660,7 +1745,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   }, [audioLimiterActive, highEnergyMarkers, time, volume, url]);
 
   return {
-    root, dock, ref, clock,
+    root, dock, ref, element, clock,
     url, setUrl, phase, setPhase, playing, waiting, setWaiting, seeking,
     remaining, setRemaining, keyFocus, setKeyFocus, time, setTime, duration, buffered,
     volume, muted, setVolume, speed, applySpeed, fitMode, setFitModeAndSave, toggleFit, mirrored, setMirrored,
@@ -1673,12 +1758,13 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     cloudInfo, source, setReloadKey, notice, setNotice, recovery, progressAt,
     tracks, urlOfTrack, embeddedHint, track, trackName, setTrackName, localSub, setLocalSub, savingLocalSub, subStyle, updateSubStyle,
     subDelay, setSubDelay, transcriptOpen, setTranscriptOpen, bakingDelay, bakeSubtitleDelay, onPickLocalSub, onSaveLocalSub,
+    canToggleSubQuick, toggleSubtitleQuick,
     introSecs, introSkipped, canSkipIntro, updateIntroSecs, outroSecs, updateOutroSecs, skipIntroNow, suggestion,
     segments, highlightRanges, introOutro, autoSkipIntro, toggleAutoSkipIntro, markSegmentNow, canMarkSegment: !!space.onMarkSegment,
     audioTracks, switchAudioTrack, abrHeight, loopRange, setLoopRange,
     previewFrames: effectivePreviewFrames, activeSpriteUrl, prepared,
     prewarmNext, togglePrewarmNext, nextPrewarmState, prewarmNextOnIntent, manualPrewarmNext,
-    pip, pipActive, togglePiP, cast, players, showCover, activePreview, visible, visibleRef,
+    pip, pipActive, docPipWin, docPipActive, nativePipActive, exitDocPiP, togglePiP, cast, players, showCover, activePreview, visible, visibleRef,
     playNext, toggle, resume, seekBy, seekTo, captureScreenshot, switchTo, reloadCloud, captureCheckpoint,
     closeAllMenus, toggleControls, renderVideoElement, folderKey, anyOverlayOpen,
   };
