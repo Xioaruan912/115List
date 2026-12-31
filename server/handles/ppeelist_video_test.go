@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -295,5 +296,65 @@ func TestWarmTicketCloudSubs(t *testing.T) {
 	warmTicketCloudSubs(expiredTk, provider, obj)
 	if provider.calls.Load() != 1 {
 		t.Fatalf("expected expired ticket to skip provider lookup, got %d", provider.calls.Load())
+	}
+}
+
+type fakeTargetSegStorage struct {
+	driver.Driver
+	metadata model.Storage
+	fetches  atomic.Int32
+}
+
+func (s *fakeTargetSegStorage) GetStorage() *model.Storage { return &s.metadata }
+func (s *fakeTargetSegStorage) CloudQualities(context.Context, any) ([]ppeelist.CloudQuality, error) {
+	return nil, nil
+}
+func (s *fakeTargetSegStorage) CloudForget(any, string) {}
+func (s *fakeTargetSegStorage) CloudPlaylist(context.Context, any, string) (*ppeelist.CloudPlaylist, error) {
+	segs := make([]ppeelist.CloudSegment, 20)
+	for i := range segs {
+		segs[i] = ppeelist.CloudSegment{URL: "synthetic/seg-" + strconv.Itoa(i), Duration: 6}
+	}
+	return &ppeelist.CloudPlaylist{Segments: segs}, nil
+}
+func (s *fakeTargetSegStorage) CloudSegmentGet(_ context.Context, rawURL string, _ string) (*http.Response, error) {
+	s.fetches.Add(1)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(strings.NewReader("payload-" + rawURL)),
+	}, nil
+}
+
+func TestHLSPrewarmHeaderCachesTargetSegment(t *testing.T) {
+	r := gin.New()
+	r.GET("/hls/:ticket/:quality/:file", PpeelistHLS)
+
+	store := &fakeTargetSegStorage{metadata: model.Storage{ID: 130}}
+	tk := issueTicket("/demo/" + t.Name())
+	videoTickets.Lock()
+	ticket := videoTickets.m[tk]
+	ticket.storage = store
+	ticket.obj = &model.Object{ID: "ep-target", Size: 100, Modified: time.Unix(100, 0), HashInfo: utils.NewHashInfo(utils.SHA1, strings.Repeat("3", 40))}
+	videoTickets.Unlock()
+
+	req1 := httptest.NewRequest(http.MethodGet, "/hls/"+tk+"/HD/18.ts", nil)
+	req1.Header.Set("X-Ppeelist-Prewarm", "1")
+	res1 := httptest.NewRecorder()
+	r.ServeHTTP(res1, req1)
+	if res1.Code != 200 || res1.Body.String() != "payload-synthetic/seg-18" {
+		t.Fatalf("prewarm request failed: %d %q", res1.Code, res1.Body.String())
+	}
+	if store.fetches.Load() != 1 {
+		t.Fatalf("expected 1 upstream fetch on prewarm, got %d", store.fetches.Load())
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/hls/"+tk+"/HD/18.ts", nil)
+	res2 := httptest.NewRecorder()
+	r.ServeHTTP(res2, req2)
+	if res2.Code != 200 || res2.Body.String() != "payload-synthetic/seg-18" {
+		t.Fatalf("follow-up request failed: %d %q", res2.Code, res2.Body.String())
+	}
+	if store.fetches.Load() != 1 {
+		t.Fatalf("expected cached hit with zero extra upstream fetch, got %d", store.fetches.Load())
 	}
 }

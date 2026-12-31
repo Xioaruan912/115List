@@ -34,6 +34,7 @@ import (
 	"github.com/OpenListTeam/OpenList/v4/server/common"
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
+	log "github.com/sirupsen/logrus"
 )
 
 // Cloud playback of videos the drive transcoded itself (115).
@@ -233,7 +234,11 @@ func PpeelistVideo(c *gin.Context) {
 	videoTickets.Unlock()
 	if req.Prewarm && req.Quality != "origin" {
 		ns := hlsSegmentNamespace(hlsObjectRevision(storage.GetStorage().ID, real, obj), ticket)
-		go prewarmCloudVideo(ns, cloud, obj, qualities, req.Quality, 2, nil)
+		logTicket := ""
+		if !priv {
+			logTicket = ticket
+		}
+		go prewarmCloudVideoWithLog(ns, cloud, obj, qualities, req.Quality, 2, nil, logTicket)
 	}
 	if req.Prewarm {
 		if subProvider, ok := storage.(ppeelist.CloudSubtitles); ok {
@@ -590,6 +595,19 @@ func prewarmCloudVideo(
 	maxSegs int,
 	onDuration func(float64),
 ) {
+	prewarmCloudVideoWithLog(namespace, cloud, obj, qualities, preferredQuality, maxSegs, onDuration, "")
+}
+
+func prewarmCloudVideoWithLog(
+	namespace string,
+	cloud ppeelist.CloudVideo,
+	obj model.Obj,
+	qualities []ppeelist.CloudQuality,
+	preferredQuality string,
+	maxSegs int,
+	onDuration func(float64),
+	logTicket string,
+) {
 	pick, ok := pickPrewarmQuality(qualities, preferredQuality)
 	if !ok || maxSegs <= 0 {
 		return
@@ -619,11 +637,18 @@ func prewarmCloudVideo(
 			onDuration(totalDur)
 		}
 	}
+	warmed := 0
 	for segIdx := 0; segIdx < maxSegs && segIdx < len(pl.Segments); segIdx++ {
 		data, cached, err := getOrFetchStartupSegment(bgCtx, cloud, obj, namespace, pick.ID, pl, segIdx)
+		if cached && err == nil {
+			warmed++
+		}
 		if segIdx == 0 && (!cached || err != nil || len(data) > 3500<<10) {
 			break
 		}
+	}
+	if logTicket != "" && warmed > 0 {
+		log.Infof("[ppeelist] prewarm ready ticket=%s quality=%s segs=%d", logTicket, pick.ID, warmed)
 	}
 }
 
@@ -694,7 +719,7 @@ func PpeelistHLS(c *gin.Context) {
 		return
 	}
 
-	if index <= 2 && c.GetHeader("Range") == "" {
+	if (index <= 2 || c.GetHeader("X-Ppeelist-Prewarm") == "1") && c.GetHeader("Range") == "" {
 		if data, cached, err := getOrFetchStartupSegment(ctx, cloud, obj, namespace, quality, playlist, index); err == nil && cached {
 			c.Header("Content-Type", "video/mp2t")
 			c.Header("Cache-Control", "private, max-age=3600")

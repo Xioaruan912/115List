@@ -67,6 +67,7 @@ export type VideoPlayerProps = {
     volume: number;
     muted: boolean;
     speed: number;
+    qualityPref?: string;
     cloudInfo?: CloudVideo | null;
     trackName?: string | null;
     localSub?: { track: SubtitleTrack; content: string } | null;

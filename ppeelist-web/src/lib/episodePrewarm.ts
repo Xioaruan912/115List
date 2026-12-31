@@ -7,7 +7,7 @@ import { useSession } from "../stores/session";
 import { getProfileHeaders } from "./api";
 import { apiBase } from "./config";
 import { clearPrefetchedHlsKeys, prefetchHlsSegments } from "./hlsPrewarm";
-import { preloadLevel } from "./playbackHealth";
+import { isSaveDataEnabled, preloadLevel } from "./playbackHealth";
 import { isEpisodicPlayback } from "./playbackPolicy";
 import { loadAutoSkipIntro, loadDanmakuPrefs } from "./playerPrefs";
 import { resumeAt } from "./progress";
@@ -343,6 +343,7 @@ export interface PrewarmNextEpisodeOptions {
   sidecarSubUrls?: string[];
   sidecarXmlUrl?: string;
   force?: boolean;
+  provenHealthy?: boolean;
   signal?: AbortSignal;
 }
 
@@ -358,11 +359,12 @@ export async function prewarmNextEpisode(opts: PrewarmNextEpisodeOptions): Promi
     sidecarSubUrls = [],
     sidecarXmlUrl,
     force = false,
+    provenHealthy = false,
     signal,
   } = opts;
   if (!path || signal?.aborted) return false;
   const level = preloadLevel();
-  if (!force && level === "off") return false;
+  if (!force && isSaveDataEnabled()) return false;
 
   preloadThumb(thumb);
 
@@ -480,7 +482,7 @@ export async function prewarmNextEpisode(opts: PrewarmNextEpisodeOptions): Promi
         }
       }
     }
-    const maxSegs = force || level === "full" ? 2 : 1;
+    const maxSegs = force || provenHealthy || level === "full" ? 2 : 1;
     try {
       await prefetchHlsSegments(
         cloudInfo.ticket,

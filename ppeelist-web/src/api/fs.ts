@@ -132,7 +132,8 @@ export interface CloudVideo {
 }
 
 export function cloudVideo(path: string, password: string, prewarm?: boolean, quality?: string, signal?: AbortSignal): Promise<CloudVideo> {
-  return post<CloudVideo>("/ppeelist/video", { path, password, lazy:true, ...(prewarm ? { prewarm: true } : {}), ...(quality ? { quality } : {}) }, undefined, signal);
+  const endpoint = prewarm ? "/ppeelist/video?prewarm=1" : "/ppeelist/video";
+  return post<CloudVideo>(endpoint, { path, password, lazy: true, ...(prewarm ? { prewarm: true } : {}), ...(quality ? { quality } : {}) }, undefined, signal);
 }
 
 export function cloudVideoInShare(share: string, sharePwd: string, path: string, signal?: AbortSignal): Promise<CloudVideo> {

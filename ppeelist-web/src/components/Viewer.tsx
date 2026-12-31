@@ -727,7 +727,7 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
         title: nextVideo.name.replace(/\.[^.]+$/, ""),
         thumb: nextVideo.thumb,
         play: () => { resetZoom(); setDirection(1); setCurrent(files.indexOf(nextVideo)); },
-        prewarm: (signal?: AbortSignal, qualityPref?: string) => prewarmNextEpisode({
+        prewarm: (signal?: AbortSignal, qualityPref?: string, provenHealthy?: boolean) => prewarmNextEpisode({
           path: nextPath,
           password: nextPw,
           qualityPref,
@@ -735,6 +735,7 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
           cloudCapable,
           privateSpace: privateSession,
           sensitive: isSensitiveMedia || Boolean(nextPw),
+          provenHealthy,
           ...hints,
           signal,
         }),
@@ -751,7 +752,7 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
         title: `第 ${curSeasonNum + 1} 季 · ${nextSeasonFirstVideo.name.replace(/\.[^.]+$/, "")}`,
         thumb: nextSeasonFirstVideo.thumb,
         play: () => { useUi.getState().openViewer(nextSeasonDir, nextSeasonFirstVideo.name, null); },
-        prewarm: (signal?: AbortSignal, qualityPref?: string) => prewarmNextEpisode({
+        prewarm: (signal?: AbortSignal, qualityPref?: string, provenHealthy?: boolean) => prewarmNextEpisode({
           path: nextPath,
           password: nextPw,
           qualityPref,
@@ -759,6 +760,7 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
           cloudCapable,
           privateSpace: privateSession,
           sensitive: isSensitiveMedia || Boolean(nextPw),
+          provenHealthy,
           ...hints,
           signal,
         }),
@@ -906,6 +908,9 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
                   cloudCapable,
                   subtitles,
                   sidecarXmlUrl,
+                  nextPrewarm: !isSensitiveMedia && nextEpisode?.prewarm
+                    ? { key: nextEpisode.key || nextEpisode.title, prewarm: nextEpisode.prewarm }
+                    : undefined,
                   ...state,
                 });
                 closeViewer();

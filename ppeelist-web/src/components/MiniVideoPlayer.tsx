@@ -28,10 +28,12 @@ import {
 } from "../lib/episodePrewarm";
 import { createOptimizedHls, preloadHlsModule } from "../lib/hlsPrewarm";
 import { spring } from "../lib/motion";
+import { bufferAhead, isSaveDataEnabled } from "../lib/playbackHealth";
 import {
   DEFAULT_SUB_STYLE,
   loadDanmakuDelay,
   loadDanmakuPrefs,
+  loadPrewarmNext,
   loadVideoSubDelay,
   saveDanmakuPrefs,
   type DanmakuPrefs,
@@ -67,11 +69,16 @@ export function MiniVideoPlayer() {
   const hlsRef = useRef<{ destroy: () => void } | null>(null);
   const savedAtRef = useRef(0);
   const [playing, setPlaying] = useState(true);
+  const [waiting, setWaiting] = useState(false);
+  const [ended, setEnded] = useState(false);
   const [muted, setMuted] = useState(false);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [hovered, setHovered] = useState(false);
   const [introReveal, setIntroReveal] = useState(true);
+  const prewarmCtrlRef = useRef<AbortController | null>(null);
+  const prewarmKeyRef = useRef("");
+  const prewarmStateRef = useRef<"idle" | "warming" | "ready">("idle");
 
   const [cloudInfo, setCloudInfo] = useState<CloudVideo | null | undefined>(null);
   const [localSub, setLocalSub] = useState<{ track: SubtitleTrack; content: string } | null>(null);
@@ -99,6 +106,12 @@ export function MiniVideoPlayer() {
   // Hydrate subtitle, cloud info, and danmaku state whenever a new mini-player item starts
   useEffect(() => {
     if (!item) {
+      prewarmCtrlRef.current?.abort();
+      prewarmCtrlRef.current = null;
+      prewarmKeyRef.current = "";
+      prewarmStateRef.current = "idle";
+      setWaiting(false);
+      setEnded(false);
       setCloudInfo(null);
       setLocalSub(null);
       setTrackName(null);
@@ -109,6 +122,12 @@ export function MiniVideoPlayer() {
       return;
     }
     setIntroReveal(true);
+    setWaiting(false);
+    setEnded(false);
+    prewarmCtrlRef.current?.abort();
+    prewarmCtrlRef.current = null;
+    prewarmKeyRef.current = "";
+    prewarmStateRef.current = "idle";
     const timer = window.setTimeout(() => setIntroReveal(false), 1800);
 
     const initialCloud = item.cloudInfo !== undefined
@@ -170,10 +189,75 @@ export function MiniVideoPlayer() {
 
   useEffect(() => {
     if (!item) return;
-    const onHide = () => stop();
+    const onHide = () => {
+      prewarmCtrlRef.current?.abort();
+      prewarmCtrlRef.current = null;
+      prewarmKeyRef.current = "";
+      prewarmStateRef.current = "idle";
+      stop();
+    };
     window.addEventListener("private-hide", onHide);
     return () => window.removeEventListener("private-hide", onHide);
   }, [item, stop]);
+
+  // Abort prewarming when mini-player unmounts or switches items
+  useEffect(() => {
+    return () => {
+      prewarmCtrlRef.current?.abort();
+      prewarmCtrlRef.current = null;
+      prewarmKeyRef.current = "";
+      prewarmStateRef.current = "idle";
+    };
+  }, [item?.nextPrewarm?.key]);
+
+  // Yield bandwidth on sustained stall in mini-player
+  useEffect(() => {
+    if (prewarmStateRef.current !== "warming" || !playing || !waiting) return;
+    const timer = window.setTimeout(() => {
+      const lowBuffer = videoRef.current ? bufferAhead(videoRef.current) < 1.5 : true;
+      if (!lowBuffer || prewarmStateRef.current !== "warming") return;
+      prewarmCtrlRef.current?.abort();
+      prewarmCtrlRef.current = null;
+      prewarmKeyRef.current = "";
+      prewarmStateRef.current = "idle";
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [playing, waiting]);
+
+  // Next-episode prewarming inside PC mini-player so watching through the final window still prewarms
+  useEffect(() => {
+    const nextPrewarm = item?.nextPrewarm;
+    if (!item || !nextPrewarm || isSensitive || !loadPrewarmNext() || isSaveDataEnabled()) return;
+    const prewarmKey = `${nextPrewarm.key}|${item.qualityPref || "auto"}`;
+    if (prewarmKeyRef.current === prewarmKey && (prewarmStateRef.current === "warming" || prewarmStateRef.current === "ready")) {
+      return;
+    }
+    const regularWindow = duration > 60 && ((time / duration >= 0.78 && duration - time <= 420) || duration - time <= 180);
+    const shortWindow = duration > 20 && duration <= 60 && (duration - time <= 25 || time / duration >= 0.65);
+    const shouldPrewarm = ended || (
+      playing && !waiting && duration > 20 && (regularWindow || shortWindow)
+      && (!videoRef.current || bufferAhead(videoRef.current) >= Math.min(6, Math.max(0, duration - time - 0.2)))
+    );
+    if (!shouldPrewarm) return;
+    const provenHealthy = !waiting && Boolean(videoRef.current && bufferAhead(videoRef.current) >= 10);
+    prewarmCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    prewarmCtrlRef.current = ctrl;
+    prewarmKeyRef.current = prewarmKey;
+    prewarmStateRef.current = "warming";
+    void Promise.resolve(nextPrewarm.prewarm(ctrl.signal, item.qualityPref, provenHealthy))
+      .then(result => {
+        if (prewarmCtrlRef.current !== ctrl || ctrl.signal.aborted) return;
+        const ok = result !== false;
+        prewarmStateRef.current = ok ? "ready" : "idle";
+        if (!ok && prewarmKeyRef.current === prewarmKey) prewarmKeyRef.current = "";
+      })
+      .catch(() => {
+        if (prewarmCtrlRef.current !== ctrl || ctrl.signal.aborted) return;
+        prewarmStateRef.current = "idle";
+        if (prewarmKeyRef.current === prewarmKey) prewarmKeyRef.current = "";
+      });
+  }, [item, isSensitive, playing, waiting, ended, time, duration]);
 
   // Resolve cloud ticket only when minimized before cloud metadata finished loading
   useEffect(() => {
@@ -453,14 +537,21 @@ export function MiniVideoPlayer() {
             onClick={togglePlay}
             onPlay={e => {
               e.currentTarget.playbackRate = item.speed || 1;
+              setEnded(false);
               setPlaying(true);
             }}
+            onPlaying={() => setWaiting(false)}
+            onCanPlay={() => setWaiting(false)}
+            onWaiting={() => setWaiting(true)}
             onPause={() => {
               setPlaying(false);
+              setWaiting(false);
               flushCurrentProgress();
             }}
             onEnded={() => {
               setPlaying(false);
+              setWaiting(false);
+              setEnded(true);
               flushCurrentProgress();
             }}
             onLoadedMetadata={e => {

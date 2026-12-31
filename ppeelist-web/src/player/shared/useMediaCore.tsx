@@ -10,7 +10,7 @@ import { buildExternalPlayers } from "../../lib/externalPlayers";
 import { createOptimizedHls, getCachedHls, preloadHlsModule, qualityShortSide } from "../../lib/hlsPrewarm";
 import { evictPrewarmedCloudVideo, peekPrewarmedCloudVideo } from "../../lib/episodePrewarm";
 import { absolute } from "../../lib/links";
-import { bufferAhead, preloadLevel } from "../../lib/playbackHealth";
+import { bufferAhead, isSaveDataEnabled, preloadLevel } from "../../lib/playbackHealth";
 import { isEpisodicPlayback, preferredQualityFor, qualityKey } from "../../lib/playbackPolicy";
 import {
   LONG_SPEEDS, loadAutoSkipIntro, loadFit, loadPrewarmNext, loadSkipIntro, loadSkipOutro, loadSound, loadSpeed, loadSubStyle, loadVideoSubDelay, saveAutoSkipIntro, saveFit, savePrewarmNext, saveSound, saveSpeed, saveSubStyle, type PreviewFrame, type SubtitleStyle, type VideoFit,
@@ -872,22 +872,31 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
 
   const triggerNextPrewarm = useCallback((forceManual = false) => {
     const nextEp = space.next;
-    const pipOpenNow = typeof document !== "undefined" && !!(window as Window & { documentPictureInPicture?: { window: Window | null } }).documentPictureInPicture?.window && !(window as Window & { documentPictureInPicture?: { window: Window | null } }).documentPictureInPicture?.window?.closed;
-    if (!nextEp?.prewarm || !nextPrewarmKey || hidden || space.incognito || (document.hidden && !pipOpenNow)) return;
-    if (!forceManual && (!prewarmNext || preloadLevel() === "off")) return;
+    const docPipWinNow = typeof document !== "undefined"
+      ? (window as Window & { documentPictureInPicture?: { window: Window | null } }).documentPictureInPicture?.window
+      : null;
+    const pipOpenNow = Boolean(
+      (docPipWinNow && !docPipWinNow.closed)
+      || (typeof document !== "undefined" && document.pictureInPictureElement)
+      || ((ref.current as (HTMLVideoElement & { webkitPresentationMode?: string }) | null)?.webkitPresentationMode === "picture-in-picture"),
+    );
+    if (!nextEp?.prewarm || !nextPrewarmKey || hidden || space.incognito) return;
+    if (!forceManual && document.hidden && !playing && !ended && !pipOpenNow) return;
+    if (!forceManual && (!prewarmNext || isSaveDataEnabled())) return;
     if (
       nextPrewarmKeyRef.current === nextPrewarmKey &&
       (nextPrewarmStateRef.current === "warming" || nextPrewarmStateRef.current === "ready")
     ) {
       return;
     }
+    const provenHealthy = phase === "ready" && !waiting && Boolean(ref.current && bufferAhead(ref.current) >= 10);
     nextRequest.current?.abort();
     const ctrl = new AbortController();
     nextRequest.current = ctrl;
     const seq = ++nextPrewarmSeqRef.current;
     nextPrewarmKeyRef.current = nextPrewarmKey;
     setNextPrewarmState("warming");
-    void Promise.resolve(nextEp.prewarm(ctrl.signal, activeQualityPref))
+    void Promise.resolve(nextEp.prewarm(ctrl.signal, activeQualityPref, provenHealthy))
       .then(result => {
         if (nextPrewarmSeqRef.current !== seq || ctrl.signal.aborted) return;
         const ok = result !== false;
@@ -899,7 +908,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
         setNextPrewarmState("idle");
         if (nextPrewarmKeyRef.current === nextPrewarmKey) nextPrewarmKeyRef.current = "";
       });
-  }, [space.next, nextPrewarmKey, hidden, space.incognito, prewarmNext, activeQualityPref]);
+  }, [space.next, nextPrewarmKey, hidden, space.incognito, playing, ended, prewarmNext, phase, waiting, activeQualityPref]);
 
   const togglePrewarmNext = useCallback((on: boolean) => {
     const savedVal = savePrewarmNext(on);
@@ -924,21 +933,34 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     triggerNextPrewarm(true);
   }, [triggerNextPrewarm]);
 
-  // Yield bandwidth immediately if the current episode enters a mid-playback stall.
+  // Yield bandwidth if the current episode sustains a mid-playback stall (debounced so
+  // transient MSE segment-boundary waiting ticks do not kill in-flight prewarm calls).
   useEffect(() => {
-    if (nextPrewarmState === "warming" && playing && waiting && phase === "ready") {
+    if (nextPrewarmState !== "warming" || !playing || !waiting || phase !== "ready") return;
+    const timer = window.setTimeout(() => {
+      const lowBuffer = ref.current ? bufferAhead(ref.current) < 1.5 : true;
+      if (!lowBuffer || nextPrewarmStateRef.current !== "warming") return;
       nextRequest.current?.abort();
       nextRequest.current = null;
       nextPrewarmSeqRef.current += 1;
       nextPrewarmKeyRef.current = "";
       setNextPrewarmState("idle");
-    }
+    }, 800);
+    return () => window.clearTimeout(timer);
   }, [nextPrewarmState, playing, waiting, phase]);
 
   // Automatic progress, outro, countdown, and drawer triggers
   useEffect(() => {
-    const pipOpenNow = typeof document !== "undefined" && !!(window as Window & { documentPictureInPicture?: { window: Window | null } }).documentPictureInPicture?.window && !(window as Window & { documentPictureInPicture?: { window: Window | null } }).documentPictureInPicture?.window?.closed;
-    if (!space.next?.prewarm || !prewarmNext || hidden || space.incognito || (document.hidden && !pipOpenNow) || preloadLevel() === "off") return;
+    const docPipWinNow = typeof document !== "undefined"
+      ? (window as Window & { documentPictureInPicture?: { window: Window | null } }).documentPictureInPicture?.window
+      : null;
+    const pipOpenNow = Boolean(
+      (docPipWinNow && !docPipWinNow.closed)
+      || (typeof document !== "undefined" && document.pictureInPictureElement)
+      || ((ref.current as (HTMLVideoElement & { webkitPresentationMode?: string }) | null)?.webkitPresentationMode === "picture-in-picture"),
+    );
+    if (!space.next?.prewarm || !prewarmNext || hidden || space.incognito || isSaveDataEnabled()) return;
+    if (document.hidden && !playing && !ended && !pipOpenNow) return;
     if (sleepMode === "episode" && !episodeDrawerOpen) return;
     if (
       nextPrewarmKeyRef.current === nextPrewarmKey &&
@@ -1158,7 +1180,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   }, [path, url]);
 
   const level = preloadLevel();
-  const cloudStoryboardReady = !hidden && !document.hidden && level !== "off" && (phase === "ready" || duration > 1);
+  const cloudStoryboardReady = !hidden && !document.hidden && !isSaveDataEnabled() && (level !== "off" || phase === "ready") && (phase === "ready" || duration > 1);
   const canRunOriginSampler = !cloudInfo?.ticket && !hidden && !document.hidden && !space.incognito && level !== "off" && duration > 1;
   useEffect(() => {
     if (originSamplerArmed || !canRunOriginSampler) return;
@@ -1763,7 +1785,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     segments, highlightRanges, introOutro, autoSkipIntro, toggleAutoSkipIntro, markSegmentNow, canMarkSegment: !!space.onMarkSegment,
     audioTracks, switchAudioTrack, abrHeight, loopRange, setLoopRange,
     previewFrames: effectivePreviewFrames, activeSpriteUrl, prepared,
-    prewarmNext, togglePrewarmNext, nextPrewarmState, prewarmNextOnIntent, manualPrewarmNext,
+    prewarmNext, togglePrewarmNext, nextPrewarmState, prewarmNextOnIntent, manualPrewarmNext, activeQualityPref,
     pip, pipActive, docPipWin, docPipActive, nativePipActive, exitDocPiP, togglePiP, cast, players, showCover, activePreview, visible, visibleRef,
     playNext, toggle, resume, seekBy, seekTo, captureScreenshot, switchTo, reloadCloud, captureCheckpoint,
     closeAllMenus, toggleControls, renderVideoElement, folderKey, anyOverlayOpen,

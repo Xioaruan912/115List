@@ -36,6 +36,7 @@ export interface MiniVideoItem {
   volume: number;
   muted: boolean;
   speed: number;
+  qualityPref?: string;
   cloudInfo?: CloudVideo | null;
   subtitles?: { tracks: SubtitleTrack[]; urlOf: (name: string) => string };
   trackName?: string | null;
@@ -45,6 +46,10 @@ export interface MiniVideoItem {
   sidecarXmlUrl?: string;
   danmakuSnapshot?: MiniDanmakuSnapshot | null;
   danmakuDelay?: number;
+  nextPrewarm?: {
+    key: string;
+    prewarm: (signal?: AbortSignal, qualityPref?: string, provenHealthy?: boolean) => Promise<boolean | void> | void;
+  };
 }
 
 interface MiniVideoState {

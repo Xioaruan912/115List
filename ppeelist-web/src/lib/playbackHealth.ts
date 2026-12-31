@@ -15,6 +15,10 @@ export function connectionHints() {
   return (navigator as Navigator & {connection?: LinkHints & EventTarget}).connection;
 }
 
+export function isSaveDataEnabled(hints: LinkHints | undefined = connectionHints()): boolean {
+  return Boolean(hints?.saveData);
+}
+
 export function preloadLevel(hints: LinkHints | undefined = connectionHints(), memory = (navigator as Navigator & {deviceMemory?: number}).deviceMemory,
   cores = navigator.hardwareConcurrency): "off" | "light" | "full" {
   if (hints?.saveData || hints?.effectiveType?.includes("2g") || (hints?.downlink && hints.downlink < 1)) return "off";

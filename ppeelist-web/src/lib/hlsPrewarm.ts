@@ -200,7 +200,11 @@ export async function prefetchHlsSegments(
       if (signal?.aborted) return false;
       const segUrl = seg.startsWith("http") || seg.startsWith("/") ? seg : `${variantBase}${seg}`;
       if (prefetchedSegUrls.has(segUrl)) continue;
-      const segRes = await fetch(segUrl, { credentials: "same-origin", signal });
+      const segRes = await fetch(segUrl, {
+        credentials: "same-origin",
+        headers: { "X-Ppeelist-Prewarm": "1" },
+        signal,
+      });
       if (!segRes.ok) return false;
       await segRes.arrayBuffer();
       if (prefetchedSegUrls.size > 300) prefetchedSegUrls.clear();

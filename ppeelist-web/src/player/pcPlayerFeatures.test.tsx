@@ -893,4 +893,183 @@ describe("PC player features (Tiers 1-3)", () => {
       Object.defineProperty(window, "documentPictureInPicture", { configurable: true, value: origApi });
     }
   });
+
+  it("auto-prewarms under proxy slow-2g hints and background tab playback, and debounces transient waiting", async () => {
+    localStorage.clear();
+    const origConn = (navigator as Navigator & { connection?: unknown }).connection;
+    const origHidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    let abortCount = 0;
+    let resolveFirst!: (ok: boolean) => void;
+    const prewarm = vi.fn().mockImplementation((signal?: AbortSignal) => {
+      signal?.addEventListener("abort", () => { abortCount += 1; }, { once: true });
+      if (prewarm.mock.calls.length === 1) {
+        return new Promise<boolean>(resolve => { resolveFirst = resolve; });
+      }
+      return Promise.resolve(true);
+    });
+
+    try {
+      Object.defineProperty(navigator, "connection", {
+        configurable: true,
+        value: { effectiveType: "2g", downlink: 0.3, saveData: false },
+      });
+      Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+
+      render(
+        <VideoPlayer
+          path="/115/Show/S01E11-bg.mp4"
+          src="/115/Show/S01E11-bg.mp4"
+          fallback="/115/Show/S01E11-bg.mp4"
+          thumb=""
+          next={{
+            key: "/115/Show/S01E12-bg.mp4",
+            fileName: "S01E12-bg.mp4",
+            title: "第 12 集",
+            play: vi.fn(),
+            prewarm,
+          }}
+          onDownload={vi.fn()}
+          onCopy={vi.fn()}
+        />,
+      );
+
+      const video = document.querySelector("video")!;
+      let bufEnd = 1220;
+      Object.defineProperty(video, "duration", { value: 1432, configurable: true });
+      Object.defineProperty(video, "currentTime", { value: 1150, writable: true, configurable: true });
+      Object.defineProperty(video, "buffered", {
+        get: () => ({ length: 1, start: () => 1100, end: () => bufEnd }),
+        configurable: true,
+      });
+      Object.defineProperty(video, "videoWidth", { value: 1920, configurable: true });
+      Object.defineProperty(video, "videoHeight", { value: 1080, configurable: true });
+
+      fireEvent.loadedMetadata(video);
+      fireEvent.play(video);
+      fireEvent.playing(video);
+      fireEvent.timeUpdate(video);
+
+      await waitFor(() => expect(prewarm).toHaveBeenCalledTimes(1));
+      // 3rd arg provenHealthy === true because bufferAhead (70s) >= 10s
+      expect(prewarm.mock.calls[0][2]).toBe(true);
+
+      // Transient waiting (<800ms) must NOT abort in-flight prewarm
+      vi.useFakeTimers();
+      fireEvent.waiting(video);
+      act(() => { vi.advanceTimersByTime(300); });
+      fireEvent.playing(video);
+      act(() => { vi.advanceTimersByTime(900); });
+      expect(abortCount).toBe(0);
+
+      // Sustained low-buffer waiting (>=800ms) MUST abort and allow retry after recovery
+      bufEnd = 1150.5;
+      fireEvent.waiting(video);
+      act(() => { vi.advanceTimersByTime(850); });
+      expect(abortCount).toBe(1);
+      vi.useRealTimers();
+
+      bufEnd = 1220;
+      fireEvent.playing(video);
+      fireEvent.timeUpdate(video);
+      await waitFor(() => expect(prewarm).toHaveBeenCalledTimes(2));
+      resolveFirst?.(false);
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(navigator, "connection", { configurable: true, value: origConn });
+      if (origHidden) Object.defineProperty(document, "hidden", origHidden);
+      else delete (document as { hidden?: boolean }).hidden;
+    }
+  });
+
+  it("prewarms next episode inside PC MiniVideoPlayer and uses ?prewarm=1 query marker", async () => {
+    localStorage.clear();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ code: 200, data: { qualities: [], ticket: "tk-q" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+    );
+    const { cloudVideo } = await import("../api/fs");
+    try {
+      await cloudVideo("/115/Show/S01E12.mkv", "", true, "1080P");
+      expect(String(fetchSpy.mock.calls[0][0])).toContain("/ppeelist/video?prewarm=1");
+      await cloudVideo("/115/Show/S01E12.mkv", "", false, "1080P");
+      expect(String(fetchSpy.mock.calls[1][0])).not.toContain("prewarm=1");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    const miniPrewarm = vi.fn().mockResolvedValue(true);
+    render(
+      <Router>
+        <MiniVideoPlayer />
+      </Router>,
+    );
+    act(() => {
+      useMiniVideo.getState().start({
+        paused: false,
+        dir: "/tv",
+        name: "ep11.mp4",
+        path: "/tv/ep11.mp4",
+        title: "EP 11",
+        src: playable,
+        fallback: playable,
+        activeUrl: playable,
+        isHls: false,
+        password: "",
+        cloudCapable: false,
+        thumb: "",
+        startTime: 1150,
+        volume: 1,
+        muted: false,
+        speed: 1,
+        qualityPref: "1080P",
+        nextPrewarm: { key: "/tv/ep12.mp4", prewarm: miniPrewarm },
+      });
+    });
+
+    const miniVideo = (await screen.findByTestId("mini-video-player")).querySelector("video")!;
+    Object.defineProperty(miniVideo, "duration", { value: 1400, configurable: true });
+    Object.defineProperty(miniVideo, "currentTime", { value: 1200, writable: true, configurable: true });
+    Object.defineProperty(miniVideo, "buffered", {
+      value: { length: 1, start: () => 1150, end: () => 1260 },
+      configurable: true,
+    });
+    fireEvent.loadedMetadata(miniVideo);
+    fireEvent.play(miniVideo);
+    fireEvent.playing(miniVideo);
+    fireEvent.timeUpdate(miniVideo);
+
+    await waitFor(() => expect(miniPrewarm).toHaveBeenCalledTimes(1));
+    expect(miniPrewarm.mock.calls[0][1]).toBe("1080P");
+    expect(miniPrewarm.mock.calls[0][2]).toBe(true);
+
+    // Sensitive item never triggers mini-player prewarm and immediately stops
+    const secretPrewarm = vi.fn().mockResolvedValue(true);
+    act(() => {
+      useMiniVideo.getState().start({
+        paused: false,
+        dir: "/locked",
+        name: "secret.mp4",
+        path: "/locked/secret.mp4",
+        title: "Secret",
+        src: playable,
+        fallback: playable,
+        activeUrl: playable,
+        isHls: false,
+        password: "pw",
+        cloudCapable: false,
+        thumb: "",
+        startTime: 1200,
+        volume: 1,
+        muted: false,
+        speed: 1,
+        nextPrewarm: { key: "/locked/secret2.mp4", prewarm: secretPrewarm },
+      });
+    });
+    await waitFor(() => expect(screen.queryByTestId("mini-video-player")).toBeNull());
+    expect(secretPrewarm).not.toHaveBeenCalled();
+  });
 });

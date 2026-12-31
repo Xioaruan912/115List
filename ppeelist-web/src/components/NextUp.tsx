@@ -12,7 +12,7 @@ export interface NextEpisode {
   title: string;
   thumb?: string;
   play: () => void;
-  prewarm?: (signal?: AbortSignal, qualityPref?: string) => Promise<boolean | void> | void;
+  prewarm?: (signal?: AbortSignal, qualityPref?: string, provenHealthy?: boolean) => Promise<boolean | void> | void;
 }
 
 const COUNTDOWN = 8;

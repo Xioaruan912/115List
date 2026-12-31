@@ -93,6 +93,7 @@ export function PcPlayerWorkspace({
       volume: core.volume,
       muted: core.muted,
       speed: core.speed,
+      qualityPref: core.activeQualityPref,
       cloudInfo: core.cloudInfo,
       trackName: core.localSub ? null : core.trackName,
       localSub: core.localSub,
@@ -109,7 +110,7 @@ export function PcPlayerWorkspace({
         : null,
       danmakuDelay: space.danmaku?.delay ?? 0,
     });
-  }, [canMinimize, props, space.danmaku, core.ref, core.time, core.url, core.source, core.cloudInfo, core.volume, core.muted, core.speed, core.trackName, core.localSub, core.subDelay, core.subStyle]);
+  }, [canMinimize, props, space.danmaku, core.ref, core.time, core.url, core.source, core.activeQualityPref, core.cloudInfo, core.volume, core.muted, core.speed, core.trackName, core.localSub, core.subDelay, core.subStyle]);
 
   useKeyboardShortcuts(core, space, {
     toggleFullscreen,

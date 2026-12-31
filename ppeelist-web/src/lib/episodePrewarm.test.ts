@@ -194,4 +194,75 @@ describe("episodePrewarm coordinator", () => {
     window.dispatchEvent(new Event("private-hide"));
     expect(peekPrewarmedCloudVideo("/115/Show/S01E05.mkv")).toBeUndefined();
   });
+
+  it("ignores proxy false-positive slow-2g hints and only blocks on explicit saveData", async () => {
+    const origConn = (navigator as Navigator & { connection?: unknown }).connection;
+    try {
+      // Proxy/TUN often reports slow-2g + low downlink while saveData is false
+      Object.defineProperty(navigator, "connection", {
+        configurable: true,
+        value: { effectiveType: "slow-2g", downlink: 0.4, saveData: false },
+      });
+      const okProxy = await prewarmNextEpisode({
+        path: "/115/ProxyShow/S01E02.mkv",
+        cloudCapable: true,
+        qualityPref: "1080P",
+        provenHealthy: true,
+      });
+      expect(okProxy).toBe(true);
+      expect(mocks.cloudVideo).toHaveBeenCalledTimes(1);
+      expect(mocks.prefetchHlsSegments).toHaveBeenCalledWith(
+        "tk-ep2",
+        SAMPLE_CLOUD.qualities,
+        "1080P",
+        2,
+        undefined,
+        0,
+      );
+
+      // Without provenHealthy under low effectiveType, conservatively warms 1 segment
+      mocks.cloudVideo.mockClear();
+      mocks.prefetchHlsSegments.mockClear();
+      const okLight = await prewarmNextEpisode({
+        path: "/115/ProxyShow/S01E03.mkv",
+        cloudCapable: true,
+        qualityPref: "auto",
+      });
+      expect(okLight).toBe(true);
+      expect(mocks.prefetchHlsSegments).toHaveBeenCalledWith(
+        "tk-ep2",
+        SAMPLE_CLOUD.qualities,
+        "auto",
+        1,
+        undefined,
+        0,
+      );
+
+      // Explicit Data Saver (saveData: true) still blocks automatic prewarm unless forced
+      mocks.cloudVideo.mockClear();
+      Object.defineProperty(navigator, "connection", {
+        configurable: true,
+        value: { effectiveType: "4g", downlink: 10, saveData: true },
+      });
+      const blocked = await prewarmNextEpisode({
+        path: "/115/ProxyShow/S01E04.mkv",
+        cloudCapable: true,
+      });
+      expect(blocked).toBe(false);
+      expect(mocks.cloudVideo).not.toHaveBeenCalled();
+
+      const forced = await prewarmNextEpisode({
+        path: "/115/ProxyShow/S01E04.mkv",
+        cloudCapable: true,
+        force: true,
+      });
+      expect(forced).toBe(true);
+      expect(mocks.cloudVideo).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(navigator, "connection", {
+        configurable: true,
+        value: origConn,
+      });
+    }
+  });
 });
