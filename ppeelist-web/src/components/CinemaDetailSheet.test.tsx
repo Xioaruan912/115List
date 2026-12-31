@@ -425,3 +425,22 @@ it("resolves Person and Studio missing-work 找资源 to the library root instea
   });
   dialog.mockRestore();
 });
+
+it("opens Windows compatibility choices without fetching a second playback URL", async () => {
+  const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
+  try {
+    vi.mocked(libraryExtra.external).mockClear();
+    render(<QueryClientProvider client={new QueryClient()}>
+      <CinemaDetailSheet target={{ kind: "item", item: baseItem }} allItems={[baseItem]} onClose={() => undefined} onOpenDir={() => undefined} />
+    </QueryClientProvider>);
+    fireEvent.click(await screen.findByRole("button", { name: /外部播放/ }));
+    await screen.findByText("复制直链地址");
+    expect(screen.queryByText("PotPlayer")).toBeNull();
+    fireEvent.click(screen.getByText("手动选择播放器"));
+    expect(await screen.findByText("PotPlayer")).toBeDefined();
+    expect(screen.getByText(/小幻影视.*接入媒体库/)).toBeDefined();
+    expect(libraryExtra.external).toHaveBeenCalledTimes(1);
+  } finally {
+    ua.mockRestore();
+  }
+});

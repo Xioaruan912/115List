@@ -158,3 +158,24 @@ it("closes danmaku menu without closing player on Escape from search input and i
   await waitFor(() => expect(document.querySelector(".transport-danmaku")).toBeNull());
   expect(useUi.getState().viewer?.name).toBe("ep01.mp4");
 });
+
+it("separates Windows protocol presets from installed apps and keeps fallback actions available", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+  stubMediaQueries({ coarse: false, fineHover: true, mobile: false });
+  render(<QueryClientProvider client={new QueryClient()}><Viewer /></QueryClientProvider>);
+  act(() => useUi.getState().openViewer("/tv", "ep01.mp4", null));
+  const trigger = await screen.findByRole("button", { name: "外部播放器打开" });
+  fireEvent.click(trigger);
+  expect(await screen.findByText("复制直链地址")).toBeDefined();
+  expect(screen.getByText("下载 .m3u 播放文件")).toBeDefined();
+  expect(screen.queryByText(/已识别.*播放器/)).toBeNull();
+  expect(screen.queryByText("PotPlayer")).toBeNull();
+  fireEvent.click(screen.getByText("手动选择播放器"));
+  expect(await screen.findByText("PotPlayer")).toBeDefined();
+  expect(screen.getByText("请选择已安装的播放器")).toBeDefined();
+  expect(screen.queryByText(/小幻影视/)).toBeNull();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  fireEvent.click(trigger);
+  expect(await screen.findByText("手动选择播放器")).toBeDefined();
+  expect(screen.queryByText("PotPlayer")).toBeNull();
+});

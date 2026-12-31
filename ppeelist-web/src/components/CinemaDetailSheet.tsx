@@ -52,13 +52,14 @@ import { copyText } from "../lib/links";
 import { buildExternalPlayers, downloadM3uPlaylist } from "../lib/externalPlayers";
 import { basename, join, parent } from "../lib/path";
 import { stageOrdinarySeek, stageProportionalSeek } from "../lib/ordinaryBookmarks";
-import { loadPreferredExternal, savePreferredExternal } from "../lib/playerPrefs";
+import { loadPreferredExternal } from "../lib/playerPrefs";
 import { subscribeProgress, watched } from "../lib/progress";
 import { can, isAdmin, isGuest, Perm } from "../lib/perm";
 import { activeProfileOf, useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
 import { toast } from "../stores/toast";
 import { useUi } from "../stores/ui";
+import { externalPlayerEntries } from "./externalPlayerEntries";
 import { Menu, type MenuAnchorRect } from "./Menu";
 import { Strip } from "./SeriesPanel";
 import { Sheet } from "./Sheet";
@@ -125,7 +126,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
   const [selectedPerson, setSelectedPerson] = useState<PersonCredit | null>(null);
   const [selectedStudio, setSelectedStudio] = useState<StudioCredit | null>(null);
   const [brokenLogos, setBrokenLogos] = useState<Record<string, boolean>>({});
-  const [extMenu, setExtMenu] = useState<{ open: boolean; x: number; y: number; rect?: MenuAnchorRect; links: LibraryExternalLinks } | null>(null);
+  const [extMenu, setExtMenu] = useState<{ open: boolean; choosing?: boolean; x: number; y: number; rect?: MenuAnchorRect; links: LibraryExternalLinks } | null>(null);
   const [extBusy, setExtBusy] = useState(false);
   const [preferredExt, setPreferredExt] = useState(() => loadPreferredExternal());
   const extBtnRef = useRef<HTMLButtonElement>(null);
@@ -1110,6 +1111,7 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
       </div>
       {extMenu && (
         <Menu
+          key={extMenu.choosing ? "players" : "external"}
           open={isOpen && extMenu.open}
           tone="dark"
           x={extMenu.x}
@@ -1118,20 +1120,14 @@ export function CinemaDetailSheet({ target, allItems, onClose, onOpenDir, onAddT
           triggerRef={extBtnRef}
           onClose={() => setExtMenu(prev => prev ? { ...prev, open: false } : null)}
           entries={[
-            { heading: episodeLabel ? `选择播放器 · ${episodeLabel}` : "选择外部播放器" },
-            ...extOptions(extMenu.links).map(p => ({
-              label: p.kind === "connector" ? `${p.label}（${p.badge ?? "媒体库"}）` : p.label === preferredExt ? `${p.label}（上次使用）` : p.label,
-              icon: <MonitorPlayIcon size={15} />,
-              run: () => {
-                if (p.kind !== "connector") {
-                  savePreferredExternal(p.label);
-                  setPreferredExt(p.label);
-                } else {
-                  toast.success("已唤起小幻影视", "确认后即可浏览当前 OpenList 片库");
-                }
-                window.location.href = p.href;
-              },
-            })),
+            ...externalPlayerEntries({
+              players: () => extOptions(extMenu.links),
+              episode: episodeLabel,
+              choosing: extMenu.choosing,
+              choose: () => setExtMenu({ ...extMenu, choosing: true }),
+              previous: preferredExt,
+              remember: setPreferredExt,
+            }),
             "divider" as const,
             {
               label: "下载 .m3u 播放文件",

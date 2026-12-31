@@ -15,7 +15,7 @@ import { touchFormFactor, useIsCoarsePointer, useIsMobile } from "../hooks/useMe
 import { useResourceRoot } from "../hooks/useResourceRoot";
 import * as actions from "../lib/actions";
 import { formatBytes, formatDate } from "../lib/format";
-import { detectClientOS, downloadM3uPlaylist } from "../lib/externalPlayers";
+import { downloadM3uPlaylist } from "../lib/externalPlayers";
 import { galleryKind, kindOf, type Kind } from "../lib/kind";
 import { isExtraMediaName, parseSeasonFolderNumber, pickNextSequentialVideo } from "../lib/playbackPolicy";
 import { downloadUrl, absolute, proxyUrl } from "../lib/links";
@@ -35,6 +35,7 @@ import { useProfiles } from "../stores/profiles";
 import { useSession } from "../stores/session";
 import { rectOf, useUi, type Rect } from "../stores/ui";
 import { ArchiveView } from "./ArchiveView";
+import { externalPlayerEntries } from "./externalPlayerEntries";
 import { KindIcon } from "./KindIcon";
 import { externalPlayers, VideoPlayer } from "./VideoPlayer";
 import { Menu } from "./Menu";
@@ -505,7 +506,7 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
   const [chrome, setChrome] = useState(true);
   const [closing, setClosing] = useState(false);
   const [more, setMore] = useState<{ open: boolean; x: number; y: number }>({ open: false, x: 0, y: 0 });
-  const [extMenu, setExtMenu] = useState<{ open: boolean; x: number; y: number }>({ open: false, x: 0, y: 0 });
+  const [extMenu, setExtMenu] = useState<{ open: boolean; choosing?: boolean; x: number; y: number }>({ open: false, x: 0, y: 0 });
   const [comicMode, setComicMode] = useState(false);
   const imageFiles = useMemo(() => files.filter(item => kindOf(item) === "image"), [files]);
 
@@ -992,7 +993,7 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
                 <a
                   href={primary.href}
                   onClick={() => { savePreferredExternal(primary.label); setPreferredExt(primary.label); }}
-                  title={`直接用 ${primary.label} 打开`}
+                  title={`上次选择 · ${primary.label}`}
                   className={`hidden h-8 items-center gap-1.5 rounded-l-full pl-3 pr-2 text-[12px] font-medium transition-colors sm:inline-flex ${tone.chip} ${tone.hover}`}
                 >
                   <MonitorPlayIcon size={15} className="text-accent" />
@@ -1002,7 +1003,7 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
               <button
                 className={`grid place-items-center transition-colors ${primary ? `size-9 rounded-full sm:h-8 sm:w-7 sm:rounded-l-none sm:rounded-r-full ${tone.chip} ${tone.hover}` : `size-9 rounded-full touch:size-10 ${tone.hover}`}`}
                 aria-label="外部播放器打开"
-                title={primary ? `切换外部播放器（常用：${primary.label}）` : "外部播放器打开（Infuse / SenPlayer / VidHub / IINA）"}
+                title={primary ? `切换外部播放器（上次选择：${primary.label}）` : "选择外部播放方式"}
                 onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setExtMenu({ open: true, x: r.right, y: r.bottom + 6 }); }}
               >
                 {primary ? (
@@ -1050,17 +1051,14 @@ function ViewerBody({ session, fullscreenContainerRef }: { session: ViewerSessio
         </>
       )}
 
-      <Menu open={extMenu.open} tone={darkStage ? "dark" : "theme"} x={extMenu.x} y={extMenu.y} onClose={() => setExtMenu(s => ({ ...s, open: false }))} entries={[
-        { heading: `已识别 ${detectClientOS().label} 播放器` },
-        ...sortExternalPlayers(externalPlayers(absolute(src), externalSubUrl, externalTitle), preferredExt).map(p => ({
-          label: p.label === preferredExt ? `${p.label}（常用）` : p.label,
-          icon: <MonitorPlayIcon size={15} />,
-          run: () => {
-            savePreferredExternal(p.label);
-            setPreferredExt(p.label);
-            window.location.href = p.href;
-          },
-        })),
+      <Menu key={extMenu.choosing ? "players" : "external"} open={extMenu.open} tone={darkStage ? "dark" : "theme"} x={extMenu.x} y={extMenu.y} onClose={() => setExtMenu(s => ({ ...s, open: false }))} entries={[
+        ...externalPlayerEntries({
+          players: () => sortExternalPlayers(externalPlayers(absolute(src), externalSubUrl, externalTitle), preferredExt),
+          choosing: extMenu.choosing,
+          choose: () => setExtMenu({ ...extMenu, choosing: true }),
+          previous: preferredExt,
+          remember: setPreferredExt,
+        }),
         "divider" as const,
         { label: "下载 .m3u 播放文件", icon: <DownloadSimpleIcon size={15} />, run: () => downloadM3uPlaylist(obj.name, absolute(src)) },
         { label: "复制直链地址", icon: <LinkIcon size={15} />, run: () => void actions.copyLinks(dir, [obj]) },
