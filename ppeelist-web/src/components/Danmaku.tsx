@@ -978,7 +978,7 @@ export function DanmakuMenu({
             {highEnergyCount > 0 ? (
               <span className="font-mono text-[11px] text-[#ffb347] tabular">已识别 {highEnergyCount} 处高能点</span>
             ) : (
-              <span className="text-[11px] text-[#ff6b57]">恐怖片保护</span>
+              <span className="text-[11px] text-[#ff6b57]">暂未识别高能点</span>
             )}
           </div>
           <div className="flex flex-wrap gap-1.5">

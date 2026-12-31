@@ -39,15 +39,15 @@ type notScareCacheEntry struct {
 	Markers []HighEnergyMarker `json:"markers"`
 }
 
-// IsHorrorGenre requires an explicit horror tag. A thriller tag alone is insufficient.
-func IsHorrorGenre(poster *Poster) bool {
+// SupportsScareWarnings requires an explicit horror, thriller or mystery genre.
+func SupportsScareWarnings(poster *Poster) bool {
 	if poster == nil {
 		return false
 	}
 	for _, g := range poster.Genres {
 		low := strings.ToLower(strings.TrimSpace(g))
 		switch low {
-		case "恐怖", "horror":
+		case "恐怖", "惊悚", "悬疑", "horror", "thriller", "mystery", "suspense":
 			return true
 		}
 	}
@@ -250,7 +250,7 @@ func parseNotScareHTML(body io.Reader) []HighEnergyMarker {
 // FetchNotScareMarkers fetches and caches movie jump-scare timestamps from
 // wheresthejump.com (primary) and notscare.me (fallback).
 func FetchNotScareMarkers(ctx context.Context, dataDir string, httpClient *http.Client, poster *Poster) []HighEnergyMarker {
-	if poster == nil || poster.Kind != "movie" || !IsHorrorGenre(poster) || poster.ID <= 0 || poster.Year <= 0 {
+	if poster == nil || poster.Kind != "movie" || !SupportsScareWarnings(poster) || poster.ID <= 0 || poster.Year <= 0 {
 		return nil
 	}
 	cacheFile := DataDir(dataDir, "jumpscares", fmt.Sprintf("%d.json", poster.ID))
@@ -341,8 +341,8 @@ func isScareDanmaku(text string) (hit bool, ahead bool) {
 
 // DetectDanmakuHighEnergy scans loaded danmaku in sliding 10s windows (2s step)
 // for scare-keyword surges and shifts reaction peaks slightly earlier.
-func DetectDanmakuHighEnergy(items []DanmakuItem, isHorror bool) []HighEnergyMarker {
-	if !isHorror || len(items) == 0 {
+func DetectDanmakuHighEnergy(items []DanmakuItem, eligible bool) []HighEnergyMarker {
+	if !eligible || len(items) == 0 {
 		return nil
 	}
 	type scareEvent struct {
@@ -546,7 +546,7 @@ func alignCuratedMarkers(curated []HighEnergyMarker, items []DanmakuItem) []High
 // BuildHighEnergyTimelineWithCurated fuses pre-fetched curated jump-scare markers
 // with danmaku spike detections, deduplicating within +/-15s and preferring curated timestamps.
 func BuildHighEnergyTimelineWithCurated(poster *Poster, curated []HighEnergyMarker, items []DanmakuItem) []HighEnergyMarker {
-	if !IsHorrorGenre(poster) {
+	if !SupportsScareWarnings(poster) {
 		return nil
 	}
 	notScare := alignCuratedMarkers(curated, items)
