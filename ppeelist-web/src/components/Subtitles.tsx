@@ -119,7 +119,12 @@ function ensureAssGlobalStyle(ownerDoc: Document, ASSCtor: typeof import("assjs"
   }
 }
 
-export function SubtitleLayer({ video, track, url, localContent, delay, lifted, previewTime = null, style = DEFAULT_SUB_STYLE, compact = false, nativePipActive = false, interactiveCues = false, onCopyCue, onActiveTextChange, onFailed }: {
+type MountAss = (ctor: typeof import("assjs").default, script: string, video: HTMLVideoElement, box: HTMLElement) =>
+  { delay: number; destroy: () => void };
+
+export function SubtitleLayer({ mountAss, onAssLoaded, video, track, url, localContent, delay, lifted, previewTime = null, style = DEFAULT_SUB_STYLE, compact = false, nativePipActive = false, interactiveCues = false, onCopyCue, onActiveTextChange, onFailed }: {
+  mountAss?: MountAss;
+  onAssLoaded?: (content: string, format: "ass") => void;
   video: HTMLVideoElement | null;
   track: SubtitleTrack;
   url: string;
@@ -145,14 +150,24 @@ export function SubtitleLayer({ video, track, url, localContent, delay, lifted, 
   const text = useSubtitleText(url, localContent);
   useEffect(() => { if (!localContent && text.isError) onFailed(); }, [localContent, text.isError]); // eslint-disable-line react-hooks/exhaustive-deps
   const content = localContent ?? text.data;
+  useEffect(() => {
+    if (track.format === "ass" && content) onAssLoaded?.(content, "ass");
+  }, [track.format, content, onAssLoaded]);
   useNativePipTextTrack(video, content, track.format, delay, nativePipActive);
   if (!content || !video) return null;
   return track.format === "ass"
-    ? <AssLayer video={video} content={content} delay={delay} lifted={lifted} previewTime={previewTime} style={style} compact={compact} onActiveTextChange={onActiveTextChange} onFailed={onFailed} />
+    ? <AssLayer mountAss={mountAss} video={video} content={content} delay={delay} lifted={lifted} previewTime={previewTime} style={style} compact={compact} onActiveTextChange={onActiveTextChange} onFailed={onFailed} />
     : <CueLayer video={video} content={content} delay={delay} lifted={lifted} previewTime={previewTime} style={style} compact={compact} interactiveCues={interactiveCues} onCopyCue={onCopyCue} onActiveTextChange={onActiveTextChange} />;
 }
 
-function AssLayer({ video, content, delay, lifted, previewTime, style, compact, onActiveTextChange, onFailed }: {
+// A renderer with a detached clock cannot observe layout changes on the source.
+function assSizeKey(video: HTMLVideoElement, includeLayout: boolean): string {
+  if (!video.videoWidth || !video.videoHeight) return "";
+  return `${video.videoWidth}x${video.videoHeight}` + (includeLayout ? `:${video.clientWidth}x${video.clientHeight}` : "");
+}
+
+function AssLayer({ mountAss, video, content, delay, lifted, previewTime, style, compact, onActiveTextChange, onFailed }: {
+  mountAss?: MountAss;
   video: HTMLVideoElement;
   content: string;
   delay: number;
@@ -170,23 +185,26 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, compact, 
   const normalizedContent = useMemo(() => normalizeAssScript(content), [content]);
   const previewCues = useMemo(() => parseAssPreviewCues(content), [content]);
   const [videoResKey, setVideoResKey] = useState(() =>
-    video.videoWidth > 0 && video.videoHeight > 0 ? `${video.videoWidth}x${video.videoHeight}` : "",
+    assSizeKey(video, !!mountAss),
   );
   useEffect(() => {
     const syncVideoRes = () => {
       if (video.videoWidth > 0 && video.videoHeight > 0) {
-        const next = `${video.videoWidth}x${video.videoHeight}`;
+        const next = assSizeKey(video, !!mountAss);
         setVideoResKey(prev => (prev === next ? prev : next));
       }
     };
+    const observer = mountAss ? new ResizeObserver(syncVideoRes) : null;
+    observer?.observe(video);
     syncVideoRes();
     video.addEventListener("loadedmetadata", syncVideoRes);
     video.addEventListener("resize", syncVideoRes);
     return () => {
+      observer?.disconnect();
       video.removeEventListener("loadedmetadata", syncVideoRes);
       video.removeEventListener("resize", syncVideoRes);
     };
-  }, [video]);
+  }, [video, mountAss]);
   useEffect(() => {
     let live = true;
     let resyncing = false;
@@ -203,6 +221,11 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, compact, 
       if (!live || !box.current) return;
       try {
         ensureAssGlobalStyle(box.current.ownerDocument, ASS);
+        if (mountAss) {
+          instance.current = mountAss(ASS, normalizedContent, video, box.current);
+          instance.current.delay = delayRef.current;
+          return;
+        }
         const ass = new ASS(normalizedContent, video, { container: box.current, resampling: "video_height" });
         ass.delay = delayRef.current;
         instance.current = ass;
@@ -211,9 +234,11 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, compact, 
       } catch {
         onFailed();
       }
-    }, onFailed);
-    video.addEventListener("seeked", resync);
-    video.addEventListener("canplay", resync);
+    }, () => { if (live) onFailed(); });
+    if (!mountAss) {
+      video.addEventListener("seeked", resync);
+      video.addEventListener("canplay", resync);
+    }
     return () => {
       live = false;
       video.removeEventListener("seeked", resync);
@@ -221,7 +246,7 @@ function AssLayer({ video, content, delay, lifted, previewTime, style, compact, 
       instance.current?.destroy();
       instance.current = null;
     };
-  }, [video, normalizedContent, videoResKey, compact]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [video, normalizedContent, videoResKey, compact, mountAss]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (instance.current) instance.current.delay = delay; }, [delay]);
   useEffect(() => {
     if (!onActiveTextChange) return;

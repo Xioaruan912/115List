@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { DanmakuLayer } from "../../../components/Danmaku";
 import { SubtitleLayer, TranscriptDrawer } from "../../../components/Subtitles";
@@ -12,6 +12,7 @@ import { bestCloud, useMediaCore } from "../../shared/useMediaCore";
 import { useTouchBrightness } from "../../shared/useTouchBrightness";
 import type { SpaceAdapter, VideoPlayerProps } from "../../shared/types";
 import { useKeyboardShortcuts } from "../../shared/useKeyboardShortcuts";
+import { mountIpadAss } from "./assClock";
 import { IpadTransportBar } from "./IpadTransportBar";
 
 /**
@@ -27,7 +28,12 @@ export function IpadPlayerWorkspace({
   props: VideoPlayerProps;
   space: SpaceAdapter;
 }) {
-  const core = useMediaCore(props, space);
+  // The overlay already fetches and decodes ASS. Feed that same text to
+  // intro detection instead of starting a second request on each track.
+  const ordinary = space.kind === "ordinary";
+  const mediaSpace = useMemo(() => ordinary && space.onSubtitleTextLoaded
+    ? { ...space, onSubtitleTextLoaded: undefined } : space, [ordinary, space]);
+  const core = useMediaCore(props, mediaSpace);
   const touchBrightness = useTouchBrightness();
   const [docPipControls, setDocPipControls] = useState(false);
 
@@ -95,6 +101,8 @@ export function IpadPlayerWorkspace({
         {core.track && (core.localSub || core.urlOfTrack(core.track.name)) && core.phase === "ready" && (
           <div className={core.docPipActive ? "pointer-events-none absolute inset-0 z-[2]" : "contents"}>
             <SubtitleLayer
+              mountAss={ordinary ? mountIpadAss : undefined}
+              onAssLoaded={ordinary && !space.incognito ? space.onSubtitleTextLoaded : undefined}
               key={core.localSub ? `local:${core.localSub.track.name}` : core.track.name}
               video={core.element}
               track={core.track}
