@@ -181,7 +181,7 @@ export async function prefetchHlsSegments(
   targetStartSec = 0,
 ): Promise<boolean> {
   const stream = resolveCloudStream(ticket, qualities, qualityPref);
-  if (!stream.seedQuality || !ticket) return false;
+  if (!stream.seedQuality || !ticket || signal?.aborted) return false;
 
   const targetBucket = targetStartSec > 5 ? Math.floor(targetStartSec / 5) : 0;
   const cacheKey = `${ticket}:${stream.seedQuality.id}:${maxSegs}:${targetBucket}`;
@@ -189,13 +189,15 @@ export async function prefetchHlsSegments(
 
   try {
     if (stream.mode === "abr") {
-      await fetch(stream.playlistUrl, { credentials: "same-origin", signal });
+      const master = await fetch(stream.playlistUrl, { credentials: "same-origin", signal });
+      if (!master.ok) return false;
     }
     const variantBase = `${apiBase}/ppeelist/hls/${ticket}/${encodeURIComponent(stream.seedQuality.id)}/`;
     const plRes = await fetch(`${variantBase}index.m3u8`, { credentials: "same-origin", signal });
     if (!plRes.ok) return false;
     const text = await plRes.text();
     const segs = pickStartupAndTargetSegments(text, maxSegs, targetStartSec);
+    if (!segs.length) return false;
     for (const seg of segs) {
       if (signal?.aborted) return false;
       const segUrl = seg.startsWith("http") || seg.startsWith("/") ? seg : `${variantBase}${seg}`;
@@ -206,13 +208,14 @@ export async function prefetchHlsSegments(
         signal,
       });
       if (!segRes.ok) return false;
-      await segRes.arrayBuffer();
+      const bytes = await segRes.arrayBuffer();
+      if (signal?.aborted || !bytes.byteLength) return false;
       if (prefetchedSegUrls.size > 300) prefetchedSegUrls.clear();
       prefetchedSegUrls.add(segUrl);
     }
     if (prefetchedKeys.size > 150) prefetchedKeys.clear();
     prefetchedKeys.add(cacheKey);
-    return segs.length > 0;
+    return true;
   } catch {
     return false;
   }

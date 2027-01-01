@@ -37,6 +37,7 @@ interface InFlight<T> {
   ctrl: AbortController;
   waiters: number;
   settled: boolean;
+  allowHandoff?: boolean;
 }
 
 const cloudCache = new Map<string, CacheEntry<CloudVideo>>();
@@ -102,10 +103,14 @@ function attachWaiter<T>(
     };
     const onAbort = () => {
       release();
-      if (!flight.settled && flight.waiters === 0) {
+      const abortIfUnused = () => {
+        if (flight.settled || flight.waiters || flights.get(key) !== flight) return;
         flights.delete(key);
         flight.ctrl.abort();
-      }
+      };
+      // React cleans up the outgoing episode before mounting its successor.
+      if (flight.allowHandoff && !flight.waiters) setTimeout(abortIfUnused, 0);
+      else abortIfUnused();
       reject(abortError());
     };
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -129,7 +134,7 @@ function coalesce<T>(
   flights: Map<string, InFlight<T>>,
   key: string,
   runner: (ctrlSignal: AbortSignal) => Promise<T>,
-  opts: { signal?: AbortSignal; forceRefresh?: boolean; shouldCache?: (val: T) => boolean },
+  opts: { signal?: AbortSignal; forceRefresh?: boolean; allowHandoff?: boolean; shouldCache?: (val: T) => boolean },
 ): Promise<T> {
   if (opts.forceRefresh) {
     cache.delete(key);
@@ -155,6 +160,7 @@ function coalesce<T>(
     ctrl,
     waiters: 0,
     settled: false,
+    allowHandoff: opts.allowHandoff,
   };
   flight.promise = runner(ctrl.signal).then(
     val => {
@@ -259,6 +265,7 @@ export function loadOrPrewarmCloudVideo(opts: {
     {
       signal: opts.signal,
       forceRefresh: opts.forceRefresh,
+      allowHandoff: opts.prewarm && !privateSpace && !password,
       shouldCache: val => Boolean(val && (val.ticket || val.qualities.length === 0)),
     },
   );
@@ -381,121 +388,95 @@ export async function prewarmNextEpisode(opts: PrewarmNextEpisodeOptions): Promi
         signal,
       });
     } catch {
-      if (signal?.aborted) return false;
+      return false;
     }
   }
   if (signal?.aborted) return false;
 
-  const isPriv = privateSpace || sensitive || Boolean(password) || Boolean(cloudInfo?.private);
-  let prewarmedSegments: MediaSegments | null = null;
+  const ordinary = !privateSpace && !sensitive && !password && !cloudInfo?.private && path.startsWith("/");
+  const ticket = cloudInfo?.ticket;
+  const qualities = cloudInfo?.qualities;
+  const savedPos = ordinary ? resumeAt(path) : 0;
+  const autoIntro = ordinary && !savedPos && loadAutoSkipIntro() && isEpisodicPlayback(path, true);
+  const maxSegs = force || provenHealthy || level === "full" ? 2 : 1;
+  const canWarm = Boolean(ticket && qualities?.length && qualityPref !== "origin");
+  const warm = (count: number, target: number) =>
+    prefetchHlsSegments(ticket, qualities, qualityPref, count, signal, target).catch(() => false);
 
-  if (!isPriv && path.startsWith("/")) {
-    const tasks: Array<Promise<unknown>> = [];
-
+  // Fetch the first bytes immediately. Optional metadata never gates video startup.
+  const startup = canWarm ? warm(autoIntro ? 1 : maxSegs, savedPos) : Promise.resolve(false);
+  let segments: Promise<MediaSegments | undefined> | undefined;
+  if (ordinary) {
     if (isEpisodicPlayback(path, true)) {
-      tasks.push(
-        loadOrPrewarmSegments(
-          { path, password: "", ticket: cloudInfo?.ticket },
-          signal,
-        )
-          .then(res => {
-            if (res && !res.private) prewarmedSegments = res;
-          })
-          .catch(() => undefined),
-      );
+      segments = loadOrPrewarmSegments({ path, password: "", ticket }, signal)
+        .then(res => res?.private ? undefined : res)
+        .catch(() => undefined);
     }
-
-    if (cloudInfo?.ticket && !cloudInfo.subtitles) {
-      const targetInfo = cloudInfo;
-      const ticket = cloudInfo.ticket;
-      tasks.push(
-        cloudTracks(ticket, signal ?? new AbortController().signal)
-          .then(res => {
-            if (signal?.aborted) return;
-            const subs = res.subtitles ?? [];
-            targetInfo.subtitles = subs;
-            const cacheKey = entryKey(path, password, privateSpace);
-            const existing = readCache(cloudCache, cacheKey);
-            if (existing && existing.ticket === ticket) {
-              writeCache(cloudCache, cacheKey, { ...existing, subtitles: subs });
-            }
-          })
-          .catch(() => undefined),
-      );
-    }
-
     if (loadDanmakuPrefs().enabled) {
-      if (sidecarXmlUrl) {
-        tasks.push(
-          fetch(sidecarXmlUrl, { signal }).catch(() => undefined),
-        );
-      } else {
-        tasks.push(
-          loadOrPrewarmDanmaku(path, "", signal).catch(() => undefined),
-        );
-      }
+      const comments = sidecarXmlUrl ? fetch(sidecarXmlUrl, { signal }) : loadOrPrewarmDanmaku(path, "", signal);
+      void comments.catch(() => undefined);
     }
-
-    if (tasks.length > 0) {
-      await Promise.allSettled(tasks);
-    }
-    if (signal?.aborted) return false;
-
-    if (!subtitlesOff()) {
-      const preferredSubUrl =
-        sidecarSubUrls[0] ||
-        (cloudInfo?.ticket && cloudInfo.subtitles?.length
-          ? `${apiBase}/ppeelist/hls/${encodeURIComponent(cloudInfo.ticket)}/sub/${encodeURIComponent(cloudInfo.subtitles[0].id)}`
-          : "");
-      if (preferredSubUrl) {
-        void queryClient
-          .prefetchQuery({
-            queryKey: ["subtitle", preferredSubUrl],
-            queryFn: async () => {
-              const res = await fetch(preferredSubUrl, { signal });
-              if (!res.ok) throw new Error(`subtitle: HTTP ${res.status}`);
-              return decodeSubtitle(await res.arrayBuffer());
-            },
-            staleTime: Infinity,
-          })
-          .catch(() => undefined);
-      }
-    }
+    void warmSubtitles(path, cloudInfo, sidecarSubUrls[0], signal).catch(() => undefined);
   }
 
-  if (
-    cloudInfo?.ticket &&
-    cloudInfo.qualities.length > 0 &&
-    qualityPref !== "origin" &&
-    !signal?.aborted
-  ) {
-    let targetStartSec = 0;
-    if (!isPriv) {
-      const savedPos = resumeAt(path);
-      if (savedPos > 5) {
-        targetStartSec = savedPos;
-      } else if (loadAutoSkipIntro()) {
-        const segs = prewarmedSegments as MediaSegments | null;
-        const intro = segs?.intro;
-        if (intro && intro.start <= 5 && intro.end > intro.start + 8) {
-          targetStartSec = intro.end;
-        }
-      }
-    }
-    const maxSegs = force || provenHealthy || level === "full" ? 2 : 1;
-    try {
-      await prefetchHlsSegments(
-        cloudInfo.ticket,
-        cloudInfo.qualities,
-        qualityPref,
-        maxSegs,
-        signal,
-        targetStartSec,
-      );
-    } catch {
-      if (signal?.aborted) return false;
-    }
-  }
+  if (!(await startup) || signal?.aborted) return false;
+  if (!segments || savedPos || (!autoIntro && !provenHealthy)) return true;
 
+  // Give intro detection the duration of the first download. If it runs
+  // longer, continue buffering the opening instead of blocking on metadata.
+  const knownIntro = peekPrewarmedSegments(path)?.intro;
+  if (autoIntro && knownIntro && knownIntro.start <= 5 && knownIntro.end > knownIntro.start + 8) {
+    return warm(maxSegs, knownIntro.end);
+  }
+  if (autoIntro && maxSegs > 1 && !(await warm(maxSegs, 0))) return false;
+  // Keep the opening for episodes with story before the titles. At most
+  // one extra segment covers a late skip, never a seek on the user's behalf.
+  void segments.then(res => {
+    const intro = res?.intro;
+    if (signal?.aborted || !intro || intro.end <= intro.start + 8) return;
+    if (intro.start <= 5 ? autoIntro : provenHealthy) void warm(1, intro.end);
+  });
   return !signal?.aborted;
+}
+
+async function warmSubtitles(path: string, info: CloudVideo | undefined, sidecar?: string, signal?: AbortSignal) {
+  const ticket = info?.ticket;
+  const key = entryKey(path);
+  if (ticket && info && !info.subtitles) {
+    const res = await cloudTracks(ticket, signal ?? new AbortController().signal).catch(() => undefined);
+    if (signal?.aborted || entryKey(path) !== key || readCache(cloudCache, key)?.ticket !== ticket) return;
+    if (res) info.subtitles = res.subtitles ?? [];
+  }
+  if (signal?.aborted || subtitlesOff()) return;
+  const url = sidecar || (ticket && info?.subtitles?.length
+    ? `${apiBase}/ppeelist/hls/${encodeURIComponent(ticket)}/sub/${encodeURIComponent(info.subtitles[0].id)}`
+    : "");
+  if (!url) return;
+  await queryClient.prefetchQuery({
+    queryKey: ["subtitle", url],
+    queryFn: async () => {
+      const res = await fetch(url, { signal });
+      if (!res.ok) throw new Error(`subtitle: HTTP ${res.status}`);
+      return decodeSubtitle(await res.arrayBuffer());
+    },
+    staleTime: Infinity,
+  });
+}
+
+// A failed request returns the UI to idle. Don't immediately retrigger on
+// that render or on every timeupdate. Manual retries remain available.
+export function createPrewarmBackoff() {
+  let failedKey = "";
+  let failures = 0;
+  let retryAt = 0;
+  return {
+    blocked(key: string) {
+      return failedKey === key && (failures >= 2 || Date.now() < retryAt);
+    },
+    record(key: string, success: boolean) {
+      failures = success ? 0 : failedKey === key ? failures + 1 : 1;
+      failedKey = success ? "" : key;
+      retryAt = Date.now() + 15_000;
+    },
+  };
 }

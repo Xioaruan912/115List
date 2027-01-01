@@ -35,6 +35,7 @@ vi.mock("./hlsPrewarm", async importOriginal => ({
 
 import {
   clearEpisodePrewarmCache,
+  createPrewarmBackoff,
   evictPrewarmedCloudVideo,
   loadOrPrewarmCloudVideo,
   peekPrewarmedCloudVideo,
@@ -66,6 +67,75 @@ describe("episodePrewarm coordinator", () => {
   afterEach(() => {
     clearEpisodePrewarmCache();
   });
+
+  const next = { path: "/115/Test/S01E05.mkv", cloudCapable: true, qualityPref: "1080P" };
+
+  it("does not report ready for failed or unavailable media", async () => {
+    mocks.cloudVideo.mockRejectedValueOnce(new Error("cannot acquire ticket"));
+    expect(await prewarmNextEpisode(next)).toBe(false);
+    mocks.prefetchHlsSegments.mockResolvedValueOnce(false);
+    expect(await prewarmNextEpisode(next)).toBe(false);
+    expect(await prewarmNextEpisode({ ...next, qualityPref: "origin" })).toBe(false);
+    expect(await prewarmNextEpisode({ ...next, cloudCapable: false })).toBe(false);
+  });
+
+  it("starts media and finishes even while tracks and danmaku are pending", async () => {
+    mocks.cloudTracks.mockReturnValueOnce(new Promise(() => {}));
+    mocks.danmakuMatch.mockReturnValueOnce(new Promise(() => {}));
+    const result = prewarmNextEpisode(next);
+    await vi.waitFor(() => expect(mocks.prefetchHlsSegments).toHaveBeenCalledTimes(1), { timeout: 400 });
+    expect(await result).toBe(true);
+  }, 1000);
+
+  it("keeps the opening and covers the later intro exit on a healthy stream", async () => {
+    mocks.fetchVideoSegments.mockResolvedValueOnce({ episodic: true, intro: { start: 177.48, end: 262.48, source: "aniskip" } });
+    expect(await prewarmNextEpisode({ ...next, provenHealthy: true })).toBe(true);
+    expect(mocks.prefetchHlsSegments.mock.calls[0].slice(3)).toEqual([2, undefined, 0]);
+    await vi.waitFor(() => expect(mocks.prefetchHlsSegments).toHaveBeenCalledWith(
+      "tk-ep2", SAMPLE_CLOUD.qualities, "1080P", 1, undefined, 262.48,
+    ));
+  });
+
+  it("hands a pending ticket to playback when unmount cleanup runs first", async () => {
+    let finish!: (info: CloudVideo) => void;
+    mocks.cloudVideo.mockReturnValueOnce(new Promise<CloudVideo>(resolve => { finish = resolve; }));
+    const ctrl = new AbortController();
+    const warm = loadOrPrewarmCloudVideo({ path: next.path, prewarm: true, signal: ctrl.signal });
+    ctrl.abort();
+    const playback = loadOrPrewarmCloudVideo({ path: next.path });
+    finish(SAMPLE_CLOUD);
+    await expect(warm).rejects.toThrow();
+    await expect(playback).resolves.toMatchObject({ ticket: "tk-ep2" });
+    expect(mocks.cloudVideo).toHaveBeenCalledTimes(1);
+  });
+
+  it("limits automatic retries by episode and resets on success", () => {
+    const guard = createPrewarmBackoff();
+    vi.useFakeTimers();
+    try {
+      guard.record("episode2", false);
+      expect(guard.blocked("episode2")).toBe(true);
+      expect(guard.blocked("episode3")).toBe(false);
+      vi.advanceTimersByTime(15_000);
+      expect(guard.blocked("episode2")).toBe(false);
+      guard.record("episode2", false);
+      vi.advanceTimersByTime(60_000);
+      expect(guard.blocked("episode2")).toBe(true);
+      guard.record("episode2", true);
+      expect(guard.blocked("episode2")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not hold the opening hostage to slow intro detection", async () => {
+    localStorage.setItem(AUTO_SKIP_INTRO_KEY, "1");
+    mocks.fetchVideoSegments.mockReturnValueOnce(new Promise(() => {}));
+    expect(await prewarmNextEpisode({ ...next, provenHealthy: true })).toBe(true);
+    expect(mocks.prefetchHlsSegments).toHaveBeenCalledWith(
+      "tk-ep2", SAMPLE_CLOUD.qualities, "1080P", 2, undefined, 0,
+    );
+  }, 1000);
 
   it("prewarms ticket, segments, danmaku, cloud subs, and cold-open target HLS segments", async () => {
     localStorage.setItem(AUTO_SKIP_INTRO_KEY, "1");

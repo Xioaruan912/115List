@@ -661,6 +661,49 @@ describe("PC player features (Tiers 1-3)", () => {
     expect(nextPrewarm).not.toHaveBeenCalled();
   });
 
+  it("backs off a failed prewarm but accepts an immediate manual retry", async () => {
+    localStorage.clear();
+    const prewarm = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    render(
+      <VideoPlayer
+        path="/115/Show/S01E01-sleep-test.mp4"
+        src="/115/Show/S01E01-sleep-test.mp4"
+        fallback="/115/Show/S01E01-sleep-test.mp4"
+        thumb=""
+        next={{
+          key: "/115/Show/S01E02-sleep-test.mp4",
+          fileName: "S01E02-sleep-test.mp4",
+          title: "第 2 集",
+          play: vi.fn(),
+          prewarm,
+        }}
+        onDownload={vi.fn()}
+        onCopy={vi.fn()}
+      />,
+    );
+
+    const video = document.querySelector("video")!;
+    Object.defineProperty(video, "duration", { value: 600, configurable: true });
+    Object.defineProperty(video, "currentTime", { value: 520, writable: true, configurable: true });
+    Object.defineProperty(video, "buffered", {
+      value: { length: 1, start: () => 500, end: () => 560 },
+      configurable: true,
+    });
+    Object.defineProperty(video, "videoWidth", { value: 1280, configurable: true });
+    Object.defineProperty(video, "videoHeight", { value: 720, configurable: true });
+
+    fireEvent.loadedMetadata(video);
+    video.currentTime = 520;
+    fireEvent.play(video);
+    fireEvent.playing(video);
+    await act(async () => { fireEvent.timeUpdate(video); });
+    expect(prewarm).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "画面与播放选项" }));
+    fireEvent.click(await screen.findByRole("button", { name: "立即预热" }));
+    expect(await screen.findByText("下一集已就绪")).toBeTruthy();
+    expect(prewarm).toHaveBeenCalledTimes(2);
+  });
+
   it("suppresses automatic background prewarm while sleepMode is episode and resumes when cleared", async () => {
     localStorage.clear();
     const prewarm = vi.fn().mockResolvedValue(true);

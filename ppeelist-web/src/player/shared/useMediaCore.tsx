@@ -8,7 +8,7 @@ import type { CloudQuality, CloudVideo, VideoStoryboard } from "../../api/fs";
 import { apiBase } from "../../lib/config";
 import { buildExternalPlayers } from "../../lib/externalPlayers";
 import { createOptimizedHls, getCachedHls, preloadHlsModule, qualityShortSide } from "../../lib/hlsPrewarm";
-import { evictPrewarmedCloudVideo, peekPrewarmedCloudVideo } from "../../lib/episodePrewarm";
+import { createPrewarmBackoff, evictPrewarmedCloudVideo, peekPrewarmedCloudVideo } from "../../lib/episodePrewarm";
 import { absolute } from "../../lib/links";
 import { bufferAhead, isSaveDataEnabled, preloadLevel } from "../../lib/playbackHealth";
 import { isEpisodicPlayback, preferredQualityFor, qualityKey } from "../../lib/playbackPolicy";
@@ -207,6 +207,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
   const [nextPrewarmState, setNextPrewarmState] = useState<"idle" | "warming" | "ready">("idle");
   const nextPrewarmStateRef = useRef<"idle" | "warming" | "ready">("idle");
   nextPrewarmStateRef.current = nextPrewarmState;
+  const prewarmBackoff = useMemo(createPrewarmBackoff, [path]);
   const nextPrewarmKeyRef = useRef("");
   const nextPrewarmSeqRef = useRef(0);
   const nextRequest = useRef<AbortController | null>(null);
@@ -882,7 +883,7 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     );
     if (!nextEp?.prewarm || !nextPrewarmKey || hidden || space.incognito) return;
     if (!forceManual && document.hidden && !playing && !ended && !pipOpenNow) return;
-    if (!forceManual && (!prewarmNext || isSaveDataEnabled())) return;
+    if (!forceManual && (!prewarmNext || isSaveDataEnabled() || prewarmBackoff.blocked(nextPrewarmKey))) return;
     if (
       nextPrewarmKeyRef.current === nextPrewarmKey &&
       (nextPrewarmStateRef.current === "warming" || nextPrewarmStateRef.current === "ready")
@@ -897,18 +898,15 @@ export function useMediaCore(props: VideoPlayerProps, space: SpaceAdapter, contr
     nextPrewarmKeyRef.current = nextPrewarmKey;
     setNextPrewarmState("warming");
     void Promise.resolve(nextEp.prewarm(ctrl.signal, activeQualityPref, provenHealthy))
+      .catch(() => false)
       .then(result => {
         if (nextPrewarmSeqRef.current !== seq || ctrl.signal.aborted) return;
-        const ok = result !== false;
+        const ok = result === true;
+        prewarmBackoff.record(nextPrewarmKey, ok);
         setNextPrewarmState(ok ? "ready" : "idle");
         if (!ok && nextPrewarmKeyRef.current === nextPrewarmKey) nextPrewarmKeyRef.current = "";
-      })
-      .catch(() => {
-        if (nextPrewarmSeqRef.current !== seq || ctrl.signal.aborted) return;
-        setNextPrewarmState("idle");
-        if (nextPrewarmKeyRef.current === nextPrewarmKey) nextPrewarmKeyRef.current = "";
       });
-  }, [space.next, nextPrewarmKey, hidden, space.incognito, playing, ended, prewarmNext, phase, waiting, activeQualityPref]);
+  }, [space.next, nextPrewarmKey, prewarmBackoff, hidden, space.incognito, playing, ended, prewarmNext, phase, waiting, activeQualityPref]);
 
   const togglePrewarmNext = useCallback((on: boolean) => {
     const savedVal = savePrewarmNext(on);

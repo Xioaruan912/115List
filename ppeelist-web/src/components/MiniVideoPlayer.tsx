@@ -21,6 +21,7 @@ import { hasExplicitPassword } from "../hooks/useDir";
 import { useVideoTracks } from "../hooks/useVideoTracks";
 import { buildShieldDanmaku, horrorWarnings, parseDanmakuFile } from "../lib/danmaku";
 import {
+  createPrewarmBackoff,
   loadOrPrewarmCloudVideo,
   loadOrPrewarmDanmaku,
   peekPrewarmedCloudVideo,
@@ -76,6 +77,7 @@ export function MiniVideoPlayer() {
   const [duration, setDuration] = useState(0);
   const [hovered, setHovered] = useState(false);
   const [introReveal, setIntroReveal] = useState(true);
+  const prewarmBackoff = useMemo(createPrewarmBackoff, [item?.path]);
   const prewarmCtrlRef = useRef<AbortController | null>(null);
   const prewarmKeyRef = useRef("");
   const prewarmStateRef = useRef<"idle" | "warming" | "ready">("idle");
@@ -229,6 +231,7 @@ export function MiniVideoPlayer() {
     const nextPrewarm = item?.nextPrewarm;
     if (!item || !nextPrewarm || isSensitive || !loadPrewarmNext() || isSaveDataEnabled()) return;
     const prewarmKey = `${nextPrewarm.key}|${item.qualityPref || "auto"}`;
+    if (prewarmBackoff.blocked(prewarmKey)) return;
     if (prewarmKeyRef.current === prewarmKey && (prewarmStateRef.current === "warming" || prewarmStateRef.current === "ready")) {
       return;
     }
@@ -246,18 +249,15 @@ export function MiniVideoPlayer() {
     prewarmKeyRef.current = prewarmKey;
     prewarmStateRef.current = "warming";
     void Promise.resolve(nextPrewarm.prewarm(ctrl.signal, item.qualityPref, provenHealthy))
+      .catch(() => false)
       .then(result => {
         if (prewarmCtrlRef.current !== ctrl || ctrl.signal.aborted) return;
-        const ok = result !== false;
+        const ok = result === true;
+        prewarmBackoff.record(prewarmKey, ok);
         prewarmStateRef.current = ok ? "ready" : "idle";
         if (!ok && prewarmKeyRef.current === prewarmKey) prewarmKeyRef.current = "";
-      })
-      .catch(() => {
-        if (prewarmCtrlRef.current !== ctrl || ctrl.signal.aborted) return;
-        prewarmStateRef.current = "idle";
-        if (prewarmKeyRef.current === prewarmKey) prewarmKeyRef.current = "";
       });
-  }, [item, isSensitive, playing, waiting, ended, time, duration]);
+  }, [prewarmBackoff, item, isSensitive, playing, waiting, ended, time, duration]);
 
   // Resolve cloud ticket only when minimized before cloud metadata finished loading
   useEffect(() => {

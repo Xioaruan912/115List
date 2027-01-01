@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CloudQuality } from "../api/fs";
-import { parseM3u8Segments, parseM3u8TimedSegments, pickStartupAndTargetSegments, resolveCloudStream } from "./hlsPrewarm";
+import { prefetchHlsSegments, clearPrefetchedHlsKeys, parseM3u8Segments, parseM3u8TimedSegments, pickStartupAndTargetSegments, resolveCloudStream } from "./hlsPrewarm";
 import { computeReleaseVelocity, projectMomentum, rubberband } from "./motion";
 
 const SAMPLE_QUALS: CloudQuality[] = [
@@ -10,6 +10,28 @@ const SAMPLE_QUALS: CloudQuality[] = [
 ];
 
 describe("hlsPrewarm & Apple fluid physics", () => {
+  it("does not cache empty playlists or empty segments as a successful warmup", async () => {
+    clearPrefetchedHlsKeys();
+    const playlist = "#EXTM3U\n#EXTINF:10,\n0.ts";
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(new Response("#EXTM3U"))
+      .mockResolvedValueOnce(new Response(playlist))
+      .mockResolvedValueOnce(new Response(""))
+      .mockResolvedValueOnce(new Response(playlist))
+      .mockResolvedValueOnce(new Response("data"));
+    vi.stubGlobal("fetch", fetcher);
+    try {
+      const run = () => prefetchHlsSegments("empty", SAMPLE_QUALS, "1080P", 1);
+      expect(await run()).toBe(false);
+      expect(await run()).toBe(false);
+      expect(await run()).toBe(true);
+      expect(fetcher).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.unstubAllGlobals();
+      clearPrefetchedHlsKeys();
+    }
+  });
+
   it("resolves auto ABR vs fixed quality vs origin", () => {
     const autoStream = resolveCloudStream("tk1", SAMPLE_QUALS, "");
     expect(autoStream.mode).toBe("abr");
